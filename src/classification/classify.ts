@@ -4303,7 +4303,9 @@ function isProjectLicenseString(value: string): boolean {
 
 /** True when `key = value` on a pyproject.toml line is a first-party license
  * metadata assignment by VALUE SHAPE: `license` takes an SPDX string or a
- * `{ text|file = "…" }` table (optionally with a glob `files` array);
+ * `{ text = "…" }` / `{ file = "…" }` / `{ text = "…", file = "…" }` table
+ * (the legacy setuptools spelling carries both; optionally with a glob
+ * `files` array);
  * `license-files` takes an array of glob strings. Source tables
  * (`{ git = … }`), version ranges, marker arrays and dependency lists — the
  * spellings of a dependency named `license` — match nothing here. */
@@ -4311,7 +4313,7 @@ function isProjectLicenseTomlAssignment(key: string, value: string): boolean {
   const textValue = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
   if (key === "license") {
     if (textValue !== null) return isProjectLicenseString(textValue[1] ?? "");
-    const table = /^\{\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*files\s*=\s*\[[^[\]]*\])?\s*,?\s*\}$/.exec(value);
+    const table = /^\{\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*'))?(?:\s*,\s*files\s*=\s*\[[^[\]]*\])?\s*,?\s*\}$/.exec(value);
     if (table === null) return false;
     const files = /files\s*=\s*\[([^[\]]*)\]/.exec(value);
     return files === null || tomlGlobArrayIsClean(files[1] ?? "");

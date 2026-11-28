@@ -3515,6 +3515,35 @@ test("#1834: digit-leading SPDX ids (0BSD) stay accepted while dotless pins do n
   assertNoDependencyObligations(accepted);
 });
 
+test("#1834: the legacy setuptools {text, file} license table stays exempt", () => {
+  for (const value of [
+    '{text = "MIT", file = "LICENSE"}',
+    '{file = "LICENSE", text = "MIT"}',
+    '{text = "AGPL-3.0-only", file = "LICENSE", files = ["LICENSES/*"]}',
+  ]) {
+    const result = classifyPr({
+      prFiles: files("pyproject.toml"),
+      authoritativeChangedFiles: 1,
+      diffText: surfaceFileDiff("pyproject.toml", "@@ -8,1 +8,1 @@\n"
+        + '-license = "GPL-3.0"\n'
+        + `+license = ${value}\n`),
+    });
+    assert.equal(result.prKind, "app_code", `${value} must be exempt metadata`);
+    assertNoDependencyObligations(result);
+  }
+});
+
+test("#1834 control: a {text, git} mixed license table keeps the lane", () => {
+  const result = classifyPr({
+    prFiles: files("pyproject.toml"),
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", "@@ -40,1 +40,1 @@\n"
+      + '-license = {text = "MIT", file = "LICENSE"}\n'
+      + '+license = {text = "MIT", git = "https://github.com/example/pkg"}\n'),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+});
+
 test("#1834 control: a renamed surface is not a metadata edit", () => {
   const result = classifyPr({
     prFiles: [canonicalChangedFile({ filename: "package-lock.json", status: "renamed" })],
