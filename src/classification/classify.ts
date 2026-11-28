@@ -4370,9 +4370,9 @@ const METADATA_ARRAY_SUFFIX = "\u0000arr";
  * metadata. Attribution is hunk-local (frame state resets at every `@@`, the
  * #1657 discipline): a JSON license line counts only when the hunk's visible
  * structure places it directly inside a first-party object. */
-function countProjectMetadataLines(region: string, filename: string): number | null {
-  const toml = PROJECT_METADATA_TOML_RE.test(filename);
-  const isLockfile = NPM_LOCKFILE_SHAPE_RE.test(filename);
+function countProjectMetadataLines(region: string, surface: MetadataGrammarSurface): number | null {
+  const toml = surface === "toml";
+  const isLockfile = surface === "lockfile";
   let frames: string[] = [];
   // The last TOML table header VISIBLE in this hunk (null = none visible —
   // e.g. the deep single-line change the real miso-gallery diff shows).
@@ -4506,18 +4506,48 @@ function lockfileLicenseFramesAreFirstParty(frames: readonly string[]): boolean 
   return false;
 }
 
-function isProjectMetadataSurface(filename: string): boolean {
-  if (/(^|\/)node_modules\//.test(filename)) return false;
-  return NPM_MANIFEST_SHAPE_RE.test(filename)
-    || NPM_LOCKFILE_SHAPE_RE.test(filename)
-    || PROJECT_METADATA_TOML_RE.test(filename);
+/** The grammar surfaces this file's reader understands. */
+type MetadataGrammarSurface = "toml" | "lockfile" | "manifest";
+
+/** The grammar surface an EXACT filename names, or null when this grammar
+ * cannot read it (a `node_modules` entry, or any lockfile/manifest it does not
+ * parse — poetry, requirements, gradle, …). */
+function exactMetadataSurface(filename: string): MetadataGrammarSurface | null {
+  if (/(^|\/)node_modules\//.test(filename)) return null;
+  if (PROJECT_METADATA_TOML_RE.test(filename)) return "toml";
+  if (NPM_LOCKFILE_SHAPE_RE.test(filename)) return "lockfile";
+  if (NPM_MANIFEST_SHAPE_RE.test(filename)) return "manifest";
+  return null;
 }
 
-/** Basename that advertises dependency pins in a spelling this grammar cannot
- * read — a template or variant of a known manifest/lockfile name
+/** A trailing template/variant extension on an otherwise-readable surface
+ * (`package.json.tmpl`, `pyproject.toml.orig`); stripping it reaches the
+ * surface the template generates. */
+const TEMPLATE_VARIANT_SUFFIX_RE =
+  /(?:\.(?:tmpl|template|tpl|orig|in|example|dist|sample|bak|j2|jinja2?|erb|tt2?))+$/i;
+
+/** The surface a touched file may be read as: an exact metadata surface, or an
+ * advertised template/variant whose base this grammar reads. A template over a
+ * surface the grammar cannot parse (`poetry.lock.tmpl`) stays null, so it
+ * breaks the claim exactly like the unparsed surface it advertises. */
+function metadataGrammarSurface(filename: string): MetadataGrammarSurface | null {
+  const exact = exactMetadataSurface(filename);
+  if (exact !== null) return exact;
+  const base = filename.replace(TEMPLATE_VARIANT_SUFFIX_RE, "");
+  return base === filename ? null : exactMetadataSurface(base);
+}
+
+function isProjectMetadataSurface(filename: string): boolean {
+  return exactMetadataSurface(filename) !== null;
+}
+
+/** Basename that advertises dependency pins in a spelling a naive name match
+ * would miss — a template or variant of a known manifest/lockfile name
  * (`package.json.tmpl`, `pyproject.toml.orig`, `requirements-dev.txt`) — so a
- * touched one breaks the license-metadata claim instead of sitting outside it.
- * The name itself is required but not its ending: `(?![A-Za-z0-9])` lets any
+ * touched one never sits outside the license-metadata claim: a template whose
+ * base this grammar reads is parsed as that base (see
+ * {@link metadataGrammarSurface}); one whose base it cannot read breaks the
+ * claim. The name itself is required but not its ending: `(?![A-Za-z0-9])` lets any
  * suffix through (`*.tmpl`, `*.orig`, `*.j2`) while a longer word
  * (`go.model.ts`, `setup.pytorch.md`) stays a non-surface. Kept a superset of
  * {@link UNPARSED_DEPENDENCY_SURFACE_RES}. */
@@ -4566,13 +4596,16 @@ export function evaluateFirstPartyMetadataEdits(
   let surfaces = 0;
   let metadataLines = 0;
   for (const file of touched) {
-    // A surface this grammar cannot read (any other lockfile or manifest)
-    // breaks the claim; so does a surface the edit did not merely modify.
-    if (!isProjectMetadataSurface(file.filename)) return null;
+    // A surface this grammar cannot read (any other lockfile or manifest, or a
+    // template over one) breaks the claim; so does a surface the edit did not
+    // merely modify. An advertised template of a readable surface is parsed AS
+    // that surface, so its license-only hunks count and its pin hunks fail.
+    const surface = metadataGrammarSurface(file.filename);
+    if (surface === null) return null;
     if (file.status !== "modified") return null;
     const region = regions.get(file.filename);
     if (region === undefined) return null;
-    const counted = countProjectMetadataLines(region, file.filename);
+    const counted = countProjectMetadataLines(region, surface);
     if (counted === null) return null;
     surfaces += 1;
     metadataLines += counted;

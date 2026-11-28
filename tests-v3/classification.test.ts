@@ -3281,6 +3281,83 @@ test("#1834 control: a dependency range in an advertised template surface keeps 
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
 });
 
+test("#1834 shape: a license-only hunk in an advertised template surface is exempt", () => {
+  // The template generates a package.json, so its root `"license"` line is the
+  // same first-party metadata the exact manifest is — the proof parses it as
+  // that surface instead of excluding the template from the claim.
+  const result = classifyPr({
+    prFiles: files("package-lock.json", "templates/package.json.tmpl"),
+    authoritativeChangedFiles: 2,
+    diffText:
+      surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
+      + surfaceFileDiff("templates/package.json.tmpl", LICENSE_MANIFEST_BODY),
+  });
+  assert.equal(result.prKind, "app_code");
+  assertNoDependencyObligations(result);
+  assert.deepEqual(classificationToArtifact(result)["first_party_metadata_edits"], {
+    surfaces: 2,
+    metadata_lines: 2,
+  });
+});
+
+test("#1834 shape: a license-only hunk in a TOML template variant is exempt", () => {
+  // `pyproject.toml.orig` advertises the same pyproject grammar the exact file
+  // uses; a project license edit there is metadata, not a dependency pin.
+  const result = classifyPr({
+    prFiles: files("pyproject.toml.orig"),
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml.orig", LICENSE_PYPROJECT_BODY),
+  });
+  assert.equal(result.prKind, "app_code");
+  assertNoDependencyObligations(result);
+});
+
+test("#1834 control: a template over a surface this grammar cannot read keeps the lane", () => {
+  const result = classifyPr({
+    prFiles: files("poetry.lock.tmpl"),
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("poetry.lock.tmpl", "@@ -10,7 +10,7 @@\n"
+      + ' name = "flask"\n- version = "3.1.0"\n+ version = "3.1.3"\n'),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
+});
+
+test("#1834 control: a third-party license line inside a template lockfile keeps the lane", () => {
+  // A template parses AS its base grammar surface, so the lockfile's
+  // first-party frame check must reject a node_modules entry edit there too.
+  const result = classifyPr({
+    prFiles: files("package-lock.json", "templates/package-lock.json.tmpl"),
+    authoritativeChangedFiles: 2,
+    diffText:
+      surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
+      + surfaceFileDiff("templates/package-lock.json.tmpl", "@@ -300,7 +300,7 @@\n"
+        + '     "node_modules/left-pad": {\n'
+        + '       "version": "1.3.0",\n'
+        + '-      "license": "MIT",\n'
+        + '+      "license": "SEE LICENSE IN LICENSE.txt",\n'
+        + '       "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"\n'),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
+});
+
+test("#1834 control: a dependency-keyed TOML table inside a template variant keeps the lane", () => {
+  // `license` under [tool.poetry.dependencies] is a package pin, even in a
+  // `pyproject.toml.orig` template routed through the TOML grammar.
+  const result = classifyPr({
+    prFiles: files("pyproject.toml.orig"),
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml.orig", "@@ -30,6 +30,6 @@\n"
+      + " [tool.poetry.dependencies]\n"
+      + ' python = "^3.11"\n'
+      + '-license = "MIT"\n'
+      + '+license = "0BSD"\n'),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
+});
+
 test("#1834 control: a variant manifest spelling the grammar cannot read keeps the lane", () => {
   const result = classifyPr({
     prFiles: files("pyproject.toml", "requirements-dev.txt"),
