@@ -4285,6 +4285,10 @@ const PROJECT_LICENSE_TOML_TABLES: ReadonlySet<string> = new Set([
  * digits followed by one of these (optionally then digits, e.g. `0a1`). */
 const PEP440_SEGMENT_KEYWORD_RE = /^(?:a|b|c|rc|alpha|beta|pre|preview|dev|post|r|rev)$/i;
 
+/** URL scheme prefix (RFC 3986 charset, so `git+https` counts): a
+ * scheme-bearing string is a source reference, never an SPDX expression. */
+const LICENSE_SOURCE_URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
 /** Poetry pre-2.0 keyword constraints stored verbatim in
  * `tool.poetry.dependencies` — string-valued pins no version guard sees. No
  * SPDX expression is one of these words. */
@@ -4300,8 +4304,13 @@ const POETRY_KEYWORD_CONSTRAINT_RE = /^(?:latest|next|previous)$/i;
  * value is admitted only as digit-then-LETTERS-END whose letters are not a
  * PEP 440 segment keyword: that admits the digit-leading SPDX ids ("0BSD")
  * while rejecting every dotless prerelease/dev pin (`0a`, `0a1`, `1rc`,
- * `2dev1`, `v2dev`) a package named `license` could be pinned to. */
+ * `2dev1`, `v2dev`) a package named `license` could be pinned to. A
+ * scheme-bearing value (`https://…`, `git+ssh://…`) is a source reference —
+ * PEP 508 direct references and Poetry VCS URLs spell dependencies that way
+ * and `+` is not an operator character the guard above catches — so it is
+ * rejected before any other shape is considered. */
 function isProjectLicenseString(value: string): boolean {
+  if (LICENSE_SOURCE_URL_RE.test(value)) return false;
   if (value.startsWith("SEE LICENSE IN ")) return true;
   if (POETRY_KEYWORD_CONSTRAINT_RE.test(value)) return false;
   if (/[<>=~^!|*]/.test(value)) return false;

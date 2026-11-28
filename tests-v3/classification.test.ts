@@ -3210,6 +3210,46 @@ test("#1834 control: a license edit plus a lockfile version bump stays dependenc
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
 });
 
+test("#1834 control: an application version line changed with the license edit keeps the lane", () => {
+  // musebridge #272 shape: the release bumps the app's own version next to
+  // the new license field in the same manifest. The lockfile mirror alone
+  // would be exempt metadata (shape 2); the manifest's changed `"version"`
+  // line is not a license line, so the proof fails closed for the whole PR
+  // and the historical dependency obligations stay.
+  const manifestBody = "@@ -1,6 +1,7 @@\n {\n"
+    + '   "name": "musebridge",\n'
+    + '+  "license": "AGPL-3.0-only",\n'
+    + '-  "version": "1.4.2",\n'
+    + '+  "version": "1.5.0",\n'
+    + '   "type": "module",\n';
+  const manifest = classifyPr({
+    prFiles: [surfaceEntry("package.json", manifestBody),
+      surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
+    authoritativeChangedFiles: 2,
+    diffText:
+      surfaceFileDiff("package.json", manifestBody)
+      + surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+  });
+  assert.equal(manifest.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(manifest)));
+  // The same rule on the TOML surface: a changed `version` in the project
+  // table is an application bump (pyproject.toml alone keeps the lane; the
+  // license-only hunk of shape 4 is exempt).
+  const tomlBody = "@@ -7,6 +7,6 @@\n"
+    + " [project]\n"
+    + '-license = "GPL-3.0"\n'
+    + '+license = "AGPL-3.0-only"\n'
+    + '-version = "0.4.0"\n'
+    + '+version = "0.5.0"\n';
+  const toml = classifyPr({
+    prFiles: [surfaceEntry("pyproject.toml", tomlBody)],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", tomlBody),
+  });
+  assert.equal(toml.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(toml)));
+});
+
 test("#1834 control: a manifest direct-dependency range change riding with a lockfile license edit stays dependency_upgrade", () => {
   const rangeBody = "@@ -10,5 +10,5 @@\n"
     + '   "dependencies": {\n'
@@ -3633,6 +3673,10 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
     ['"latest"', '"next"'],
     ['"previous"', '"latest"'],
     ['"LATEST"', '"PREVIOUS"'],
+    // Scheme-bearing source references: a bare VCS/URL string carries no
+    // operator character, so the scheme guard is what rejects them.
+    ['"https://spdx.org/licenses/MIT"', '"https://spdx.org/licenses/Apache-2.0"'],
+    ['"git+https://github.com/example/license.git"', '"git+ssh://git@github.com/example/license.git"'],
   ]) {
     const body = "@@ -40,0 +41,2 @@\n"
       + `-license = ${oldValue}\n`
