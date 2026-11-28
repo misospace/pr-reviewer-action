@@ -3009,14 +3009,21 @@ test("artifact serializers emit the v2 snake_case schema and round-trip", () => 
 // upgrade obligations must not be created.
 const surfaceFileDiff = (path: string, body: string): string =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${body}`;
-// The #1834 proof reconciles observed +/- lines against the listing's
-// per-file counts, so exemption fixtures carry the counts their diff shows.
-const surfaceEntry = (path: string, body: string) => canonicalChangedFile({
-  filename: path,
-  status: "modified",
-  additions: body.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++ ")).length,
-  deletions: body.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("--- ")).length,
-});
+// The #1834 proof reconciles observed +/- lines against the listing's per-file
+// counts, so fixtures carry the counts their diff shows (one body per region
+// the file appears in). The counting rule mirrors countRegionLineChanges:
+// `+++ `/`--- ` headers are not edits.
+const surfaceEntry = (path: string, ...bodies: string[]) => {
+  const moved = (sign: "+" | "-", header: string) => bodies.join("")
+    .split("\n")
+    .filter((line) => line.startsWith(sign) && !line.startsWith(header)).length;
+  return canonicalChangedFile({
+    filename: path,
+    status: "modified",
+    additions: moved("+", "+++ "),
+    deletions: moved("-", "--- "),
+  });
+};
 const LICENSE_MANIFEST_BODY =
   "@@ -1,5 +1,6 @@\n {\n" +
   '   "name": "dispatch",\n' +
@@ -3190,7 +3197,7 @@ test("#1834: the real combined AGPL-migration shape stays an ordinary review", (
 
 test("#1834 control: a license edit plus a lockfile version bump stays dependency_upgrade", () => {
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY, lockfileBump("ms", "2.1.2", "2.1.3"))],
     authoritativeChangedFiles: 1,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
@@ -3204,16 +3211,18 @@ test("#1834 control: a license edit plus a lockfile version bump stays dependenc
 });
 
 test("#1834 control: a manifest direct-dependency range change riding with a lockfile license edit stays dependency_upgrade", () => {
+  const rangeBody = "@@ -10,5 +10,5 @@\n"
+    + '   "dependencies": {\n'
+    + '-    "hono": "^4.0.0",\n'
+    + '+    "hono": "^5.0.0",\n'
+    + "   }\n";
   const result = classifyPr({
-    prFiles: files("package-lock.json", "package.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+      surfaceEntry("package.json", rangeBody)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
-      + surfaceFileDiff("package.json", "@@ -10,5 +10,5 @@\n"
-        + '   "dependencies": {\n'
-        + '-    "hono": "^4.0.0",\n'
-        + '+    "hono": "^5.0.0",\n'
-        + "   }\n"),
+      + surfaceFileDiff("package.json", rangeBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3221,42 +3230,45 @@ test("#1834 control: a manifest direct-dependency range change riding with a loc
 test("#1834 control: a license change on a third-party node_modules entry is not exempt", () => {
   // A third-party entry's license changed alongside its resolved identity is
   // package-entry content (#1595 counts it material), never project metadata.
+  const body = "@@ -300,7 +300,7 @@\n"
+    + '     "node_modules/left-pad": {\n'
+    + '       "version": "1.3.0",\n'
+    + '-      "license": "MIT",\n'
+    + '+      "license": "SEE LICENSE IN LICENSE.txt",\n'
+    + '       "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"\n';
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("package-lock.json", "@@ -300,7 +300,7 @@\n"
-      + '     "node_modules/left-pad": {\n'
-      + '       "version": "1.3.0",\n'
-      + '-      "license": "MIT",\n'
-      + '+      "license": "SEE LICENSE IN LICENSE.txt",\n'
-      + '       "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"\n'),
+    diffText: surfaceFileDiff("package-lock.json", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834 control: a license-named package range inside the root entry's dependencies map is not exempt", () => {
+  const body = "@@ -6,7 +6,7 @@\n"
+    + '   "packages": {\n'
+    + '     "": {\n'
+    + '       "dependencies": {\n'
+    + '-        "license": "1.0.0",\n'
+    + '+        "license": "2.0.0",\n'
+    + "       }\n";
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("package-lock.json", "@@ -6,7 +6,7 @@\n"
-      + '   "packages": {\n'
-      + '     "": {\n'
-      + '       "dependencies": {\n'
-      + '-        "license": "1.0.0",\n'
-      + '+        "license": "2.0.0",\n'
-      + "       }\n"),
+    diffText: surfaceFileDiff("package-lock.json", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834 control: a JSON-escaped third-party key cannot spoof the first-party attribution", () => {
+  const body = "@@ -300,6 +300,7 @@\n"
+    + '     "node_modules\\u002Fevil": {\n'
+    + '       "version": "1.0.0",\n'
+    + '+      "license": "AGPL-3.0-only",\n';
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("package-lock.json", "@@ -300,6 +300,7 @@\n"
-      + '     "node_modules\\u002Fevil": {\n'
-      + '       "version": "1.0.0",\n'
-      + '+      "license": "AGPL-3.0-only",\n'),
+    diffText: surfaceFileDiff("package-lock.json", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3264,38 +3276,43 @@ test("#1834 control: a JSON-escaped third-party key cannot spoof the first-party
 test("#1834 control: a license edit whose structural context is missing fails closed", () => {
   // Context-0 hunk: no `"packages": {`/entry opener visible, so the changed
   // line cannot be attributed to a first-party entry — keep the lane.
+  const body = "@@ -9,0 +10 @@\n"
+    + '+      "license": "AGPL-3.0-only",\n';
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("package-lock.json", "@@ -9,0 +10 @@\n"
-      + '+      "license": "AGPL-3.0-only",\n'),
+    diffText: surfaceFileDiff("package-lock.json", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834 control: a touched surface this grammar cannot parse keeps the dependency lane", () => {
+  const lockBody = '@@ -10,7 +10,7 @@\n'
+    + ' name = "flask"\n- version = "3.1.0"\n+ version = "3.1.3"\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml", "poetry.lock"),
+    prFiles: [surfaceEntry("pyproject.toml", LICENSE_PYPROJECT_BODY),
+      surfaceEntry("poetry.lock", lockBody)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY)
-      + surfaceFileDiff("poetry.lock", '@@ -10,7 +10,7 @@\n'
-        + ' name = "flask"\n- version = "3.1.0"\n+ version = "3.1.3"\n'),
+      + surfaceFileDiff("poetry.lock", lockBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834 control: a dependency range in an advertised template surface keeps the lane", () => {
+  const rangeBody = "@@ -10,5 +10,5 @@\n"
+    + '   "dependencies": {\n'
+    + '-    "hono": "^4.0.0",\n'
+    + '+    "hono": "^5.0.0",\n'
+    + "   }\n";
   const result = classifyPr({
-    prFiles: files("package-lock.json", "templates/package.json.tmpl"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+      surfaceEntry("templates/package.json.tmpl", rangeBody)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
-      + surfaceFileDiff("templates/package.json.tmpl", "@@ -10,5 +10,5 @@\n"
-        + '   "dependencies": {\n'
-        + '-    "hono": "^4.0.0",\n'
-        + '+    "hono": "^5.0.0",\n'
-        + "   }\n"),
+      + surfaceFileDiff("templates/package.json.tmpl", rangeBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
@@ -3334,11 +3351,12 @@ test("#1834 shape: a license-only hunk in a TOML template variant is exempt", ()
 });
 
 test("#1834 control: a template over a surface this grammar cannot read keeps the lane", () => {
+  const body = "@@ -10,7 +10,7 @@\n"
+    + ' name = "flask"\n- version = "3.1.0"\n+ version = "3.1.3"\n';
   const result = classifyPr({
-    prFiles: files("poetry.lock.tmpl"),
+    prFiles: [surfaceEntry("poetry.lock.tmpl", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("poetry.lock.tmpl", "@@ -10,7 +10,7 @@\n"
-      + ' name = "flask"\n- version = "3.1.0"\n+ version = "3.1.3"\n'),
+    diffText: surfaceFileDiff("poetry.lock.tmpl", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
@@ -3347,17 +3365,19 @@ test("#1834 control: a template over a surface this grammar cannot read keeps th
 test("#1834 control: a third-party license line inside a template lockfile keeps the lane", () => {
   // A template parses AS its base grammar surface, so the lockfile's
   // first-party frame check must reject a node_modules entry edit there too.
+  const tmplBody = "@@ -300,7 +300,7 @@\n"
+    + '     "node_modules/left-pad": {\n'
+    + '       "version": "1.3.0",\n'
+    + '-      "license": "MIT",\n'
+    + '+      "license": "SEE LICENSE IN LICENSE.txt",\n'
+    + '       "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"\n';
   const result = classifyPr({
-    prFiles: files("package-lock.json", "templates/package-lock.json.tmpl"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+      surfaceEntry("templates/package-lock.json.tmpl", tmplBody)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
-      + surfaceFileDiff("templates/package-lock.json.tmpl", "@@ -300,7 +300,7 @@\n"
-        + '     "node_modules/left-pad": {\n'
-        + '       "version": "1.3.0",\n'
-        + '-      "license": "MIT",\n'
-        + '+      "license": "SEE LICENSE IN LICENSE.txt",\n'
-        + '       "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"\n'),
+      + surfaceFileDiff("templates/package-lock.json.tmpl", tmplBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
@@ -3366,27 +3386,30 @@ test("#1834 control: a third-party license line inside a template lockfile keeps
 test("#1834 control: a dependency-keyed TOML table inside a template variant keeps the lane", () => {
   // `license` under [tool.poetry.dependencies] is a package pin, even in a
   // `pyproject.toml.orig` template routed through the TOML grammar.
+  const body = "@@ -30,6 +30,6 @@\n"
+    + " [tool.poetry.dependencies]\n"
+    + ' python = "^3.11"\n'
+    + '-license = "MIT"\n'
+    + '+license = "0BSD"\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml.orig"),
+    prFiles: [surfaceEntry("pyproject.toml.orig", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("pyproject.toml.orig", "@@ -30,6 +30,6 @@\n"
-      + " [tool.poetry.dependencies]\n"
-      + ' python = "^3.11"\n'
-      + '-license = "MIT"\n'
-      + '+license = "0BSD"\n'),
+    diffText: surfaceFileDiff("pyproject.toml.orig", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
 });
 
 test("#1834 control: a variant manifest spelling the grammar cannot read keeps the lane", () => {
+  const reqBody = "@@ -1,3 +1,3 @@\n"
+    + " pytest==8.3.0\n-ruff==0.6.0\n+ruff==0.7.0\n";
   const result = classifyPr({
-    prFiles: files("pyproject.toml", "requirements-dev.txt"),
+    prFiles: [surfaceEntry("pyproject.toml", LICENSE_PYPROJECT_BODY),
+      surfaceEntry("requirements-dev.txt", reqBody)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY)
-      + surfaceFileDiff("requirements-dev.txt", "@@ -1,3 +1,3 @@\n"
-        + " pytest==8.3.0\n-ruff==0.6.0\n+ruff==0.7.0\n"),
+      + surfaceFileDiff("requirements-dev.txt", reqBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3398,12 +3421,14 @@ test("#1834 control: a pin change in another ecosystem's lockfile keeps the lane
     ["ios/Podfile.lock", "  Foo (1.0.0)", "  Foo (2.0.0)"],
     ["pnpm-workspace.yaml", "  hono: 1.0.0", "  hono: 2.0.0"],
   ] as const) {
+    const otherBody = `@@ -4,3 +4,3 @@\n ${removed}\n ${added}\n`;
     const result = classifyPr({
-      prFiles: files("package-lock.json", path),
+      prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+        surfaceEntry(path, otherBody)],
       authoritativeChangedFiles: 2,
       diffText:
         surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
-        + surfaceFileDiff(path, `@@ -4,3 +4,3 @@\n ${removed}\n ${added}\n`),
+        + surfaceFileDiff(path, otherBody),
     });
     assert.equal(result.prKind, "dependency_upgrade", `${path} must keep the lane`);
     assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)), path);
@@ -3427,7 +3452,7 @@ test("#1834: a file merely resembling a manifest name does not break the proof",
 
 test("#1834 control: a truncated diff fails the metadata proof closed", () => {
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
     authoritativeChangedFiles: 1,
     diffText: `${surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)}…[diff truncated]`,
   });
@@ -3438,7 +3463,7 @@ test("#1834 control: an incomplete file listing fails the metadata proof closed"
   // authoritativeChangedFiles > supplied list: the platform read is a capped
   // page, so no "only metadata changed" claim is safe.
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
     authoritativeChangedFiles: 42,
     diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
   });
@@ -3456,15 +3481,17 @@ test("#1834 control: an added lockfile carrying a license is not a metadata edit
 });
 
 test("#1834 control: a pyproject dependency-list edit riding with the license change keeps the lane", () => {
+  const depListBody = "@@ -12,3 +12,4 @@\n"
+    + " dependencies = [\n"
+    + '     "Flask>=3.1.3,<4",\n'
+    + '+    "pillow>=11.0",\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml", "package-lock.json"),
+    prFiles: [surfaceEntry("pyproject.toml", depListBody),
+      surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
-      + surfaceFileDiff("pyproject.toml", "@@ -12,3 +12,4 @@\n"
-        + " dependencies = [\n"
-        + '     "Flask>=3.1.3,<4",\n'
-        + '+    "pillow>=11.0",\n'),
+      + surfaceFileDiff("pyproject.toml", depListBody),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3472,14 +3499,15 @@ test("#1834 control: a pyproject dependency-list edit riding with the license ch
 test("#1834 control: a Poetry source-table entry for a package named license is not exempt", () => {
   // [tool.poetry.dependencies] entries are KEYED BY PACKAGE: `license = {git}`
   // there is a third-party source change, not project metadata.
+  const body = "@@ -30,6 +30,6 @@\n"
+    + " [tool.poetry.dependencies]\n"
+    + ' python = "^3.11"\n'
+    + '-license = { git = "https://github.com/example/license", rev = "aaa" }\n'
+    + '+license = { git = "https://github.com/example/license", rev = "bbb" }\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("pyproject.toml", "@@ -30,6 +30,6 @@\n"
-      + " [tool.poetry.dependencies]\n"
-      + ' python = "^3.11"\n'
-      + '-license = { git = "https://github.com/example/license", rev = "aaa" }\n'
-      + '+license = { git = "https://github.com/example/license", rev = "bbb" }\n'),
+    diffText: surfaceFileDiff("pyproject.toml", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3496,13 +3524,14 @@ test("#1834 control: a quoted TOML table header is visible table context, not an
     "[project.'license']",
     "[[dependency-groups]]",
   ]) {
+    const body = "@@ -40,2 +40,3 @@\n"
+      + ` ${header}\n`
+      + '-license = "MIT"\n'
+      + '+license = "0BSD"\n';
     const result = classifyPr({
-      prFiles: files("pyproject.toml"),
+      prFiles: [surfaceEntry("pyproject.toml", body)],
       authoritativeChangedFiles: 1,
-      diffText: surfaceFileDiff("pyproject.toml", "@@ -40,2 +40,3 @@\n"
-        + ` ${header}\n`
-        + '-license = "MIT"\n'
-        + '+license = "0BSD"\n'),
+      diffText: surfaceFileDiff("pyproject.toml", body),
     });
     assert.equal(result.prKind, "dependency_upgrade", `${header} must fail the proof closed`);
   }
@@ -3517,36 +3546,39 @@ test("#1834 control: an unparseable bracketed context line fails the proof close
     "[[project]",
     "[[project]]",
   ]) {
+    const body = "@@ -40,2 +40,3 @@\n"
+      + ` ${header}\n`
+      + '-license = "MIT"\n'
+      + '+license = "0BSD"\n';
     const result = classifyPr({
-      prFiles: files("pyproject.toml"),
+      prFiles: [surfaceEntry("pyproject.toml", body)],
       authoritativeChangedFiles: 1,
-      diffText: surfaceFileDiff("pyproject.toml", "@@ -40,2 +40,3 @@\n"
-        + ` ${header}\n`
-        + '-license = "MIT"\n'
-        + '+license = "0BSD"\n'),
+      diffText: surfaceFileDiff("pyproject.toml", body),
     });
     assert.equal(result.prKind, "dependency_upgrade", `${header} must fail the proof closed`);
   }
 });
 
 test("#1834 control: a quoted header scopes changed license-files lines too", () => {
+  const body = "@@ -40,2 +40,3 @@\n"
+    + ' ["project.optional-dependencies"]\n'
+    + '+license-files = ["LICENSES/*"]\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("pyproject.toml", "@@ -40,2 +40,3 @@\n"
-      + ' ["project.optional-dependencies"]\n'
-      + '+license-files = ["LICENSES/*"]\n'),
+    diffText: surfaceFileDiff("pyproject.toml", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834 control: a changed quoted table header is a shape change", () => {
+  const body = "@@ -40,2 +40,2 @@\n"
+    + '-[project.optional-dependencies]\n'
+    + '+["project.optional-dependencies"]\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("pyproject.toml", "@@ -40,2 +40,2 @@\n"
-      + '-[project.optional-dependencies]\n'
-      + '+["project.optional-dependencies"]\n'),
+    diffText: surfaceFileDiff("pyproject.toml", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3602,12 +3634,13 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
     ['"previous"', '"latest"'],
     ['"LATEST"', '"PREVIOUS"'],
   ]) {
+    const body = "@@ -40,0 +41,2 @@\n"
+      + `-license = ${oldValue}\n`
+      + `+license = ${newValue}\n`;
     const result = classifyPr({
-      prFiles: files("pyproject.toml"),
+      prFiles: [surfaceEntry("pyproject.toml", body)],
       authoritativeChangedFiles: 1,
-      diffText: surfaceFileDiff("pyproject.toml", "@@ -40,0 +41,2 @@\n"
-        + `-license = ${oldValue}\n`
-        + `+license = ${newValue}\n`),
+      diffText: surfaceFileDiff("pyproject.toml", body),
     });
     assert.equal(result.prKind, "dependency_upgrade", `${oldValue} -> ${newValue} must keep the lane`);
   }
@@ -3644,12 +3677,13 @@ test("#1834: the legacy setuptools {text, file} license table stays exempt", () 
 });
 
 test("#1834 control: a {text, git} mixed license table keeps the lane", () => {
+  const body = "@@ -40,1 +40,1 @@\n"
+    + '-license = {text = "MIT", file = "LICENSE"}\n'
+    + '+license = {text = "MIT", git = "https://github.com/example/pkg"}\n';
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", body)],
     authoritativeChangedFiles: 1,
-    diffText: surfaceFileDiff("pyproject.toml", "@@ -40,1 +40,1 @@\n"
-      + '-license = {text = "MIT", file = "LICENSE"}\n'
-      + '+license = {text = "MIT", git = "https://github.com/example/pkg"}\n'),
+    diffText: surfaceFileDiff("pyproject.toml", body),
   });
   assert.equal(result.prKind, "dependency_upgrade");
 });
@@ -3667,7 +3701,7 @@ test("#1834 control: a diff naming a file the listing lacks fails the proof clos
   // The listing is proven-complete (count == list); a diff carrying an extra
   // file contradicts it, so the claim surface is not the reviewed change set.
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
       + surfaceFileDiff("requirements.txt", "@@ -1,2 +1,2 @@\n"
@@ -3694,13 +3728,14 @@ test("#1834 control: a contextless dependency-group license-files swap keeps the
   });
   assert.equal(contextless.prKind, "dependency_upgrade");
   for (const header of ["[dependency-groups]", "[project.optional-dependencies]"]) {
+    const body = "@@ -47,3 +47,3 @@\n"
+      + ` ${header}\n`
+      + '-license-files = ["zope.interface"]\n'
+      + '+license-files = ["zope.event"]\n';
     const result = classifyPr({
-      prFiles: files("pyproject.toml"),
+      prFiles: [surfaceEntry("pyproject.toml", body)],
       authoritativeChangedFiles: 1,
-      diffText: surfaceFileDiff("pyproject.toml", "@@ -47,3 +47,3 @@\n"
-        + ` ${header}\n`
-        + '-license-files = ["zope.interface"]\n'
-        + '+license-files = ["zope.event"]\n'),
+      diffText: surfaceFileDiff("pyproject.toml", body),
     });
     assert.equal(result.prKind, "dependency_upgrade", `${header} must keep the lane`);
   }
@@ -3742,6 +3777,18 @@ test("#1834 control: a dropped dependency hunk contradicts the per-file counts",
   });
   assert.equal(toml.prKind, "dependency_upgrade");
   assert.ok(!("first_party_metadata_edits" in classificationToArtifact(toml)));
+});
+
+test("#1834 control: a listing without authoritative per-file counts fails the proof closed", () => {
+  // Fail-closed: an uncounted listing cannot prove metadata-only, even when
+  // the visible hunk alone is a clean exempt license edit.
+  const result = classifyPr({
+    prFiles: files("package-lock.json"),
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(result)));
 });
 
 // ── Renovate image/chart updates and dependency risk signals (#1336) ──────
