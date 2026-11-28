@@ -3009,6 +3009,14 @@ test("artifact serializers emit the v2 snake_case schema and round-trip", () => 
 // upgrade obligations must not be created.
 const surfaceFileDiff = (path: string, body: string): string =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${body}`;
+// The #1834 proof reconciles observed +/- lines against the listing's
+// per-file counts, so exemption fixtures carry the counts their diff shows.
+const surfaceEntry = (path: string, body: string) => canonicalChangedFile({
+  filename: path,
+  status: "modified",
+  additions: body.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++ ")).length,
+  deletions: body.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("--- ")).length,
+});
 const LICENSE_MANIFEST_BODY =
   "@@ -1,5 +1,6 @@\n {\n" +
   '   "name": "dispatch",\n' +
@@ -3059,7 +3067,8 @@ function assertNoDependencyObligations(result: ReturnType<typeof classifyPr>): v
 }
 
 test("#1834 shape 1: an npm manifest license-field edit creates no dependency obligation", () => {
-  const changed = [...files("package.json"), canonicalChangedFile({ filename: "LICENSE", status: "added" })];
+  const changed = [surfaceEntry("package.json", LICENSE_MANIFEST_BODY),
+    canonicalChangedFile({ filename: "LICENSE", status: "added" })];
   const result = classifyPr({
     prFiles: changed,
     authoritativeChangedFiles: 2,
@@ -3077,7 +3086,7 @@ test("#1834 shape 1: an npm manifest license-field edit creates no dependency ob
 
 test("#1834 shape 2: a lockfile root-project license mirror creates no dependency obligation", () => {
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
   });
@@ -3091,7 +3100,7 @@ test("#1834 shape 2: a lockfile root-project license mirror creates no dependenc
 
 test("#1834 shape 3: a lockfile workspace-entry license edit creates no dependency obligation", () => {
   const result = classifyPr({
-    prFiles: files("package-lock.json"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_WORKSPACE_BODY)],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_WORKSPACE_BODY),
   });
@@ -3101,7 +3110,7 @@ test("#1834 shape 3: a lockfile workspace-entry license edit creates no dependen
 
 test("#1834 shape 4: a pyproject.toml project.license edit creates no dependency obligation", () => {
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", LICENSE_PYPROJECT_BODY)],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY),
   });
@@ -3111,7 +3120,11 @@ test("#1834 shape 4: a pyproject.toml project.license edit creates no dependency
 
 test("#1834 shape 4b: a visible-table [project]/[tool.poetry] license edit stays exempt", () => {
   const projectTable = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", "@@ -3,4 +3,5 @@\n"
+      + " [project]\n"
+      + ' name = "gallery"\n'
+      + '+license-files = ["LICENSES/*"]\n'
+      + ' requires-python = ">=3.11"\n')],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml", "@@ -3,4 +3,5 @@\n"
       + " [project]\n"
@@ -3122,7 +3135,11 @@ test("#1834 shape 4b: a visible-table [project]/[tool.poetry] license edit stays
   assert.equal(projectTable.prKind, "app_code");
   assertNoDependencyObligations(projectTable);
   const poetryTable = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", "@@ -20,3 +20,4 @@\n"
+      + " [tool.poetry]\n"
+      + ' name = "gallery"\n'
+      + '-license = "MIT"\n'
+      + '+license = "AGPL-3.0-only"\n')],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml", "@@ -20,3 +20,4 @@\n"
       + " [tool.poetry]\n"
@@ -3140,7 +3157,10 @@ test("#1834: the real combined AGPL-migration shape stays an ordinary review", (
   const changed = [
     canonicalChangedFile({ filename: "Dockerfile", status: "modified" }),
     canonicalChangedFile({ filename: "LICENSE", status: "added" }),
-    ...files("package-lock.json", "package.json", "site/package-lock.json", "site/package.json"),
+    surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+    surfaceEntry("package.json", LICENSE_MANIFEST_BODY),
+    surfaceEntry("site/package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+    surfaceEntry("site/package.json", LICENSE_MANIFEST_BODY),
     canonicalChangedFile({ filename: "site/src/layouts/Base.astro", status: "modified" }),
   ];
   const result = classifyPr({
@@ -3286,7 +3306,8 @@ test("#1834 shape: a license-only hunk in an advertised template surface is exem
   // same first-party metadata the exact manifest is — the proof parses it as
   // that surface instead of excluding the template from the claim.
   const result = classifyPr({
-    prFiles: files("package-lock.json", "templates/package.json.tmpl"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+      surfaceEntry("templates/package.json.tmpl", LICENSE_MANIFEST_BODY)],
     authoritativeChangedFiles: 2,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
@@ -3304,7 +3325,7 @@ test("#1834 shape: a license-only hunk in a TOML template variant is exempt", ()
   // `pyproject.toml.orig` advertises the same pyproject grammar the exact file
   // uses; a project license edit there is metadata, not a dependency pin.
   const result = classifyPr({
-    prFiles: files("pyproject.toml.orig"),
+    prFiles: [surfaceEntry("pyproject.toml.orig", LICENSE_PYPROJECT_BODY)],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml.orig", LICENSE_PYPROJECT_BODY),
   });
@@ -3391,7 +3412,8 @@ test("#1834 control: a pin change in another ecosystem's lockfile keeps the lane
 
 test("#1834: a file merely resembling a manifest name does not break the proof", () => {
   const result = classifyPr({
-    prFiles: files("package-lock.json", "src/app.ts", "notes/uv.lockey.md", "notes/podfiles.md"),
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+      ...files("src/app.ts", "notes/uv.lockey.md", "notes/podfiles.md")],
     authoritativeChangedFiles: 4,
     diffText:
       surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY)
@@ -3493,6 +3515,7 @@ test("#1834 control: an unparseable bracketed context line fails the proof close
     "[ ]",
     "[project]]",
     "[[project]",
+    "[[project]]",
   ]) {
     const result = classifyPr({
       prFiles: files("pyproject.toml"),
@@ -3530,7 +3553,10 @@ test("#1834 control: a changed quoted table header is a shape change", () => {
 
 test("#1834: a bare dotted header with spaces around the dot still scopes the allowlist", () => {
   const result = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", "@@ -30,2 +30,3 @@\n"
+      + " [tool . poetry]\n"
+      + '-license = "MIT"\n'
+      + '+license = "AGPL-3.0-only"\n')],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml", "@@ -30,2 +30,3 @@\n"
       + " [tool . poetry]\n"
@@ -3570,6 +3596,11 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
     ['"V2dev"', '"V3dev"'],
     ['"v1.0"', '"v2.0"'],
     ['"1.post"', '"2.post"'],
+    // Poetry pre-2.0 keyword channels: string-valued pins stored verbatim in
+    // [tool.poetry.dependencies] for a package named `license`.
+    ['"latest"', '"next"'],
+    ['"previous"', '"latest"'],
+    ['"LATEST"', '"PREVIOUS"'],
   ]) {
     const result = classifyPr({
       prFiles: files("pyproject.toml"),
@@ -3584,7 +3615,7 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
 
 test("#1834: digit-leading SPDX ids (0BSD) stay accepted while dotless pins do not", () => {
   const accepted = classifyPr({
-    prFiles: files("pyproject.toml"),
+    prFiles: [surfaceEntry("pyproject.toml", "@@ -8,1 +8,1 @@\n-license = \"GPL-3.0\"\n+license = \"0BSD\"\n")],
     authoritativeChangedFiles: 1,
     diffText: surfaceFileDiff("pyproject.toml", "@@ -8,1 +8,1 @@\n-license = \"GPL-3.0\"\n+license = \"0BSD\"\n"),
   });
@@ -3596,14 +3627,16 @@ test("#1834: the legacy setuptools {text, file} license table stays exempt", () 
   for (const value of [
     '{text = "MIT", file = "LICENSE"}',
     '{file = "LICENSE", text = "MIT"}',
+    '{file = "LICENSE"}',
     '{text = "AGPL-3.0-only", file = "LICENSE", files = ["LICENSES/*"]}',
   ]) {
+    const body = "@@ -8,1 +8,1 @@\n"
+      + '-license = "GPL-3.0"\n'
+      + `+license = ${value}\n`;
     const result = classifyPr({
-      prFiles: files("pyproject.toml"),
+      prFiles: [surfaceEntry("pyproject.toml", body)],
       authoritativeChangedFiles: 1,
-      diffText: surfaceFileDiff("pyproject.toml", "@@ -8,1 +8,1 @@\n"
-        + '-license = "GPL-3.0"\n'
-        + `+license = ${value}\n`),
+      diffText: surfaceFileDiff("pyproject.toml", body),
     });
     assert.equal(result.prKind, "app_code", `${value} must be exempt metadata`);
     assertNoDependencyObligations(result);
@@ -3641,6 +3674,74 @@ test("#1834 control: a diff naming a file the listing lacks fails the proof clos
         + "-flask==3.0.0\n+flask==3.1.3\n"),
   });
   assert.equal(result.prKind, "dependency_upgrade");
+});
+
+test("#1834 control: a contextless dependency-group license-files swap keeps the lane", () => {
+  // A `[dependency-groups]` group named `license-files` changing packages,
+  // with the header outside the hunk: the array value shape is exactly a
+  // dependency-group entry, so nothing but a visible allowlist table may
+  // attribute it — dot-shaped package names must not pass as globs.
+  const contextlessBody = "@@ -47,3 +47,3 @@\n"
+    + ' test = ["pytest"]\n'
+    + '-license-files = ["zope.interface"]\n'
+    + '+license-files = ["zope.event"]\n'
+    + ' docs = ["sphinx"]\n';
+  const contextless = classifyPr({
+    // Counts match the visible hunk: attribution alone must keep the lane.
+    prFiles: [surfaceEntry("pyproject.toml", contextlessBody)],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", contextlessBody),
+  });
+  assert.equal(contextless.prKind, "dependency_upgrade");
+  for (const header of ["[dependency-groups]", "[project.optional-dependencies]"]) {
+    const result = classifyPr({
+      prFiles: files("pyproject.toml"),
+      authoritativeChangedFiles: 1,
+      diffText: surfaceFileDiff("pyproject.toml", "@@ -47,3 +47,3 @@\n"
+        + ` ${header}\n`
+        + '-license-files = ["zope.interface"]\n'
+        + '+license-files = ["zope.event"]\n'),
+    });
+    assert.equal(result.prKind, "dependency_upgrade", `${header} must keep the lane`);
+  }
+});
+
+test("#1834: a visible allowlist table still attributes a changed license-files array", () => {
+  const body = "@@ -8,2 +8,2 @@\n"
+    + " [project]\n"
+    + '-license-files = ["docs/*"]\n'
+    + '+license-files = ["LICENSES/*"]\n';
+  const result = classifyPr({
+    prFiles: [surfaceEntry("pyproject.toml", body)],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", body),
+  });
+  assert.equal(result.prKind, "app_code");
+  assertNoDependencyObligations(result);
+});
+
+test("#1834 control: a dropped dependency hunk contradicts the per-file counts", () => {
+  // The diff read lost the dependency hunk; the listing's authoritative
+  // counts show more moved lines than the license hunk reconciles to, so the
+  // metadata-only claim must fail (#909 discipline per touched surface).
+  const lockfile = classifyPr({
+    prFiles: [canonicalChangedFile({
+      filename: "package-lock.json", status: "modified", additions: 4, deletions: 2,
+    })],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY),
+  });
+  assert.equal(lockfile.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(lockfile)));
+  const toml = classifyPr({
+    prFiles: [canonicalChangedFile({
+      filename: "pyproject.toml", status: "modified", additions: 5, deletions: 5,
+    })],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY),
+  });
+  assert.equal(toml.prKind, "dependency_upgrade");
+  assert.ok(!("first_party_metadata_edits" in classificationToArtifact(toml)));
 });
 
 // ── Renovate image/chart updates and dependency risk signals (#1336) ──────

@@ -4228,8 +4228,10 @@ function isLowRiskLockfileOnlyRefresh(triage: LockfileOnlyRefresh | null): boole
  * third-party `node_modules` entry or a dependency map, a license edit whose
  * structural context is missing from its hunk, an added/removed/renamed
  * surface, a touched surface this grammar cannot parse (any other lockfile or
- * manifest), a truncated diff, or an incomplete file listing. Counts only:
- * no package name, key, or license value is ever retained. */
+ * manifest), a truncated diff, an incomplete file listing, or a touched
+ * surface whose observed +/- lines disagree with the listing's authoritative
+ * per-file counts. Counts only: no package name, key, or license value is
+ * ever retained. */
 export interface FirstPartyMetadataEdits {
   /** Dependency-surface files the proof covered. */
   surfaces: number;
@@ -4268,10 +4270,13 @@ const UNATTRIBUTED_TOML_TABLE = "\u0000uncertain-table";
  * `[dependency-groups]` entries are keyed by PACKAGE name (a package may be
  * named `license`), so any other visible table fails the proof closed —
  * including its quoted key spellings (`["project.optional-dependencies"]`
- * and `[project."optional-dependencies"]` are the same tables). No
- * visible table (a deep single-line hunk) stays accepted, but only through
- * the value-shape guard, which no specifier, source table or dep list
- * matches. */
+ * and `[project."optional-dependencies"]` are the same tables). With NO
+ * visible table (a deep single-line hunk) only a value shape that spells no
+ * dependency value in ANY table is accepted: bare SPDX strings and
+ * `text`/`file` license tables (no admitted key is a Poetry/PEP 508 source
+ * or version key). An array (`license-files = [...]`) is exactly the
+ * `[dependency-groups]`/`[project.optional-dependencies]` entry value shape,
+ * so it proves metadata only from a visible allowlist table. */
 const PROJECT_LICENSE_TOML_TABLES: ReadonlySet<string> = new Set([
   "project", "project.license", "tool.poetry",
 ]);
@@ -4280,10 +4285,16 @@ const PROJECT_LICENSE_TOML_TABLES: ReadonlySet<string> = new Set([
  * digits followed by one of these (optionally then digits, e.g. `0a1`). */
 const PEP440_SEGMENT_KEYWORD_RE = /^(?:a|b|c|rc|alpha|beta|pre|preview|dev|post|r|rev)$/i;
 
+/** Poetry pre-2.0 keyword constraints stored verbatim in
+ * `tool.poetry.dependencies` — string-valued pins no version guard sees. No
+ * SPDX expression is one of these words. */
+const POETRY_KEYWORD_CONSTRAINT_RE = /^(?:latest|next|previous)$/i;
+
 /** True when a quoted TOML string is a license expression, never a package
  * version specifier. Every PEP 440 / Poetry specifier starts with a digit or
  * spells an operator (`*`, `^`, `~`, `<`, `>`, `=`, `!`) or contains `|`,
- * possibly behind PEP 440's insignificant leading `v`; no SPDX expression
+ * possibly behind PEP 440's insignificant leading `v`, or is one of Poetry's
+ * legacy keyword channels (`latest`/`next`/`previous`); no SPDX expression
  * does — the one documented license spelling with angle brackets
  * ("SEE LICENSE IN <file>") is allowed by exact prefix. A digit-leading
  * value is admitted only as digit-then-LETTERS-END whose letters are not a
@@ -4292,6 +4303,7 @@ const PEP440_SEGMENT_KEYWORD_RE = /^(?:a|b|c|rc|alpha|beta|pre|preview|dev|post|
  * `2dev1`, `v2dev`) a package named `license` could be pinned to. */
 function isProjectLicenseString(value: string): boolean {
   if (value.startsWith("SEE LICENSE IN ")) return true;
+  if (POETRY_KEYWORD_CONSTRAINT_RE.test(value)) return false;
   if (/[<>=~^!|*]/.test(value)) return false;
   const version = /^[vV](?=[0-9])/.test(value) ? value.slice(1) : value;
   if (/^[0-9]/.test(version)) {
@@ -4302,14 +4314,17 @@ function isProjectLicenseString(value: string): boolean {
 }
 
 /** True when `key = value` on a pyproject.toml line is a first-party license
- * metadata assignment by VALUE SHAPE: `license` takes an SPDX string or a
+ * metadata assignment: `license` takes an SPDX string or a
  * `{ text = "…" }` / `{ file = "…" }` / `{ text = "…", file = "…" }` table
  * (the legacy setuptools spelling carries both; optionally with a glob
- * `files` array);
- * `license-files` takes an array of glob strings. Source tables
- * (`{ git = … }`), version ranges, marker arrays and dependency lists — the
- * spellings of a dependency named `license` — match nothing here. */
-function isProjectLicenseTomlAssignment(key: string, value: string): boolean {
+ * `files` array) — value shapes no dependency value spells, so a contextless
+ * hunk may still attribute them by shape;
+ * `license-files` takes an array of glob strings, the same value shape a
+ * dependency-group entry has, so it counts ONLY when `attributed` proves a
+ * visible allowlist table. Source tables (`{ git = … }`), version ranges,
+ * marker arrays and dependency lists — the spellings of a dependency named
+ * `license` — match nothing here. */
+function isProjectLicenseTomlAssignment(key: string, value: string, attributed: boolean): boolean {
   const textValue = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
   if (key === "license") {
     if (textValue !== null) return isProjectLicenseString(textValue[1] ?? "");
@@ -4319,7 +4334,10 @@ function isProjectLicenseTomlAssignment(key: string, value: string): boolean {
     return files === null || tomlGlobArrayIsClean(files[1] ?? "");
   }
   // license-files: an array of plain glob strings (no nested tables, no
-  // unquoted tokens).
+  // unquoted tokens). An array under a dependency-keyed group that merely
+  // happens to spell `license-files` is a valid dependency-group entry, so
+  // the value shape proves nothing — require the visible table.
+  if (!attributed) return false;
   const array = /^\[\s*([^[\]]*)\s*\]$/.exec(value);
   if (array === null) return false;
   return tomlGlobArrayIsClean(array[1] ?? "");
@@ -4328,9 +4346,8 @@ function isProjectLicenseTomlAssignment(key: string, value: string): boolean {
 /** One-line TOML string-array body: every element a quoted path/glob with no
  * version-specifier or source characters (globs may keep `*` and `?`), and a
  * path SHAPE — a `/`, `.`, glob char, or an uppercase run the way license
- * files are actually named — so an array under a dependency-group or Poetry
- * key that merely happens to spell `license-files` cannot carry bare
- * package names through as metadata. */
+ * files are actually named. With the visible-table attribution above this is
+ * defense-in-depth, not the sole proof: package names carry `.` too. */
 function tomlGlobArrayIsClean(body: string): boolean {
   const trimmed = body.trim();
   if (trimmed === "") return true;
@@ -4403,7 +4420,11 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
         if (sign !== "") return null;
         const name = (table?.[1] ?? "").replace(/\s*\.\s*/g, ".");
         const paired = content.startsWith("[[") === content.endsWith("]]");
-        tomlTable = table === null || !paired || /["']/.test(name)
+        // An `[[array-of-tables]]` header is never a project table (PEP 621
+        // and Poetry define these as plain tables), so it may not scope the
+        // allowlist even when the dotted name matches.
+        tomlTable = table === null || !paired || content.startsWith("[[")
+          || /["']/.test(name)
           ? UNATTRIBUTED_TOML_TABLE
           : name;
         continue;
@@ -4412,7 +4433,8 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
       const assignment = PROJECT_LICENSE_TOML_LINE_RE.exec(content);
       if (assignment === null) return null;
       if (tomlTable !== null && !PROJECT_LICENSE_TOML_TABLES.has(tomlTable)) return null;
-      if (!isProjectLicenseTomlAssignment(assignment[1] ?? "", (assignment[2] ?? "").trim())) return null;
+      if (!isProjectLicenseTomlAssignment(assignment[1] ?? "", (assignment[2] ?? "").trim(),
+        tomlTable !== null)) return null;
       licenseLines += 1;
       continue;
     }
@@ -4558,11 +4580,29 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
+/** The `+`/`-` content-line counts of one file's diff regions: the same
+ * counts the platform's file listing reports. Hunk/file headers, `index`
+ * lines and `\ No newline` markers are not edits. A content line starting
+ * with `++ `/`-- ` collides with the `+++ `/`--- ` header spelling and goes
+ * uncounted, which only ever fails the reconciliation, never blesses it. */
+function countRegionLineChanges(region: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const raw of region.split("\n")) {
+    if (raw.startsWith("+++ ") || raw.startsWith("--- ") || raw.startsWith("\\")) continue;
+    if (raw.startsWith("+")) added += 1;
+    else if (raw.startsWith("-")) removed += 1;
+  }
+  return { added, removed };
+}
+
 /** Evaluate the #1834 first-party license-metadata proof over the COMPLETE
- * diff. Non-null ONLY when at least one license metadata line was attributed
- * and every changed line on every touched dependency surface is such a line
- * (see {@link FirstPartyMetadataEdits}); every uncertain shape returns null
- * so the caller keeps the historical `dependency_upgrade` classification. */
+ * diff. Non-null ONLY when at least one license metadata line was attributed,
+ * every changed line on every touched dependency surface is such a line, and
+ * each touched surface's observed `+`/`-` lines equal the listing's
+ * authoritative per-file counts (see {@link FirstPartyMetadataEdits}); every
+ * uncertain shape returns null so the caller keeps the historical
+ * `dependency_upgrade` classification. */
 export function evaluateFirstPartyMetadataEdits(
   files: readonly ChangedFile[],
   fullDiffText: string,
@@ -4605,6 +4645,11 @@ export function evaluateFirstPartyMetadataEdits(
     if (file.status !== "modified") return null;
     const region = regions.get(file.filename);
     if (region === undefined) return null;
+    // #909 discipline per touched file: a hunk the diff read dropped (or a
+    // listing without authoritative counts) must not let license-only hunks
+    // certify a surface that also moved a dependency.
+    const observed = countRegionLineChanges(region);
+    if (file.additions !== observed.added || file.deletions !== observed.removed) return null;
     const counted = countProjectMetadataLines(region, surface);
     if (counted === null) return null;
     surfaces += 1;
