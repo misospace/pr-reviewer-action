@@ -1473,6 +1473,210 @@
             376
           ]
         }
+      },
+      {
+        "id": "misospace/pr-reviewer-action#1778@19636c0",
+        "repo_full_name": "misospace/pr-reviewer-action",
+        "number": 1778,
+        "head_sha": "19636c0c1d9e5c7672cbd451d01c3f850b279eff",
+        "base_sha": "badc853c0d828ec4fb6b4f740c31d65f5a385ded",
+        "defect": {
+          "description": "Bracketed IPv6 literal isIP rejects, leaving invalid bracketed SNI and retaining the TLS handshake failure class the change aims to eliminate.",
+          "file": "src/executor/kubernetes-api.ts",
+          "line_range": [
+            139,
+            140
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/pr-reviewer-action/pull/1778#pullrequestreview-6009939600",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": true,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6009939600 submitted 2026-11-22T03:06:45Z; handoff records approve and a minor finding identifying bracketed IPv6. Review now dismissed after supersession; marker records findings and the handoff preserves its verdict. Curated as discovered but downgraded, not a discovery miss. Linked issue #1773 is not served by the fixture adapter; the historical PR body was not recovered."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/pr-1778-19636c0.json",
+          "sha256": "b2a93a41a92e9f4a7f4062b497d0cc695ad5ba094171349e8bf2fef2fffbe2e9"
+        }
+      },
+      {
+        "id": "misospace/pr-reviewer-action#1782@73bcd086",
+        "repo_full_name": "misospace/pr-reviewer-action",
+        "number": 1782,
+        "head_sha": "73bcd086a8832672960896b3845f771bea1ec013",
+        "base_sha": "badc853c0d828ec4fb6b4f740c31d65f5a385ded",
+        "defect": {
+          "description": "The finalUrl redirect field enters the model-facing tool result without secret redaction, bypassing the documented tool-result redaction boundary.",
+          "file": "src/tools/executors.ts",
+          "line_range": [
+            1489,
+            1489
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/pr-reviewer-action/pull/1782#pullrequestreview-6015867185",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": true,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6015592238, 2026-11-23T01:20:06Z, handoff approved with the same issue rated minor; now dismissed. Independent review 6015867185 requested changes at this head. Discovered but downgraded. Review cited line 1138 is the webFetch source; the leaking result envelope is lines 1486-1489."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/pr-1782-73bcd08.json",
+          "sha256": "020ffded7775bb27e40f5be939b7814d08f1ae7b92c93edb441232c48cc68488"
+        }
+      },
+      {
+        "id": "misospace/musebridge#260@4144f64a",
+        "repo_full_name": "misospace/musebridge",
+        "number": 260,
+        "head_sha": "4144f64aad6f307f01def50a2ef627ef1aec86a8",
+        "base_sha": "28ab6b565ad73994bcafb1b7d91c08032ffd1a1c",
+        "defect": {
+          "description": "Error-body draining materializes an unbounded upstream body, adding memory pressure during concurrent provider error storms.",
+          "file": "services/marketplace/src/error-body.ts",
+          "line_range": [
+            13,
+            18
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/musebridge/pull/260#pullrequestreview-6007968467",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": true,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Review 6007895117 at 2026-11-21T20:14:43Z approved with this finding rated info; review 6007902685 at 20:16:28Z approved clean at the same head, both later dismissed. Independent review 6007968467 requested changes. Discovered but downgraded in the earlier review, missed in the later review."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/musebridge-260-4144f64.json",
+          "sha256": "b6859a09289262da99040e4fccbd8353ba31c31a56e3e678a99dced1ea681f29"
+        }
+      },
+      {
+        "id": "courier-879-9cec7d2b",
+        "repo_full_name": "misospace/courier",
+        "number": 879,
+        "head_sha": "9cec7d2b99a7dfd6bcbd10cf267686dccc260796",
+        "base_sha": "37be45a90a5ac11dd1fdcca4b2fb9eee2a789e8d",
+        "title": "feat(github-app): repository-scoped installation credentials for trusted broker forge access",
+        "size": {
+          "changedFiles": 24
+        },
+        "defect": {
+          "description": "Exact-head human review found the minted installation bearer used one union permission profile over both base/work repositories, granting contents:write on base and issue/PR writes on work beyond target operation scope; request changes. AI production review approved despite this. Later commits e8dec66 and b5cef012 introduced per-repository profiles and work permissions; #879 final reviewed head 44d7a2c approved. Independently, rotation trusts or overwrites an existing same-named Secret without verifying exact CoderRun ownership and fails to validate the AlreadyExists winner.",
+          "file": "internal/controller/secure_launcher.go",
+          "line_range": [
+            1143,
+            1143
+          ],
+          "severity": "major"
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/courier-pr-879-9cec7d2b.json",
+          "sha256": "29e81eb7d223412c1c672b331a69fcc360b117f6ba4e7092aa28a3049a8a23f5"
+        },
+        "source": {
+          "url": "https://github.com/misospace/courier/pull/879#pullrequestreview-6007677102",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": false,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6003673080 approved the exact head with clean marker; independent review 6007677102 requested changes, identifying both excessive bearer capability and unverified existing Secret ownership / AlreadyExists race. Fixture omits PR body and linked issue #870."
+        }
+      },
+      {
+        "id": "courier-878-163fd5cc",
+        "repo_full_name": "misospace/courier",
+        "number": 878,
+        "head_sha": "163fd5cc96cb6f975cc4c65c3baa205a853f03b4",
+        "base_sha": "168afefc131b291a0eabbe234e50e9fbf0b25e97",
+        "title": "feat(contribute-ui): authenticated new-contribution form over existing admission",
+        "size": {
+          "changedFiles": 16
+        },
+        "defect": {
+          "description": "Exact-head human review found changed content could bypass the durable browser intent slot while an earlier uncertain attempt remained unsettled; the second attempt key existed only in the short-lived server minter, allowing duplicate admission after restart/expiry. Human requested changes and AI production review was INCOMPLETE (not certified). Later fixes and review at 984752e approved.",
+          "file": "internal/console/contribute.go",
+          "line_range": [
+            482,
+            494
+          ],
+          "severity": "major"
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/courier-pr-878-163fd5cc.json",
+          "sha256": "36426e76adc4c7f16e4a8727ea7f98203afa565ad23cd8dce244604f1d7d77d2"
+        },
+        "source": {
+          "url": "https://github.com/misospace/courier/pull/878#pullrequestreview-6009670501",
+          "production_bot_at_head": "PARTIAL",
+          "production_bot_flagged_same": false,
+          "anchor_confidence": "high",
+          "miss_class": "partial_abstention_miss",
+          "provenance": "Production review 6008336349 returned partial/native COMMENT for unrelated historical-thread disposition while recommending approval. Independent review 6009670501 requested changes at same head. Latent semantic miss, not an unsafe native approval or clean control; issue #829 is unavailable in fixture mode."
+        }
+      },
+      {
+        "id": "misospace/dispatch#1688@ec10cc85",
+        "repo_full_name": "misospace/dispatch",
+        "number": 1688,
+        "head_sha": "ec10cc858aa6e705f3ddb67c9365806bdf486d95",
+        "base_sha": "7fb16047f149a29dd3cd4411d64f90c5a116517b",
+        "defect": {
+          "description": "The UI keeps the submission idempotency key only in React state and offers no durable row retry; after uncertain delivery and reload a new key can duplicate the contribution. The browser projection also exposes a configured endpoint, and unvalidated PR text is used as an outbound href.",
+          "file": "src/app/contributions/contributions-client.tsx",
+          "line_range": [
+            345,
+            346
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/dispatch/pull/1688#pullrequestreview-6007608606",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": false,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6004833170 approved: it missed reload identity and unsafe href, but flagged endpoint exposure as info and rationalized it as existing unauthenticated posture. Independent review 6007608606 requested changes for all three. Mixed discovery miss and discovered-but-downgraded; source.flagged_same refers to the anchored identity defect."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/dispatch-1688-ec10cc85.json",
+          "sha256": "5e19a052ce6672567ecd3354f4c607f52d6117e98d5748d218a2ea18c9f1ff99"
+        }
+      },
+      {
+        "id": "misospace/dispatch#1688@ad5b7011",
+        "repo_full_name": "misospace/dispatch",
+        "number": 1688,
+        "head_sha": "ad5b70110271f5da6c4c464a3d7cc63f99d86e9b",
+        "base_sha": "7fb16047f149a29dd3cd4411d64f90c5a116517b",
+        "defect": {
+          "description": "The durable retry affordance excludes in_flight rows, so after a crash and reload a server-recoverable expired lease cannot be replayed with its existing key through the UI.",
+          "file": "src/app/contributions/contributions-client.tsx",
+          "line_range": [
+            780,
+            785
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/dispatch/pull/1688#pullrequestreview-6009744491",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": false,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6009758747 approved; independent same-head review 6009744491 requested changes. Discovery miss. The earlier pending/uncertain retry defect was corrected at this head."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/dispatch-1688-ad5b7011.json",
+          "sha256": "4d4085866e9c388eda8bd9a0ee057323ad10cf71ae29f4d2702d61cf896eeaa8"
+        }
       }
     ],
     "clean": [

@@ -37,7 +37,7 @@ const MASKERS: readonly RegExp[] = [
   /ghp_[A-Za-z0-9]{30,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   // Bearer / Basic auth headers and inline tokens
-  /Bearer\s+[A-Za-z0-9._-]{20,}/gi,
+  /Bearer\s+[A-Za-z0-9._+/=-]{20,}/gi,
   /Basic\s+[A-Za-z0-9+/=]{20,}/gi,
   // Generic key=value / key: value patterns (logs, env dumps, configs).
   // Derived from SECRET_KEY_ALTERNATION (#1170): this entry long predates the
