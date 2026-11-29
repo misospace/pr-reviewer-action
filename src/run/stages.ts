@@ -388,12 +388,6 @@ export function npmPackageChangesFromDiff(diffText: string): Array<{ slug: strin
     // (`matches >= 2` on one line) disqualifies the entry.
     const sides = npmSides.get(entry.slug);
     if (sides === undefined || sides.multiToken) continue;
-    // #1826 (review of #1825): a slug whose tokens were recorded from blocks
-    // spelled with different case (`@Foo/Bar` removed, `@foo/bar` added)
-    // merges two differently-named blocks through the case-folded key — the
-    // PR re-spelled a dependency, it did not bump one. Never compare, so a
-    // forged framing can never settle a release-delta row.
-    if (sides.caseCollision) continue;
     // Review of #1825: the recorded token is already case-folded, and npm
     // publishes case-sensitively — `1.0.0-RC1` could settle against a real
     // lowercase `1.0.0-rc1` release. Never compare a noncanonical spelling.
@@ -403,6 +397,17 @@ export function npmPackageChangesFromDiff(diffText: string): Array<{ slug: strin
     // The two filters are complementary by construction, so exactly one
     // token on each side is the whole clean transition.
     if (removedOnly.length !== 1 || addedOnly.length !== 1) continue;
+    // #1826: the old and new tokens must each have been recorded under exactly
+    // ONE raw block identity, and it must be the SAME identity. A case-folded
+    // slug (`@Foo/Bar` removed, `@foo/bar` added) or a scoped/unscoped merge
+    // has no shared identity — the PR re-spelled a dependency, it did not
+    // bump one. Never compare, so a forged framing can never settle a
+    // release-delta row.
+    const oldSpellings = sides.minusSpellings.get(removedOnly[0]!);
+    const newSpellings = sides.plusSpellings.get(addedOnly[0]!);
+    const oldSpelling = oldSpellings?.size === 1 ? [...oldSpellings][0] : undefined;
+    const newSpelling = newSpellings?.size === 1 ? [...newSpellings][0] : undefined;
+    if (oldSpelling === undefined || oldSpelling !== newSpelling) continue;
     changes.push({ slug: entry.slug, oldVersion: removedOnly[0]!, newVersion: addedOnly[0]! });
   }
   return changes;
