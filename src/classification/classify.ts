@@ -4642,11 +4642,12 @@ export function parseDependencyScope(
   // their package within this hunk) but NEVER create scope entries
   // themselves.
   let braceDepth = 0;
-  let currentBlockSlug: string | null = null;
-  // #1826 (review of #1825): the RAW (not case-folded) package name of the
-  // block currentBlockSlug was established from — the spelling the version
-  // lines inside this block were recorded under.
-  let currentBlockRawName = "";
+  // #1826: block identity is SIDE-SPECIFIC. A changed block header on one
+  // side must never establish the other side's identity, or a case-changing
+  // header would launder both version tokens into one spelling.
+  type BlockAttribution = { slug: string | null; rawName: string };
+  let minusBlock: BlockAttribution = { slug: null, rawName: "" };
+  let plusBlock: BlockAttribution = { slug: null, rawName: "" };
   let npmSectionDepth = 0;
   let chartSlug: string | null = null;
   let imageAnchor: { slug: string; kind: "image" | "chart" } | null = null;
@@ -4666,8 +4667,8 @@ export function parseDependencyScope(
   const imageHunkBuffer: Array<{ raw: string; changed: boolean }> = [];
   const resetAttribution = (): void => {
     braceDepth = 0;
-    currentBlockSlug = null;
-    currentBlockRawName = "";
+    minusBlock = { slug: null, rawName: "" };
+    plusBlock = { slug: null, rawName: "" };
     npmSectionDepth = 0;
     chartSlug = null;
     imageAnchor = null;
@@ -5015,14 +5016,18 @@ export function parseDependencyScope(
         }
         if (braceDepth <= 0) {
           braceDepth = 0;
-          currentBlockSlug = null;
-          currentBlockRawName = "";
+          minusBlock = { slug: null, rawName: "" };
+          plusBlock = { slug: null, rawName: "" };
         } else {
           const block = LOCKFILE_BLOCK_KEY_CAPTURE_RE.exec(content);
           if (block !== null) {
             const name = normalizeSlug(block[1] ?? "");
-            currentBlockSlug = usableSlug(name) ? name : null;
-            currentBlockRawName = block[1] ?? "";
+            const slug = usableSlug(name) ? name : null;
+            const rawName = block[1] ?? "";
+            // A context header is unchanged: it identifies the block on BOTH
+            // sides of the diff.
+            minusBlock = { slug, rawName };
+            plusBlock = { slug, rawName };
           }
         }
       } else if (inManifest) {
@@ -5053,12 +5058,17 @@ export function parseDependencyScope(
       if (block !== null) {
         recordChangedEntry(block[1] ?? "", null);
         const name = normalizeSlug(block[1] ?? "");
-        currentBlockSlug = usableSlug(name) ? name : null;
-        currentBlockRawName = block[1] ?? "";
+        const slug = usableSlug(name) ? name : null;
+        const rawName = block[1] ?? "";
+        // A changed header identifies only its own side; the opposite side
+        // keeps whatever identity its own header (or a context header) set.
+        if (sign === "-") minusBlock = { slug, rawName };
+        else plusBlock = { slug, rawName };
         for (const ch of content) { if (ch === "{") braceDepth += 1; }
         continue;
       }
-      if (braceDepth > 0 && currentBlockSlug !== null) {
+      const blockState = sign === "-" ? minusBlock : plusBlock;
+      if (braceDepth > 0 && blockState.slug !== null) {
         // A changed line inside the package's own attributed block proves
         // the package's entry changed (a version edit or a re-resolution).
         // Its version identity comes ONLY from the actual `"version"`
@@ -5067,7 +5077,7 @@ export function parseDependencyScope(
         if (!NPM_STRUCTURAL_LINE_RE.test(content)) {
           // #1826: record under the block's RAW spelling too — the side
           // capture needs the spelling the version was recorded under.
-          recordChangedEntry(currentBlockRawName === "" ? currentBlockSlug : currentBlockRawName, lockfileVersionFieldValue(content), undefined, sign === "-" || sign === "+" ? sign : undefined);
+          recordChangedEntry(blockState.rawName === "" ? blockState.slug : blockState.rawName, lockfileVersionFieldValue(content), undefined, sign === "-" || sign === "+" ? sign : undefined);
         }
       } else if (lockfileContentUnattributable(content, braceDepth)) {
         // #1657 (review round 9): a changed field line this hunk cannot
@@ -5085,7 +5095,11 @@ export function parseDependencyScope(
         if (ch === "{") braceDepth += 1;
         else if (ch === "}") braceDepth -= 1;
       }
-      if (braceDepth <= 0) { braceDepth = 0; currentBlockSlug = null; currentBlockRawName = ""; }
+      if (braceDepth <= 0) {
+        braceDepth = 0;
+        minusBlock = { slug: null, rawName: "" };
+        plusBlock = { slug: null, rawName: "" };
+      }
       continue;
     }
     if (inManifest) {

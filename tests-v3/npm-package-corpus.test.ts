@@ -290,6 +290,36 @@ test("case-colliding blocks never pair as a clean bump (regression #1826)", () =
     '+      "version": "2.0.0"',
     '+    },',
   ])), []);
+  // #1826 counterexample: BOTH headers change, then an unchanged license line
+  // sits between the headers and the version change. The minus token must stay
+  // attributed to the removed block, not inherit the added header's identity.
+  assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
+    '-    "node_modules/@Foo/Bar": {',
+    '+    "node_modules/@foo/bar": {',
+    '       "license": "MIT",',
+    '-      "version": "1.0.0"',
+    '+      "version": "2.0.0"',
+    '     }',
+  ])), []);
+  // Scoped/unscoped equivalent of the same shape.
+  assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
+    '-    "node_modules/@foo/bar": {',
+    '+    "node_modules/foo/bar": {',
+    '       "license": "MIT",',
+    '-      "version": "1.0.0"',
+    '+      "version": "2.0.0"',
+    '     }',
+  ])), []);
+  // Control: the same changed-header shape with one identity on both sides IS
+  // an ordinary bump.
+  assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
+    '-    "node_modules/@foo/bar": {',
+    '+    "node_modules/@foo/bar": {',
+    '       "license": "MIT",',
+    '-      "version": "1.0.0"',
+    '+      "version": "2.0.0"',
+    '     }',
+  ])), [{ slug: "foo/bar", oldVersion: "1.0.0", newVersion: "2.0.0" }]);
   // Control: identical block casing IS the ordinary recorded transition.
   assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
     '-    "node_modules/@foo/bar": {',

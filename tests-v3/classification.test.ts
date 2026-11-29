@@ -4505,6 +4505,23 @@ test("#1826: sided tokens carry their raw block identity, including the scope ma
   );
   assert.deepEqual([...scoped.get("foo/bar")!.minusSpellings.get("1.0.0")!], ["@foo/bar"]);
   assert.deepEqual([...scoped.get("foo/bar")!.plusSpellings.get("2.0.0")!], ["foo/bar"]);
+  // #1826 counterexample: BOTH headers change and an unchanged license line
+  // sits between them. The minus token must stay on the removed block's
+  // identity even after the added header has been seen.
+  const swapped = new Map<string, DependencyScopeSideProvenance>();
+  parseDependencyScope(
+    "diff --git a/package-lock.json b/package-lock.json\n" +
+    "@@ -1,8 +1,8 @@\n" +
+    "-    \"node_modules/@Foo/Bar\": {\n" +
+    "+    \"node_modules/@foo/bar\": {\n" +
+    "       \"license\": \"MIT\",\n" +
+    "-      \"version\": \"1.0.0\"\n" +
+    "+      \"version\": \"2.0.0\"\n" +
+    "     }\n",
+    swapped,
+  );
+  assert.deepEqual([...swapped.get("foo/bar")!.minusSpellings.get("1.0.0")!], ["@Foo/Bar"]);
+  assert.deepEqual([...swapped.get("foo/bar")!.plusSpellings.get("2.0.0")!], ["@foo/bar"]);
 });
 
 // ── #1657 (review round 8): attribution is HUNK-LOCAL and version
