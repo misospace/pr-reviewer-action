@@ -1512,8 +1512,8 @@
           "description": "The finalUrl redirect field enters the model-facing tool result without secret redaction, bypassing the documented tool-result redaction boundary.",
           "file": "src/tools/executors.ts",
           "line_range": [
-            1135,
-            1138
+            1489,
+            1489
           ],
           "severity": "major"
         },
