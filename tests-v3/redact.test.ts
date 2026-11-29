@@ -71,6 +71,20 @@ test("#876: redactText (the heuristic prose/log policy) still over-redacts the s
   assert.equal(redactText("token: opts.token"), "[REDACTED]");
 });
 
+test("#1789: flat redaction masks complete base64 Bearer credentials", () => {
+  const cases: Array<[string, string]> = [
+    ["Authorization: Bearer dGhpc2lzYXZlcnlsb25n+c2VjcmV0dG9rZW4vd2l0aHNsYXNoZXM=", "Authorization: [REDACTED]"],
+    ["Authorization: Bearer dGhpcy+pc2FzZWNyZXR0b2tlbmZvcnRlc3Rpbmc=", "Authorization: [REDACTED]"],
+    ["error: invalid token Bearer abcd/efghijklmnopqrstuvwxyz0123456789==", "error: invalid token [REDACTED]"],
+    ["Bearer abcdefghij.klmnopqrst_uv-wxyz", "[REDACTED]"],
+    ["Basic YWxhZGRpbjpvcGVuc2VzYW1l", "[REDACTED]"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(redactText(input), expected);
+    assert.equal(redactText(expected), expected);
+  }
+});
+
 test("#989: masks OpenAI-style provider keys without matching hyphenated prose", () => {
   const keys = [
     "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
