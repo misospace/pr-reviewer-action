@@ -127,6 +127,27 @@ The public `required-checks` output vocabulary is unchanged
 Structured dispositions, when present, are authoritative for this decision;
 no keyword mention can substitute for a missing or malformed disposition.
 
+### Objective evidence tags and dependency scope
+
+The classifier persists trusted evidence tags beside `must_check` rows. A
+malformed `dependency_scope` never removes an otherwise valid `objective` tag
+or turns it into `legacy`: both the artifact reader and candidates-row reader
+retain the objective gate with an empty scope. Such a row remains receipt-gated
+and cannot be settled by rationale or prose; without a usable scope it stays
+unresolved (`receipt-absent`). This prevents malformed metadata from weakening
+the objective contract.
+
+Dependency scope keeps normalized `versions` for generic classification and
+also persists `raw_versions` from changed version values. Trace-backed
+dependency evidence must carry the exact raw version spelling (case-sensitive)
+and all captured versions jointly, regardless of receipt channel. This
+includes code-owned npm comparison receipts: they must match the same raw
+spelling as trace receipts and receive no normalized-case exemption. Older
+scope artifacts without `raw_versions` remain readable, but cannot authorize
+version-backed dependency settlement. Malformed raw-version arrays,
+unrecognized spellings, and cap overflow fail closed; no partial prefix is
+authoritative.
+
 ## Review-owned obligations (#1381)
 
 Once represented as review-obligation rows (`src/enforcement/review-obligations.ts`),

@@ -426,7 +426,7 @@ test("a raw uppercase version spelling never compares, even when the lowercase r
   ])), []);
   // Generic classification stays unchanged: the scope still records the folded
   // token — only the comparison consumer declines the slug.
-  assert.deepEqual(parseDependencyScope(uppercasePrerelease), { available: true, entries: [{ slug: "chalk", versions: ["1.0.0-rc1", "2.0.0"] }] });
+  assert.deepEqual(parseDependencyScope(uppercasePrerelease), { available: true, entries: [{ slug: "chalk", versions: ["1.0.0-rc1", "2.0.0"], raw_versions: ["1.0.0-RC1", "2.0.0"] }] });
   // The lowercase release verifies end to end when it is asked for by its own
   // canonical spelling — so the refusal above is the guard, not a miss.
   const { comparisons } = await buildNpmPackageProvenance(

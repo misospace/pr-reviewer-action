@@ -4416,7 +4416,7 @@ test("#1657 (round 3): an unchanged neighboring lockfile block never enters trus
     "+      \"version\": \"4.17.21\",\n" +
     "    },\n";
   const scope = parseDependencyScope(diff);
-  assert.deepEqual(scope, { available: true, entries: [{ slug: "lodash", versions: ["4.17.15", "4.17.21"] }] });
+  assert.deepEqual(scope, { available: true, entries: [{ slug: "lodash", versions: ["4.17.15", "4.17.21"], raw_versions: ["4.17.15", "4.17.21"] }] });
 });
 
 test("#1657 (round 3): dependency-shaped text in an unrelated changed file is NOT trusted scope", () => {
@@ -4429,6 +4429,17 @@ test("#1657 (round 3): dependency-shaped text in an unrelated changed file is NO
   assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [] });
 });
 
+test("#1831: parser preserves raw version authority while keeping folded generic versions", () => {
+  const diff =
+    "diff --git a/package-lock.json b/package-lock.json\n" +
+    " \"node_modules/astro\": {\n" +
+    "- \"version\": \"1.0.0-RC1\",\n" +
+    "+ \"version\": \"1.0.1\",\n" +
+    " },\n";
+  const scope = parseDependencyScope(diff);
+  assert.deepEqual(scope, { available: true, entries: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"], raw_versions: ["1.0.0-RC1", "1.0.1"] }] });
+});
+
 test("#1657 (round 3): a manifest dependency pair records the exact changed range identity", () => {
   const diff =
     "diff --git a/package.json b/package.json\n" +
@@ -4436,7 +4447,7 @@ test("#1657 (round 3): a manifest dependency pair records the exact changed rang
     "-    \"chalk\": \"^4.1.2\",\n" +
     "+    \"chalk\": \"^5.3.0\",\n" +
     "  },\n";
-  assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "chalk", versions: ["4.1.2", "5.3.0"] }] });
+  assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "chalk", versions: ["4.1.2", "5.3.0"], raw_versions: ["4.1.2", "5.3.0"] }] });
 });
 
 test("#1657 (round 3): scope overflow fails CLOSED — a truncated prefix never certifies the aggregate", () => {
@@ -4484,7 +4495,7 @@ test("#1826: sided tokens carry their raw block identity, including the scope ma
   // records both tokens.
   assert.deepEqual(parseDependencyScope(diff, sides), {
     available: true,
-    entries: [{ slug: "foo/bar", versions: ["1.0.0", "2.0.0"] }],
+    entries: [{ slug: "foo/bar", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] }],
   });
   const provenance = sides.get("foo/bar")!;
   assert.deepEqual([...provenance.minusSpellings.get("1.0.0")!], ["@Foo/Bar"]);
@@ -4577,7 +4588,7 @@ test("#1657 (round 8): a version identity comes ONLY from the package block's ac
   // The changed block proves example-pkg's entry changed (a re-resolution),
   // but NO version identity: 2.3.3/2.3.4 live in a resolved URL and 9.9.9
   // in a relation value — neither is the \"version\" field.
-  assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "example-pkg", versions: [] }] });
+  assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "example-pkg", versions: [], raw_versions: [] }] });
   // The actual old/new \"version\" field lines still produce the exact pair.
   const bumped =
     "diff --git a/package-lock.json b/package-lock.json\n" +
@@ -4586,7 +4597,7 @@ test("#1657 (round 8): a version identity comes ONLY from the package block's ac
     '-      "version": "2.3.3",\n' +
     '+      "version": "2.3.4",\n' +
     "     },\n";
-  assert.deepEqual(parseDependencyScope(bumped), { available: true, entries: [{ slug: "example-pkg", versions: ["2.3.3", "2.3.4"] }] });
+  assert.deepEqual(parseDependencyScope(bumped), { available: true, entries: [{ slug: "example-pkg", versions: ["2.3.3", "2.3.4"], raw_versions: ["2.3.3", "2.3.4"] }] });
 });
 
 test("#1657 (round 8): a lockfile \"version\" field that is not an exact version token fails closed", () => {
@@ -4607,7 +4618,7 @@ test("#1657 (round 8): chart identity anchors hunk-locally — unchanged name co
     " version: 0.2.1\n" +
     "-appVersion: 1.4.2\n" +
     "+appVersion: 1.4.3\n";
-  assert.deepEqual(parseDependencyScope(anchored), { available: true, entries: [{ slug: "myapp", versions: ["1.4.2", "1.4.3"] }] });
+  assert.deepEqual(parseDependencyScope(anchored), { available: true, entries: [{ slug: "myapp", versions: ["1.4.2", "1.4.3"], raw_versions: ["1.4.2", "1.4.3"] }] });
   // A changed chart version with no chart identity in its own hunk: the
   // identity is unattributable — fail closed.
   const unanchored =
@@ -4720,10 +4731,10 @@ test("#1657 (round 3): an unavailable scope leaves the dependency rows scope-les
     mustCheckEvidenceTags(rows, unavailable).map((row) => "dependency_scope" in row),
     [false],
   );
-  const available: DependencyScopeResult = { available: true, entries: [{ slug: "ms", versions: ["2.1.2", "2.1.3"] }] };
+  const available: DependencyScopeResult = { available: true, entries: [{ slug: "ms", versions: ["2.1.2", "2.1.3"], raw_versions: ["2.1.2", "2.1.3"] }] };
   assert.deepEqual(
     mustCheckEvidenceTags(rows, available).map((row) => row.dependency_scope),
-    [[{ slug: "ms", versions: ["2.1.2", "2.1.3"] }]],
+    [[{ slug: "ms", versions: ["2.1.2", "2.1.3"], raw_versions: ["2.1.2", "2.1.3"] }]],
   );
 });
 
@@ -4746,7 +4757,7 @@ test("#1657 (round 3): the persisted tag rows carry strictly the artifact shape 
   // The scoped aggregate advisory row carries its parsed entry set — the
   // exact shape the strict tag parser accepts back.
   const scoped = rows.filter((row) => Array.isArray(row.dependency_scope)) as Array<{ dependency_scope: Array<{ slug: string; versions: string[] }> }>;
-  assert.deepEqual(scoped.map((row) => row.dependency_scope), [[{ slug: "ms", versions: ["2.1.2", "2.1.3"] }]]);
+  assert.deepEqual(scoped.map((row) => row.dependency_scope), [[{ slug: "ms", versions: ["2.1.2", "2.1.3"], raw_versions: ["2.1.2", "2.1.3"] }]]);
 });
 
 // ── #1763: container-image and OCI-chart surfaces enter the trusted scope ──
@@ -4769,7 +4780,7 @@ test("#1763: an organic workload image bump records the canonical slug, the old�
     available: true,
     entries: [{
       slug: "ghcr.io/sirkirby/unifi-network-mcp",
-      versions: ["0.49.2", "0.50.0"],
+      versions: ["0.49.2", "0.50.0"], raw_versions: ["0.49.2", "0.50.0"],
       kind: "image",
       digests: [DIGEST_A, DIGEST_B],
     }],
@@ -4788,7 +4799,7 @@ test("#1763: a YAML list-item image ref (the real k8s images: shape) parses like
     available: true,
     entries: [{
       slug: "ghcr.io/foo/bar",
-      versions: ["1.2.3", "1.2.4"],
+      versions: ["1.2.3", "1.2.4"], raw_versions: ["1.2.3", "1.2.4"],
       kind: "image",
       digests: [DIGEST_A, DIGEST_B],
     }],
@@ -4806,13 +4817,13 @@ test("#1763: a split-key registry: context qualifies the host-less repository: a
     "+  tag: 1.2.4\n";
   assert.deepEqual(parseDependencyScope(diff), {
     available: true,
-    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // `docker.io` (or its absence) keeps the plain Docker Hub canonical.
   const hub = diff.replace("registry: ghcr.io", "registry: docker.io");
   assert.deepEqual(parseDependencyScope(hub), {
     available: true,
-    entries: [{ slug: "docker.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "docker.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // A port-carrying registry makes the joined identity unmappable — fail closed.
   const port = diff.replace("registry: ghcr.io", "registry: evil.example.com:5000");
@@ -4831,7 +4842,7 @@ test("#1763: the split-key registry resolves order-independently, poisons on unv
     "+  tag: 1.2.4\n";
   assert.deepEqual(parseDependencyScope(reversed), {
     available: true,
-    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // A templated or path-bearing registry value makes the rendered pull
   // target unknown — fail CLOSED, never default to Docker Hub.
@@ -4853,7 +4864,7 @@ test("#1763: the split-key registry resolves order-independently, poisons on unv
     "+  tag: 1.2.4\n";
   assert.deepEqual(parseDependencyScope(otherColumn), {
     available: true,
-    entries: [{ slug: "docker.io/nginx", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "docker.io/nginx", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // A YAML explicit-key residue hides a reference that failed every grammar.
   const explicitKey =
@@ -4877,7 +4888,7 @@ test("#1763: registries resolve per key column — a sibling at another column n
     "     registry: other.example.com\n";
   assert.deepEqual(parseDependencyScope(qualified), {
     available: true,
-    entries: [{ slug: "harbor.corp/team/app", versions: ["1.0.0", "1.0.1"], kind: "image" }],
+    entries: [{ slug: "harbor.corp/team/app", versions: ["1.0.0", "1.0.1"], kind: "image", raw_versions: ["1.0.0", "1.0.1"] }],
   });
   const ambiguous = qualified.replace("   registry: harbor.corp", "   registry: docker.io").replace("     registry: other.example.com", "   registry: harbor.corp");
   assert.deepEqual(parseDependencyScope(ambiguous), { available: false });
@@ -4954,7 +4965,7 @@ test("#1763: an OCI chart url context anchors changed tag lines to the chart ide
     available: true,
     entries: [{
       slug: "ghcr.io/prometheus-community/charts/prometheus-blackbox-exporter",
-      versions: ["11.21.3", "11.22.0"],
+      versions: ["11.21.3", "11.22.0"], raw_versions: ["11.21.3", "11.22.0"],
       kind: "chart",
     }],
   });
@@ -4980,7 +4991,7 @@ test("#1763: a Flux OCIRepository manifest named after the release is recognized
     "+    tag: 11.22.0\n";
   const entries = [{
     slug: "ghcr.io/prometheus-community/charts/prometheus-blackbox-exporter",
-    versions: ["11.21.3", "11.22.0"],
+    versions: ["11.21.3", "11.22.0"], raw_versions: ["11.21.3", "11.22.0"],
     kind: "chart",
   }];
   assert.deepEqual(parseDependencyScope(fluxBump(" kind: OCIRepository\n")), { available: true, entries });
@@ -5004,7 +5015,7 @@ test("#1763: a Flux OCIRepository manifest named after the release is recognized
     "+    tag: 1.2.4\n";
   assert.deepEqual(parseDependencyScope(splitHunks), {
     available: true,
-    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "chart" }],
+    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "chart", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // Recognition FAILS CLOSED, never silently trusts: with the file in the
   // grammar, a changed tag NO hunk can anchor is an unattributable identity
@@ -5068,7 +5079,7 @@ test("#1763: a Flux OCIRepository manifest named after the release is recognized
     "+    tag: 9.9.10\n";
   assert.deepEqual(parseDependencyScope(sibling), {
     available: true,
-    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "chart" }],
+    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "chart", raw_versions: ["1.2.3", "1.2.4"] }],
   });
   // An unresolvable file header — git's quoted non-ASCII form, or a path
   // with an embedded space — attributes its region to NO file (never to
@@ -5142,7 +5153,7 @@ test("#1763: Dockerfile FROM lines canonicalize to docker.io slugs with library/
     "+FROM alpine:3.21.0\n";
   assert.deepEqual(parseDependencyScope(alpine), {
     available: true,
-    entries: [{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image" }],
+    entries: [{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image", raw_versions: ["3.20.1", "3.21.0"] }],
   });
   const library =
     "diff --git a/Dockerfile.worker b/Dockerfile.worker\n" +
@@ -5150,8 +5161,49 @@ test("#1763: Dockerfile FROM lines canonicalize to docker.io slugs with library/
     "+FROM library/foo:1.2.4\n";
   assert.deepEqual(parseDependencyScope(library), {
     available: true,
-    entries: [{ slug: "docker.io/foo", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "docker.io/foo", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
+});
+
+test("#1831: raw spelling variants and caps fail closed without partial authority", () => {
+  const diff = [
+    "diff --git a/package-lock.json b/package-lock.json",
+    "@@ -1,4 +1,4 @@",
+    ' "node_modules/astro": {',
+    '-    "version": "1.0.0-RC1",',
+    '+    "version": "1.0.0-rc1",',
+    " },",
+  ].join("\n");
+  assert.deepEqual(parseDependencyScope(diff), {
+    available: true,
+    entries: [{ slug: "astro", versions: ["1.0.0-rc1"], raw_versions: ["1.0.0-RC1", "1.0.0-rc1"] }],
+  });
+  const tooMany = Array.from({ length: 21 }, (_, i) => [
+    "diff --git a/package-lock.json b/package-lock.json",
+    "@@ -1,4 +1,4 @@",
+    ` "node_modules/pkg-${i}": {`,
+    '-    "version": "1.0.0",',
+    '+    "version": "1.0.1",',
+    " },",
+  ].join("\n")).join("\n");
+  assert.deepEqual(parseDependencyScope(tooMany), { available: false });
+});
+
+test("#1831: image tag raw spelling strips one leading v/V and carries case-sensitive identity", () => {
+  for (const raw of ["v1.2.3-RC1", "V1.2.3-RC1"]) {
+    const diff = [
+      "diff --git a/apps/foo/values.yaml b/apps/foo/values.yaml",
+      "@@ -3,7 +3,7 @@",
+      " image:",
+      "   repository: ghcr.io/acme/app",
+      `-  tag: ${raw}`,
+      "+  tag: 1.2.4",
+    ].join("\n");
+    assert.deepEqual(parseDependencyScope(diff), {
+      available: true,
+      entries: [{ slug: "ghcr.io/acme/app", versions: ["1.2.3-rc1", "1.2.4"], raw_versions: ["1.2.3-RC1", "1.2.4"], kind: "image" }],
+    });
+  }
 });
 
 test("#1763: a repository: context anchors bare tag bumps in a values file", () => {
@@ -5164,7 +5216,7 @@ test("#1763: a repository: context anchors bare tag bumps in a values file", () 
     "+  tag: 1.2.4\n";
   assert.deepEqual(parseDependencyScope(diff), {
     available: true,
-    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image" }],
+    entries: [{ slug: "ghcr.io/foo/bar", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }],
   });
 });
 
@@ -5225,8 +5277,8 @@ test("#1763: a mixed image + npm manifest diff carries both entries — the npm 
   assert.deepEqual(parseDependencyScope(diff), {
     available: true,
     entries: [
-      { slug: "ghcr.io/acme/api", versions: ["2.3.4", "2.4.0"], kind: "image" },
-      { slug: "chalk", versions: ["4.1.2", "5.3.0"] },
+      { slug: "ghcr.io/acme/api", versions: ["2.3.4", "2.4.0"], kind: "image", raw_versions: ["2.3.4", "2.4.0"] },
+      { slug: "chalk", versions: ["4.1.2", "5.3.0"], raw_versions: ["4.1.2", "5.3.0"] },
     ],
   });
 });
@@ -5257,8 +5309,8 @@ test("#1763: image and chart evidence rows take the parsed scope; platform rows 
   const scope: DependencyScopeResult = {
     available: true,
     entries: [
-      { slug: "ghcr.io/o/app", versions: ["1.0.0", "1.1.0"], kind: "image", digests: [DIGEST_A] },
-      { slug: "chalk", versions: ["4.1.2"] },
+      { slug: "ghcr.io/o/app", versions: ["1.0.0", "1.1.0"], kind: "image", raw_versions: ["1.0.0", "1.1.0"], digests: [DIGEST_A] },
+      { slug: "chalk", versions: ["4.1.2"], raw_versions: ["4.1.2"] },
     ],
   };
   for (const family of [IMAGE_EVIDENCE_CHECKS, CHART_EVIDENCE_CHECKS]) {
@@ -5275,14 +5327,14 @@ test("#1763: persisted artifact rows preserve entry kind/digests inside the stri
   const scope: DependencyScopeResult = {
     available: true,
     entries: [
-      { slug: "ghcr.io/o/app", versions: ["1.0.0", "1.1.0"], kind: "image", digests: [DIGEST_A, DIGEST_B] },
-      { slug: "oci.example.com/charts/app", versions: ["0.1.0"], kind: "chart" },
+      { slug: "ghcr.io/o/app", versions: ["1.0.0", "1.1.0"], kind: "image", digests: [DIGEST_A, DIGEST_B], raw_versions: ["1.0.0", "1.1.0"] },
+      { slug: "oci.example.com/charts/app", versions: ["0.1.0"], kind: "chart", raw_versions: ["0.1.0"] },
     ],
   };
   const rows: Array<Record<string, unknown>> = mustCheckEvidenceTagsToArtifact(mustCheckEvidenceTags(IMAGE_EVIDENCE_CHECKS, scope));
   assert.equal(rows.length, IMAGE_EVIDENCE_CHECKS.length);
   const allowed = new Set(["text", "row_class", "gate", "obligations", "dependency_scope"]);
-  const entryAllowed = new Set(["slug", "versions", "kind", "digests"]);
+  const entryAllowed = new Set(["slug", "versions", "kind", "digests", "raw_versions"]);
   for (const row of rows) {
     for (const key of Object.keys(row)) assert.ok(allowed.has(key), JSON.stringify(row));
     const scoped = row.dependency_scope as Array<Record<string, unknown>>;

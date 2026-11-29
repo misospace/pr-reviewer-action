@@ -31,7 +31,10 @@ function tag(
   return {
     text, rowClass, gate: gate ?? null,
     obligations: (obligations ?? []) as CheckEvidenceTag["obligations"],
-    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : entry),
+    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : {
+      ...entry,
+      raw_versions: entry.raw_versions ?? [...entry.versions],
+    }),
   };
 }
 
@@ -76,7 +79,7 @@ test("#1657 (review): the strict tag parser drops unparseable rows (those checks
   // traversal dots never enter the trusted scope.
   assert.deepEqual(
     checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependency_scope: ["../evil"] }]),
-    [],
+    [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependencyScope: [] }],
   );
 });
 
@@ -609,7 +612,7 @@ test("#1657 (round 2): exact identity collisions stay refused — lodash never c
   // The strict parser drops an unparseable scope (fail closed).
   assert.deepEqual(
     checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependency_scope: ["../evil"] }]),
-    [],
+    [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependencyScope: [] }],
   );
 });
 
@@ -1117,7 +1120,7 @@ test("#1657 (round 3): the strict tag parser takes the {slug, versions} entry sh
   ]) {
     assert.deepEqual(
       checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: bad }]),
-      [],
+      [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependencyScope: [] }],
       JSON.stringify(bad),
     );
   }
@@ -1188,7 +1191,7 @@ test("#1763: the strict scope parser accepts kind/digests and the image short-ta
   );
 });
 
-test("#1763: the strict scope parser refuses kind/digest/version shapes off the closed vocabularies — the row drops to legacy", () => {
+test("#1763: strict scope parser refuses kind/digest/version shapes; #1831 keeps objective gating with empty scope", () => {
   const digestA = "0".repeat(64);
   for (const bad of [
     // Unknown key (unchanged rule, now alongside the extension keys).
@@ -1211,10 +1214,10 @@ test("#1763: the strict scope parser refuses kind/digest/version shapes off the 
     [{ slug: "ghcr.io/o/n", versions: ["7"], kind: "image" }],
   ]) {
     assert.equal(dependencyScopeEntriesFromArtifact(bad), null, JSON.stringify(bad));
-    // And through the tag parser: the whole ROW drops (legacy/fail closed).
+    // Invalid scope strips authority but preserves objective gating.
     assert.deepEqual(
       checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependency_scope: bad }]),
-      [],
+      [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependencyScope: [] }],
       JSON.stringify(bad),
     );
   }

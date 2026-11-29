@@ -1924,6 +1924,7 @@ export function buildPlanningContext(
                         versions: [...entry.versions],
                         ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
                         ...(entry.digests !== undefined && entry.digests.length > 0 ? { digests: [...entry.digests] } : {}),
+                        ...(entry.raw_versions !== undefined ? { raw_versions: [...entry.raw_versions] } : {}),
                       })),
                     }
                     : {}),

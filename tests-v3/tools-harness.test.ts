@@ -2014,6 +2014,25 @@ test("planner leads with PR metadata and linked issues and lists what it already
   assert.match(notes, /PR Diff \(head\)\.$/m);
 });
 
+test("#1831: planner candidate projection preserves raw dependency version authority", () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "classification.json"), JSON.stringify({
+    pr_kind: "dependency_upgrade",
+    must_check: ["inspect exact upstream release delta"],
+    must_check_evidence: [{
+      text: "inspect exact upstream release delta",
+      row_class: "objective",
+      gate: "dependency-evidence",
+      obligations: ["release_delta"],
+      dependency_scope: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"], raw_versions: ["1.0.0-RC1", "1.0.1"] }],
+    }],
+  }));
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  const candidates = JSON.parse(fs.readFileSync(path.join(root, "review-obligations-candidates.json"), "utf8")) as { obligations: Array<{ dependency_scope?: Array<{ raw_versions?: string[] }> }> };
+  assert.deepEqual(candidates.obligations[0]?.dependency_scope?.[0]?.raw_versions, ["1.0.0-RC1", "1.0.1"]);
+});
+
 test("planner related-code excerpt drops files without symbol or test references", () => {
   const { root, deps } = workspace();
   fs.writeFileSync(path.join(root, "classification.json"), '{"pr_kind": "app_code"}');

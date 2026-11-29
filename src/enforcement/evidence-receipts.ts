@@ -427,6 +427,9 @@ export interface DependencyScopeEntry {
    * `sha256:` prefix stripped). Advisory/explanatory identity — the
    * version-asserting obligations bind `versions`, never these. */
   digests?: string[];
+  /** Case-preserving version tokens from changed diff values. Presence marks
+   * scope produced by a parser that preserves raw version authority. */
+  raw_versions?: string[];
 }
 
 /** The producer's dependency-scope parse result: either the COMPLETE
@@ -468,7 +471,7 @@ function dependencyScopeEntryFromArtifact(value: unknown): DependencyScopeEntry 
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== "slug" && key !== "versions" && key !== "kind" && key !== "digests") return null;
+    if (key !== "slug" && key !== "versions" && key !== "kind" && key !== "digests" && key !== "raw_versions") return null;
   }
   const slug = record.slug;
   if (typeof slug !== "string" || !DEPENDENCY_SCOPE_SLUG_RE.test(slug)
@@ -489,6 +492,17 @@ function dependencyScopeEntryFromArtifact(value: unknown): DependencyScopeEntry 
       versions.push(version);
     }
   }
+  let raw_versions: string[] | undefined;
+  if (record.raw_versions !== undefined) {
+    if (!Array.isArray(record.raw_versions) || record.raw_versions.length > DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) return null;
+    raw_versions = [];
+    for (const rawVersion of record.raw_versions) {
+      const versionRe = kind === "image" || kind === "chart" ? DEPENDENCY_SCOPE_IMAGE_VERSION_RE : DEPENDENCY_SCOPE_VERSION_RE;
+      if (typeof rawVersion !== "string" || !new RegExp(versionRe.source, "i").test(rawVersion)
+        || !versions.includes(rawVersion.toLowerCase())) return null;
+      raw_versions.push(rawVersion);
+    }
+  }
   let digests: string[] | undefined;
   if (record.digests !== undefined) {
     if (!Array.isArray(record.digests) || record.digests.length > DEPENDENCY_SCOPE_MAX_ENTRY_DIGESTS) return null;
@@ -503,12 +517,13 @@ function dependencyScopeEntryFromArtifact(value: unknown): DependencyScopeEntry 
     versions,
     ...(kind !== undefined ? { kind } : {}),
     ...(digests !== undefined ? { digests } : {}),
+    ...(raw_versions !== undefined ? { raw_versions } : {}),
   };
 }
 
-/** Strict parser for a tag's persisted `dependency_scope` — the COMPLETE
- * trusted entry set or nothing. A row whose scope does not parse is
- * DROPPED to `legacy` (fail closed), never partially trusted. */
+/** Strict parser for persisted `dependency_scope`: the COMPLETE trusted
+ * entry set or nothing. Callers preserve the producer tag with empty scope
+ * on failure, preventing malformed authority from becoming legacy. */
 export function dependencyScopeEntriesFromArtifact(value: unknown): DependencyScopeEntry[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > DEPENDENCY_SCOPE_MAX_ENTRIES) return null;
   const entries: DependencyScopeEntry[] = [];
@@ -1320,27 +1335,23 @@ function establishImageSourceMapping(
   return mapping;
 }
 
-/** Every dotted-numeric token (any length: `7.2`, `11.21.3`) — the tag
- * grammar an `image`/`chart` scope entry records. */
-const DOTTED_NUMERIC_TOKEN_RE = /^\d+(?:\.\d+){1,}$/;
-
-/** Whether a receipt's identity string carries one captured dependency
- * VERSION token. npm (absent-kind) entries keep exactly
- * `identityCarriesToken` (#1748). For an `image`/`chart` entry every
- * dotted-numeric token — the short tags the parser accepts (#1763) just
- * like full runs — matches under the VERSION boundary rules (the same
- * `versionBoundaryHolds` walk `identityCarriesToken` uses for versions):
- * the tag surface is a compare/release URL whose endpoints may be `v`
- * -prefixed (`…/compare/1.21.3...1.22.0`), and the version boundary
- * tolerates exactly that leading `v` while still refusing a token that
- * appears only inside a longer dotted run. Any other token shape (and any
- * full version/SHA-shaped token, both kinds) keeps the generic matcher. */
-function dependencyVersionCarries(identity: string, token: string, entryKind: DependencyScopeKind): boolean {
-  if (entryKind !== "image" && entryKind !== "chart") return identityCarriesToken(identity, token);
-  if (VERSION_TOKEN_SHAPE_RE.test(token) || HEAD_SHA_TOKEN_SHAPE_RE.test(token) || !DOTTED_NUMERIC_TOKEN_RE.test(token)) {
-    return identityCarriesToken(identity, token);
+/** Match raw spelling at original offsets; boundary characters are ASCII. */
+function rawVersionCarries(identity: string, token: string): boolean {
+  if (identity === "" || token === "") return false;
+  const extendsVersion = (char: string): boolean => /^[0-9A-Za-z_+-]$/.test(char);
+  const extendsSha = (char: string): boolean => /^[0-9A-Za-z_]$/.test(char);
+  let at = identity.indexOf(token);
+  while (at !== -1) {
+    const end = at + token.length;
+    const before = at === 0 ? "" : identity[at - 1]!;
+    const after = end === identity.length ? "" : identity[end]!;
+    const afterDotDigit = after === "." && end + 1 < identity.length && /[0-9]/.test(identity[end + 1]!);
+    const startsAtBoundary = before === "" || !extendsSha(before)
+      || (before.toLowerCase() === "v" && (at === 1 || !extendsSha(identity[at - 2]!)));
+    if (!extendsVersion(after) && !afterDotDigit && startsAtBoundary) return true;
+    at = identity.indexOf(token, at + 1);
   }
-  return identityCarriesTokenUnderBoundary(identity, token, versionBoundaryHolds);
+  return false;
 }
 
 /** Whether the given receipts cover one trusted scope entry under one
@@ -1396,9 +1407,8 @@ function dependencyVersionCarries(identity: string, token: string, entryKind: De
  *   version too: an advisory check naming only the old version proves
  *   nothing about the updated one. This binds ACQUISITION provenance to the
  *   captured range only; it is never semantic vulnerability proof.
- * Version carries match per kind (`dependencyVersionCarries`): npm entries
- * keep the generic exact-identity matcher, image/chart entries match every
- * dotted-numeric tag token under the version boundary.
+ * Every receipt channel must carry the scope's exact raw version spelling;
+ * code-owned npm comparisons receive no normalized-case exemption.
  * A VERSIONLESS entry (no captured changed-version identity — the parser
  * emits one for re-resolution-only changes) backs `provenance` alone: the
  * registry document proves WHO the dependency is, never an exact old→new
@@ -1453,7 +1463,14 @@ function dependencyCellCovered(
   // several; several receipts may jointly cover). Advisory provenance names
   // the range the changed update actually covers — never one arbitrary
   // endpoint.
-  return entry.versions.every((version) => candidates.some((receipt) => dependencyVersionCarries(receiptIdentityString(receipt), version, entry.kind ?? "npm")));
+  // Older persisted scope has no case-preserving authority. Its normalized
+  // tokens cannot establish case-sensitive package-version identity for trace evidence.
+  const rawVersions = entry.raw_versions;
+  return entry.versions.every((version) => {
+    const rawMatches = rawVersions?.filter((raw) => raw.toLowerCase() === version) ?? [];
+    return rawMatches.length === 1 && candidates.some((receipt) =>
+      rawVersionCarries(receiptIdentityString(receipt), rawMatches[0]!));
+  });
 }
 
 /** Settle a dependency-evidence row: for EVERY obligation kind the row
@@ -1718,14 +1735,11 @@ export function checkEvidenceTagsFromArtifact(value: unknown): CheckEvidenceTagW
       }
       if (!ok) continue;
     }
-    // #1657 (review round 3): the trusted dependency update identity —
-    // strict `{slug, versions}` entries; an unparseable scope DROPS the
-    // row (fail closed to `legacy`), never half-trusted.
+    // Keep the objective tag on malformed scope, but remove all scope
+    // authority: it remains gated and cannot settle dependency evidence.
     let dependencyScope: DependencyScopeEntry[] = [];
     if (record.dependency_scope !== undefined) {
-      const parsedScope = dependencyScopeEntriesFromArtifact(record.dependency_scope);
-      if (parsedScope === null) continue;
-      dependencyScope = parsedScope;
+      dependencyScope = dependencyScopeEntriesFromArtifact(record.dependency_scope) ?? [];
     }
     const rowClass = record.row_class as Exclude<RequiredEvidenceRowClass, "legacy">;
     // A tag claiming objective MUST carry its explicit gate kind; other
