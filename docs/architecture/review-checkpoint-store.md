@@ -92,7 +92,11 @@ head and base SHAs, so a lookup for any other head or base cannot
 return this checkpoint: cross-head/cross-base reuse is structurally
 impossible at this seam, and tenant isolation (platform + installation
 + repository + PR) is part of the same key. `checkpointScopeKey` builds
-the key from a `validateCheckpointScope`-validated scope.
+the key from a `validateCheckpointScope`-validated scope. The key does
+NOT carry the config/engine fingerprints (they can change without
+either SHA moving); a resume asserts them against the read record with
+`checkpointIdentityMatches(record, scope + fingerprints)` before
+trusting it.
 
 ## Terminal cleanup
 
@@ -109,9 +113,12 @@ Migration 2 (forward-only, same planner) adds ONE table,
 `cp_review_checkpoints`: the JSONB `checkpoint` plus a projection
 (`scope_key` primary key, `run_id`, `job_id`, `attempt`, `seq`,
 timestamps) used only for fencing and the expiry sweep — reads and
-fence decisions rebuild the record itself, and a row whose record fails
-the CURRENT validator is a typed `StateRecordValidationError` (#1561
-rule), while an expired poison row is replaceable, never readable. No
+fence decisions rebuild the record itself. Reads refuse a row whose
+record fails the CURRENT validator with a typed
+`StateRecordValidationError` (#1561 rule), while for the WRITE fence
+any such live row — like an expired one — is replaceable, never
+comparable, so a pre-rule row can never block a freshly fenced writer.
+No
 column is credential/secret-shaped (the DDL scan test enforces that).
 
 `InMemoryControlPlaneStore` (tests/dev) implements the semantics

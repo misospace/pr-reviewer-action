@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { Pool } from "pg";
 
 import {
+  checkpointScopeKey,
   InMemoryControlPlaneStore,
   PostgresControlPlaneStore,
   PostgresQueueSnapshotStore,
@@ -882,6 +883,48 @@ pgTest("pg: a persisted publication row failing the CURRENT validator is a typed
       () => store.getPublication("job-1"),
       StateRecordValidationError,
     );
+  } finally {
+    await pool.end();
+  }
+});
+
+pgTest("pg: a live checkpoint row failing the CURRENT validator is replaceable, never poison", async () => {
+  const pool = new Pool({ connectionString: DSN });
+  try {
+    await runControlPlaneMigrations(pool);
+    await truncateAll(pool);
+    const store = new PostgresControlPlaneStore(pool);
+    await createAndClaimRun(store, "run-1", "job-1");
+    // Plant a future-schema (or pre-rule) row that the CURRENT validator
+    // refuses, still inside its TTL. Reads keep refusing it typed (#1561);
+    // a freshly fenced writer must still be able to REPLACE it — an older
+    // planted sequence cannot block the scope until expiry.
+    const planted = { ...makeCheckpoint(), schemaVersion: 2 };
+    await pool.query(
+      `INSERT INTO cp_review_checkpoints
+         (scope_key, run_id, job_id, attempt, seq, checkpoint, created_at_ms, updated_at_ms, expires_at_ms)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`,
+      [
+        checkpointScopeKey(makeCheckpoint().identity),
+        "run-1",
+        "job-1",
+        0,
+        99,
+        JSON.stringify(planted),
+        T0,
+        T0,
+        T0 + 3_600_000,
+      ],
+    );
+    await assert.rejects(
+      () => store.getCheckpoint(checkpointScope(), T0 + 1),
+      StateRecordValidationError,
+    );
+    const record = makeCheckpoint({ sequence: 1 });
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 1), record);
   } finally {
     await pool.end();
   }

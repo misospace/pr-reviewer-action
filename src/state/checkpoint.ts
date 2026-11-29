@@ -21,6 +21,7 @@ import {
   CHECKPOINT_MAX_ENCODED_BYTES,
   validateCheckpointScope,
   validateReviewCheckpoint,
+  type CheckpointIdentity,
   type CheckpointScope,
   type ReviewCheckpointRecord,
 } from "./types.js";
@@ -59,13 +60,52 @@ export function decodeReviewCheckpoint(text: unknown): ReviewCheckpointRecord | 
 /** The exact-match storage key of one scope. The key INCLUDES the exact
  * head and base, so a lookup for any other pair cannot return this
  * checkpoint — cross-head/cross-base reuse is structurally impossible
- * at the store seam, not a policy a caller must remember. */
+ * at the store seam, not a policy a caller must remember. The key does
+ * NOT carry the config/engine fingerprints: a reader asserts those
+ * against the read record with `checkpointIdentityMatches`. */
 export function checkpointScopeKey(scope: CheckpointScope): string {
   const validated = validateCheckpointScope(scope);
   if (validated === null) {
     throw new RangeError("checkpointScopeKey: malformed checkpoint scope");
   }
   return `${validated.platform}/${validated.installationId}/${validated.repoFullName}#${validated.prNumber}@${validated.headSha}/${validated.baseSha}`;
+}
+
+/** The lookup scope one checkpoint identity claims. */
+export function checkpointScopeOf(identity: CheckpointIdentity): CheckpointScope {
+  const validated = validateCheckpointScope(identity);
+  if (validated === null) {
+    throw new RangeError("checkpointScopeOf: malformed checkpoint identity");
+  }
+  return validated;
+}
+
+/** What a resume must re-assert before trusting a read checkpoint. The
+ * scope key binds forge/repo/PR and the exact head/base structurally,
+ * but the effective config and engine-schema fingerprints can change
+ * WITHOUT either SHA moving, so the store read stays scope-keyed and
+ * the consumer asserts identity field-for-field here (the write fence
+ * already refuses writers whose config claim drifts from the live run;
+ * this is the read-side half of the same rule). A malformed `expected`
+ * matches nothing. */
+export function checkpointIdentityMatches(
+  record: ReviewCheckpointRecord,
+  expected: CheckpointScope &
+    Pick<CheckpointIdentity, "configFingerprint" | "engineFingerprint">,
+): boolean {
+  const scope = validateCheckpointScope(expected);
+  if (scope === null) return false;
+  const identity = record.identity;
+  return (
+    identity.platform === scope.platform &&
+    identity.installationId === scope.installationId &&
+    identity.repoFullName === scope.repoFullName &&
+    identity.prNumber === scope.prNumber &&
+    identity.headSha === scope.headSha &&
+    identity.baseSha === scope.baseSha &&
+    identity.configFingerprint === expected.configFingerprint &&
+    identity.engineFingerprint === expected.engineFingerprint
+  );
 }
 
 /** Fold arbitrary text into the bounded, single-line, sanitizer-fixed
@@ -84,7 +124,12 @@ export function sanitizeCheckpointLine(
   const redacted = redactText(folded);
   const trimmed = redacted.trim();
   if (trimmed.length <= maxChars) return trimmed;
-  return `${Array.from(trimmed).slice(0, maxChars).join("")}`;
+  // Cap in UTF-16 units, the same counting the schema's string bounds
+  // use (a code-point cap lets astral characters overshoot); drop a
+  // trailing high surrogate so no pair is ever split.
+  const lead = trimmed.charCodeAt(maxChars - 1);
+  const end = lead >= 0xd800 && lead <= 0xdbff ? maxChars - 1 : maxChars;
+  return trimmed.slice(0, end);
 }
 
 /** Write-time clock rule a store fence checks alongside the lease fence

@@ -15,6 +15,8 @@ import {
   InMemoryControlPlaneStore,
   StateConflictError,
   assertFreshCheckpoint,
+  checkpointIdentityMatches,
+  checkpointScopeOf,
   decodeReviewCheckpoint,
   encodeReviewCheckpoint,
   newRunRecord,
@@ -23,6 +25,7 @@ import {
   validateReviewCheckpoint,
   type CheckpointScope,
   type ReviewCheckpointRecord,
+  type CheckpointIdentity,
   type RunRecord,
   type StateMutation,
   type UsageRecord,
@@ -312,6 +315,23 @@ test("sanitizeCheckpointLine is idempotent under re-validation", () => {
   }
 });
 
+test("sanitizeCheckpointLine caps in UTF-16 units, the same counting the schema bounds use", () => {
+  // The validator's string caps count UTF-16 units; a code-point cap
+  // would let astral characters overshoot and get the record refused.
+  const astral = "\u{1F600}".repeat(400);
+  const even = sanitizeCheckpointLine(astral, 100);
+  assert.equal(even.length, 100);
+  assert.equal(even, "\u{1F600}".repeat(50));
+  // An odd cap must not split the surrogate pair straddling the bound.
+  const odd = sanitizeCheckpointLine(astral, 101);
+  assert.equal(odd.length, 100);
+  assert.notEqual(
+    validateReviewCheckpoint(makeRaw({}, { outstandingLeads: [{ kind: "k", detail: odd }] })),
+    null,
+    "a truncated astral value must satisfy the schema bound",
+  );
+});
+
 test("a credential used as a property name is detected at the boundary and never persists", () => {
   // #252: the shared durable-content fence itself must flag a credential
   // sitting in a property NAME.
@@ -573,6 +593,29 @@ test("a malformed scope throws at the read boundary", async () => {
     () => store.getCheckpoint({ ...SCOPE, prNumber: 0 }, T0 + 1),
     /malformed checkpoint scope/,
   );
+});
+
+test("checkpointScopeOf projects the lookup scope from a checkpoint identity", () => {
+  assert.deepEqual(checkpointScopeOf(validRecord().identity), SCOPE);
+  assert.throws(
+    () =>
+      checkpointScopeOf({ ...validRecord().identity, prNumber: 0 } as unknown as CheckpointIdentity),
+    /malformed checkpoint identity/,
+  );
+});
+
+test("checkpointIdentityMatches pins the fingerprints a scope key cannot carry", () => {
+  const record = validRecord();
+  const current = { ...SCOPE, configFingerprint: CONFIG_FP, engineFingerprint: ENGINE_FP };
+  assert.equal(checkpointIdentityMatches(record, current), true);
+  // A checkpoint written under a different effective config or engine
+  // schema shares the scope key but must never be trusted for resume.
+  assert.equal(checkpointIdentityMatches(record, { ...current, configFingerprint: "0".repeat(16) }), false);
+  assert.equal(checkpointIdentityMatches(record, { ...current, engineFingerprint: "0".repeat(16) }), false);
+  assert.equal(checkpointIdentityMatches(record, { ...current, headSha: "9999999999999" }), false);
+  assert.equal(checkpointIdentityMatches(record, { ...current, prNumber: 8 }), false);
+  // A malformed expectation matches nothing; it never throws.
+  assert.equal(checkpointIdentityMatches(record, { ...current, headSha: "not-a-sha" }), false);
 });
 
 // ── I. expiry reads and purge ───────────────────────────────────────────

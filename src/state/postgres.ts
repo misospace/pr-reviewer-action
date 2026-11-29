@@ -795,14 +795,16 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           [scopeKey],
         );
         // An expired existing checkpoint is absent for the write too
-        // (same reading as the read path and the in-memory backend) —
-        // and is deliberately NOT validated here, so a row no CURRENT
-        // validator would accept can always be replaced, never poison
-        // the scope.
+        // (same reading as the read path and the in-memory backend). A
+        // LIVE row that fails the CURRENT validator (e.g. after a
+        // future schemaVersion bump) is treated exactly like the
+        // expired case: never compared, always replaceable, so a
+        // pre-rule row can never poison the scope against a freshly
+        // fenced writer. Reads still refuse it typed (#1561).
+        const row = (existingResult.rowCount ?? 0) > 0 ? existingResult.rows[0]! : undefined;
         const live =
-          (existingResult.rowCount ?? 0) > 0 &&
-          safeCount(existingResult.rows[0]!["expires_at_ms"]) > mutation.nowMs
-            ? mapCheckpoint(existingResult.rows[0]!)
+          row !== undefined && safeCount(row["expires_at_ms"]) > mutation.nowMs
+            ? validateReviewCheckpoint(row["checkpoint"]) ?? undefined
             : undefined;
         if (live !== undefined) {
           const sameWriter =

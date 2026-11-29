@@ -54,7 +54,9 @@ export {
 
 export {
   assertFreshCheckpoint,
+  checkpointIdentityMatches,
   checkpointScopeKey,
+  checkpointScopeOf,
   decodeReviewCheckpoint,
   encodeReviewCheckpoint,
   sanitizeCheckpointLine,
