@@ -1895,6 +1895,14 @@ test("#1831: trace evidence cannot settle folded raw versions, but exact-case tr
   assert.notEqual(evaluateRowEvidence(tag!, row.text, folded).state, "receipt-backed");
   const exact = traceLedger("1.0.0-RC1");
   assert.equal(evaluateRowEvidence(tag!, row.text, exact).state, "receipt-backed");
+  for (const version of ["1.0.0-RC1.foo", "1.0.0-RC1.2", "9.1.0.0-RC1"]) {
+    assert.equal(evaluateRowEvidence(tag!, row.text, traceLedger(version)).state, "receipt-mismatch", version);
+  }
+  const compare = buildEvidenceLedger({
+    toolCalls: [{ tool: "web_fetch", args: { url: "https://github.com/astro/astro/compare/1.0.0-RC1...1.0.1" }, status: "ok" }],
+    toolResults: [{ status: "ok", result: { content: "compared" } }],
+  });
+  assert.equal(evaluateRowEvidence(tag!, row.text, compare).state, "receipt-backed");
   const unicodePrefix = traceLedger("İ/1.0.0-RC1");
   assert.equal(evaluateRowEvidence(tag!, row.text, unicodePrefix).state, "receipt-backed",
     "a non-ASCII prefix must not shift offsets used for ASCII version boundaries");

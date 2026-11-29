@@ -1345,10 +1345,11 @@ function rawVersionCarries(identity: string, token: string): boolean {
     const end = at + token.length;
     const before = at === 0 ? "" : identity[at - 1]!;
     const after = end === identity.length ? "" : identity[end]!;
-    const afterDotDigit = after === "." && end + 1 < identity.length && /[0-9]/.test(identity[end + 1]!);
-    const startsAtBoundary = before === "" || !extendsSha(before)
-      || (before.toLowerCase() === "v" && (at === 1 || !extendsSha(identity[at - 2]!)));
-    if (!extendsVersion(after) && !afterDotDigit && startsAtBoundary) return true;
+    const dottedContinuation = after === "." && /^[0-9A-Za-z]/.test(identity[end + 1] ?? "");
+    const numericPrefix = before === "." && /[0-9]/.test(identity[at - 2] ?? "");
+    const startsAtBoundary = !numericPrefix && (before === "" || !extendsSha(before)
+      || (before.toLowerCase() === "v" && (at === 1 || !extendsSha(identity[at - 2]!))));
+    if (!extendsVersion(after) && !dottedContinuation && startsAtBoundary) return true;
     at = identity.indexOf(token, at + 1);
   }
   return false;
