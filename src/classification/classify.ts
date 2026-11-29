@@ -4524,23 +4524,24 @@ function canonicalImageSlug(repo: string): string | null {
  * added diff lines for the slug; `multiToken` records that one recorded
  * value carried TWO OR MORE version tokens — a dependency RANGE such as
  * `">=1.0.0 <2.0.0"` — so that slug's tokens do not describe an old→new
- * install transition. `caseCollision` (#1826, review of #1825) records that
- * the slug's tokens were recorded from changed lines whose RAW dependency
- * names differ only in case (`node_modules/@Foo/Bar` removed vs
- * `node_modules/@foo/bar` added): the case-folded slug merges blocks of
- * different spellings, so such a pair never proves an install transition
- * anyone made — it re-spells one. `noncanonicalVersion` (review of #1825)
- * records that a sided version token was RAW-spelled with uppercase (a
- * prerelease or build like `1.0.0-RC1`): version case IS published identity,
- * and the recorded token is already case-folded, so a comparison could match
- * a different lowercase release the registry also publishes. The capture is
- * observation-only: it never changes the parse, the fail-closed decisions, or
- * the returned scope. */
+ * install transition. `minusSpellings`/`plusSpellings` (#1826) map each sided
+ * token to the RAW block identities it was recorded under (quotes and
+ * `node_modules/` stripped, scope marker kept): a clean bump requires the old
+ * and new tokens to share exactly one identity, so a case-folded slug
+ * (`@Foo/Bar` removed vs `@foo/bar` added) or a scoped/unscoped merge never
+ * proves an install transition anyone made — it re-spells one.
+ * `noncanonicalVersion` (review of #1825) records that a sided version token
+ * was RAW-spelled with uppercase (a prerelease or build like `1.0.0-RC1`):
+ * version case IS published identity, and the recorded token is already
+ * case-folded, so a comparison could match a different lowercase release the
+ * registry also publishes. The capture is observation-only: it never changes
+ * the parse, the fail-closed decisions, or the returned scope. */
 export interface DependencyScopeSideProvenance {
   minus: Set<string>;
   plus: Set<string>;
   multiToken: boolean;
-  caseCollision: boolean;
+  minusSpellings: Map<string, Set<string>>;
+  plusSpellings: Map<string, Set<string>>;
   noncanonicalVersion: boolean;
 }
 
@@ -4641,11 +4642,12 @@ export function parseDependencyScope(
   // their package within this hunk) but NEVER create scope entries
   // themselves.
   let braceDepth = 0;
-  let currentBlockSlug: string | null = null;
-  // #1826 (review of #1825): the RAW (not case-folded) package name of the
-  // block currentBlockSlug was established from — the spelling the version
-  // lines inside this block were recorded under.
-  let currentBlockRawName = "";
+  // #1826: block identity is SIDE-SPECIFIC. A changed block header on one
+  // side must never establish the other side's identity, or a case-changing
+  // header would launder both version tokens into one spelling.
+  type BlockAttribution = { slug: string | null; rawName: string };
+  let minusBlock: BlockAttribution = { slug: null, rawName: "" };
+  let plusBlock: BlockAttribution = { slug: null, rawName: "" };
   let npmSectionDepth = 0;
   let chartSlug: string | null = null;
   let imageAnchor: { slug: string; kind: "image" | "chart" } | null = null;
@@ -4665,8 +4667,8 @@ export function parseDependencyScope(
   const imageHunkBuffer: Array<{ raw: string; changed: boolean }> = [];
   const resetAttribution = (): void => {
     braceDepth = 0;
-    currentBlockSlug = null;
-    currentBlockRawName = "";
+    minusBlock = { slug: null, rawName: "" };
+    plusBlock = { slug: null, rawName: "" };
     npmSectionDepth = 0;
     chartSlug = null;
     imageAnchor = null;
@@ -4683,30 +4685,35 @@ export function parseDependencyScope(
     if (npmSides === undefined) return undefined;
     let sides = npmSides.get(slug);
     if (sides === undefined) {
-      sides = { minus: new Set<string>(), plus: new Set<string>(), multiToken: false, caseCollision: false, noncanonicalVersion: false };
+      sides = {
+        minus: new Set<string>(),
+        plus: new Set<string>(),
+        multiToken: false,
+        minusSpellings: new Map<string, Set<string>>(),
+        plusSpellings: new Map<string, Set<string>>(),
+        noncanonicalVersion: false,
+      };
       npmSides.set(slug, sides);
     }
     return sides;
   };
-  // #1826 (review of #1825): the first raw spelling a slug's SIDED version
-  // tokens were recorded under (quotes / `node_modules/` / leading `@`
-  // stripped — the only raw variation left that still case-folds to the same
-  // slug IS case). A second, byte-different spelling of the same slug is a
-  // case collision; the observation never touches the parse.
-  const recordedSpellings = new Map<string, string>();
-  const noteRecordedSpelling = (slug: string, rawName: string): void => {
+  // #1826: the RAW block identity each SIDED token was recorded under (quotes
+  // and `node_modules/` stripped, scope marker kept — `@foo/bar` and
+  // `foo/bar` are different identities). The clean-bump consumer requires the
+  // old and new tokens to share exactly one identity.
+  const noteRecordedSpelling = (slug: string, rawName: string, sign: "+" | "-", version: string): void => {
     if (npmSides === undefined) return;
-    const spelling = rawName.trim().replace(/^["']|["']$/g, "").replace(/^node_modules\//, "").replace(/^@/, "");
-    if (spelling === "" || spelling.toLowerCase() !== slug) return;
-    const prior = recordedSpellings.get(slug);
-    if (prior === undefined) {
-      recordedSpellings.set(slug, spelling);
-      return;
+    const spelling = rawName.trim().replace(/^["']|["']$/g, "").replace(/^node_modules\//, "");
+    if (spelling === "" || spelling.replace(/^@/, "").toLowerCase() !== slug) return;
+    const sides = sideProvenance(slug);
+    if (sides === undefined) return;
+    const byVersion = sign === "-" ? sides.minusSpellings : sides.plusSpellings;
+    let spellings = byVersion.get(version);
+    if (spellings === undefined) {
+      spellings = new Set<string>();
+      byVersion.set(version, spellings);
     }
-    if (prior !== spelling) {
-      const sides = sideProvenance(slug);
-      if (sides !== undefined) sides.caseCollision = true;
-    }
+    spellings.add(spelling);
   };
   const recordVersion = (slug: string, version: string, sign?: "+" | "-", spelling?: string): void => {
     const entry = entries.get(slug);
@@ -4718,7 +4725,7 @@ export function parseDependencyScope(
     if (sign === undefined) return;
     const sides = sideProvenance(slug);
     if (sides !== undefined) (sign === "-" ? sides.minus : sides.plus).add(version);
-    if (spelling !== undefined) noteRecordedSpelling(slug, spelling);
+    if (spelling !== undefined) noteRecordedSpelling(slug, spelling, sign, version);
   };
   // Version tokens are extracted ONLY from an exact field VALUE this parser
   // chose deliberately (a manifest dependency pair value, a chart version
@@ -5009,14 +5016,18 @@ export function parseDependencyScope(
         }
         if (braceDepth <= 0) {
           braceDepth = 0;
-          currentBlockSlug = null;
-          currentBlockRawName = "";
+          minusBlock = { slug: null, rawName: "" };
+          plusBlock = { slug: null, rawName: "" };
         } else {
           const block = LOCKFILE_BLOCK_KEY_CAPTURE_RE.exec(content);
           if (block !== null) {
             const name = normalizeSlug(block[1] ?? "");
-            currentBlockSlug = usableSlug(name) ? name : null;
-            currentBlockRawName = block[1] ?? "";
+            const slug = usableSlug(name) ? name : null;
+            const rawName = block[1] ?? "";
+            // A context header is unchanged: it identifies the block on BOTH
+            // sides of the diff.
+            minusBlock = { slug, rawName };
+            plusBlock = { slug, rawName };
           }
         }
       } else if (inManifest) {
@@ -5047,12 +5058,17 @@ export function parseDependencyScope(
       if (block !== null) {
         recordChangedEntry(block[1] ?? "", null);
         const name = normalizeSlug(block[1] ?? "");
-        currentBlockSlug = usableSlug(name) ? name : null;
-        currentBlockRawName = block[1] ?? "";
+        const slug = usableSlug(name) ? name : null;
+        const rawName = block[1] ?? "";
+        // A changed header identifies only its own side; the opposite side
+        // keeps whatever identity its own header (or a context header) set.
+        if (sign === "-") minusBlock = { slug, rawName };
+        else plusBlock = { slug, rawName };
         for (const ch of content) { if (ch === "{") braceDepth += 1; }
         continue;
       }
-      if (braceDepth > 0 && currentBlockSlug !== null) {
+      const blockState = sign === "-" ? minusBlock : plusBlock;
+      if (braceDepth > 0 && blockState.slug !== null) {
         // A changed line inside the package's own attributed block proves
         // the package's entry changed (a version edit or a re-resolution).
         // Its version identity comes ONLY from the actual `"version"`
@@ -5061,7 +5077,7 @@ export function parseDependencyScope(
         if (!NPM_STRUCTURAL_LINE_RE.test(content)) {
           // #1826: record under the block's RAW spelling too — the side
           // capture needs the spelling the version was recorded under.
-          recordChangedEntry(currentBlockRawName === "" ? currentBlockSlug : currentBlockRawName, lockfileVersionFieldValue(content), undefined, sign === "-" || sign === "+" ? sign : undefined);
+          recordChangedEntry(blockState.rawName === "" ? blockState.slug : blockState.rawName, lockfileVersionFieldValue(content), undefined, sign === "-" || sign === "+" ? sign : undefined);
         }
       } else if (lockfileContentUnattributable(content, braceDepth)) {
         // #1657 (review round 9): a changed field line this hunk cannot
@@ -5079,7 +5095,11 @@ export function parseDependencyScope(
         if (ch === "{") braceDepth += 1;
         else if (ch === "}") braceDepth -= 1;
       }
-      if (braceDepth <= 0) { braceDepth = 0; currentBlockSlug = null; currentBlockRawName = ""; }
+      if (braceDepth <= 0) {
+        braceDepth = 0;
+        minusBlock = { slug: null, rawName: "" };
+        plusBlock = { slug: null, rawName: "" };
+      }
       continue;
     }
     if (inManifest) {
