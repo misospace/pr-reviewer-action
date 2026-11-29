@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
+import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact, type DependencyScopeSideProvenance } from "../src/classification/classify.js";
 import type { DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
 import { dependencyObligationForCheckText } from "../src/tools/loop.js";
 import {
@@ -4461,6 +4461,50 @@ test("#1657 (round 3): a dependency surface this parser does not read fails the 
 test("#1657 (round 3): hostile or unrepresentable changed dependency identities fail closed", () => {
   const hostile = "diff --git a/package-lock.json b/package-lock.json\n-    \"node_modules/../evil\": {\n";
   assert.deepEqual(parseDependencyScope(hostile), { available: false });
+});
+
+// ── #1826: the case-folded slug is an observation, not an identity. The
+//    producer records the RAW block identity each sided token came from so
+//    the clean-bump consumer can refuse a pair the diff never made.
+
+test("#1826: sided tokens carry their raw block identity, including the scope marker", () => {
+  const diff =
+    "diff --git a/package-lock.json b/package-lock.json\n" +
+    "@@ -1,8 +1,8 @@\n" +
+    "     \"node_modules/@Foo/Bar\": {\n" +
+    "-      \"version\": \"1.0.0\",\n" +
+    "       \"license\": \"MIT\"\n" +
+    "     },\n" +
+    "+    \"node_modules/@foo/bar\": {\n" +
+    "+      \"version\": \"2.0.0\",\n" +
+    "+      \"license\": \"MIT\"\n" +
+    "     }\n";
+  const sides = new Map<string, DependencyScopeSideProvenance>();
+  // The scope parse itself stays observation-only: the case-folded slug still
+  // records both tokens.
+  assert.deepEqual(parseDependencyScope(diff, sides), {
+    available: true,
+    entries: [{ slug: "foo/bar", versions: ["1.0.0", "2.0.0"] }],
+  });
+  const provenance = sides.get("foo/bar")!;
+  assert.deepEqual([...provenance.minusSpellings.get("1.0.0")!], ["@Foo/Bar"]);
+  assert.deepEqual([...provenance.plusSpellings.get("2.0.0")!], ["@foo/bar"]);
+  // The scope marker is identity, not spelling: a scoped/unscoped pair is
+  // equally distinct even when the case matches.
+  const scoped = new Map<string, DependencyScopeSideProvenance>();
+  parseDependencyScope(
+    "diff --git a/package-lock.json b/package-lock.json\n" +
+    "@@ -1,8 +1,8 @@\n" +
+    "-    \"node_modules/@foo/bar\": {\n" +
+    "-      \"version\": \"1.0.0\",\n" +
+    "-    },\n" +
+    "+    \"node_modules/foo/bar\": {\n" +
+    "+      \"version\": \"2.0.0\",\n" +
+    "+    },\n",
+    scoped,
+  );
+  assert.deepEqual([...scoped.get("foo/bar")!.minusSpellings.get("1.0.0")!], ["@foo/bar"]);
+  assert.deepEqual([...scoped.get("foo/bar")!.plusSpellings.get("2.0.0")!], ["foo/bar"]);
 });
 
 // ── #1657 (review round 8): attribution is HUNK-LOCAL and version

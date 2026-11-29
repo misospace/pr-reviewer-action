@@ -280,6 +280,16 @@ test("case-colliding blocks never pair as a clean bump (regression #1826)", () =
     '-    "Chalk": "^5.3.0"',
     '+    "chalk": "^5.4.1"',
   ])), []);
+  // The same normalization class: the scope marker is identity, so a
+  // scoped/unscoped pair never merges into one clean bump either.
+  assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
+    '-    "node_modules/@foo/bar": {',
+    '-      "version": "1.0.0"',
+    '-    },',
+    '+    "node_modules/foo/bar": {',
+    '+      "version": "2.0.0"',
+    '+    },',
+  ])), []);
   // Control: identical block casing IS the ordinary recorded transition.
   assert.deepEqual(npmPackageChangesFromDiff(lockfileDiff([
     '-    "node_modules/@foo/bar": {',

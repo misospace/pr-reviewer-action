@@ -4524,23 +4524,24 @@ function canonicalImageSlug(repo: string): string | null {
  * added diff lines for the slug; `multiToken` records that one recorded
  * value carried TWO OR MORE version tokens — a dependency RANGE such as
  * `">=1.0.0 <2.0.0"` — so that slug's tokens do not describe an old→new
- * install transition. `caseCollision` (#1826, review of #1825) records that
- * the slug's tokens were recorded from changed lines whose RAW dependency
- * names differ only in case (`node_modules/@Foo/Bar` removed vs
- * `node_modules/@foo/bar` added): the case-folded slug merges blocks of
- * different spellings, so such a pair never proves an install transition
- * anyone made — it re-spells one. `noncanonicalVersion` (review of #1825)
- * records that a sided version token was RAW-spelled with uppercase (a
- * prerelease or build like `1.0.0-RC1`): version case IS published identity,
- * and the recorded token is already case-folded, so a comparison could match
- * a different lowercase release the registry also publishes. The capture is
- * observation-only: it never changes the parse, the fail-closed decisions, or
- * the returned scope. */
+ * install transition. `minusSpellings`/`plusSpellings` (#1826) map each sided
+ * token to the RAW block identities it was recorded under (quotes and
+ * `node_modules/` stripped, scope marker kept): a clean bump requires the old
+ * and new tokens to share exactly one identity, so a case-folded slug
+ * (`@Foo/Bar` removed vs `@foo/bar` added) or a scoped/unscoped merge never
+ * proves an install transition anyone made — it re-spells one.
+ * `noncanonicalVersion` (review of #1825) records that a sided version token
+ * was RAW-spelled with uppercase (a prerelease or build like `1.0.0-RC1`):
+ * version case IS published identity, and the recorded token is already
+ * case-folded, so a comparison could match a different lowercase release the
+ * registry also publishes. The capture is observation-only: it never changes
+ * the parse, the fail-closed decisions, or the returned scope. */
 export interface DependencyScopeSideProvenance {
   minus: Set<string>;
   plus: Set<string>;
   multiToken: boolean;
-  caseCollision: boolean;
+  minusSpellings: Map<string, Set<string>>;
+  plusSpellings: Map<string, Set<string>>;
   noncanonicalVersion: boolean;
 }
 
@@ -4683,30 +4684,35 @@ export function parseDependencyScope(
     if (npmSides === undefined) return undefined;
     let sides = npmSides.get(slug);
     if (sides === undefined) {
-      sides = { minus: new Set<string>(), plus: new Set<string>(), multiToken: false, caseCollision: false, noncanonicalVersion: false };
+      sides = {
+        minus: new Set<string>(),
+        plus: new Set<string>(),
+        multiToken: false,
+        minusSpellings: new Map<string, Set<string>>(),
+        plusSpellings: new Map<string, Set<string>>(),
+        noncanonicalVersion: false,
+      };
       npmSides.set(slug, sides);
     }
     return sides;
   };
-  // #1826 (review of #1825): the first raw spelling a slug's SIDED version
-  // tokens were recorded under (quotes / `node_modules/` / leading `@`
-  // stripped — the only raw variation left that still case-folds to the same
-  // slug IS case). A second, byte-different spelling of the same slug is a
-  // case collision; the observation never touches the parse.
-  const recordedSpellings = new Map<string, string>();
-  const noteRecordedSpelling = (slug: string, rawName: string): void => {
+  // #1826: the RAW block identity each SIDED token was recorded under (quotes
+  // and `node_modules/` stripped, scope marker kept — `@foo/bar` and
+  // `foo/bar` are different identities). The clean-bump consumer requires the
+  // old and new tokens to share exactly one identity.
+  const noteRecordedSpelling = (slug: string, rawName: string, sign: "+" | "-", version: string): void => {
     if (npmSides === undefined) return;
-    const spelling = rawName.trim().replace(/^["']|["']$/g, "").replace(/^node_modules\//, "").replace(/^@/, "");
-    if (spelling === "" || spelling.toLowerCase() !== slug) return;
-    const prior = recordedSpellings.get(slug);
-    if (prior === undefined) {
-      recordedSpellings.set(slug, spelling);
-      return;
+    const spelling = rawName.trim().replace(/^["']|["']$/g, "").replace(/^node_modules\//, "");
+    if (spelling === "" || spelling.replace(/^@/, "").toLowerCase() !== slug) return;
+    const sides = sideProvenance(slug);
+    if (sides === undefined) return;
+    const byVersion = sign === "-" ? sides.minusSpellings : sides.plusSpellings;
+    let spellings = byVersion.get(version);
+    if (spellings === undefined) {
+      spellings = new Set<string>();
+      byVersion.set(version, spellings);
     }
-    if (prior !== spelling) {
-      const sides = sideProvenance(slug);
-      if (sides !== undefined) sides.caseCollision = true;
-    }
+    spellings.add(spelling);
   };
   const recordVersion = (slug: string, version: string, sign?: "+" | "-", spelling?: string): void => {
     const entry = entries.get(slug);
@@ -4718,7 +4724,7 @@ export function parseDependencyScope(
     if (sign === undefined) return;
     const sides = sideProvenance(slug);
     if (sides !== undefined) (sign === "-" ? sides.minus : sides.plus).add(version);
-    if (spelling !== undefined) noteRecordedSpelling(slug, spelling);
+    if (spelling !== undefined) noteRecordedSpelling(slug, spelling, sign, version);
   };
   // Version tokens are extracted ONLY from an exact field VALUE this parser
   // chose deliberately (a manifest dependency pair value, a chart version
