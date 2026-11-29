@@ -55,7 +55,7 @@ function mcpFixture(options: { mcpToken?: string; adminToken?: string; authorize
   const adopted = validateAdoptedRepository({ platform: "github", installationId: "1", repoFullName: "octo/widget", adoptionEpoch: "epoch-1", configFingerprint: "aaaaaaaaaaaaaaaa", headFingerprint: "", enabled: true, adoptedAtMs: 1000, updatedAtMs: 1000 });
   assert.ok(adopted);
   void store.apply([{ kind: "put-adopted-repository", record: adopted! }]);
-  const run = newRunRecord({ runId: "run-1", jobId: "job-github-1", kind: "review", executorIdentity: "local:v1", headSha: JOB.headSha, configFingerprint: "aaaaaaaaaaaaaaaa", attempt: 1 }, 1000);
+  const run = newRunRecord({ runId: "run-1", jobId: "job-github-1", kind: "review", executorIdentity: "local:v1", headSha: JOB.headSha, configFingerprint: "aaaaaaaaaaaaaaaa", platform: JOB.platform, installationId: JOB.installationId, repoFullName: JOB.repoFullName, prNumber: JOB.prNumber, baseSha: JOB.baseSha, attempt: 1 }, 1000);
   void store.apply([{ kind: "create-run", record: run }]);
   const publication = validatePublication({
     jobId: "job-github-1",

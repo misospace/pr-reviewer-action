@@ -151,12 +151,27 @@ const MIGRATION_2_STATEMENTS: readonly string[] = [
   `CREATE INDEX cp_review_checkpoints_expiry_idx ON cp_review_checkpoints (expires_at_ms)`,
 ];
 
+/** Migration 3 (#1854 review): the run's trusted forge scope on `cp_runs`.
+ * The checkpoint write fence binds a checkpoint's claimed
+ * platform/installation/repo/PR/head/base to the run row instead of
+ * trusting the writer, so those claims must be durable. Every column is
+ * added NULLable so pre-existing rows stay loadable: `mapRun` maps NULL to
+ * the unbound sentinel and the fence refuses an unbound scope fail-closed. */
+const MIGRATION_3_STATEMENTS: readonly string[] = [
+  `ALTER TABLE cp_runs ADD COLUMN platform text`,
+  `ALTER TABLE cp_runs ADD COLUMN installation_id text`,
+  `ALTER TABLE cp_runs ADD COLUMN repo_full_name text`,
+  `ALTER TABLE cp_runs ADD COLUMN pr_number bigint`,
+  `ALTER TABLE cp_runs ADD COLUMN base_sha text`,
+];
+
 /** The full forward migration list, ordered by version. New migrations
  * append at the end with the next version number — never rewrite
  * history. */
 export const CONTROL_PLANE_MIGRATIONS: readonly ControlPlaneMigration[] = [
   { version: 1, statements: MIGRATION_1_STATEMENTS },
   { version: 2, statements: MIGRATION_2_STATEMENTS },
+  { version: 3, statements: MIGRATION_3_STATEMENTS },
 ];
 
 /** The planner: which migrations must run to take a database whose

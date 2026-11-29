@@ -106,6 +106,32 @@ test("schema columns carry no secret-bearing names", () => {
   }
 });
 
+/** Column name introduced by an `ALTER TABLE ... ADD COLUMN` statement
+ * ("" when the statement adds none). */
+function addedColumnNameOf(statement: string): string {
+  const match = /^\s*ALTER TABLE \w+ ADD COLUMN ([a-z_0-9]+)\b/.exec(statement);
+  return match === null ? "" : match[1]!;
+}
+
+test("added columns carry no secret-bearing names either", () => {
+  // The same scan has to cover additive DDL: a later migration could
+  // otherwise smuggle a credential-shaped column in via ADD COLUMN.
+  for (const migration of CONTROL_PLANE_MIGRATIONS) {
+    for (const statement of migration.statements) {
+      const name = addedColumnNameOf(statement);
+      if (name === "") continue;
+      assert.equal(
+        COLUMN_FORBIDDEN_PATTERN.test(name),
+        false,
+        `forbidden secret-shaped added column: ${name}`,
+      );
+    }
+  }
+  // Boundary case: the ADD COLUMN form is actually scanned, not silently
+  // skipped because it is not a CREATE TABLE.
+  assert.equal(addedColumnNameOf("ALTER TABLE cp_runs ADD COLUMN api_key text"), "api_key");
+});
+
 test("the column scan flags a secret-shaped column when one appears", () => {
   // Adversarial-boundary rule: the scan is fed the boundary token
   // itself. A synthetic migration statement carrying api_key/token
@@ -143,4 +169,26 @@ test("migration 2 creates cp_review_checkpoints with its only PRIMARY KEY on sco
   const pkLine = table.split("\n").find((line) => line.includes("PRIMARY KEY"));
   assert.notEqual(pkLine, undefined);
   assert.match(pkLine!, /^\s*scope_key\s+text\s+PRIMARY KEY\b/);
+});
+
+test("migration 3 adds the cp_runs forge scope columns nullable", () => {
+  const migration = CONTROL_PLANE_MIGRATIONS.find((m) => m.version === 3);
+  assert.notEqual(migration, undefined, "migration 3 (#1854 run forge scope) exists");
+  const statements = (migration as { statements: readonly string[] }).statements;
+  for (const column of [
+    "platform",
+    "installation_id",
+    "repo_full_name",
+    "pr_number",
+    "base_sha",
+  ]) {
+    const added = statements.filter(
+      (statement) => addedColumnNameOf(statement) === column,
+    );
+    assert.equal(added.length, 1, `exactly one ADD COLUMN ${column}`);
+    assert.match(added[0]!, /^ALTER TABLE cp_runs ADD COLUMN /);
+    // Nullable: a pre-existing row must stay loadable (unbound), so the
+    // additive DDL may not force a value onto it.
+    assert.ok(!/NOT NULL|DEFAULT/i.test(added[0]!), `${column} must stay nullable`);
+  }
 });

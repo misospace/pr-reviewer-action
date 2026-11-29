@@ -222,6 +222,12 @@ function mapRun(row: QueryResultRow): RunRecord {
     resultHeadSha: row["result_head_sha"],
     failureReason: row["failure_reason"],
     supersededByJobId: row["superseded_by_job_id"],
+    // NULL is the pre-#1854 unbound scope; validateRun maps the sentinels.
+    platform: row["platform"] ?? "",
+    installationId: row["installation_id"] ?? "",
+    repoFullName: row["repo_full_name"] ?? "",
+    prNumber: num(row["pr_number"]) ?? 0,
+    baseSha: row["base_sha"] ?? "",
     createdAtMs: num(row["created_at_ms"]),
     updatedAtMs: num(row["updated_at_ms"]),
     startedAtMs: num(row["started_at_ms"]),
@@ -414,8 +420,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
             `INSERT INTO cp_runs
                (run_id, job_id, kind, state, executor_identity, attempt, head_sha, config_fingerprint,
                 lease_owner, lease_expires_at_ms, result_head_sha, failure_reason, superseded_by_job_id,
+                platform, installation_id, repo_full_name, pr_number, base_sha,
                 created_at_ms, updated_at_ms, started_at_ms, finished_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
             [
               record.runId,
               record.jobId,
@@ -430,6 +437,11 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
               record.resultHeadSha,
               record.failureReason,
               record.supersededByJobId,
+              record.platform,
+              record.installationId,
+              record.repoFullName,
+              record.prNumber,
+              record.baseSha,
               record.createdAtMs,
               record.updatedAtMs,
               record.startedAtMs,

@@ -425,10 +425,14 @@ function runLeaseIsLive(record: RunRecord, owner: string, nowMs: number): boolea
  * the run's CURRENT live lease, the run must be non-terminal, and the
  * record's generation/identity claims must match the live run row — a
  * stale worker (lost lease, expired lease, superseded generation, head
- * moved) is refused with a conflict, never applied. Programmer-shaped
- * failures (malformed record, expired-at-write, a record whose identity
- * does not even name the presenting lease) throw before the conflict
- * layer. Returns a refusal reason, or null when the write may proceed. */
+ * moved) is refused with a conflict, never applied. The run row is the
+ * TRUSTED forge-scope authority: the record's platform/installation/repo/
+ * PR/head/base/config claims must each equal the run's own bound values,
+ * so a writer can only checkpoint under its own run's scope (an unbound
+ * legacy run is refused fail-closed). Programmer-shaped failures
+ * (malformed record, expired-at-write, a record whose identity does not
+ * even name the presenting lease) throw before the conflict layer.
+ * Returns a refusal reason, or null when the write may proceed. */
 export function checkpointWriteFence(
   run: RunRecord | undefined,
   record: ReviewCheckpointRecord,
@@ -451,13 +455,42 @@ export function checkpointWriteFence(
   if (run.attempt !== record.identity.attempt) {
     return "put-checkpoint: generation does not match the run";
   }
-  if (run.headSha !== "" && run.headSha !== record.identity.headSha) {
+  if (
+    run.platform === "" ||
+    run.installationId === "" ||
+    run.repoFullName === "" ||
+    run.prNumber === 0
+  ) {
+    return "put-checkpoint: forge scope not bound on the run";
+  }
+  if (run.platform !== record.identity.platform) {
+    return "put-checkpoint: platform does not match the run";
+  }
+  if (run.installationId !== record.identity.installationId) {
+    return "put-checkpoint: installation does not match the run";
+  }
+  if (run.repoFullName !== record.identity.repoFullName) {
+    return "put-checkpoint: repository does not match the run";
+  }
+  if (run.prNumber !== record.identity.prNumber) {
+    return "put-checkpoint: pull request does not match the run";
+  }
+  if (run.headSha === "") {
+    return "put-checkpoint: head not bound on the run";
+  }
+  if (run.headSha !== record.identity.headSha) {
     return "put-checkpoint: head does not match the run";
   }
-  if (
-    run.configFingerprint !== "" &&
-    run.configFingerprint !== record.identity.configFingerprint
-  ) {
+  if (run.baseSha === "") {
+    return "put-checkpoint: base not bound on the run";
+  }
+  if (run.baseSha !== record.identity.baseSha) {
+    return "put-checkpoint: base does not match the run";
+  }
+  if (run.configFingerprint === "") {
+    return "put-checkpoint: config fingerprint not bound on the run";
+  }
+  if (run.configFingerprint !== record.identity.configFingerprint) {
     return "put-checkpoint: config fingerprint does not match the run";
   }
   return null;

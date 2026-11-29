@@ -860,6 +860,11 @@ async function trackRunStart(
       executorIdentity: executorIdentityOf(runtime, request.profiles.executor),
       headSha: record.job.headSha,
       configFingerprint: record.job.configFingerprint,
+      platform: record.job.platform,
+      installationId: record.job.installationId,
+      repoFullName: record.job.repoFullName,
+      prNumber: record.job.prNumber,
+      baseSha: record.job.baseSha,
       attempt: record.attempt,
     },
     {

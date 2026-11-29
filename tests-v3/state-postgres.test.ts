@@ -68,6 +68,11 @@ function seedRunBase(runId: string, jobId: string): RunRecord {
     resultHeadSha: "",
     failureReason: "",
     supersededByJobId: "",
+    platform: "github",
+    installationId: "987",
+    repoFullName: "octo-org/repo",
+    prNumber: 7,
+    baseSha: "1234567abcdef",
     createdAtMs: T0,
     updatedAtMs: T0,
     startedAtMs: 0,
@@ -158,7 +163,12 @@ function makeCheckpoint(
   overrides: {
     runId?: string;
     jobId?: string;
+    platform?: CheckpointScope["platform"];
+    installationId?: string;
+    repoFullName?: string;
     prNumber?: number;
+    baseSha?: string;
+    configFingerprint?: string;
     leaseOwner?: string;
     sequence?: number;
     expiresAtMs?: number;
@@ -168,13 +178,13 @@ function makeCheckpoint(
   const record = validateReviewCheckpoint({
     schemaVersion: 1,
     identity: {
-      platform: "github",
-      installationId: "987",
-      repoFullName: "octo-org/repo",
+      platform: overrides.platform ?? "github",
+      installationId: overrides.installationId ?? "987",
+      repoFullName: overrides.repoFullName ?? "octo-org/repo",
       prNumber: overrides.prNumber ?? 7,
       headSha: "abcdef1234567",
-      baseSha: CP_BASE_SHA,
-      configFingerprint: "abcdef1234567890",
+      baseSha: overrides.baseSha ?? CP_BASE_SHA,
+      configFingerprint: overrides.configFingerprint ?? "abcdef1234567890",
       engineFingerprint: "0987654321fedcba",
       jobId: overrides.jobId ?? "job-1",
       runId: overrides.runId ?? "run-1",
@@ -643,6 +653,60 @@ async function runConformanceBattery(
     );
   });
 
+  await testFn("conformance: a live lease cannot checkpoint under a forged forge scope", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    const forgeries: Array<[string, Parameters<typeof makeCheckpoint>[0], CheckpointScope, string]> = [
+      ["platform", { platform: "forgejo" }, { ...checkpointScope(), platform: "forgejo" }, "platform"],
+      ["installationId", { installationId: "654" }, { ...checkpointScope(), installationId: "654" }, "installation"],
+      ["repoFullName", { repoFullName: "evil-corp/repo" }, { ...checkpointScope(), repoFullName: "evil-corp/repo" }, "repository"],
+      ["prNumber", { prNumber: 8 }, { ...checkpointScope(), prNumber: 8 }, "pull request"],
+      ["baseSha", { baseSha: "9999999999999" }, { ...checkpointScope(), baseSha: "9999999999999" }, "base"],
+      ["configFingerprint", { configFingerprint: "0000111122223333" }, checkpointScope(), "config fingerprint"],
+    ];
+    for (const [field, overrides, forgedScope, reasonPart] of forgeries) {
+      await assert.rejects(
+        () =>
+          store.apply([
+            { kind: "put-checkpoint", record: makeCheckpoint(overrides), leaseOwner: "worker-a", nowMs: T0 + 1 },
+          ]),
+        (error: unknown) =>
+          error instanceof StateConflictError &&
+          error.message === `put-checkpoint: ${reasonPart} does not match the run`,
+        field,
+      );
+      assert.equal(await store.getCheckpoint(forgedScope, T0 + 1), null, field);
+    }
+    assert.equal(await store.getCheckpoint(checkpointScope(), T0 + 1), null);
+  });
+
+  await testFn("conformance: an unbound run scope/head/base/config is refused fail-closed", async () => {
+    await hooks.beforeEach?.();
+    const refusals: Array<[Partial<RunRecord>, string]> = [
+      [{ platform: "" }, "put-checkpoint: forge scope not bound on the run"],
+      [{ installationId: "" }, "put-checkpoint: forge scope not bound on the run"],
+      [{ repoFullName: "" }, "put-checkpoint: forge scope not bound on the run"],
+      [{ prNumber: 0 }, "put-checkpoint: forge scope not bound on the run"],
+      [{ headSha: "" }, "put-checkpoint: head not bound on the run"],
+      [{ baseSha: "" }, "put-checkpoint: base not bound on the run"],
+      [{ configFingerprint: "" }, "put-checkpoint: config fingerprint not bound on the run"],
+    ];
+    for (const [overrides, reason] of refusals) {
+      const store = await makeStore();
+      await store.apply([{ kind: "create-run", record: makeRun("run-1", "job-1", overrides) }]);
+      assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
+      await assert.rejects(
+        () =>
+          store.apply([
+            { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1 },
+          ]),
+        (error: unknown) => error instanceof StateConflictError && error.message === reason,
+        reason,
+      );
+    }
+  });
+
   await testFn("conformance: a checkpoint write with an expired lease is a conflict", async () => {
     await hooks.beforeEach?.();
     const store = await makeStore();
@@ -685,7 +749,10 @@ async function runConformanceBattery(
         nowMs: T0 + 1,
       },
     ]);
-    await createAndClaimRun(store, "run-2", "job-2");
+    // Run B is bound to the PR its checkpoint claims (the fence binds scope
+    // to the run row, #1854).
+    await store.apply([{ kind: "create-run", record: makeRun("run-2", "job-2", { prNumber: 8 }) }]);
+    assert.equal(await store.claimRun("run-2", "worker-a", T0, 1_000_000), true);
     await store.apply([
       {
         kind: "put-checkpoint",
@@ -925,6 +992,45 @@ pgTest("pg: a live checkpoint row failing the CURRENT validator is replaceable, 
       { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
     ]);
     assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 1), record);
+  } finally {
+    await pool.end();
+  }
+});
+
+pgTest("pg: a pre-migration-3 run row with NULL scope columns loads unbound and is refused", async () => {
+  const pool = new Pool({ connectionString: DSN });
+  try {
+    await runControlPlaneMigrations(pool);
+    await truncateAll(pool);
+    const store = new PostgresControlPlaneStore(pool);
+    // The genuine legacy shape: a row written before migration 3, whose
+    // new scope columns are SQL NULL (never the "" sentinel an INSERT of a
+    // sentinel record would store). mapRun must map NULL to the sentinels.
+    await pool.query(
+      `INSERT INTO cp_runs
+         (run_id, job_id, kind, state, executor_identity, attempt, head_sha, config_fingerprint,
+          lease_owner, lease_expires_at_ms, result_head_sha, failure_reason, superseded_by_job_id,
+          created_at_ms, updated_at_ms, started_at_ms, finished_at_ms)
+       VALUES ('run-1', 'job-1', 'review', 'queued', 'local:v1', 0, 'abcdef1234567', 'abcdef1234567890',
+               '', 0, '', '', '', $1, $1, 0, 0)`,
+      [T0],
+    );
+    const loaded = await store.getRun("run-1");
+    assert.equal(loaded?.platform, "");
+    assert.equal(loaded?.installationId, "");
+    assert.equal(loaded?.repoFullName, "");
+    assert.equal(loaded?.prNumber, 0);
+    assert.equal(loaded?.baseSha, "");
+    assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
+    await assert.rejects(
+      () =>
+        store.apply([
+          { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1 },
+        ]),
+      (error: unknown) =>
+        error instanceof StateConflictError &&
+        error.message === "put-checkpoint: forge scope not bound on the run",
+    );
   } finally {
     await pool.end();
   }

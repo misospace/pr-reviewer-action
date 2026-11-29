@@ -77,7 +77,14 @@ authority is not the run row's CURRENT truth:
 - its lease must be live and held by the presenting `leaseOwner`
   (`leaseExpiresAtMs > nowMs`);
 - the record's job id, attempt/generation, head SHA, and config
-  fingerprint must match the live run row.
+  fingerprint must match the live run row;
+- the record's forge scope — platform, installation, repository, PR
+  number, and base SHA — must match the live run row, which carries the
+  job's scope bound at creation (migration 3 adds the `cp_runs` columns).
+  A writer therefore cannot checkpoint under another tenant's scope, and
+  a run whose scope, head, base, or config is UNBOUND (a pre-migration
+  row, or a webhook-sourced job whose installation id is legitimately
+  empty) is refused fail-closed rather than compared.
 
 A stale worker — lost lease, expired lease, superseded generation, head
 moved — can therefore never overwrite or rewind the checkpoint of a
@@ -85,7 +92,12 @@ newer generation. Within one writer generation, `sequence` is monotonic:
 an identical replay of the same sequence is a successful no-op, a
 divergent same-sequence replay is a conflict, and an older sequence is
 refused. A newly fenced generation may replace the scope wholesale
-(the fence just proved it holds the current lease).
+(the fence just proved it holds the current lease). The binding is a
+property of the WRITE path: a checkpoint persisted before scope binding
+existed (an export seed or a migrated row) is not re-checked against its
+run at adoption time — such rows age out through the required TTL and
+terminal cleanup, and #1855's resume must still assert
+`checkpointIdentityMatches` against trusted current-run state.
 
 `getCheckpoint(scope, nowMs)` keys on a scope that INCLUDES the exact
 head and base SHAs, so a lookup for any other head or base cannot
@@ -136,7 +148,10 @@ unique scope keys).
   roundtrip and canonical stability; schema/identity rejection; the
   redaction boundary fed the boundary tokens themselves (#252);
   size/TTL caps; fenced writes and batch atomicity; stale
-  lease/generation refusal; idempotent replay vs divergent replay;
+  lease/generation refusal; scope-forgery refusal (same live lease,
+  forged platform/installation/repo/PR/base/config) and unbound-scope
+  refusal, in the shared conformance battery that runs on both backends;
+  idempotent replay vs divergent replay;
   tenant isolation per scope field; expiry read/purge; terminal cleanup
   across all four terminal states; export/seed round-trip.
 - `tests-v3/state-postgres.test.ts`: the same checkpoint scenarios

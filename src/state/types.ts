@@ -416,6 +416,17 @@ export interface RunRecord {
   /** jobId of the generation that superseded this run; "" unless
    * superseded (mirrors `JobRecord.supersededByJobId`). */
   readonly supersededByJobId: string;
+  /** Forge scope this run is bound to (#1854): the checkpoint write fence
+   * trusts these, not the writer's claims, so a lease can never
+   * checkpoint under another tenant's scope. `""`/`0` is the unbound
+   * sentinel of a pre-#1854 row, which the fence refuses fail-closed. */
+  readonly platform: ControlPlanePlatform | "";
+  readonly installationId: string;
+  readonly repoFullName: string;
+  readonly prNumber: number;
+  /** The review's base/merge-base SHA; "" is legitimate for follow_up
+   * runs, so an empty base is refused by the fence like any unbound field. */
+  readonly baseSha: string;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
   /** First dispatch epoch ms; 0 = never started. */
@@ -454,6 +465,23 @@ export function validateRun(value: unknown): RunRecord | null {
   if (failureReason === null) return null;
   const supersededByJobId = optionalIdentifier(value["supersededByJobId"], 256);
   if (supersededByJobId === null) return null;
+  // #1854 forge scope: absent (a legacy row or export) maps to the unbound
+  // sentinel, which the checkpoint write fence refuses fail-closed.
+  const platform = value["platform"] ?? "";
+  if (platform !== "" && !isPlatform(platform)) return null;
+  const installationId = value["installationId"] ?? "";
+  if (
+    installationId !== "" &&
+    !(isString(installationId) && INSTALLATION_ID_PATTERN.test(installationId))
+  ) {
+    return null;
+  }
+  const repoFullName = optionalIdentifier(value["repoFullName"] ?? "", 256);
+  if (repoFullName === null) return null;
+  const prNumber = value["prNumber"] ?? 0;
+  if (!isSafeNonNegativeInteger(prNumber)) return null;
+  const baseSha = shaOrEmpty(value["baseSha"] ?? "");
+  if (baseSha === null) return null;
   const createdAtMs = value["createdAtMs"];
   if (!isSafeNonNegativeInteger(createdAtMs)) return null;
   const updatedAtMs = value["updatedAtMs"];
@@ -476,6 +504,11 @@ export function validateRun(value: unknown): RunRecord | null {
     resultHeadSha,
     failureReason,
     supersededByJobId,
+    platform,
+    installationId,
+    repoFullName,
+    prNumber,
+    baseSha,
     createdAtMs,
     updatedAtMs,
     startedAtMs,
@@ -499,6 +532,11 @@ export function newRunRecord(
     readonly executorIdentity: string;
     readonly headSha: string;
     readonly configFingerprint: string;
+    readonly platform: ControlPlanePlatform;
+    readonly installationId: string;
+    readonly repoFullName: string;
+    readonly prNumber: number;
+    readonly baseSha: string;
     readonly attempt?: number;
   },
   nowMs: number,
@@ -509,6 +547,25 @@ export function newRunRecord(
   const attempt = input.attempt ?? 0;
   if (!isSafeNonNegativeInteger(attempt)) {
     throw new RangeError(`attempt must be a safe non-negative integer, got ${String(attempt)}`);
+  }
+  // A production run is always born from a ReviewJob, so its forge scope is
+  // known at creation and must be bound (baseSha may legitimately be "" for
+  // a follow_up); an unbound scope only ever comes from a legacy row.
+  // `installationId` is the one dimension a webhook-sourced job may
+  // legitimately omit: such a run stays unbound there and the checkpoint
+  // write fence refuses it fail-closed.
+  if (
+    !isPlatform(input.platform) ||
+    !(
+      input.installationId === "" ||
+      (typeof input.installationId === "string" &&
+        INSTALLATION_ID_PATTERN.test(input.installationId))
+    ) ||
+    identifier(input.repoFullName, 256) === null ||
+    !isSafeNonNegativeInteger(input.prNumber) ||
+    input.prNumber < 1
+  ) {
+    throw new RangeError("newRunRecord: forge scope must be bound on a new run");
   }
   const seeded = validateRun({
     runId: input.runId,
@@ -524,6 +581,11 @@ export function newRunRecord(
     resultHeadSha: "",
     failureReason: "",
     supersededByJobId: "",
+    platform: input.platform,
+    installationId: input.installationId,
+    repoFullName: input.repoFullName,
+    prNumber: input.prNumber,
+    baseSha: input.baseSha,
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
     startedAtMs: 0,

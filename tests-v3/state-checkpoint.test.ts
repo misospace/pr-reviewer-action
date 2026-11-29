@@ -139,6 +139,13 @@ async function leasedRun(options: {
   attempt?: number;
   owner?: string;
   leaseTtlMs?: number;
+  platform?: Exclude<RunRecord["platform"], "">;
+  installationId?: string;
+  repoFullName?: string;
+  prNumber?: number;
+  baseSha?: string;
+  headSha?: string;
+  configFingerprint?: string;
 } = {}): Promise<{ store: InMemoryControlPlaneStore; run: RunRecord }> {
   const store = options.store ?? new InMemoryControlPlaneStore();
   const run = newRunRecord(
@@ -147,8 +154,13 @@ async function leasedRun(options: {
       jobId: options.jobId ?? "job-1",
       kind: "review",
       executorIdentity: "local:v1",
-      headSha: HEAD_SHA,
-      configFingerprint: CONFIG_FP,
+      headSha: options.headSha ?? HEAD_SHA,
+      configFingerprint: options.configFingerprint ?? CONFIG_FP,
+      platform: options.platform ?? "github",
+      installationId: options.installationId ?? "987",
+      repoFullName: options.repoFullName ?? "octo-org/repo",
+      prNumber: options.prNumber ?? 7,
+      baseSha: options.baseSha ?? BASE_SHA,
       attempt: options.attempt ?? 0,
     },
     T0,
@@ -512,6 +524,103 @@ test("a record naming a different lease owner than the writing lease is a plain 
   assert.deepEqual(await store.getCheckpoint(SCOPE, T0 + 2), stored);
 });
 
+// ── F2. forge-scope binding on the run row (#1854 review) ───────────────
+
+const FORGERY: Array<[string, Mutable, CheckpointScope, string]> = [
+  ["platform", { platform: "forgejo" }, { ...SCOPE, platform: "forgejo" }, "platform"],
+  ["installationId", { installationId: "654" }, { ...SCOPE, installationId: "654" }, "installation"],
+  ["repoFullName", { repoFullName: "evil-corp/repo" }, { ...SCOPE, repoFullName: "evil-corp/repo" }, "repository"],
+  ["prNumber", { prNumber: 8 }, { ...SCOPE, prNumber: 8 }, "pull request"],
+  ["baseSha", { baseSha: "9999999999999" }, { ...SCOPE, baseSha: "9999999999999" }, "base"],
+  ["configFingerprint", { configFingerprint: "0000111122223333" }, SCOPE, "config fingerprint"],
+];
+
+test("a live lease cannot checkpoint under a forged forge scope", async () => {
+  const { store } = await leasedRun();
+  for (const [field, identityOverride, forgedScope, reasonPart] of FORGERY) {
+    const forged = validRecord(identityOverride);
+    await assert.rejects(
+      () => store.apply([putCheckpoint(forged, "worker-a", T0 + 1)]),
+      (error: unknown) =>
+        error instanceof StateConflictError &&
+        error.message === `put-checkpoint: ${reasonPart} does not match the run`,
+      field,
+    );
+    assert.equal(await store.getCheckpoint(forgedScope, T0 + 1), null, field);
+  }
+  assert.equal(await store.getCheckpoint(SCOPE, T0 + 1), null, "nothing written under the own scope either");
+});
+
+/** A run row shaped like a pre-#1854 record: the forge scope / head / base /
+ * config fields carry their unbound sentinels, which `validateRun` still
+ * accepts so the row loads. */
+function legacyRun(overrides: Mutable): RunRecord {
+  return {
+    runId: "run-1",
+    jobId: "job-1",
+    kind: "review",
+    state: "queued",
+    executorIdentity: "local:v1",
+    attempt: 0,
+    headSha: HEAD_SHA,
+    configFingerprint: CONFIG_FP,
+    leaseOwner: "",
+    leaseExpiresAtMs: 0,
+    resultHeadSha: "",
+    failureReason: "",
+    supersededByJobId: "",
+    platform: "github",
+    installationId: "987",
+    repoFullName: "octo-org/repo",
+    prNumber: 7,
+    baseSha: BASE_SHA,
+    createdAtMs: T0,
+    updatedAtMs: T0,
+    startedAtMs: 0,
+    finishedAtMs: 0,
+    ...overrides,
+  };
+}
+
+test("a run whose forge scope is unbound is refused fail-closed", async () => {
+  const unbound = [
+    { platform: "" },
+    { installationId: "" },
+    { repoFullName: "" },
+    { prNumber: 0 },
+  ];
+  for (const overrides of unbound) {
+    const store = new InMemoryControlPlaneStore();
+    await store.apply([{ kind: "create-run", record: legacyRun(overrides) }]);
+    assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
+    await assert.rejects(
+      () => store.apply([putCheckpoint(validRecord(), "worker-a", T0 + 1)]),
+      (error: unknown) =>
+        error instanceof StateConflictError &&
+        error.message === "put-checkpoint: forge scope not bound on the run",
+      JSON.stringify(overrides),
+    );
+  }
+});
+
+test("a run with an unbound head, base, or config fingerprint is refused", async () => {
+  const unbound: Array<[Mutable, string]> = [
+    [{ headSha: "" }, "put-checkpoint: head not bound on the run"],
+    [{ baseSha: "" }, "put-checkpoint: base not bound on the run"],
+    [{ configFingerprint: "" }, "put-checkpoint: config fingerprint not bound on the run"],
+  ];
+  for (const [overrides, reason] of unbound) {
+    const store = new InMemoryControlPlaneStore();
+    await store.apply([{ kind: "create-run", record: legacyRun(overrides) }]);
+    assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
+    await assert.rejects(
+      () => store.apply([putCheckpoint(validRecord(), "worker-a", T0 + 1)]),
+      (error: unknown) => error instanceof StateConflictError && error.message === reason,
+      reason,
+    );
+  }
+});
+
 // ── G. idempotency / sequence / generation replacement ──────────────────
 
 test("an identical replay of the same sequence is a byte-identical no-op", async () => {
@@ -632,7 +741,7 @@ test("purgeExpiredCheckpoints removes exactly the expired rows and reports the c
   const store = new InMemoryControlPlaneStore();
   const a = await leasedRun({ store });
   await a.store.apply([putCheckpoint(validRecord({}, { expiresAtMs: T0 + 100 }))]);
-  const b = await leasedRun({ store, runId: "run-2", jobId: "job-2" });
+  const b = await leasedRun({ store, runId: "run-2", jobId: "job-2", prNumber: 8 });
   await b.store.apply([
     putCheckpoint(validRecord({ runId: "run-2", jobId: "job-2", prNumber: 8 }, { expiresAtMs: T0 + 500_000 }), "worker-a", T0 + 2),
   ]);
@@ -685,7 +794,7 @@ test("terminal cleanup of one run never clears another run's checkpoint at a dif
   const store = new InMemoryControlPlaneStore();
   const a = await leasedRun({ store });
   await a.store.apply([putCheckpoint(validRecord())]);
-  const b = await leasedRun({ store, runId: "run-2", jobId: "job-2" });
+  const b = await leasedRun({ store, runId: "run-2", jobId: "job-2", prNumber: 8 });
   const recordB = validRecord({ runId: "run-2", jobId: "job-2", prNumber: 8 });
   await b.store.apply([putCheckpoint(recordB, "worker-a", T0 + 2)]);
   await store.apply([
