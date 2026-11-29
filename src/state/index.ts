@@ -12,11 +12,19 @@
 export type {
   AdoptedRepositoryRecord,
   AggregatedCostProvenance,
+  CheckpointBudgets,
+  CheckpointEvidenceRepresentation,
+  CheckpointIdentity,
+  CheckpointLead,
+  CheckpointReadEvidence,
+  CheckpointRoute,
+  CheckpointScope,
   ControlPlanePlatform,
   IdempotencyKeyRecord,
   InstallationRecord,
   PublicationHistoryEntry,
   PublicationRecord,
+  ReviewCheckpointRecord,
   RunKind,
   RunRecord,
   UsageCostProvenance,
@@ -24,16 +32,33 @@ export type {
   UsageRole,
 } from "./types.js";
 export {
+  CHECKPOINT_DETAIL_MAX_CHARS,
+  CHECKPOINT_LEADS_CAP,
+  CHECKPOINT_MAX_ENCODED_BYTES,
+  CHECKPOINT_MAX_TTL_MS,
+  CHECKPOINT_PATH_MAX_CHARS,
+  CHECKPOINT_READS_CAP,
+  CHECKPOINT_SCHEMA_VERSION,
   PUBLICATION_HISTORY_CAP,
   PUBLICATION_PAYLOAD_MAX_CHARS,
   newRunRecord,
   validateAdoptedRepository,
+  validateCheckpointScope,
   validateIdempotencyKey,
   validateInstallation,
   validatePublication,
+  validateReviewCheckpoint,
   validateRun,
   validateUsage,
 } from "./types.js";
+
+export {
+  assertFreshCheckpoint,
+  checkpointScopeKey,
+  decodeReviewCheckpoint,
+  encodeReviewCheckpoint,
+  sanitizeCheckpointLine,
+} from "./checkpoint.js";
 
 export type {
   ControlPlaneStore,
@@ -44,6 +69,8 @@ export type {
   UsageAggregateRow,
 } from "./store.js";
 export {
+  checkpointContentEqual,
+  checkpointWriteFence,
   InMemoryControlPlaneStore,
   parseStateExport,
   seedControlPlaneStore,

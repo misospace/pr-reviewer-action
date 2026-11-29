@@ -128,11 +128,35 @@ const MIGRATION_1_STATEMENTS: readonly string[] = [
 )`,
 ];
 
+/** Migration 2 (#1854): durable exact-head investigation checkpoints,
+ * stored as the canonical JSONB encoding of the validated record plus a
+ * minimal projection for the write fence and retention sweep. The whole
+ * record round-trips through the validator, so the projection columns
+ * can only ever agree with what the record itself claims; no column
+ * holds evidence content (digests and sanitized one-line summaries ride
+ * inside the record), and no column is credential/secret-shaped. */
+const MIGRATION_2_STATEMENTS: readonly string[] = [
+  `CREATE TABLE cp_review_checkpoints (
+  scope_key text PRIMARY KEY,
+  run_id text NOT NULL,
+  job_id text NOT NULL,
+  attempt bigint NOT NULL,
+  seq bigint NOT NULL,
+  checkpoint jsonb NOT NULL,
+  created_at_ms bigint NOT NULL,
+  updated_at_ms bigint NOT NULL,
+  expires_at_ms bigint NOT NULL
+)`,
+  `CREATE INDEX cp_review_checkpoints_run_id_idx ON cp_review_checkpoints (run_id)`,
+  `CREATE INDEX cp_review_checkpoints_expiry_idx ON cp_review_checkpoints (expires_at_ms)`,
+];
+
 /** The full forward migration list, ordered by version. New migrations
  * append at the end with the next version number — never rewrite
  * history. */
 export const CONTROL_PLANE_MIGRATIONS: readonly ControlPlaneMigration[] = [
   { version: 1, statements: MIGRATION_1_STATEMENTS },
+  { version: 2, statements: MIGRATION_2_STATEMENTS },
 ];
 
 /** The planner: which migrations must run to take a database whose

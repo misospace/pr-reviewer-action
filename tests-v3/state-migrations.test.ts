@@ -130,3 +130,17 @@ test("the column scan flags a secret-shaped column when one appears", () => {
   assert.ok(!names.includes("length"));
   assert.equal(names.some((name) => COLUMN_FORBIDDEN_PATTERN.test(name)), true);
 });
+
+test("migration 2 creates cp_review_checkpoints with its only PRIMARY KEY on scope_key", () => {
+  const migration = CONTROL_PLANE_MIGRATIONS.find((m) => m.version === 2);
+  assert.notEqual(migration, undefined, "migration 2 (#1854 checkpoints) exists");
+  const createStatements = (migration as { statements: readonly string[] }).statements.filter(
+    (statement) => statement.includes("CREATE TABLE cp_review_checkpoints"),
+  );
+  assert.equal(createStatements.length, 1, "exactly one cp_review_checkpoints CREATE TABLE");
+  const table = createStatements[0]!;
+  assert.equal((table.match(/PRIMARY KEY/g) ?? []).length, 1);
+  const pkLine = table.split("\n").find((line) => line.includes("PRIMARY KEY"));
+  assert.notEqual(pkLine, undefined);
+  assert.match(pkLine!, /^\s*scope_key\s+text\s+PRIMARY KEY\b/);
+});

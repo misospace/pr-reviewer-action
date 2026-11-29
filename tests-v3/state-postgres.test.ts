@@ -26,8 +26,11 @@ runControlPlaneMigrations,
 seedControlPlaneStore,
 StateConflictError,
 StateRecordValidationError,
+validateReviewCheckpoint,
+type CheckpointScope,
 type ControlPlaneStore,
   type PublicationRecord,
+  type ReviewCheckpointRecord,
   type RunRecord,
   type UsageRecord,
 } from "../src/state/index.js";
@@ -132,6 +135,84 @@ function makeJob(jobId: string, overrides: Partial<ReviewJob> = {}): ReviewJob {
     runId: "",
     ...overrides,
   });
+}
+
+const CP_BASE_SHA = "1234567abcdef";
+const CP_DIGEST = "b".repeat(64);
+
+/** The exact-scope lookup key of a checkpoint fixture (matches makeRun's
+ * head/config so the write fence sees a coherent live run). */
+function checkpointScope(prNumber = 7, headSha = "abcdef1234567", baseSha = CP_BASE_SHA): CheckpointScope {
+  return {
+    platform: "github",
+    installationId: "987",
+    repoFullName: "octo-org/repo",
+    prNumber,
+    headSha,
+    baseSha,
+  };
+}
+
+function makeCheckpoint(
+  overrides: {
+    runId?: string;
+    jobId?: string;
+    prNumber?: number;
+    leaseOwner?: string;
+    sequence?: number;
+    expiresAtMs?: number;
+    detail?: string;
+  } = {},
+): ReviewCheckpointRecord {
+  const record = validateReviewCheckpoint({
+    schemaVersion: 1,
+    identity: {
+      platform: "github",
+      installationId: "987",
+      repoFullName: "octo-org/repo",
+      prNumber: overrides.prNumber ?? 7,
+      headSha: "abcdef1234567",
+      baseSha: CP_BASE_SHA,
+      configFingerprint: "abcdef1234567890",
+      engineFingerprint: "0987654321fedcba",
+      jobId: overrides.jobId ?? "job-1",
+      runId: overrides.runId ?? "run-1",
+      attempt: 0,
+      leaseOwner: overrides.leaseOwner ?? "worker-a",
+    },
+    route: { route: "primary", model: "gpt-test", wire: "chat-completions" },
+    budgets: { modelCallsConsumed: 1, modelCallsRemaining: 3, toolCallsConsumed: 2, toolCallsRemaining: 6 },
+    completedReads: [
+      {
+        tool: "read_file",
+        path: "src/a.ts",
+        query: "",
+        revision: "abcdef1234567",
+        contentDigest: CP_DIGEST,
+        representation: "committed_source",
+        redactionCount: 0,
+        summary: "",
+      },
+    ],
+    outstandingLeads: [{ kind: "unread-file", detail: overrides.detail ?? "callers of loadConfig" }],
+    sequence: overrides.sequence ?? 1,
+    createdAtMs: T0,
+    updatedAtMs: T0,
+    expiresAtMs: overrides.expiresAtMs ?? T0 + 3_600_000,
+  });
+  assert.notEqual(record, null, "checkpoint fixture must validate");
+  return record as ReviewCheckpointRecord;
+}
+
+async function createAndClaimRun(
+  store: ControlPlaneStore,
+  runId: string,
+  jobId: string,
+  owner = "worker-a",
+  ttlMs = 1_000_000,
+): Promise<void> {
+  await store.apply([{ kind: "create-run", record: makeRun(runId, jobId) }]);
+  assert.equal(await store.claimRun(runId, owner, T0, ttlMs), true);
 }
 
 /** The scenario battery, parameterized by backend factory: run against
@@ -545,6 +626,143 @@ async function runConformanceBattery(
     assert.equal(mirrorUsage.totals.requestCount, 1);
     assert.equal((await mirror.getRun("run-1"))!.jobId, "job-1");
   });
+
+  await testFn("conformance: fenced checkpoint put reads back at the exact scope only", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    const record = makeCheckpoint();
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 1), record);
+    assert.equal(
+      await store.getCheckpoint(checkpointScope(7, "abcdef1234567", "0000000000000"), T0 + 1),
+      null,
+    );
+  });
+
+  await testFn("conformance: a checkpoint write with an expired lease is a conflict", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1", "worker-a", 1000);
+    await assert.rejects(
+      () =>
+        store.apply([
+          { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1000 },
+        ]),
+      StateConflictError,
+    );
+    assert.equal(await store.getCheckpoint(checkpointScope(), T0 + 1000), null);
+  });
+
+  await testFn("conformance: an expired checkpoint reads as absent", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    await store.apply([
+      {
+        kind: "put-checkpoint",
+        record: makeCheckpoint({ expiresAtMs: T0 + 100 }),
+        leaseOwner: "worker-a",
+        nowMs: T0 + 1,
+      },
+    ]);
+    assert.notEqual(await store.getCheckpoint(checkpointScope(), T0 + 99), null);
+    assert.equal(await store.getCheckpoint(checkpointScope(), T0 + 100), null);
+  });
+
+  await testFn("conformance: purgeExpiredCheckpoints removes exactly the expired rows", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    await store.apply([
+      {
+        kind: "put-checkpoint",
+        record: makeCheckpoint({ expiresAtMs: T0 + 100 }),
+        leaseOwner: "worker-a",
+        nowMs: T0 + 1,
+      },
+    ]);
+    await createAndClaimRun(store, "run-2", "job-2");
+    await store.apply([
+      {
+        kind: "put-checkpoint",
+        record: makeCheckpoint({ runId: "run-2", jobId: "job-2", prNumber: 8, expiresAtMs: T0 + 500_000 }),
+        leaseOwner: "worker-a",
+        nowMs: T0 + 2,
+      },
+    ]);
+    assert.equal(await store.purgeExpiredCheckpoints(T0 + 100), 1);
+    assert.notEqual(await store.getCheckpoint(checkpointScope(8), T0 + 101), null);
+    assert.equal(await store.purgeExpiredCheckpoints(T0 + 101), 0);
+  });
+
+  await testFn("conformance: a terminal transition clears the run's checkpoint", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    await store.apply([
+      { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    await store.apply([
+      { kind: "transition-run", runId: "run-1", from: "queued", to: "failed", nowMs: T0 + 2 },
+    ]);
+    assert.equal(await store.getCheckpoint(checkpointScope(), T0 + 3), null);
+  });
+
+  await testFn("conformance: an identical checkpoint replay is a byte-identical no-op", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    const record = makeCheckpoint();
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 2 },
+    ]);
+    const stored = await store.getCheckpoint(checkpointScope(), T0 + 2);
+    assert.deepEqual(stored, record);
+    assert.equal((stored as ReviewCheckpointRecord).updatedAtMs, record.updatedAtMs);
+  });
+
+  await testFn("conformance: divergent content on the same sequence is a conflict", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    const stored = makeCheckpoint();
+    await store.apply([
+      { kind: "put-checkpoint", record: stored, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    await assert.rejects(
+      () =>
+        store.apply([
+          {
+            kind: "put-checkpoint",
+            record: makeCheckpoint({ detail: "A DIVERGENT INVESTIGATION" }),
+            leaseOwner: "worker-a",
+            nowMs: T0 + 2,
+          },
+        ]),
+      StateConflictError,
+    );
+    assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 2), stored);
+  });
+
+  await testFn("conformance: exportState carries the stored checkpoints", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    const record = makeCheckpoint();
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    const exported = await store.exportState();
+    assert.equal(exported.checkpoints?.length, 1);
+    assert.equal(exported.checkpoints![0]!.identity.runId, "run-1");
+    assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 2), record);
+  });
 }
 
 pgTest("pg: migrations forward from empty and current", async () => {
@@ -680,6 +898,7 @@ test("conformance battery: in-memory backend passes the same scenarios", async (
 async function truncateAll(pool: Pool): Promise<void> {
   await pool.query(`
     TRUNCATE cp_installations, cp_adopted_repositories, cp_runs,
-             cp_idempotency_keys, cp_publications, cp_usage, cp_queue_snapshot
+             cp_idempotency_keys, cp_publications, cp_usage, cp_queue_snapshot,
+             cp_review_checkpoints
   `);
 }

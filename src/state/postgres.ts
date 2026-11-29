@@ -45,6 +45,8 @@ import { pendingMigrations, type ControlPlaneMigration } from "./migrations.js";
 import {
   StateConflictError,
   StateRecordValidationError,
+  checkpointContentEqual,
+  checkpointWriteFence,
   type ControlPlaneStore,
   type StateExport,
   type StateMutation,
@@ -58,18 +60,24 @@ import {
   validateInstallation,
   validatePublication,
   validatePublicationHistoryEntry,
+  validateReviewCheckpoint,
   validateRun,
   validateRunPatch,
   validateUsage,
+  validateCheckpointScope,
   validateLeaseOwner,
   validateLeaseWindow,
   type AdoptedRepositoryRecord,
+  type CheckpointScope,
   type IdempotencyKeyRecord,
   type InstallationRecord,
+  type PublicationHistoryEntry,
   type PublicationRecord,
+  type ReviewCheckpointRecord,
   type RunRecord,
   type UsageRecord,
 } from "./types.js";
+import { checkpointScopeKey } from "./checkpoint.js";
 
 /** The advisory-lock key the migration runner takes inside its
  * transaction, so two controllers booting against an empty database
@@ -284,6 +292,19 @@ function mapUsage(row: QueryResultRow): UsageRecord {
   return record;
 }
 
+/** A checkpoint row is the canonical JSONB encoding of the validated
+ * record; the projection columns exist only for the fence and the
+ * sweep, so a row whose record fails the CURRENT validator is the
+ * #1561 class — a typed refusal, and the projection is never trusted
+ * over the record itself. */
+function mapCheckpoint(row: QueryResultRow): ReviewCheckpointRecord {
+  const record = validateReviewCheckpoint(row["checkpoint"]);
+  if (record === null) {
+    throw new StateRecordValidationError("postgres backend: malformed checkpoint row");
+  }
+  return record;
+}
+
 function isUniqueViolation(err: unknown): boolean {
   return (
     typeof err === "object" &&
@@ -480,6 +501,15 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           throw new StateConflictError(
             `transition-run: run is ${String(existing.rows[0]!["state"])}, expected ${from}`,
           );
+        }
+        // Terminal cleanup (#1854): the CAS that settles a run also
+        // drops its checkpoints in the SAME transaction — nothing
+        // resumable outlives a completed/failed/cancelled/superseded
+        // generation.
+        if (terminal) {
+          await client.query("DELETE FROM cp_review_checkpoints WHERE run_id = $1", [
+            runId,
+          ]);
         }
         return;
       }
@@ -738,6 +768,87 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           "record-usage: usage id reused with different content",
         );
       }
+      case "put-checkpoint": {
+        const record = validateReviewCheckpoint(mutation.record);
+        if (record === null) {
+          throw new Error("put-checkpoint: malformed checkpoint record");
+        }
+        // The write fence reads the run row FOR UPDATE: the lease/state
+        // the fence checks cannot change underneath this transaction,
+        // so a stale worker loses the row lock race and then the fence.
+        const runResult = await client.query(
+          "SELECT * FROM cp_runs WHERE run_id = $1 FOR UPDATE",
+          [record.identity.runId],
+        );
+        const run =
+          (runResult.rowCount ?? 0) === 0 ? undefined : mapRun(runResult.rows[0]!);
+        const refusal = checkpointWriteFence(
+          run,
+          record,
+          mutation.leaseOwner,
+          mutation.nowMs,
+        );
+        if (refusal !== null) throw new StateConflictError(refusal);
+        const scopeKey = checkpointScopeKey(record.identity);
+        const existingResult = await client.query(
+          "SELECT checkpoint, expires_at_ms FROM cp_review_checkpoints WHERE scope_key = $1 FOR UPDATE",
+          [scopeKey],
+        );
+        // An expired existing checkpoint is absent for the write too
+        // (same reading as the read path and the in-memory backend) —
+        // and is deliberately NOT validated here, so a row no CURRENT
+        // validator would accept can always be replaced, never poison
+        // the scope.
+        const live =
+          (existingResult.rowCount ?? 0) > 0 &&
+          safeCount(existingResult.rows[0]!["expires_at_ms"]) > mutation.nowMs
+            ? mapCheckpoint(existingResult.rows[0]!)
+            : undefined;
+        if (live !== undefined) {
+          const sameWriter =
+            live.identity.jobId === record.identity.jobId &&
+            live.identity.runId === record.identity.runId;
+          if (sameWriter) {
+            if (record.sequence < live.sequence) {
+              throw new StateConflictError(
+                "put-checkpoint: an older sequence cannot rewind a newer checkpoint",
+              );
+            }
+            if (record.sequence === live.sequence) {
+              if (checkpointContentEqual(live, record)) return;
+              throw new StateConflictError(
+                "put-checkpoint: same sequence with different content",
+              );
+            }
+          }
+        }
+        await client.query(
+          `INSERT INTO cp_review_checkpoints
+             (scope_key, run_id, job_id, attempt, seq, checkpoint, created_at_ms, updated_at_ms, expires_at_ms)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+           ON CONFLICT (scope_key) DO UPDATE SET
+             run_id = EXCLUDED.run_id,
+             job_id = EXCLUDED.job_id,
+             attempt = EXCLUDED.attempt,
+             seq = EXCLUDED.seq,
+             checkpoint = EXCLUDED.checkpoint,
+             created_at_ms = EXCLUDED.created_at_ms,
+             updated_at_ms = EXCLUDED.updated_at_ms,
+             expires_at_ms = EXCLUDED.expires_at_ms`,
+          [
+            scopeKey,
+            record.identity.runId,
+            record.identity.jobId,
+            record.identity.attempt,
+            record.sequence,
+            JSON.stringify(record),
+            record.createdAtMs,
+            record.updatedAtMs,
+            record.expiresAtMs,
+          ],
+        );
+        return;
+      }
       default: {
         throw new Error("apply: unknown mutation kind");
       }
@@ -845,6 +956,40 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return mapIdempotencyKey(result.rows[0]!);
   }
 
+  async getCheckpoint(
+    scope: CheckpointScope,
+    nowMs: number,
+  ): Promise<ReviewCheckpointRecord | null> {
+    const validated = validateCheckpointScope(scope);
+    if (validated === null) throw new Error("getCheckpoint: malformed checkpoint scope");
+    if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+      throw new RangeError(`getCheckpoint: nowMs must be finite, got ${String(nowMs)}`);
+    }
+    // The scope key embeds the exact head/base, and the expiry filter
+    // keeps an expired checkpoint invisible (fresh-review signal) — and
+    // keeps a row no CURRENT validator would accept from poisoning an
+    // otherwise-safe fresh path.
+    const result = await this.pool.query(
+      "SELECT checkpoint FROM cp_review_checkpoints WHERE scope_key = $1 AND expires_at_ms > $2",
+      [checkpointScopeKey(validated), nowMs],
+    );
+    if ((result.rowCount ?? 0) === 0) return null;
+    return mapCheckpoint(result.rows[0]!);
+  }
+
+  async purgeExpiredCheckpoints(nowMs: number): Promise<number> {
+    if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+      throw new RangeError(
+        `purgeExpiredCheckpoints: nowMs must be finite, got ${String(nowMs)}`,
+      );
+    }
+    const deleted = await this.pool.query(
+      "DELETE FROM cp_review_checkpoints WHERE expires_at_ms <= $1 RETURNING scope_key",
+      [nowMs],
+    );
+    return deleted.rowCount ?? 0;
+  }
+
   async aggregateUsage(): Promise<UsageAggregate> {
     // One round trip: GROUPING SETS yields the per-(route, role) rows
     // AND the totals bucket (route/role NULL). Provenance is re-derived
@@ -905,7 +1050,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   }
 
   async exportState(): Promise<StateExport> {
-    const [installations, adoptedRepositories, runs, idempotencyKeys, publications, usage] =
+    const [installations, adoptedRepositories, runs, idempotencyKeys, publications, usage, checkpoints] =
       await Promise.all([
         this.pool.query("SELECT * FROM cp_installations ORDER BY installation_id"),
         this.pool.query(
@@ -915,6 +1060,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         this.pool.query("SELECT * FROM cp_idempotency_keys ORDER BY key"),
         this.pool.query("SELECT * FROM cp_publications ORDER BY job_id"),
         this.pool.query("SELECT * FROM cp_usage ORDER BY usage_id"),
+        this.pool.query("SELECT checkpoint FROM cp_review_checkpoints ORDER BY scope_key"),
       ]);
     const exported: StateExport = {
       version: 1,
@@ -924,6 +1070,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       idempotencyKeys: idempotencyKeys.rows.map(mapIdempotencyKey),
       publications: publications.rows.map(mapPublication),
       usage: usage.rows.map(mapUsage),
+      checkpoints: checkpoints.rows.map(mapCheckpoint),
     };
     return Object.freeze(exported);
   }

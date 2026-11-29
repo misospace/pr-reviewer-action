@@ -41,23 +41,28 @@ import {
 import {
   PUBLICATION_HISTORY_CAP,
   validateAdoptedRepository,
+  validateCheckpointScope,
   validateIdempotencyKey,
   validateInstallation,
   validatePublication,
   validatePublicationHistoryEntry,
+  validateReviewCheckpoint,
   validateRun,
   validateRunPatch,
   validateUsage,
   validateLeaseOwner,
   validateLeaseWindow,
   type AdoptedRepositoryRecord,
+  type CheckpointScope,
   type IdempotencyKeyRecord,
   type InstallationRecord,
   type PublicationHistoryEntry,
   type PublicationRecord,
+  type ReviewCheckpointRecord,
   type RunRecord,
   type UsageRecord,
 } from "./types.js";
+import { assertFreshCheckpoint, checkpointScopeKey } from "./checkpoint.js";
 
 /** Thrown when a mutation's precondition no longer holds (a CAS
  * mismatch, a conflicting idempotency binding, a duplicate run id). The
@@ -134,7 +139,19 @@ export type StateMutation =
       readonly outcome: "attempt" | "published" | "failed";
       readonly detail: string;
     }
-  | { readonly kind: "record-usage"; readonly entry: UsageRecord };
+  | { readonly kind: "record-usage"; readonly entry: UsageRecord }
+  | {
+      /** Fenced checkpoint write (#1854): the record's generation/lease
+       * claims are validated against the LIVE run row (non-terminal,
+       * leased to `leaseOwner`, matching attempt/head/config) inside the
+       * same transaction, so a stale worker — lost lease, superseded
+       * generation — can never overwrite or rewind the checkpoint of a
+       * newer writer. Same-generation identical replays are no-ops. */
+      readonly kind: "put-checkpoint";
+      readonly record: ReviewCheckpointRecord;
+      readonly leaseOwner: string;
+      readonly nowMs: number;
+    };
 
 // ── reads ───────────────────────────────────────────────────────────────
 
@@ -186,6 +203,9 @@ export interface StateExport {
   readonly idempotencyKeys: readonly IdempotencyKeyRecord[];
   readonly publications: readonly PublicationRecord[];
   readonly usage: readonly UsageRecord[];
+  /** Optional for forward/backward compatibility with pre-#1854
+   * exports: a missing array means "no checkpoints", never malformed. */
+  readonly checkpoints?: readonly ReviewCheckpointRecord[];
 }
 
 /** The persistence boundary for control-plane state. Implementations
@@ -219,6 +239,14 @@ export interface ControlPlaneStore {
   getRun(runId: string): Promise<RunRecord | null>;
   getPublication(jobId: string): Promise<PublicationRecord | null>;
   getIdempotencyKey(key: string): Promise<IdempotencyKeyRecord | null>;
+  /** Exact-scope checkpoint read (#1854): the scope INCLUDES the exact
+   * head and base, so a lookup for any other pair returns null —
+   * cross-head/cross-base reuse cannot happen at this seam. An expired
+   * checkpoint reads as absent (the safe fresh-review signal). */
+  getCheckpoint(scope: CheckpointScope, nowMs: number): Promise<ReviewCheckpointRecord | null>;
+  /** Delete every checkpoint whose expiry is at or before `nowMs`;
+   * returns the number deleted. Retention sweep, not fenced state. */
+  purgeExpiredCheckpoints(nowMs: number): Promise<number>;
   /** Aggregate usage over all stored records (pure, no I/O): rows per
    * (route, role) sorted by route then role, plus the totals bucket. */
   aggregateUsage(): Promise<UsageAggregate>;
@@ -333,6 +361,28 @@ export function parseStateExport(exported: unknown): StateExport {
     usageIds.add(record.usageId);
     usage.push(record);
   }
+  // Checkpoints are the one optional array (#1854): absent = empty, but
+  // a PRESENT array is validated with the same fail-closed rules and
+  // must carry unique scope keys.
+  const checkpoints: ReviewCheckpointRecord[] = [];
+  const checkpointKeys = new Set<string>();
+  if (raw["checkpoints"] !== undefined) {
+    if (!Array.isArray(raw["checkpoints"])) {
+      throw new Error("control-plane export: \"checkpoints\" must be an array");
+    }
+    for (const element of raw["checkpoints"] as readonly unknown[]) {
+      const record = validateReviewCheckpoint(element);
+      if (record === null) {
+        throw new Error("control-plane export: malformed checkpoint record");
+      }
+      const scopeKey = checkpointScopeKey(record.identity);
+      if (checkpointKeys.has(scopeKey)) {
+        throw new Error("control-plane export: duplicate checkpoint scope");
+      }
+      checkpointKeys.add(scopeKey);
+      checkpoints.push(record);
+    }
+  }
   const seed: StateExport = {
     version: 1,
     installations: Object.freeze(installations),
@@ -341,6 +391,7 @@ export function parseStateExport(exported: unknown): StateExport {
     idempotencyKeys: Object.freeze(idempotencyKeys),
     publications: Object.freeze(publications),
     usage: Object.freeze(usage),
+    checkpoints: Object.freeze(checkpoints),
   };
   return Object.freeze(seed);
 }
@@ -369,6 +420,49 @@ function runLeaseIsLive(record: RunRecord, owner: string, nowMs: number): boolea
   return record.leaseExpiresAtMs > nowMs;
 }
 
+/** The shared checkpoint WRITE fence (#1854), ONE definition enforced by
+ * every backend inside its write transaction: the writer's lease must be
+ * the run's CURRENT live lease, the run must be non-terminal, and the
+ * record's generation/identity claims must match the live run row — a
+ * stale worker (lost lease, expired lease, superseded generation, head
+ * moved) is refused with a conflict, never applied. Programmer-shaped
+ * failures (malformed record, expired-at-write, a record whose identity
+ * does not even name the presenting lease) throw before the conflict
+ * layer. Returns a refusal reason, or null when the write may proceed. */
+export function checkpointWriteFence(
+  run: RunRecord | undefined,
+  record: ReviewCheckpointRecord,
+  leaseOwner: string,
+  nowMs: number,
+): string | null {
+  assertFreshCheckpoint(record, nowMs);
+  if (record.identity.leaseOwner !== leaseOwner) {
+    throw new Error(
+      "put-checkpoint: record identity lease owner does not match the writing lease",
+    );
+  }
+  if (run === undefined) return "put-checkpoint: run not found";
+  if (isTerminalState(run.state)) return `put-checkpoint: run is ${run.state}`;
+  if (run.leaseOwner !== leaseOwner) return "put-checkpoint: lease held by another owner";
+  if (run.leaseExpiresAtMs <= nowMs) return "put-checkpoint: lease expired";
+  if (run.jobId !== record.identity.jobId) {
+    return "put-checkpoint: job identity does not match the run";
+  }
+  if (run.attempt !== record.identity.attempt) {
+    return "put-checkpoint: generation does not match the run";
+  }
+  if (run.headSha !== "" && run.headSha !== record.identity.headSha) {
+    return "put-checkpoint: head does not match the run";
+  }
+  if (
+    run.configFingerprint !== "" &&
+    run.configFingerprint !== record.identity.configFingerprint
+  ) {
+    return "put-checkpoint: config fingerprint does not match the run";
+  }
+  return null;
+}
+
 /** One internal, fully-validated view of the store's tables. The
  * in-memory backend stages mutations against a CLONE of this view and
  * commits only when every mutation's precondition held — the honest
@@ -380,6 +474,7 @@ interface StateTables {
   readonly idempotencyKeys: Map<string, IdempotencyKeyRecord>;
   readonly publications: Map<string, PublicationRecord>;
   readonly usage: Map<string, UsageRecord>;
+  readonly checkpoints: Map<string, ReviewCheckpointRecord>;
 }
 
 function cloneTables(tables: StateTables): StateTables {
@@ -390,7 +485,19 @@ function cloneTables(tables: StateTables): StateTables {
     idempotencyKeys: new Map(tables.idempotencyKeys),
     publications: new Map(tables.publications),
     usage: new Map(tables.usage),
+    checkpoints: new Map(tables.checkpoints),
   };
+}
+
+/** A checkpoint is content-equal to another when everything but the
+ * last-write stamp matches: an identical replay of the same sequence is
+ * a successful no-op, a divergent body on the same sequence is a
+ * conflict (the same one-content-per-identity rule usage applies). ONE
+ * definition shared by every backend's write path. */
+export function checkpointContentEqual(a: ReviewCheckpointRecord, b: ReviewCheckpointRecord): boolean {
+  return (
+    JSON.stringify({ ...a, updatedAtMs: 0 }) === JSON.stringify({ ...b, updatedAtMs: 0 })
+  );
 }
 
 function adoptedRepositoryKey(
@@ -436,6 +543,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         idempotencyKeys: new Map(),
         publications: new Map(),
         usage: new Map(),
+        checkpoints: new Map(),
       };
       return;
     }
@@ -454,6 +562,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       idempotencyKeys: new Map(exported.idempotencyKeys.map((r) => [r.key, r])),
       publications: new Map(exported.publications.map((r) => [r.jobId, r])),
       usage: new Map(exported.usage.map((r) => [r.usageId, r])),
+      checkpoints: new Map((exported.checkpoints ?? []).map((r) => [checkpointScopeKey(r.identity), r])),
     };
   }
 
@@ -550,6 +659,15 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
           updatedAtMs: nowMs,
         });
         tables.runs.set(runId, next);
+        // Terminal cleanup (#1854): a run reaching a terminal state
+        // atomically drops its checkpoints — completion, failure,
+        // cancellation and supersession all settle the investigation,
+        // so nothing resumable may outlive it in durable state.
+        if (terminal) {
+          for (const [key, checkpoint] of tables.checkpoints) {
+            if (checkpoint.identity.runId === runId) tables.checkpoints.delete(key);
+          }
+        }
         return;
       }
       case "claim-idempotency": {
@@ -689,6 +807,53 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         }
         throw new StateConflictError("record-usage: usage id reused with different content");
       }
+      case "put-checkpoint": {
+        const record = validateReviewCheckpoint(mutation.record);
+        if (record === null) {
+          throw new Error("put-checkpoint: malformed checkpoint record");
+        }
+        const refusal = checkpointWriteFence(
+          tables.runs.get(record.identity.runId),
+          record,
+          mutation.leaseOwner,
+          mutation.nowMs,
+        );
+        if (refusal !== null) throw new StateConflictError(refusal);
+        const key = checkpointScopeKey(record.identity);
+        // An expired existing checkpoint is absent for the write too
+        // (same reading as the read path): the stale row's sequence
+        // cannot block or conflict with a fresh write.
+        const stored = tables.checkpoints.get(key);
+        const existing =
+          stored !== undefined && stored.expiresAtMs > mutation.nowMs ? stored : undefined;
+        if (existing === undefined) {
+          tables.checkpoints.set(key, record);
+          return;
+        }
+        // A different writer generation fenced to the same exact-head
+        // scope replaces wholesale (the fence just proved THIS writer
+        // holds the current lease); within one writer generation the
+        // sequence rule holds.
+        const sameWriter =
+          existing.identity.jobId === record.identity.jobId &&
+          existing.identity.runId === record.identity.runId;
+        if (!sameWriter || record.sequence > existing.sequence) {
+          tables.checkpoints.set(key, record);
+          return;
+        }
+        if (record.sequence < existing.sequence) {
+          throw new StateConflictError(
+            "put-checkpoint: an older sequence cannot rewind a newer checkpoint",
+          );
+        }
+        if (checkpointContentEqual(existing, record)) {
+          // Idempotent replay: the same write, already happened.
+          return;
+        }
+        throw new StateConflictError(
+          "put-checkpoint: same sequence with different content",
+        );
+      }
       default: {
         throw new Error(`apply: unknown mutation kind`);
       }
@@ -792,6 +957,34 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     return this.tables.idempotencyKeys.get(key) ?? null;
   }
 
+  async getCheckpoint(scope: CheckpointScope, nowMs: number): Promise<ReviewCheckpointRecord | null> {
+    const validated = validateCheckpointScope(scope);
+    if (validated === null) throw new Error("getCheckpoint: malformed checkpoint scope");
+    if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+      throw new RangeError(`getCheckpoint: nowMs must be finite, got ${String(nowMs)}`);
+    }
+    const record = this.tables.checkpoints.get(checkpointScopeKey(validated));
+    if (record === undefined) return null;
+    // Expired reads as absent: the caller's safe path is a fresh review,
+    // never a stale investigation. (Physical removal is the sweep's job.)
+    if (record.expiresAtMs <= nowMs) return null;
+    return record;
+  }
+
+  async purgeExpiredCheckpoints(nowMs: number): Promise<number> {
+    if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+      throw new RangeError(`purgeExpiredCheckpoints: nowMs must be finite, got ${String(nowMs)}`);
+    }
+    let purged = 0;
+    for (const [key, record] of this.tables.checkpoints) {
+      if (record.expiresAtMs <= nowMs) {
+        this.tables.checkpoints.delete(key);
+        purged += 1;
+      }
+    }
+    return purged;
+  }
+
   async aggregateUsage(): Promise<UsageAggregate> {
     return this.aggregateUsageSync();
   }
@@ -857,6 +1050,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       idempotencyKeys: Object.freeze([...this.tables.idempotencyKeys.values()]),
       publications: Object.freeze([...this.tables.publications.values()]),
       usage: Object.freeze([...this.tables.usage.values()]),
+      checkpoints: Object.freeze([...this.tables.checkpoints.values()]),
     };
     return Object.freeze(exported);
   }
