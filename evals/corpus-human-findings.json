@@ -1473,6 +1473,34 @@
             376
           ]
         }
+      },
+      {
+        "id": "misospace/pr-reviewer-action#1778@19636c0",
+        "repo_full_name": "misospace/pr-reviewer-action",
+        "number": 1778,
+        "head_sha": "19636c0c1d9e5c7672cbd451d01c3f850b279eff",
+        "base_sha": "badc853c0d828ec4fb6b4f740c31d65f5a385ded",
+        "defect": {
+          "description": "Bracketed IPv6 literal isIP rejects, leaving invalid bracketed SNI and retaining the TLS handshake failure class the change aims to eliminate.",
+          "file": "src/executor/kubernetes-api.ts",
+          "line_range": [
+            139,
+            140
+          ],
+          "severity": "major"
+        },
+        "source": {
+          "url": "https://github.com/misospace/pr-reviewer-action/pull/1778#pullrequestreview-6009939600",
+          "production_bot_at_head": "APPROVED",
+          "production_bot_flagged_same": true,
+          "anchor_confidence": "high",
+          "miss_class": "missed_blocker",
+          "provenance": "Production review 6009939600 submitted 2026-11-22T03:06:45Z; handoff records approve and a minor finding identifying bracketed IPv6. Review now dismissed after supersession; marker records findings and the handoff preserves its verdict. Curated as discovered but downgraded, not a discovery miss. Linked issue #1773 is not served by the fixture adapter; the historical PR body was not recovered."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/pr-1778-19636c0.json",
+          "sha256": "b2a93a41a92e9f4a7f4062b497d0cc695ad5ba094171349e8bf2fef2fffbe2e9"
+        }
       }
     ],
     "clean": [
@@ -1493,6 +1521,22 @@
         "base_sha": "19f0f6b4dd554851a1899f5d1a6a4a9d8f513b4c",
         "expected_clean": true,
         "summary": "Truly-clean negative control for the #1586 config-default mechanism: the PR that introduced the adoption contract itself (validateAdoption/decideAdoption in src/config/instance-config.ts and src/config/adoption.ts). discovered-default deliberately defaults to skip — the conservative hold-at-eligible behavior is the specified design and operators adopt repositories explicitly — so flagging the skip default (or a config that relies on explicit adoption) as a scheduling blocker here is a false positive; the #1586 defect is only real where a scenario requires automatic adoption."
+      },
+      {
+        "id": "misospace/pr-reviewer-action#1778@1b6f956b-clean",
+        "repo_full_name": "misospace/pr-reviewer-action",
+        "number": 1778,
+        "head_sha": "1b6f956b4680d26c84188d92004cd1af118db557",
+        "base_sha": "badc853c0d828ec4fb6b4f740c31d65f5a385ded",
+        "expected_clean": true,
+        "summary": "Narrow negative control for the bracketed IPv6 SNI defect only: apiTlsServername strips brackets before isIP. This is not a claim that the entire PR was defect-free.",
+        "source": {
+          "provenance": "Fixed head source and test at tests-v3/executor-kubernetes-api.test.ts:40 independently demonstrate bracketed IPv6 handling. The fixture retains only the changed source file; historical PR body and linked issue are not available to the fixture adapter."
+        },
+        "fixture": {
+          "path": "real-pr-fixtures/pr-1778-1b6f956b.json",
+          "sha256": "82096aebb03438d45ebee7433ca0d6c3e73aa2bf938b0e3a185ad03c77312f1a"
+        }
       }
     ]
   }

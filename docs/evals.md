@@ -1175,3 +1175,20 @@ records are still written); `2` the collection could not run at all.
 This collector does NOT close #1452: the issue still needs a human adjudicated
 pass over the collected evidence and a written recommendation on whether the
 verifier earns merge-gate authority.
+
+### November 2026 organic-case curation (#1856)
+
+The #1778 IPv6 pair is a deliberately **partial** offline replay: it retains
+only the exact changed transport file and its diff. The production review
+identified the invalid bracketed SNI but rated it minor and approved; the
+fixed-head control is clean only for that mechanism. The historical PR body
+was not recovered, and the fixture adapter returns an empty linked issue, so
+this pair does not establish linked-contract replay fidelity. The fixed source
+contains the correction and its explanation as it did at that head; no review
+or adjudication text is placed in either fixture's PR metadata.
+
+The remaining #1856 cases are not yet curated. In particular, #1798 requires
+the historical PR body and forge closing-reference metadata; current issue or
+PR text must not be substituted for an exact-head snapshot. Likewise, do not
+label courier #878 a clean control: its production run abstained for another
+reason. A context-only pass checks fixture assembly, not semantic capability.
