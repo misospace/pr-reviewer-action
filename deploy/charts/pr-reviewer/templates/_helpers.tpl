@@ -391,6 +391,123 @@ readiness:
 {{- end -}}
 
 {{/*
+#1765 standard mode: the structured `config` section replaces hand-authored
+instance configs. Active when it carries any content; then the chart
+synthesizes a valid #727 document with chart-owned stable internal names
+(forge `github`, credential refs `github-app`/`model`, model profile
+`primary`) and validates it through the same production parser in CI. The
+repository list is single-source: it drives both the adoption allowlist
+and (via the derived controller.reconcile wiring) the poll targets, and
+the credential Secret references are wired once. Raw
+controller.instanceConfig / instanceConfigExistingSecret is the advanced
+escape hatch and mutually exclusive with this section; so is every
+advanced entry that would shadow the derived forgeAuth / credentials /
+reconcile wiring. Executor-profile synthesis is #1766.
+*/}}
+{{- define "pr-reviewer.std.instance-config" -}}
+{{- $c := .Values.config | default dict -}}
+{{- $github := dig "github" dict $c -}}
+{{- $model := dig "model" dict $c -}}
+{{- $repos := $c.repos | default list -}}
+{{- $concurrency := $c.concurrency | default "" | toString -}}
+{{- $enabled := or (not (empty $repos)) (not (empty $github.appId)) (not (empty $github.installationId)) (not (empty $github.existingSecret)) (not (empty $github.secret)) (not (empty $model.endpoint)) (not (empty $model.model)) (not (empty $model.existingSecret)) (not (empty $model.secret)) (ne $concurrency "") -}}
+{{- if not $enabled -}}
+{{- dict "enabled" false | toYaml -}}
+{{- else -}}
+{{- $v := .Values.controller | default dict -}}
+{{- /* Ownership: standard mode generates the instance config; it cannot
+       co-own it with raw mode or shadow-own it with advanced residue on
+       the same facts. */ -}}
+{{- if or (not (empty $v.instanceConfig)) (not (empty (dig "instanceConfigExistingSecret" "name" "" $v))) -}}
+{{- fail "the standard config section generates the instance config; controller.instanceConfig and controller.instanceConfigExistingSecret are the advanced raw-mode owners and conflict with it" -}}
+{{- end -}}
+{{- if not (empty $v.credentials) -}}
+{{- fail "controller.credentials conflicts with the standard config section (#1765: the chart wires the chart-owned credential references itself)" -}}
+{{- end -}}
+{{- if not (empty $v.reconcile.repos) -}}
+{{- fail "controller.reconcile.repos conflicts with config.repos (single source: one list drives adoption and reconciliation)" -}}
+{{- end -}}
+{{- if not (empty $v.reconcile.githubInstallationId) -}}
+{{- fail "controller.reconcile.githubInstallationId conflicts with config.github.installationId" -}}
+{{- end -}}
+{{- if or (eq (dig "forgeAuth" "platform" "" $v) "forgejo") (dig "forgeAuth" "forgejo" "token" "" $v) (dig "forgeAuth" "forgejo" "existingSecret" "name" "" $v) -}}
+{{- fail "the standard config section generates a GitHub forge; the advanced Forgejo wiring (controller.forgeAuth) conflicts with it (Forgejo keeps the raw instance-config surface)" -}}
+{{- end -}}
+{{- if or (dig "forgeAuth" "github" "appId" "" $v) (dig "forgeAuth" "github" "appPrivateKey" "" $v) (dig "forgeAuth" "github" "appPrivateKeyExistingSecret" "name" "" $v) -}}
+{{- fail "controller.forgeAuth.github conflicts with the standard config.github section (single owner for the App identity and key)" -}}
+{{- end -}}
+{{- /* Required content: standard mode must produce a runnable document,
+       so missing facts fail with the exact value to set. */ -}}
+{{- if empty $repos -}}
+{{- fail "config.repos is required in standard config mode (one list drives both adoption and reconciliation)" -}}
+{{- end -}}
+{{- range $repo := $repos -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" $repo) -}}
+{{- fail (printf "config.repos entry %q must be owner/name" $repo) -}}
+{{- end -}}
+{{- range $segment := splitList "/" $repo -}}
+{{- if regexMatch "^\\.+$" $segment -}}
+{{- fail (printf "config.repos entry %q must not contain a dot-only segment" $repo) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if empty $github.appId -}}
+{{- fail "config.github.appId is required in standard config mode" -}}
+{{- end -}}
+{{- if empty $github.installationId -}}
+{{- fail "config.github.installationId is required in standard config mode (the poll's minted identity and the webhook intake's repair identity, #1723)" -}}
+{{- end -}}
+{{- if and $github.existingSecret $github.secret -}}
+{{- fail "config.github.existingSecret and config.github.secret are mutually exclusive" -}}
+{{- end -}}
+{{- if and (not $github.existingSecret) (not $github.secret) -}}
+{{- fail "config.github.existingSecret or config.github.secret is required (the App PEM private key)" -}}
+{{- end -}}
+{{- $forgeEndpoint := $github.endpoint | default "https://api.github.com" -}}
+{{- if or (not (regexMatch "^https?://[^/[:space:]]+(/[^[:space:]]*)?$" $forgeEndpoint)) (regexMatch "/$" $forgeEndpoint) -}}
+{{- fail "config.github.endpoint must be an absolute http(s) URL without spaces or a trailing slash (GitHub Enterprise Server: https://git.example.com/api/v3)" -}}
+{{- end -}}
+{{- if not (regexMatch "^https?://" $model.endpoint) -}}
+{{- fail "config.model.endpoint is required in standard config mode and must be an absolute http(s) URL" -}}
+{{- end -}}
+{{- if empty $model.model -}}
+{{- fail "config.model.model is required in standard config mode" -}}
+{{- end -}}
+{{- $apiFormat := $model.apiFormat | default "openai" -}}
+{{- if not (has $apiFormat (list "openai" "anthropic")) -}}
+{{- fail "config.model.apiFormat must be openai or anthropic" -}}
+{{- end -}}
+{{- if and $model.existingSecret $model.secret -}}
+{{- fail "config.model.existingSecret and config.model.secret are mutually exclusive" -}}
+{{- end -}}
+{{- if and (not $model.existingSecret) (not $model.secret) -}}
+{{- fail "config.model.existingSecret or config.model.secret is required (the model API key)" -}}
+{{- end -}}
+{{- $concurrencyInt := 0 -}}
+{{- if ne $concurrency "" -}}
+{{- if not (regexMatch "^[0-9]+$" $concurrency) -}}
+{{- fail "config.concurrency must be an integer between 1 and 256" -}}
+{{- end -}}
+{{- $concurrencyInt = int $concurrency -}}
+{{- if or (lt $concurrencyInt 1) (gt $concurrencyInt 256) -}}
+{{- fail "config.concurrency must be an integer between 1 and 256" -}}
+{{- end -}}
+{{- end -}}
+{{- /* Stable chart-owned internal names: operators never restate or
+       coordinate them. */ -}}
+{{- $document := dict "version" 1 -}}
+{{- $_ := set $document "forges" (list (dict "name" "github" "kind" "github" "endpoint" $forgeEndpoint "credential" "github-app")) -}}
+{{- $_ := set $document "model-profiles" (list (dict "name" "primary" "endpoint" $model.endpoint "api-format" $apiFormat "credential" "model" "model" $model.model)) -}}
+{{- $_ := set $document "default-model-profile" "primary" -}}
+{{- $_ := set $document "adoption" (dict "mode" "allowlist" "allowlist" $repos) -}}
+{{- if ne $concurrency "" -}}
+{{- $_ := set $document "queue" (dict "max-concurrent-reviews" $concurrencyInt) -}}
+{{- end -}}
+{{- dict "enabled" true "document" ($document | toYaml) "repos" $repos "appId" ($github.appId | toString) "installationId" ($github.installationId | toString) "appKeyRefName" ($github.existingSecret | default "") "appKeyRefKey" (default "private-key.pem" $github.secretKey) "appKeyInline" ($github.secret | default "") "modelKeyRefName" ($model.existingSecret | default "") "modelKeyRefKey" (default "api-key" $model.secretKey) "modelKeyInline" ($model.secret | default "") | toYaml -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The standard shared worker/controller storage (#1767), derived from the
 single source `controller.persistence`: one entry per standard key, in a
 fixed order, each naming the resolved claim and the controller-side root
@@ -577,6 +694,32 @@ dict "ctx" <component context> "root" <chart root>
 {{- $_ := set $v.admin "token" $stdAdmin.inlineToken -}}
 {{- end -}}
 {{- $_ := set $v "service" (mustMergeOverwrite ($v.service | default dict) (dict "admin" (dict "enabled" true "forceRename" $stdAdmin.serviceName "controller" "main" "ports" (dict "admin" (dict "port" $stdAdmin.port))))) -}}
+{{- end -}}
+
+{{- /* #1765: the standard config section generates the instance config
+       and the advanced wiring that references its chart-owned internal
+       names, so the SAME values drive adoption, reconciliation, and the
+       credential Secret bindings. Ownership guards fail in the define. */ -}}
+{{- $stdConfig := include "pr-reviewer.std.instance-config" $root | fromYaml -}}
+{{- if $stdConfig.enabled -}}
+{{- $_ := set $v "instanceConfig" $stdConfig.document -}}
+{{- $_ := set $v.forgeAuth "platform" "github" -}}
+{{- $_ := set $v.forgeAuth.github "appId" $stdConfig.appId -}}
+{{- if $stdConfig.appKeyRefName -}}
+{{- $_ := set $v.forgeAuth.github "appPrivateKeyExistingSecret" (dict "name" $stdConfig.appKeyRefName "key" $stdConfig.appKeyRefKey) -}}
+{{- $_ := set $v.forgeAuth.github "appPrivateKey" "" -}}
+{{- else -}}
+{{- $_ := set $v.forgeAuth.github "appPrivateKey" $stdConfig.appKeyInline -}}
+{{- end -}}
+{{- $_ := set $v.reconcile "repos" $stdConfig.repos -}}
+{{- $_ := set $v.reconcile "githubInstallationId" $stdConfig.installationId -}}
+{{- $modelCredential := dict -}}
+{{- if $stdConfig.modelKeyRefName -}}
+{{- $_ := set $modelCredential "existingSecret" (dict "name" $stdConfig.modelKeyRefName "key" $stdConfig.modelKeyRefKey) -}}
+{{- else -}}
+{{- $_ := set $modelCredential "value" $stdConfig.modelKeyInline -}}
+{{- end -}}
+{{- $_ := set $v "credentials" (dict "model" $modelCredential) -}}
 {{- end -}}
 
 {{- /* #1762: the controller image is the chart's own default, not required

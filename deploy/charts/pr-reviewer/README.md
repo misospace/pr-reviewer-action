@@ -95,6 +95,30 @@ helm install pr-reviewer \
 
 ## Standard mode
 
+Two standard layers state intent instead of internal wiring: the `config` section generates the controller's instance config (#1765), and the exposure sections derive the listener, Service, route, and monitor wiring (#1768). Each layer keeps its advanced escape hatch, and contradictory standard and advanced settings fail rendering instead of merging.
+
+### Instance config (#1765)
+
+State the forge, the model, and the adopted repositories; the chart compiles them into the controller's #727 instance config and mounts it. No internal profile names or credential aliases to coordinate:
+
+```yaml
+config:
+  repos: [example-org/example-repo]
+  github:
+    appId: "123456"
+    installationId: "4242"
+    existingSecret: github-app-private-key  # key private-key.pem (or inline secret)
+  model:
+    endpoint: http://litellm.llm:4000/v1
+    model: glm-5.3-flash
+    existingSecret: model-credentials        # key api-key (or inline secret)
+  concurrency: 2  # optional; queue.max-concurrent-reviews
+```
+
+The one `repos` list drives both the adoption allowlist and the reconciliation poll targets. Product defaults stay the chart's: `unknown-profile-policy: reject`, the GitHub API endpoint (override only for GitHub Enterprise Server via `github.endpoint`), and the stable internal names (forge `github`, model profile `primary`, credential references `github-app` and `model`). CI validates the generated document through the same production parser raw configs use. Standard mode contradicts `controller.instanceConfig` / `instanceConfigExistingSecret` and any advanced `controller.forgeAuth`, `controller.credentials`, or `controller.reconcile.repos` / `.githubInstallationId` content. Synthesizing the default Kubernetes executor profile is #1766: until that lands, an install that runs reviews still needs the executor profile through raw mode. Forgejo and multi-profile policy keep the raw instance-config surface.
+
+### Exposure (#1768)
+
 Use top-level exposure intent to derive the stable webhook/admin Services (ports follow the listener ports), an ordered HTTPRoute, the ServiceMonitor target port, and the gateway ingress allowance (scoped to the parentRef namespaces) when NetworkPolicy is enabled:
 
 ```yaml
@@ -117,6 +141,13 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
 
 ## Values structure
 
+- `config` — the #1765 standard instance-config surface (`repos`,
+  `github`, `model`, `concurrency`): structured values the chart
+  compiles into the controller's instance config. Content here
+  contradicts the raw `controller.instanceConfig` /
+  `instanceConfigExistingSecret` owners and the advanced
+  `controller.forgeAuth` / `credentials` / `reconcile` wiring for the
+  same facts (see "Standard mode" above).
 - `controller` — the daemon: chart-owned wiring keys
   (`instanceConfig`, `controlPlaneUrl`, `webhook`, `admin`,
   `reconcile`, `forgeAuth`, `credentials`, `followUp`, `paths`, `env`)

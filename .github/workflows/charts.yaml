@@ -990,6 +990,72 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Render (standard instance config #1765)
+        run: |
+          set -euo pipefail
+          chart=deploy/charts/pr-reviewer
+          example=$chart/examples/values-standard-config.yaml
+          helm lint --namespace pr-reviewer "$chart" -f "$example"
+          helm template pr-reviewer "$chart" -f "$example" --namespace pr-reviewer \
+            > /var/tmp/render-standard-config.yaml
+          # The generated document validates through the SAME production
+          # parser raw configs use (scripts/validate-chart-instance-config.mjs
+          # bundles src/config/instance-config.ts and the shipped contract).
+          npm ci --no-audit --no-fund
+          node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config.yaml
+          # Single-source repository list: the same config.repos value is
+          # the adoption allowlist (asserted by the parser run above) and
+          # the reconciliation poll target.
+          grep -A1 'name: PR_REVIEWER_RECONCILE_REPOS' /var/tmp/render-standard-config.yaml \
+            | grep -q 'value: example-org/example-repo'
+          grep -A1 'name: PR_REVIEWER_RECONCILE_INTERVAL_MS' /var/tmp/render-standard-config.yaml \
+            | grep -q 'value: "900000"'
+          # Credentials are wired once: the chart-owned internal references
+          # bind to the operator's Secrets without alias coordination.
+          grep -A1 'name: PR_REVIEWER_GITHUB_APP_ID' /var/tmp/render-standard-config.yaml | grep -q 'value: "123456"'
+          grep -A1 'name: PR_REVIEWER_GITHUB_APP_INSTALLATION_ID' /var/tmp/render-standard-config.yaml | grep -q 'value: "4242"'
+          grep -A4 'name: PR_REVIEWER_CREDENTIAL_MODEL' /var/tmp/render-standard-config.yaml | grep -q 'name: model-credentials'
+          grep -A4 'name: PR_REVIEWER_CREDENTIAL_MODEL' /var/tmp/render-standard-config.yaml | grep -q 'key: api-key'
+          # No release/image/resource/TTL duplication in the generated
+          # document: executor-profiles are #1766's to synthesize.
+          awk 'BEGIN{RS="---"} /name: pr-reviewer-instance-config/ && /kind: Secret/' \
+            /var/tmp/render-standard-config.yaml > /var/tmp/render-standard-config-secret.yaml
+          if grep -Eq 'executor-profiles|image:|ttl|max-reviews' /var/tmp/render-standard-config-secret.yaml; then
+            echo "the generated instance config must carry no executor/release boilerplate (#1766 owns executor synthesis)" >&2
+            exit 1
+          fi
+          # Raw mode and standard mode cannot co-own; advanced residue
+          # cannot shadow the derived wiring.
+          expect_refusal() {
+            fragment=$1; shift
+            if output=$(helm template pr-reviewer "$chart" --namespace pr-reviewer -f "$example" "$@" 2>&1); then
+              echo "expected refusal: $fragment" >&1; exit 1
+            fi
+            printf '%s' "$output" | grep -Fq "$fragment"
+          }
+          expect_refusal 'controller.instanceConfig and controller.instanceConfigExistingSecret are the advanced raw-mode owners' --set controller.instanceConfig=x
+          expect_refusal 'controller.instanceConfig and controller.instanceConfigExistingSecret are the advanced raw-mode owners' --set controller.instanceConfigExistingSecret.name=other
+          expect_refusal 'controller.credentials conflicts with the standard config section' --set 'controller.credentials.foo.value=x'
+          expect_refusal 'controller.reconcile.repos conflicts with config.repos' --set 'controller.reconcile.repos[0]=a/b'
+          expect_refusal 'conflicts with config.github.installationId' --set-string controller.reconcile.githubInstallationId=1
+          expect_refusal 'the advanced Forgejo wiring' --set controller.forgeAuth.platform=forgejo
+          expect_refusal 'controller.forgeAuth.github conflicts with the standard config.github section' --set-string controller.forgeAuth.github.appId=99
+          expect_refusal 'config.repos is required' --set-json 'config.repos=[]'
+          expect_refusal 'must not contain a dot-only segment' --set 'config.repos[0]=../x'
+          expect_refusal 'config.github.existingSecret and config.github.secret are mutually exclusive' --set config.github.secret=inline
+          expect_refusal 'config.model.existingSecret and config.model.secret are mutually exclusive' --set config.model.secret=inline
+          # The standard section stays inert when it carries no content:
+          # raw mode alone keeps rendering exactly as before.
+          helm template pr-reviewer "$chart" --namespace pr-reviewer \
+            -f "$chart/examples/values-kubernetes-executor.yaml" > /dev/null
+
       - name: kubeconform rendered output
         # kubeconform ships no maintained GitHub action; run the pinned
         # release binary with its CHECKSUMS-verified tarball instead. The
@@ -1016,3 +1082,6 @@ jobs:
           ./kubeconform -strict -skip ServiceMonitor \
             -schema-location default -schema-location "$crd_catalog" \
             -summary /var/tmp/render-standard.yaml
+          ./kubeconform -strict -skip ServiceMonitor \
+            -schema-location default -schema-location "$crd_catalog" \
+            -summary /var/tmp/render-standard-config.yaml
