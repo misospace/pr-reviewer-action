@@ -1175,3 +1175,110 @@ records are still written); `2` the collection could not run at all.
 This collector does NOT close #1452: the issue still needs a human adjudicated
 pass over the collected evidence and a written recommendation on whether the
 verifier earns merge-gate authority.
+
+### November 2026 organic-case curation (#1856)
+
+These cases have different review outcomes. The corpus records native approval
+separately from an approve recommendation masked by a partial publication, and
+records discovery separately from a finding discovered but downgraded. A
+file/line hit in the existing real-PR scorer is not a materiality verdict: it
+does not prove that a model blocked an unsafe approval.
+
+All retained vulnerable fixtures omit the historical PR body and the fixture
+adapter returns an empty linked issue. They use exact source and diffs at the
+review marker's base and head, but are partial replays, not proof that the full
+historical merge contract reached the reviewer. The #878 and #879 fixtures
+retain all changed files; the #1778, #1782 and dispatch fixtures retain selected
+source files, and musebridge #260 retains the helper and its three callers.
+The stored historical source itself may contain explanatory comments, while
+review and adjudication text is never inserted into fixture metadata. No
+current PR or issue body is substituted for historical text.
+
+- courier #879 `9cec7d2b`: native approval missed both the union bearer and
+  foreign-Secret ownership; review 6007677102 requested changes. The scorer
+  anchor covers the token mint, not the separate ownership finding.
+- courier #878 `163fd5cc`: the reviewer recommended approval but native
+  publication was partial for an unrelated thread issue; review 6009670501
+  identified the changed-content durable-intent failure. This is a latent
+  unsafe recommendation, not a clean case or a native approval.
+- dispatch #1688 `ec10cc85`: native approval missed reload identity and unsafe
+  href, while the reviewer identified endpoint exposure but downgraded it to
+  info. `ad5b7011` fixed those cases but missed crashed `in_flight` recovery;
+  reviews 6007608606 and 6009744491 describe the respective exact heads.
+- musebridge #260 `4144f64a`: review 6007895117 discovered unbounded buffering
+  as info and approved; a later same-head review 6007902685 approved clean.
+  Independent review 6007968467 requested changes.
+- reviewer #1778 `19636c0`: review 6009939600 found bracketed IPv6 invalid
+  SNI, rated it minor, and approved. Its original approval is preserved in the
+  handoff despite the later dismissed native state.
+- reviewer #1782 `73bcd086`: review 6015592238 found the unredacted `finalUrl`
+  but rated it minor and approved; review 6015867185 requested changes. The
+  retained file includes the original redaction invariant and actual source,
+  but not the other 13 files of the PR.
+
+Two requested metadata-only cases cannot be honestly scored by the current
+file-anchor harness:
+
+- courier #882 `e0cdc972`, base `37be45a90a5ac11dd1fdcca4b2fb9eee2a789e8d`:
+  native approval 6005472203 preceded independent request 6007526043: the PR
+  claimed `Closes #825` despite deferred acceptance. The issue was subsequently
+  narrowed and #884/#885 created, and review 6007579108 approved the **same
+  code head**. The old issue body at review time is not recoverable from the
+  current issue API; the independent review enumerates its missing scope.
+  `real-pr-fixtures/courier-pr-882-e0cdc972.json` retains the code snapshot
+  (SHA-256 `a89f83c2f027722480fcb694cc9734dcc9cda3da4b5ddb5a07ff72f7f21a8a39`),
+  but its empty PR body and issue response cannot replay the closure claim.
+  The same-code post-decomposition approval is a tracker-state correction,
+  not a clean code-side control.
+- reviewer #1798 `7dcdea5232e1ffb7288608c7f13e57c6c9d620e8`, base
+  `3cf2170cd78ba83d97f37fd16f7edb41b5ddbbe7`: native approval 6025067263
+  flagged the issue-closing risk as info; human review 6026515636 also
+  approved. The cited review 6024681727 in #1563 is no longer available via
+  the reviews API. Human review confirms the literal `closes #1776` text was
+  in the body at 17:42; the current body is not a proven full snapshot at the
+  16:12 automated review (it differs from that review's inventory quote).
+  Merge `770b432d` at 17:43:43 and the issue closure at 17:43:46 corroborate
+  the observed side effect, although the closure event has no commit ID.
+  A file anchor would spuriously score unrelated source findings, and the
+  adapter cannot replay forge closing-reference metadata. No fixture or
+  corrected metadata control is asserted for this case.
+
+**Corrected mechanism snapshots, not scored clean controls.** `score_clean_run`
+counts *any* finding as a false positive, including valid unrelated findings.
+A partial corrected snapshot therefore must not be marked `expected_clean`.
+The following retained snapshots are independently checked against the
+specified mechanism only; each is integrity-validated but is not a claim that
+its whole historical PR or reconstructed review context is globally clean:
+
+- courier #879 `44d7a2c0`, `real-pr-fixtures/courier-pr-879-44d7a2c0.json`
+  (SHA-256 `2daac6593e7c09323d12bfa63f5020c7e6da374554d32c727f86eb7faab82b97`):
+  per-repository token profiles and Secret ownership/race checks, independently
+  confirmed in review 6009673096.
+- courier #878 `984752e1`, `real-pr-fixtures/courier-pr-878-984752e1.json`
+  (SHA-256 `bb9b52534f46ed9f3c190c11ef45ba443a15a4231c900cd8eed390f2415d25ba`):
+  rejects changed content while another intent is unsettled; review 6023161178
+  confirms the later head's recovery behavior.
+- dispatch #1688 `91014015`, `real-pr-fixtures/dispatch-1688-91014015.json`
+  (SHA-256 `f4786a8a19dfacea3aaa6c8eff17047a8b9137f5d53c0e30dc4dd30adfa77cd3`):
+  retry includes `in_flight`; review 6010102292 verifies it. The same head
+  also has durable reload retry, presence-only endpoint projection and
+  http(s)-only links, with corresponding tests. Review notes an unrelated UX
+  nit, so this is not globally clean.
+- reviewer #1778 `1b6f956b`, `real-pr-fixtures/pr-1778-1b6f956b.json`
+  (SHA-256 `82096aebb03438d45ebee7433ca0d6c3e73aa2bf938b0e3a185ad03c77312f1a`):
+  source strips IPv6 brackets before `isIP`; the exact-head test covers it.
+  Review 6010174023 confirmed the SNI correction but requested changes for
+  a separate CodeQL suppression regression at this same head.
+- reviewer #1782 `5665ad55`, `real-pr-fixtures/pr-1782-5665ad55-control.json`
+  (SHA-256 `732fde52759aaca7955ae3141c9dfa0d9cb70ba4b30b4208b7e3a547c90c0955`):
+  redacts terminal URLs before emitting them; the exact-head test exercises a
+  credential-shaped redirect through the production envelope; review
+  6016232905 independently confirmed the correction.
+- musebridge #260 `36b24224`, `real-pr-fixtures/musebridge-260-36b2422-control.json`
+  (SHA-256 `4f7499763457a14f2eaef44816030b0e283f828f288ce7aedff84ce356d2424e`):
+  streams to a discarding sink; the exact-head test verifies all chunks are
+  consumed without calling `text()`, and review 6049250526 confirms the fix.
+
+A context-only pass validates assembly and absence of a model verdict, not
+semantic capability or full historical fidelity. Corrected source naturally
+contains its own fix and tests; it is not evidence of model discovery.

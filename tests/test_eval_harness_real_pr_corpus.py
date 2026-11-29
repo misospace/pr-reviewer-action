@@ -1498,10 +1498,10 @@ class TestRealPRCorpusFixtureRefs:
                 s for s in [*corpus.vulnerable, *corpus.clean]
                 if s.semantic_fixture is not None
             ]
-            assert [s.id for s in pinned] == [scenario_id]
-            data, _fixture_path = pinned[0].semantic_fixture
+            scenario = next(s for s in pinned if s.id == scenario_id)
+            data, _fixture_path = scenario.semantic_fixture
             # Grounding: the fixture documents which historical PR it retains.
-            assert data["provenance"]["historical_pr"] == pinned[0].number
+            assert data["provenance"]["historical_pr"] == scenario.number
 
 
 class TestRunReviewForPrFixturePath:
