@@ -167,8 +167,9 @@ function normalizeClaim(claim: Record<string, unknown>, ledgerEntry: LedgerEntry
       notes.push("downgraded-invariant-unverified");
     }
   } else if (status === "not_applicable") {
+    // Coverage has no scope/citation authority; the trace validates the raw claim separately.
     status = "unknown";
-    notes.push("downgraded-na-without-deterministic-scope-proof");
+    notes.push("not-applicable-pending-trace-validation");
   }
 
   return {

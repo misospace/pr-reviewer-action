@@ -293,7 +293,7 @@ test("#1681 drift guard: trusted prompts and the strict schema teach ONE vocabul
   }
   // …and nothing the strict decoder forbids. These are the #1660 additive
   // fields / dispositions that used to live only in the trace fragment.
-  for (const forbidden of ["disposition", "enforcement", "not_applicable", "unverifiable", "unmet", "not-traced"]) {
+  for (const forbidden of ["disposition", "enforcement", "unverifiable", "unmet", "not-traced"]) {
     assert.ok(!REQUIREMENT_DECISION_ROW_RULE.includes(forbidden), `the shared rule must NOT teach ${forbidden}`);
   }
 });
@@ -312,7 +312,7 @@ test("#1681 drift guard: the trace fragment teaches only the canonical vocabular
   assert.ok(fragment.includes("requirement_coverage"));
   assert.ok(fragment.includes("requirement_id"));
   // The additive #1658 fields this hardening retired must stay retired.
-  for (const forbidden of ["`enforcement`", "`disposition`", "not_applicable", "unverifiable", "`met`", "`unmet`"]) {
+  for (const forbidden of ["`enforcement`", "`disposition`", "unverifiable", "`met`", "`unmet`"]) {
     assert.ok(!fragment.includes(forbidden), `the fragment must no longer teach ${forbidden}`);
   }
   // The scoped-substitution hook (#935) must keep matching the fragment.

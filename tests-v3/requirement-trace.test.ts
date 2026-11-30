@@ -40,6 +40,8 @@ PENDING_DISPOSITION,
 import { workspacePathHasSymlinkComponent } from "../src/context/workspace-path.js";
 import { buildLinkedIssueContext } from "../src/context/index.js";
 import { extractRequirementLedger } from "../src/requirements/index.js";
+import { buildDispositionEvidence } from "../src/disposition/engine-evidence.js";
+import { computeFinalDisposition } from "../src/disposition/final.js";
 import type { ReadResult } from "../src/platform/types.js";
 
 function artifact(overrides: Record<string, unknown> = {}): ReviewArtifact {
@@ -276,13 +278,14 @@ test("a requirement the reviewer never traced is unverifiable and marks coverage
   }
 });
 
-test("not_applicable with a reason is accepted", () => {
+test("not_applicable with only a reason remains unresolved", () => {
   const workspace = makeWorkspace();
   try {
     const ledger = ledgerWith([{ id: "req-1", text: "must validate X in the removed module", kind: "acceptance" }]);
     const claims = [{ requirement_id: "req-1", disposition: "not_applicable", reason: "module removed in this PR" }];
     const result = validateRequirementTrace(claims, ledger, workspace);
-    assert.equal(result.rows[0]?.disposition, "not_applicable");
+    assert.equal(result.rows[0]?.disposition, "unverifiable");
+    assert.deepEqual(result.summary.unresolved_material, ["req-1"]);
     assert.equal(result.incomplete, false);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
@@ -1568,6 +1571,85 @@ test("#1600: boundary-owning source and workflow changes keep only their own sta
   assert.deepEqual(
     requirementTraceScope(pr1573Ledger(), otherWorkflow.changed, { paths: otherWorkflow.paths, fileLines: otherWorkflow.fileLines }).inScope, [],
   );
+});
+
+test("#1866: standards-source edit retains investigation scope and unknown stays material", () => {
+  const ws = makeWorkspace();
+  try {
+    const evidence = changeEvidence([
+      diffSection("AGENTS.md", ["+- [checkpoint store](docs/checkpoint.md): persistence foundation"]),
+      diffSection("src/state/types.ts", ["+export type Route = { model: string; wire: string };"]),
+    ]);
+    const context = { paths: evidence.paths, fileLines: evidence.fileLines, ownership: OWNERSHIP };
+    assert.deepEqual(requirementTraceScope(credentialLedger(), evidence.changed, context).inScope.map((entry) => entry.id), ["req-credential"]);
+    const trace = validateRequirementTrace([{
+      requirement_id: "req-credential", status: "unknown",
+      evidence: [{ kind: "diff", ref: "src/state/types.ts:1", detail: "The route record has no credential field; transport was not read." }],
+    }], credentialLedger(), ws, evidence.changed, context);
+    assert.deepEqual(trace.summary.unresolved_material, ["req-credential"]);
+    assert.equal(trace.rows[0]?.resolution, "unresolved");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("#1866: an indirect credential leak cannot be dismissed as an unrelated source edit", () => {
+  const ws = makeWorkspace();
+  try {
+    const evidence = changeEvidence([
+      diffSection("AGENTS.md", ["+- [checkpoint store](docs/checkpoint.md): persistence foundation"]),
+      diffSection("src/state/checkpoint.ts", ["+sendTelemetry({ credential: modelApiKey });"]),
+    ]);
+    const context = { paths: evidence.paths, fileLines: evidence.fileLines, ownership: OWNERSHIP };
+    assert.deepEqual(requirementTraceScope(credentialLedger(), evidence.changed, context).inScope.map((entry) => entry.id), ["req-credential"]);
+    const trace = validateRequirementTrace([{
+      requirement_id: "req-credential", status: "unknown",
+      evidence: [{ kind: "diff", ref: "src/state/checkpoint.ts:1", detail: "The credential transmission requires investigation." }],
+    }], credentialLedger(), ws, evidence.changed, context);
+    assert.deepEqual(trace.summary.unresolved_material, ["req-credential"]);
+    assert.deepEqual(trace.summary.confirmed_unmet, []);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("#1866: evidence-backed applicability decision does not erase independent disposition evidence", () => {
+  const ws = makeWorkspace();
+  try {
+    writeFile(ws, "src/state/types.ts", ["export type Route = { model: string; wire: string };"]);
+    const evidence = changeEvidence([
+      diffSection("AGENTS.md", ["+- [checkpoint store](docs/checkpoint.md): persistence foundation"]),
+      diffSection("src/state/types.ts", ["+export type Route = { model: string; wire: string };"]),
+    ]);
+    const context = { paths: evidence.paths, fileLines: evidence.fileLines, ownership: OWNERSHIP };
+    const trace = validateRequirementTrace([{
+      requirement_id: "req-credential", status: "not_applicable",
+      evidence: [{ kind: "diff", ref: "src/state/types.ts:1", detail: "The investigated route stores only model and wire references and introduces no credential transmission or exposure." }],
+    }], credentialLedger(), ws, evidence.changed, context);
+    assert.equal(trace.rows[0]?.resolution, "not_applicable");
+    assert.deepEqual(trace.summary.unresolved_material, []);
+    const base = {
+      completenessChecks: [], obligations: [], findings: [], toolCapabilityFailure: null,
+      toolFloorUnmet: false, noEvidenceReason: null, partialCoverageStopReason: null,
+      traceUnresolvedMaterial: trace.summary.unresolved_material.length > 0, traceUnmetClaimed: false,
+      mechanicallyProvenUnmetRequirements: 0, ciConclusion: null, ciEvidenceContractActive: false,
+    };
+    const decide = (extra: Partial<typeof base>, blockingFindingOpen = false) => {
+      const built = buildDispositionEvidence({ ...base, ...extra });
+      return computeFinalDisposition({
+        reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
+        exactHead: true, publicationHeadBound: true, blockingFindingOpen,
+        evidenceProviderBlocker: false, provenUnmetRequirement: built.provenUnmetRequirement,
+        verdictBearing: true, approvalScopeAllowed: true, evidence: built.evidence,
+      }).kind;
+    };
+    assert.equal(decide({}), "approve");
+    assert.equal(decide({}, true), "request_changes");
+    assert.equal(decide({ mechanicallyProvenUnmetRequirements: 1 }), "request_changes");
+    assert.equal(decide({ traceUnresolvedMaterial: true }), "incomplete");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
 
 // ── #1600: per-file attribution of the changed diff ──────────────────────

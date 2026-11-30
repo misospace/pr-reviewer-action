@@ -68,7 +68,7 @@ test("malformed claims and unusable evidence do not throw or receive credit", ()
   assert.ok((row.notes as string[]).includes("downgraded-no-concrete-evidence"));
 });
 
-test("not_applicable claims are downgraded to uncredited unknown without scope proof", () => {
+test("not_applicable remains unknown in ungrounded coverage pending trace validation", () => {
   const requestId = "req-112233445566";
   const [artifact] = Object.values(runFixture([{
     name: "not-applicable",
@@ -80,7 +80,7 @@ test("not_applicable claims are downgraded to uncredited unknown without scope p
   const row = (artifact.coverage as Array<Record<string, unknown>>)[0]!;
   assert.equal(row.status, "unknown");
   assert.equal(row.credited, false);
-  assert.ok((row.notes as string[]).includes("downgraded-na-without-deterministic-scope-proof"));
+  assert.ok((row.notes as string[]).includes("not-applicable-pending-trace-validation"));
 });
 
 test("coverage and evidence caps are visible in the serialized artifact", () => {
