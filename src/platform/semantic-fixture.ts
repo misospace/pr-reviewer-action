@@ -94,9 +94,13 @@ export class SemanticFixtureAdapter implements PlatformReadAdapter {
     return this.json("files.json");
   }
 
-  /** `printf '{"number":%s,"title":"","state":"open","html_url":"",
-   * "labels":[],"body":""}'` — the number is spliced in verbatim. */
-  async getIssue(_repo: string, issueNumber: string): Promise<ReadResult<unknown>> {
+  /** Read a pinned issue when present; otherwise preserve the legacy empty stub. */
+  async getIssue(repo: string, issueNumber: string): Promise<ReadResult<unknown>> {
+    const issues = await this.json("issues.json");
+    if (issues.ok && issues.data !== null && typeof issues.data === "object" && !Array.isArray(issues.data)) {
+      const issue = (issues.data as Record<string, unknown>)[`${repo}#${issueNumber}`];
+      if (issue !== undefined) return { ok: true, data: issue };
+    }
     try {
       return { ok: true, data: JSON.parse(`{"number":${issueNumber},"title":"","state":"open","html_url":"","labels":[],"body":""}`) as unknown };
     } catch {

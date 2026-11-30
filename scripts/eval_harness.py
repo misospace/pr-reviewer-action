@@ -1764,11 +1764,32 @@ def _materialize_semantic_fixture(
     # --allow-empty: a deletion-only fixture (a PR diff that only removes
     # files) materializes an empty head tree.
     subprocess.run(["git", "-C", str(repo_path), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "commit", "--allow-empty", "-m", "materialize semantic fixture"], check=True, capture_output=True, env=env)
+    pr = _fixture_pr_object(fixture["pr_json"], repo_full_name)
+    if fixture.get("replay_base") is True:
+        head = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "-C", str(repo_path), "apply", "--reverse", "--index", "-"],
+            input=str(fixture["diff"]), check=True, capture_output=True, text=True, env=env,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_path), "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "materialize fixture base"],
+            check=True, capture_output=True, env=env,
+        )
+        base = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout.strip()
+        subprocess.run(["git", "-C", str(repo_path), "switch", "--detach", head], check=True, capture_output=True, env=env)
+        pr["base"]["sha"] = base
+        pr["head"]["sha"] = head
     api_root = repo_path / ".semantic-fixture"
     api_root.mkdir()
-    (api_root / "pr.json").write_text(
-        json.dumps(_fixture_pr_object(fixture["pr_json"], repo_full_name)), encoding="utf-8"
-    )
+    (api_root / "pr.json").write_text(json.dumps(pr), encoding="utf-8")
+    if "issues" in fixture:
+        (api_root / "issues.json").write_text(json.dumps(fixture["issues"]), encoding="utf-8")
     (api_root / "diff").write_text(str(fixture["diff"]), encoding="utf-8")
     (api_root / "files.json").write_text(json.dumps(fixture["pr_files"]), encoding="utf-8")
     result = subprocess.run(

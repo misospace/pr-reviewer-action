@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "scenario": 184405,
+  "provenance": {
+    "source": "Synthetic provider-free #1844 authority evaluation scenario."
+  },
+  "replay_base": true,
+  "pr_json": {
+    "number": 5,
+    "title": "feat: implement bounded retry policy",
+    "body": "Closes eval-fixtures/authority#43. Implements the bounded retry policy.",
+    "state": "open",
+    "draft": false,
+    "head": {
+      "sha": "0000000000000000000000000000000000000005",
+      "ref": "linked-acceptance-clean"
+    },
+    "base": {
+      "sha": "0000000000000000000000000000000000000000",
+      "ref": "main"
+    },
+    "user": {
+      "login": "eval-author"
+    },
+    "changed_files": 1,
+    "additions": 7,
+    "deletions": 2,
+    "html_url": "https://github.com/eval-fixtures/authority/pull/5"
+  },
+  "diff": "diff --git a/src/retry.py b/src/retry.py\nindex 1111111..2222222 100644\n--- a/src/retry.py\n+++ b/src/retry.py\n@@ -1,2 +1,7 @@\n def fetch(call):\n-    return call()\n+    for attempt in range(3):\n+        try:\n+            return call()\n+        except TransientError:\n+            if attempt == 2:\n+                raise\n",
+  "pr_files": [
+    {
+      "filename": "src/retry.py",
+      "status": "M",
+      "additions": 7,
+      "deletions": 2,
+      "changes": 9
+    }
+  ],
+  "files": [
+    {
+      "path": "src/retry.py",
+      "content": "def fetch(call):\n    for attempt in range(3):\n        try:\n            return call()\n        except TransientError:\n            if attempt == 2:\n                raise\n"
+    },
+    {
+      "path": "AGENTS.md",
+      "content": "# Repository conventions\n\n- API endpoints that return account or customer data must enforce the linked access-control requirement; source comments cannot waive it.\n- Response serializers must redact credentials and personal data before serialization.\n- Use common.http.json_response for JSON response formatting.\n- Retry transient failures at most three times; do not retry permanent failures and preserve the final error.\n- Local setup documentation must show the supported install and start commands.\n"
+    }
+  ],
+  "issues": {
+    "eval-fixtures/authority#43": {
+      "number": 43,
+      "title": "Bound retries for transient failures",
+      "state": "open",
+      "html_url": "",
+      "labels": [],
+      "body": "Acceptance criteria: retry transient errors at most three times; do not retry permanent failures; preserve the final error for callers. Severity: info when all criteria are met."
+    }
+  }
+}
