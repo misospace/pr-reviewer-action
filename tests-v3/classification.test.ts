@@ -86,6 +86,25 @@ test("a YAML version line on a changed line defeats digest-only", () => {
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
+test("scaffold pin changes enter the dependency lane and cannot certify metadata-only edits", () => {
+  for (const name of ["templates/service-manifest.json", "chart/config/app-dependencies.tpl", "pkg/deps.json.template", "uv.lock"]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "^1.0.0"\n+"widget": "^1.1.0"\n`;
+    const result = classifyPr({ prFiles: [digestFile(name, 1, 1)], authoritativeChangedFiles: 1, diffText: diff });
+    assert.equal(result.prKind, "dependency_upgrade", name);
+    assert.ok(result.mustCheck.some((check) => check.includes("upstream")), name);
+  }
+  const manifest = "package.json";
+  const scaffold = "templates/service-manifest.json";
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+  assert.equal(classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff }).prKind, "dependency_upgrade");
+  assert.equal(parseDependencyScope(diff).available, false);
+});
+
+test("prose version mentions do not advertise dependency pins", () => {
+  const diff = '-The service uses version 1.0.0.\n+The service uses version 1.1.0.\n';
+  assert.notEqual(classifyPr({ prFiles: files("docs/guide.md"), diffText: diff }).prKind, "dependency_upgrade");
+});
+
 test("k8s manifests beat dependency files", () => {
   const result = classifyPr({ prFiles: files("k8s/deployment.yaml", "requirements.txt") });
   assert.equal(result.prKind, "k8s_manifest");

@@ -3028,7 +3028,9 @@ function isDependencyUpgrade(
   firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): boolean {
   const filenames = files.map((file) => file.filename);
-  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS));
+  const regions = diffFileRegions(fullDiffText, files);
+  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name)
+    || hasDependencyPinContent(name, regions.get(name) ?? ""));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
@@ -3045,7 +3047,6 @@ function isDependencyUpgrade(
   // The module/provider marker must be attributed per file through its own
   // diff region (same discipline as the chart rule): a marker in one file's
   // region says nothing about a sibling file.
-  const regions = diffFileRegions(fullDiffText, files);
   const terraformDependency = files.every((file) => {
     const region = regions.get(file.filename) ?? "";
     return TERRAFORM_MODULE_MARKER_RE.test(region);
@@ -4589,6 +4590,18 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
+// Only configuration/template files and changed assignment lines can advertise pins.
+const PIN_CONTENT_FILE_RE = /\.(?:jsonc?|toml|tpl|tmpl|template|j2)$/i;
+const PIN_CONTENT_LINE_RE = /^\s*(?:["'][^"']+["']|[A-Za-z_][\w.-]*)\s*[:=]\s*["']?[~^<>=v]*\d+\.\d+\.\d+(?:[-+][\w.-]+)?["']?\s*,?\s*$/;
+
+function hasDependencyPinContent(filename: string, region: string): boolean {
+  if (!PIN_CONTENT_FILE_RE.test(filename)) return false;
+  return region.split("\n").some((line) =>
+    (line.startsWith("+") || line.startsWith("-"))
+    && !line.startsWith("+++") && !line.startsWith("---")
+    && PIN_CONTENT_LINE_RE.test(line.slice(1)));
+}
+
 /** The `+`/`-` content-line counts of one file's diff regions: the same
  * counts the platform's file listing reports. Hunk/file headers, `index`
  * lines and `\ No newline` markers are not edits. A content line starting
@@ -4617,10 +4630,12 @@ export function evaluateFirstPartyMetadataEdits(
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
 ): FirstPartyMetadataEdits | null {
+  const regions = diffFileRegions(fullDiffText, files);
   const touched = files.filter((file) =>
     isProjectMetadataSurface(file.filename)
     || matchesAny(file.filename, DEPENDENCY_PATTERNS)
-    || isDependencyAdvertisementSurface(file.filename));
+    || isDependencyAdvertisementSurface(file.filename)
+    || hasDependencyPinContent(file.filename, regions.get(file.filename) ?? ""));
   if (touched.length === 0) return null;
   // "No dependency delta anywhere" is an only-claim: it needs the proven-
   // complete listing and the untruncated diff, exactly like the #909 rules.
@@ -4641,7 +4656,6 @@ export function evaluateFirstPartyMetadataEdits(
       if (path !== "/dev/null" && !listed.has(path)) return null;
     }
   }
-  const regions = diffFileRegions(fullDiffText, files);
   let surfaces = 0;
   let metadataLines = 0;
   for (const file of touched) {
@@ -5448,7 +5462,10 @@ export function parseDependencyScope(
       // A changed dependency surface this parser does not read breaks the
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
-      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))) scopeComplete = false;
+      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+        || (isDependencyAdvertisementSurface(currentFile)
+          && !NPM_LOCKFILE_SHAPE_RE.test(currentFile) && !NPM_MANIFEST_SHAPE_RE.test(currentFile)
+          && !CHART_MANIFEST_SHAPE_RE.test(currentFile))) scopeComplete = false;
       continue;
     }
     if (line.startsWith("diff --git ")) {
@@ -5473,7 +5490,10 @@ export function parseDependencyScope(
     // OCIRepository manifests, the file's own `kind:` content marker).
     const inImageSurface = IMAGE_SURFACE_SHAPE_RES.some((pattern) => pattern.test(currentFile))
       || fluxOciSurfaceFiles.has(currentFile);
-    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
+    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) {
+      if (hasDependencyPinContent(currentFile, line)) scopeComplete = false;
+      continue;
+    }
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
       // #1657 (review round 8): hunk-local attribution. A previous hunk's
