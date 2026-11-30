@@ -46,11 +46,9 @@ import type { TransportFailure } from "./http.js";
  * (`error.code: "insufficient_quota"`) is the provider naming a permanent
  * condition, and a body that ALSO says "please retry" is still that condition.
  *
- * Native tool loop: NO change is needed there. The harness calls
- * `runChatRequest`, so this classifier already removes its inner 1s/2s 429
- * retries on a terminal body; the harness's own single streamed→non-streamed
- * verdict retry is a bounded extra attempt outside this module's scope and is
- * deliberately left alone. Do not look for a harness-side change.
+ * Native tool loop and closing verdict both use this classifier to avoid a
+ * same-lane recovery after proven terminal evidence. Transient transport and
+ * connection failures retain their existing bounded recovery paths.
  *
  * Known boundary, stated rather than papered over: a 4xx body whose message
  * QUOTES the review corpus and happens to contain an allowlisted phrase IS

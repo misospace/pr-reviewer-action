@@ -168,7 +168,7 @@ test("#1585: a primary transport failure with zero executed calls runs the fallb
     gitInit(runDir);
     const result = await runReview({
       env: { IS_FORK_PR: "false", GITHUB_STEP_SUMMARY: join(runDir, "step-summary.md") },
-      inputs: failoverInputs(primary.url, fallback.url),
+      inputs: { ...failoverInputs(primary.url, fallback.url), "ai-stream": "true", "ai-fallback-stream": "false" },
       runDir,
       workspace: runDir,
       platformAdapter: mockPlatform(),
@@ -202,12 +202,14 @@ test("#1585: a primary transport failure with zero executed calls runs the fallb
       const payload = JSON.parse(request.body) as Record<string, unknown>;
       assert.equal(payload.model, "fallback-m", "the fallback loop must send the fallback lane's model");
     }
-    // No futile further primary attempts: the harness turn's bounded
-    // same-request retries plus one corpus call — and no more.
-    assert.ok(primary.requests.length <= 4, `expected bounded primary attempts, got ${primary.requests.length}`);
+    // A typed terminal failure skips both native-loop recovery and the
+    // standard primary verdict; only the configured fallback lane is retried.
+    const primaryLoopRequests = primary.requests.filter((request) => Array.isArray((JSON.parse(request.body) as { tools?: unknown }).tools));
+    assert.equal(primaryLoopRequests.length, 1, `terminal native-loop route must be attempted once, got ${primaryLoopRequests.length}`);
+    assert.equal((JSON.parse(primaryLoopRequests[0]!.body) as { stream?: unknown }).stream, true);
     const fallbackLine = errors.find((line) => line.includes("trying fallback"));
     assert.ok(fallbackLine, `expected the pre-fallback line, got:\n${errors.join("\n")}`);
-    assert.match(fallbackLine!, /terminal=quota_exhausted; bypassing retries; trying fallback: fallback-m @/);
+    assert.match(fallbackLine!, /terminal=quota_exhausted; bypassing retries(?: \(native-loop route already failed\))?; trying fallback: fallback-m @/);
 
     // On the accepted-verdict fast path the on-disk fallback corpus is the
     // pre-harness planning corpus (the harness findings section carries the
@@ -227,6 +229,40 @@ test("#1585: a primary transport failure with zero executed calls runs the fallb
     const summary = readFileSync(join(runDir, "step-summary.md"), "utf8");
     assert.ok(summary.includes("| Fallback tools |"), `summary missing the fallback tools row:\n${summary}`);
     assert.ok(!summary.includes("| Smart tools |"), "no smart escalation ran");
+  } finally {
+    await primary.close();
+    await fallback.close();
+    cleanup();
+  }
+});
+
+test("#1880: terminal native-loop primary and unavailable fallback produce a truthful notice", async () => {
+  const primary = await startMockServer((_req, _body, res) => {
+    res.statusCode = 429;
+    res.end(MINIMAX_429_BODY);
+  });
+  const fallback = await startMockServer((_req, _body, res) => {
+    res.statusCode = 503;
+    res.end('{"error":{"message":"temporarily unavailable"}}');
+  });
+  const { runDir, cleanup } = withRunDir();
+  try {
+    writeFileSync(join(runDir, "README.md"), "unavailable model lanes\n");
+    gitInit(runDir);
+    const result = await runReview({
+      env: { IS_FORK_PR: "false" },
+      inputs: { ...failoverInputs(primary.url, fallback.url), "ai-stream": "true", "ai-fallback-stream": "false", "on-model-failure": "notice" },
+      runDir,
+      workspace: runDir,
+      platformAdapter: mockPlatform(),
+      sleep: async () => {},
+      quiet: true,
+    });
+    assert.equal(result.outputs.verdict, "request_changes");
+    assert.match(result.outputs.reviewMarkdown, /could not run|automated notice/i);
+    assert.doesNotMatch(result.outputs.reviewMarkdown, /FALLBACK-VERDICT-1598/);
+    assert.equal(primary.requests.length, 1, "terminal primary lane is not retried");
+    assert.ok(fallback.requests.length > 0, "unavailable fallback is attempted");
   } finally {
     await primary.close();
     await fallback.close();
@@ -687,7 +723,7 @@ test("#1598 review: the primary corpus-verdict attempt's spend counts against th
     const payload = JSON.parse(String(body)) as { tools?: unknown[] };
     res.statusCode = 429;
     if (Array.isArray(payload.tools) && payload.tools.length > 0) {
-      res.end(MINIMAX_429_BODY);
+      res.end('{"error":{"message":"rate limited"}}');
       return;
     }
     verdictAttemptExtraSec += 20;

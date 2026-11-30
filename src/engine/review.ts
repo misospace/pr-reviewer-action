@@ -4844,7 +4844,10 @@ async function producePrimaryReview(input: ReviewCallInput & {
 
   // native_loop in-conversation verdict (#205/#637): parse the harness's own
   // verdict response and skip the separate review call when it is reusable.
-  if (toolMode === "native_loop" && harness?.native_loop_verdict_produced === true) {
+  const terminalReason = harness?.terminal_provider_failure;
+  const terminalNativeLoopFailure = toolMode === "native_loop"
+    && (terminalReason === "quota_exhausted" || terminalReason === "model_unavailable");
+  if (toolMode === "native_loop" && !terminalNativeLoopFailure && harness?.native_loop_verdict_produced === true) {
     const responseBytes = ws.read("ai-response.primary.json");
     if (responseBytes !== null && responseBytes.length > 0) {
       log("native_loop produced an in-conversation verdict; using it and skipping the separate review call");
@@ -4890,7 +4893,7 @@ async function producePrimaryReview(input: ReviewCallInput & {
     } else {
       errorLog(`native_loop flagged a verdict but ai-response.primary.json is missing or empty (${String(harness.native_loop_verdict_reason ?? "unknown")}); falling back to the standard review call`);
     }
-  } else if (toolMode === "native_loop" && harness?.native_loop_verdict_status === "fallback") {
+  } else if (toolMode === "native_loop" && !terminalNativeLoopFailure && harness?.native_loop_verdict_status === "fallback") {
     log(`native_loop did not produce a reusable in-conversation verdict (${String(harness.native_loop_verdict_reason ?? "unknown")}); falling back to the standard review call`);
   }
 
@@ -4898,7 +4901,12 @@ async function producePrimaryReview(input: ReviewCallInput & {
   // The *.primary.json names are the first-pass slot, not the model. Read
   // the model from the request body or the analysis-engine line, never from
   // the filename.
-  const primary = await callTier(firstTier, firstProfile, input, "review-corpus.truncated.md", "ai-request.primary.json", "ai-response.primary.json");
+  const primaryTerminal: TerminalProviderReason | null = terminalNativeLoopFailure
+    ? terminalReason as TerminalProviderReason
+    : null;
+  const primary = primaryTerminal !== null
+    ? { ok: false, artifact: null, rawResponse: null, terminal: primaryTerminal, attempts: 1, elapsedSec: 0, lastFailure: "terminal provider failure" }
+    : await callTier(firstTier, firstProfile, input, "review-corpus.truncated.md", "ai-request.primary.json", "ai-response.primary.json");
   if (primary.ok) {
     log(`${firstProfile.label} model succeeded`);
     return {
@@ -4949,7 +4957,7 @@ async function producePrimaryReview(input: ReviewCallInput & {
   // enum-only, so the mask is belt-and-braces. The fallback keeps its own
   // independent profile and credentials either way.
   errorLog(primary.terminal !== undefined
-    ? `${firstProfile.label}: terminal=${primary.terminal}; bypassing retries; trying fallback: ${profiles.fallback.model} @ ${redactEndpointUrlCredential(profiles.fallback.baseUrl)} (${profiles.fallback.apiFormat})`
+    ? `${firstProfile.label}: terminal=${primary.terminal}; bypassing retries${terminalNativeLoopFailure ? " (native-loop route already failed)" : ""}; trying fallback: ${profiles.fallback.model} @ ${redactEndpointUrlCredential(profiles.fallback.baseUrl)} (${profiles.fallback.apiFormat})`
     : maskKnownSecrets(`${firstProfile.label} model unavailable after ${primary.attempts ?? "?"} attempt(s) in ${primary.elapsedSec ?? "?"}s (last failure: ${primary.lastFailure ?? "unknown"}); trying fallback: ${profiles.fallback.model} @ ${redactEndpointUrlCredential(profiles.fallback.baseUrl)} (${profiles.fallback.apiFormat})`, configuredKnownSecrets(env, profiles)));
 
   // #1598/#1585: bounded evidence-phase failover. When the primary NATIVE

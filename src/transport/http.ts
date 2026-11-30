@@ -88,6 +88,12 @@ export class TransportFailure extends Error {
   readonly bytesReceived?: number;
   /** `Retry-After` in seconds when the response carried a numeric one (http_status only). */
   readonly retryAfterSec?: number;
+  /** Safe normalized classification retained across diagnostic wrapping. */
+  readonly terminalProviderReason?: "quota_exhausted" | "model_unavailable";
+
+  markTerminalProviderFailure(reason: "quota_exhausted" | "model_unavailable"): void {
+    Object.defineProperty(this, "terminalProviderReason", { value: reason, enumerable: false, configurable: false });
+  }
 
   constructor(
     kind: TransportFailureKind,
@@ -177,8 +183,11 @@ export function describedTransportFailure(failure: TransportFailure, options: De
       ...(failure.retryAfterSec !== undefined ? { retryAfterSec: failure.retryAfterSec } : {}),
     },
   );
+  const terminalReason = (failure as TransportFailure & { terminalProviderReason?: "quota_exhausted" | "model_unavailable" }).terminalProviderReason;
+  if (terminalReason !== undefined) described.markTerminalProviderFailure(terminalReason);
   const timing = readTransportTiming(failure);
-  return timing === null ? described : attachTransportTiming(described, timing);
+  if (timing !== null) attachTransportTiming(described, timing);
+  return described;
 }
 
 function oversizeFailure(
