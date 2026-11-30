@@ -2,6 +2,7 @@ import type { ActionContract } from "../config/contract.js";
 import { loadConfig } from "../config/load-config.js";
 import { runPrecheck, type PrecheckOutput } from "../precheck/decide.js";
 import { bindForgejoToken } from "../platform/forgejo-auth.js";
+import { bindDeclaredFamilyStageEnv } from "../platform/stage-env.js";
 import type { PlatformAdapter } from "../platform/types.js";
 import { stageEnvFromConfig } from "../run/env.js";
 import type { ReviewRequest } from "./types.js";
@@ -39,30 +40,13 @@ export function admissionStageEnv(
   const config = loadConfig(contract, request.inputs);
   const ambient = request.ambient;
   const env: Record<string, string | undefined> = { ...ambient, ...stageEnvFromConfig(config) };
-  // #1677: a GitLab run is its own wire family. The REQUEST's declared
-  // platform names it: a containerized worker has no ambient `PLATFORM`,
-  // and the config's default ("auto") never selects GitLab — so the
-  // request is the only thing that can name the family. Every other
-  // platform keeps the resolution below byte-identical.
+  // #1677: the REQUEST's declared platform names the wire family: a
+  // containerized worker has no ambient `PLATFORM`, and the config's default
+  // ("auto") never selects a non-default family — so the request is the only
+  // thing that can. Every unclaimed platform keeps the resolution below
+  // byte-identical.
   const declaredPlatform = (request.platform || env.PLATFORM || "").trim().toLowerCase();
-  if (declaredPlatform === "gitlab") {
-    // The GitLab endpoint is the adapter's `baseUrl` — the instance WEB
-    // BASE, which the platform seam extends with `/api/v4` itself. The
-    // Forgejo family's endpoint never carries it, and no GitHub token is
-    // bound from the GitLab material: the two families' credentials are
-    // disjoint.
-    env.PLATFORM = "gitlab";
-    env.GITLAB_API_URL = env.GITLAB_API_URL || request.forgejoApiUrl;
-    env.FORGEJO_API_URL = "";
-    env.FORGEJO_TOKEN = undefined;
-    env.GITHUB_TOKEN = undefined;
-    env.GH_TOKEN = undefined;
-    // The Forgejo family's AUTH settings are NOT dropped: the plain `token`
-    // default is inert for a GitLab run (the seam refuses only the
-    // Forgejo-only `authorized_integration` mode), and an operator who
-    // configured that mode for a GitLab instance must fail closed with the
-    // seam's own reason instead of having it silently ignored here.
-  } else {
+  if (!bindDeclaredFamilyStageEnv(env, declaredPlatform, request.forgejoApiUrl)) {
     // The derived runner-context bindings actionStageEnv computes. The token
     // bindings exist so `buildPlatformReadAdapter` can construct the SAME
     // adapter the review stages use from this env.

@@ -57,15 +57,19 @@ signing mode the delivery timestamp must be within five minutes, because an
 old captured delivery must not start a review. The legacy secret token has
 no timestamp, so an exact copy of one accepted delivery stays replayable.
 
-The intake remembers the identity of every delivery it accepted. The
-identity is the `X-Gitlab-Event-UUID` header, or the `webhook-id` header
-when the first one is absent. A delivery with an identity that the intake
-already accepted is refused, and the intake answers with the same fixed
-response it uses for a delivery that starts nothing. The intake keeps the
-identities in memory only. It keeps 4096 identities at most, and it drops
-each identity after 24 hours. A daemon restart forgets them. The durable
-generation ledger still absorbs a replayed review generation, because the
-same head and the same configuration produce the same generation id.
+The intake claims the identity of every delivery it dispatches. In signing
+mode, that identity is the `webhook-id` the signature covers. A changed
+`X-Gitlab-Event-UUID` header cannot make one authenticated delivery look new.
+The legacy secret token signs nothing, so there the identity is the
+`X-Gitlab-Event-UUID` header, or the `webhook-id` header when the first one is
+absent. A delivery whose identity is already claimed is refused, and the intake
+answers with the same fixed response it uses for a delivery that starts
+nothing. The intake takes the claim before it dispatches the delivery. It gives
+the claim back when the dispatch fails, so the retry of that delivery still
+runs. The intake keeps the identities in memory only. It keeps 4096 identities
+at most, and it drops each identity after 24 hours. A daemon restart forgets
+them. The durable generation ledger still absorbs a replayed review generation,
+because the same head and the same configuration produce the same generation id.
 
 The projection maps GitLab actions onto the canonical events: MR `open` and
 `reopen` start a review, a new comment projects to a follow-up, and an
@@ -106,6 +110,17 @@ and the review stage reads the merge request through the GitLab adapter.
 The review stage never publishes. The daemon publishes the result as one
 sticky merge-request note, and it updates that note in place. The
 reconciliation poll lists the open merge requests of the project.
+
+The worker's token does not come from the daemon's `GITLAB_TOKEN`. It
+comes from the serving forge's `credential` reference, so the operator
+must give the controller that material too. Its variable name is the
+reference uppercased, with every non-alphanumeric character mapped to
+`_`, so the config above needs `PR_REVIEWER_CREDENTIAL_FORGE_CRED`. The
+controller starts without it, and the worker's credential handoff fails
+closed instead, so a review needs both. The executor projects the
+material into the worker as `PR_REVIEWER_CREDENTIAL_FORGE_PUBLISH`, which
+is where the worker's `GITLAB_TOKEN` comes from. A fork job draws on no
+forge material, and its forge reads fail closed.
 
 ## The GitHub Actions host
 

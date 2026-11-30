@@ -1,4 +1,4 @@
-/** GitLab token resolution (#740).
+/** GitLab token resolution and stage-env binding (#740/#1677).
  *
  * Credentials travel ONLY via the `PRIVATE-TOKEN` HTTP header the transport
  * attaches (`src/platform/gitlab.ts` injects it after `requestText` has bound
@@ -46,4 +46,29 @@ export function gitlabTokenFromEnv(env: Readonly<Record<string, string | undefin
   }
   const token = (env.GITLAB_TOKEN ?? "").trim();
   return token === "" ? undefined : token;
+}
+
+/** Bind the GitLab family's stage-env channel (#1677), registered by
+ * `bindDeclaredFamilyStageEnv` so no shared review stage names this forge.
+ *
+ * The endpoint is the adapter's `baseUrl` — the instance WEB BASE, which the
+ * seam extends with `/api/v4` itself — so the Forgejo family's endpoint never
+ * carries it, and no GitHub token is bound from GitLab material: the two
+ * families' credentials are disjoint.
+ *
+ * The Forgejo family's AUTH settings are NOT dropped: the plain `token`
+ * default is inert for a GitLab run (the seam refuses only the
+ * Forgejo-only `authorized_integration` mode), and an operator who configured
+ * that mode for a GitLab instance must fail closed with the seam's own reason
+ * instead of having it silently ignored here. */
+export function bindGitLabFamilyStageEnv(
+  env: Record<string, string | undefined>,
+  forgeApiUrl: string,
+): void {
+  env.PLATFORM = "gitlab";
+  env.GITLAB_API_URL = env.GITLAB_API_URL || forgeApiUrl;
+  env.FORGEJO_API_URL = "";
+  env.FORGEJO_TOKEN = undefined;
+  env.GITHUB_TOKEN = undefined;
+  env.GH_TOKEN = undefined;
 }
