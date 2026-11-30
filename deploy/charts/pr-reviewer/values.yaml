@@ -1,10 +1,12 @@
 # pr-reviewer self-hosted chart values (#738 Phase B).
 #
-# Structure: the STANDARD MODE sections below (#1768) let an operator
-# state exposure intent only — the chart derives the webhook/admin
-# listener wiring, the Services with stable backend names, the HTTPRoute
-# rules, the ServiceMonitor target port, and the NetworkPolicy gateway
-# ingress. `controller` carries the controller daemon's wiring plus the
+# Structure: the STANDARD MODE sections below (#1765, #1768) let an
+# operator state deployment intent — a forge, a model, an adopted
+# repository set, and the exposure (webhook/admin listener wiring, the
+# Services with stable backend names, the HTTPRoute rules, the
+# ServiceMonitor target port, and the NetworkPolicy gateway ingress) —
+# and the chart synthesizes the controller's instance config and derives
+# the surrounding wiring. `controller` carries the controller daemon's wiring plus the
 # bjw-s `common` library passthrough sections (`controllers`, `service`,
 # `persistence`, `secrets`, `serviceAccount`, `defaultPodOptions`, …)
 # rendered for the controller component — the ADVANCED escape hatch;
@@ -13,6 +15,55 @@
 # RBAC/service account/PVCs the #734 Kubernetes executor needs. The chart
 # NEVER deploys PostgreSQL — `controller.controlPlaneUrl` (or an existing
 # secret) points at operator-provided PostgreSQL.
+
+# ── standard mode: instance-config intent (#1765) ─────────────────────
+# Structured values the chart compiles into the controller's #727
+# instance config (mounted for you — no `controller.instanceConfig`
+# needed). Setting ANY content below activates standard mode and
+# contradicts the raw `controller.instanceConfig` /
+# `instanceConfigExistingSecret` escape hatch and every advanced entry
+# that would own the same facts (`controller.forgeAuth`, `controller
+# .credentials`, `controller.reconcile.repos` / `.githubInstallationId`).
+# Product defaults (unknown-profile-policy: reject, the GitHub API
+# endpoint, stable internal names) are the chart's, not operator
+# boilerplate. Synthesizing the default Kubernetes executor profile is
+# #1766: until that lands, a daemon-runnable standard install still
+# needs the executor profile via raw mode.
+config:
+  # The adopted repository set (`owner/name`): the single source for
+  # BOTH the instance config's adoption allowlist AND the reconciliation
+  # poll's repository targets. Required non-empty in standard mode. The
+  # chart adopts them (discovered-default: adopt), so a listed repository
+  # is enabled; its own `enabled: false` config still turns review off.
+  repos: []
+  github:
+    # The GitHub App identity. `appId` and `installationId` are required;
+    # the App's PEM private key comes from an existing Secret NAME
+    # (`existingSecret`, key `secretKey` — default private-key.pem, the
+    # documented key name) or an inline `secret` — exactly one.
+    appId: ""
+    installationId: ""
+    existingSecret: ""
+    secretKey: "private-key.pem"
+    secret: ""
+    # Forge API endpoint. Only set this for GitHub Enterprise Server;
+    # the chart default (https://api.github.com) is the product default.
+    endpoint: ""
+  model:
+    # One model profile: OpenAI- or Anthropic-wire endpoint plus model
+    # id. The API key comes from an existing Secret NAME
+    # (`existingSecret`, key `secretKey` — default api-key) or an inline
+    # `secret` — exactly one.
+    endpoint: ""
+    model: ""
+    apiFormat: "openai"
+    existingSecret: ""
+    secretKey: "api-key"
+    secret: ""
+  # Concurrent reviews the controller dispatches at most (1..256).
+  # Unset keeps the product default; this maps to the instance config's
+  # queue.max-concurrent-reviews, not an environment override.
+  concurrency: null
 
 # ── standard mode: exposure intent (#1768) ────────────────────────────
 # No port fields here on purpose: the webhook port is `controller.webhook.port`
@@ -89,9 +140,10 @@ controller:
 
   # ── controller wiring (chart-owned; consumed by the env template) ──
 
-  # The #727 instance config: either inline YAML (rendered into a
+  # ADVANCED raw mode: either inline YAML (rendered into a
   # chart-managed Secret and mounted at /config/instance-config.yaml) or
-  # an existing Secret's key.
+  # an existing Secret's key. Both must stay empty when the standard
+  # `config` section is active — it generates this document instead.
   instanceConfig: ""
   instanceConfigExistingSecret:
     name: ""

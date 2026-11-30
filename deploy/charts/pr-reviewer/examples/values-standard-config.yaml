@@ -1,0 +1,55 @@
+# Standard config-mode example (#1765): a GitHub App instance described
+# entirely by the chart-native `config` section. The chart generates the
+# controller's instance config — no `controller.instanceConfig` and no
+# internal credential-alias coordination — and derives the App wiring,
+# the model credential, and the reconciliation targets from these same
+# values. Install:
+#
+#   helm install pr-reviewer deploy/charts/pr-reviewer \
+#     -n pr-reviewer \
+#     -f deploy/charts/pr-reviewer/examples/values-standard-config.yaml
+#
+# Prerequisite Secrets (in the release namespace):
+#   pr-reviewer-control-plane  key dsn                 (postgres://...)
+#   github-app-private-key     key private-key.pem     (the App PEM key)
+#   model-credentials          key api-key             (the model API key)
+#
+# Standard mode and raw mode are mutually exclusive: any
+# `controller.instanceConfig`, `controller.instanceConfigExistingSecret`,
+# `controller.forgeAuth`, `controller.credentials`, or
+# `controller.reconcile.repos` / `.githubInstallationId` content beside
+# the `config` section fails the render instead of silently merging.
+#
+# Synthesizing the default Kubernetes executor profile is #1766: until
+# that ships the `config` section carries no executor profile, and
+# because standard and raw mode cannot be mixed, an install that
+# actually runs reviews uses raw mode instead of this section (see
+# values-kubernetes-executor.yaml). Everything except the executor
+# profile comes from the values below, and the listed repositories are
+# adopted and enabled (the chart sets the instance config's
+# discovered-default to adopt); a repository can still opt out with
+# `enabled: false` in its own config file.
+---
+config:
+  # One list drives both semantics: the adoption allowlist in the
+  # generated instance config AND the reconciliation poll targets.
+  repos:
+    - example-org/example-repo
+
+  github:
+    appId: "123456"
+    installationId: "4242"
+    existingSecret: github-app-private-key
+
+  model:
+    endpoint: http://litellm.llm:4000/v1
+    model: glm-5.3-flash
+    existingSecret: model-credentials
+
+  # Optional: caps concurrent reviews (queue.max-concurrent-reviews).
+  concurrency: 2
+
+controller:
+  controlPlaneUrlExistingSecret:
+    name: pr-reviewer-control-plane
+    key: dsn

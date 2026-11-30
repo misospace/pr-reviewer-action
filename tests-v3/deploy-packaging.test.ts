@@ -212,6 +212,7 @@ test("#1762: no example restates the controller image (zero-image upstream insta
     "deploy/charts/pr-reviewer/examples/values-kubernetes-executor.yaml",
     "deploy/charts/pr-reviewer/examples/values-admin-oidc.yaml",
     "deploy/charts/pr-reviewer/examples/values-standard.yaml",
+    "deploy/charts/pr-reviewer/examples/values-standard-config.yaml",
   ]) {
     const doc = parse(read(example)) as Record<string, unknown>;
     const controller = doc.controller as Record<string, unknown>;
@@ -287,6 +288,122 @@ test("#1768: standard mode fails closed on advanced residue instead of silently 
   // so the HTTPRoute backendRefs and the rendered Services never diverge.
   assert.match(helpers, /printf "%s-webhook" \$fullname \| lower/);
   assert.match(helpers, /printf "%s-admin" \$fullname \| lower/);
+});
+
+test("#1765: the standard config section owns instance-config generation with stable internal names", () => {
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // The synthesis exists as ONE define and controller.configure consumes
+  // it, so the generated document and the derived advanced wiring cannot
+  // drift apart.
+  assert.match(helpers, /\{\{- define "pr-reviewer\.std\.instance-config" -\}\}/);
+  assert.match(helpers, /\$stdConfig := include "pr-reviewer\.std\.instance-config" \$root \| fromYaml/);
+  assert.match(helpers, /\$_ := set \$v "instanceConfig" \$stdConfig\.document/);
+  // Chart-owned stable internal names: the operator never writes or
+  // coordinates them (forge `github` + credential ref `github-app`,
+  // model profile `primary` + credential ref `model`).
+  assert.match(helpers, /"name" "github" "kind" "github"[^\n]*"credential" "github-app"/);
+  assert.match(helpers, /"name" "primary" "endpoint"[^\n]*"credential" "model"/);
+  assert.match(helpers, /"default-model-profile" "primary"/);
+  assert.match(
+    helpers,
+    /"adoption" \(dict "mode" "allowlist" "allowlist" \$repos "discovered-default" "adopt"\)/,
+    "adoption must derive from the single repository list AND adopt it: the parser defaults discovered-default to skip, which would leave every listed repository merely eligible",
+  );
+  // The single repository list also drives reconciliation.
+  assert.match(helpers, /\$_ := set \$v\.reconcile "repos" \$stdConfig\.repos/);
+  // Raw mode and advanced residue cannot co-own the generated facts.
+  for (const fragment of [
+    "are the advanced raw-mode owners and conflict with it",
+    "controller.credentials conflicts with the standard config section",
+    "controller.reconcile.repos conflicts with config.repos",
+    "conflicts with config.github.installationId",
+    "controller.forgeAuth.github conflicts with the standard config.github section",
+    "config.github.existingSecret and config.github.secret are mutually exclusive",
+    "config.model.existingSecret and config.model.secret are mutually exclusive",
+    "config.repos is required in standard config mode",
+    "must be a Kubernetes Secret key name",
+  ]) {
+    assert.ok(helpers.includes(fragment), `missing fail-closed guard: ${fragment}`);
+  }
+  // CI validates the generated document through the production parser and
+  // the real adoption decision, and asserts both dot-only layers.
+  const workflow = read(".github/workflows/charts.yaml");
+  assert.match(
+    workflow,
+    /node scripts\/validate-chart-instance-config\.mjs \/var\/tmp\/render-standard-config\.yaml/,
+    "charts.yaml must pin the production-parser validation of the generated config",
+  );
+  assert.match(
+    workflow,
+    /grep -q 'discovered-default: adopt' \/var\/tmp\/render-standard-config-secret\.yaml/,
+    "charts.yaml must pin that the generated document states adopt-by-default",
+  );
+  assert.match(
+    workflow,
+    /expect_refusal 'does not match pattern' --set 'config\.repos\[0\]=\.\.\/x'/,
+    "charts.yaml must keep the values-schema refusal of a dot-only repository",
+  );
+  assert.match(
+    workflow,
+    /expect_refusal 'must not contain a dot-only segment' --skip-schema-validation/,
+    "charts.yaml must keep the template refusal even when schema validation is skipped",
+  );
+  const validator = read("scripts/validate-chart-instance-config.mjs");
+  assert.match(validator, /parseInstanceConfigText/);
+  assert.match(validator, /validateContract/);
+  // The generated policy is checked by deciding, not by printing its mode.
+  assert.match(validator, /decideAdoption\(parsed\.adoption/);
+  assert.match(validator, /s === "enabled"/);
+  assert.match(validator, /s !== "enabled" && s !== "adopted"/);
+  assert.match(validator, /s === "disabled"/);
+  assert.match(validator, /PR_REVIEWER_RECONCILE_REPOS/);
+});
+
+test("#1765: standard config values, schema, and example agree on the structured surface", () => {
+  const values = parse(read("deploy/charts/pr-reviewer/values.yaml")) as Record<string, any>;
+  assert.deepEqual(values.config.repos, [], "standard config must ship inert by default");
+  assert.equal(values.config.github.appId, "");
+  assert.equal(values.config.github.secretKey, "private-key.pem");
+  assert.equal(values.config.model.apiFormat, "openai");
+  assert.equal(values.config.model.secretKey, "api-key");
+  assert.equal(values.config.concurrency, null, "unset concurrency keeps the product default");
+  const schema = parse(read("deploy/charts/pr-reviewer/values.schema.json")) as Record<string, any>;
+  // The chart's top level is additionalProperties:false, so the new
+  // section must be declared or every standard install fails schema.
+  assert.ok(schema.properties.config, "values.schema.json must declare the config section");
+  assert.equal(schema.properties.config.additionalProperties, false);
+  assert.deepEqual(
+    Object.keys(schema.properties.config.properties).sort(),
+    ["concurrency", "github", "model", "repos"],
+  );
+  // The schema is the first line of defense for the two identity-shaped
+  // strings, so its pattern has to carry the same dot-only refusal the
+  // template keeps (a dot-only segment survives a charset check and is
+  // rewritten by URL normalization).
+  const reposPattern = new RegExp(schema.properties.config.properties.repos.items.pattern);
+  assert.ok(reposPattern.test("example-org/example-repo"));
+  for (const rejected of ["../x", "x/..", "./x", "a/.", "..", "org/repo/../x"]) {
+    assert.ok(!reposPattern.test(rejected), `schema must reject ${rejected}`);
+  }
+  for (const [scope, key] of [
+    ["github", "private-key.pem"],
+    ["model", "api-key"],
+  ] as const) {
+    const secretKey = schema.properties.config.properties[scope].properties.secretKey;
+    assert.equal(secretKey.pattern, "^[A-Za-z0-9._-]+$", `${scope} Secret key needs the Kubernetes key charset`);
+    assert.ok(new RegExp(secretKey.pattern).test(key));
+    assert.ok(!new RegExp(secretKey.pattern).test("../key"));
+  }
+  const example = parse(read("deploy/charts/pr-reviewer/examples/values-standard-config.yaml")) as Record<string, any>;
+  assert.ok(Array.isArray(example.config.repos) && example.config.repos.length > 0);
+  assert.ok(example.config.github.appId && example.config.github.installationId && example.config.github.existingSecret);
+  assert.ok(example.config.model.endpoint && example.config.model.model && example.config.model.existingSecret);
+  // The example states intent only: it never touches the raw or advanced
+  // owners the standard mode contradicts.
+  assert.equal(example.controller.instanceConfig, undefined);
+  assert.equal(example.controller.forgeAuth, undefined);
+  assert.equal(example.controller.credentials, undefined);
+  assert.equal(example.controller.reconcile, undefined);
 });
 
 test("#1712: executor-mode token projection uses the bjw-s common 5.x `pod` key, never the v1 `podOptions` spelling", () => {  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
@@ -981,6 +1098,7 @@ test("example values parse and stay non-privileged", () => {
     "values-kubernetes-executor.yaml",
     "values-external-postgres.yaml",
     "values-admin-oidc.yaml",
+    "values-standard-config.yaml",
   ]) {
     const text = read(`deploy/charts/pr-reviewer/examples/${example}`);
     const values = parse(text) as Record<string, unknown> | null;

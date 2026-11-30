@@ -150,6 +150,54 @@ the controller's fail-closed environment contract.
 
 ### Standard mode
 
+Standard mode has two layers: the `config` section generates the
+controller's instance config from chart-native forge, model, and
+repository values (#1765), and the exposure sections derive the
+listener/Service/route wiring (#1768). Describe an ordinary GitHub App
+install without ever hand-authoring the internal schema:
+
+```yaml
+config:
+  repos: [example-org/example-repo]
+  github:
+    appId: "123456"
+    installationId: "4242"
+    existingSecret: github-app-private-key  # key private-key.pem (or inline secret)
+  model:
+    endpoint: http://litellm.llm:4000/v1
+    model: glm-5.3-flash
+    existingSecret: model-credentials        # key api-key (or inline secret)
+  concurrency: 2  # optional; queue.max-concurrent-reviews
+```
+
+The one `repos` list is single-source: it becomes the instance config's
+adoption allowlist AND the reconciliation poll targets, and the chart
+sets the product's adopt-by-default (`discovered-default: adopt`) so the
+listed repositories are enabled rather than only eligible. A repository
+can still switch review off for itself with `enabled: false` in its own
+config file. The chart wires the App key and model credential Secrets to
+its own stable internal credential references — the operator never
+coordinates internal aliases. Product defaults
+(`unknown-profile-policy: reject`, the GitHub API
+endpoint, the internal profile/credential names) are the chart's, not
+values boilerplate; override `github.endpoint` only for GitHub Enterprise
+Server. CI renders the standard example and validates the generated
+document through the same production parser raw configs use
+(`scripts/validate-chart-instance-config.mjs`), which also runs the real
+adoption decision: a listed repository ends up enabled, an unlisted one
+does not, and a repository that disables review stays disabled. Raw mode
+stays the escape hatch for unusual multi-profile or externally managed
+configurations, and standard and raw ownership are mutually exclusive:
+content in `config` beside `controller.instanceConfig` /
+`instanceConfigExistingSecret`, `controller.forgeAuth`,
+`controller.credentials`, or `controller.reconcile.repos` /
+`.githubInstallationId` fails the render. Synthesizing the default
+Kubernetes executor profile is #1766 — until that lands the `config`
+section carries no executor profile, and because the two cannot be mixed,
+an install that actually runs reviews uses raw mode instead of this
+section (see `values-kubernetes-executor.yaml`), and Forgejo keeps the raw
+surface too.
+
 Set exposure intent without repeating listener or Service wiring:
 
 ```yaml
