@@ -4590,16 +4590,21 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
-// Only configuration/template files and changed assignment lines can advertise pins.
+// Restrict ambiguous version assignments to dependency-named or scaffold surfaces.
 const PIN_CONTENT_FILE_RE = /\.(?:jsonc?|toml|tpl|tmpl|template|j2)$/i;
-const PIN_CONTENT_LINE_RE = /^\s*(?:["'][^"']+["']|[A-Za-z_][\w.-]*)\s*[:=]\s*["']?[~^<>=v]*\d+\.\d+\.\d+(?:[-+][\w.-]+)?["']?\s*,?\s*$/;
+const PIN_SURFACE_NAME_RE = /(?:^|\/)(?:templates?|scaffolds?)(?:\/|$)|(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i;
+const PIN_CONTENT_LINE_RE = /^\s*(?:["']([^"']+)["']|([A-Za-z_][\w.-]*))\s*[:=]\s*["']([~^<>=v\d.*| \t-]+(?:\.[\w.*+-]+)+)["']\s*,?\s*$/;
 
 function hasDependencyPinContent(filename: string, region: string): boolean {
-  if (!PIN_CONTENT_FILE_RE.test(filename)) return false;
-  return region.split("\n").some((line) =>
-    (line.startsWith("+") || line.startsWith("-"))
-    && !line.startsWith("+++") && !line.startsWith("---")
-    && PIN_CONTENT_LINE_RE.test(line.slice(1)));
+  if (!PIN_CONTENT_FILE_RE.test(filename) || !PIN_SURFACE_NAME_RE.test(filename)) return false;
+  return region.split("\n").some((line) => {
+    if ((!line.startsWith("+") && !line.startsWith("-")) || line.startsWith("+++") || line.startsWith("---")) return false;
+    const match = PIN_CONTENT_LINE_RE.exec(line.slice(1));
+    if (match === null) return false;
+    const key = match[1] ?? match[2] ?? "";
+    return !/^(?:version|appversion)$/i.test(key)
+      || /(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i.test(filename);
+  });
 }
 
 /** The `+`/`-` content-line counts of one file's diff regions: the same

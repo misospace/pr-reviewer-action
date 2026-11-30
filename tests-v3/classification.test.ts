@@ -100,9 +100,15 @@ test("scaffold pin changes enter the dependency lane and cannot certify metadata
   assert.equal(parseDependencyScope(diff).available, false);
 });
 
-test("prose version mentions do not advertise dependency pins", () => {
-  const diff = '-The service uses version 1.0.0.\n+The service uses version 1.1.0.\n';
-  assert.notEqual(classifyPr({ prFiles: files("docs/guide.md"), diffText: diff }).prKind, "dependency_upgrade");
+test("prose and ordinary application versions do not advertise dependency pins", () => {
+  for (const [name, diff] of [
+    ["docs/guide.md", '-The service uses version 1.0.0.\n+The service uses version 1.1.0.\n'],
+    ["api/openapi.json", '-"version": "1.0.0"\n+"version": "1.1.0"\n'],
+    ["templates/readme.tpl", '-Version: 1.0.0 is the previous release.\n+Version: 1.1.0 is the current release.\n'],
+    ["templates/config.json", '-"version": "1.0.0"\n+"version": "1.1.0"\n'],
+  ] as const) {
+    assert.notEqual(classifyPr({ prFiles: files(name), diffText: diff }).prKind, "dependency_upgrade", name);
+  }
 });
 
 test("k8s manifests beat dependency files", () => {
