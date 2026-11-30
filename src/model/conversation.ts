@@ -1584,6 +1584,9 @@ export class Conversation {
     // so the resolved mode is enforced on the wire ONLY on the closing verdict
     // turn, ONLY as `json_schema`, and ONLY under the endpoint's explicit
     // opt-in. Mirrors the OpenAI arm's `verdictTurn` gate one-to-one.
+    // Upstream accepts this alongside `tools` (Anthropic lists combined JSON
+    // outputs + tool use as compatible; only citations/prefilling 400) and
+    // scopes the grammar to direct output, so a tool call stays possible.
     const structuredFormat = options.verdictTurn
       && options.anthropicStructuredOutputSupported
       && options.responseFormat === "json_schema"

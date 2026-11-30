@@ -76,6 +76,7 @@ The Anthropic Messages API has no `response_format` parameter. Its native struct
 - **`json_object` is prompt-only on Anthropic, always.** There is no Anthropic-native equivalent to translate it into, and the action never invents one. The run logs a warning saying the JSON contract is prompted, not enforced.
 - **`json_schema` is enforced only with an explicit opt-in**: `ai-anthropic-structured-output-support` (base/primary lane), `ai-smart-anthropic-structured-output-support`, or `ai-fallback-anthropic-structured-output-support`. Each lane asserts its own endpoint; an opt-in never crosses lanes. When the opt-in is off, the parameter is NOT sent — the request bytes are identical to `off` — and the run logs exactly that rather than implying enforcement.
 - **A wrong assertion degrades safely.** If an opted-in endpoint rejects the parameter (HTTP 400 naming `response_format`/`output_config`/`json_schema`), the same request is retried once without it, and the review continues with prompted JSON instead of failing.
+- **It works together with tool use.** On a native tool-loop run the closing verdict request sends `tools` and `output_config.format` at the same time. Anthropic documents the two features as compatible in one request; only citations and a prefilled assistant turn conflict with the schema, and this action sends neither. The verdict turn can still answer with a tool call instead of the schema, so the run rejects that answer and uses its normal retry path.
 
 ```yaml
 # MiniMax-M3.1 (or another Anthropic-compatible endpoint) confirmed to accept

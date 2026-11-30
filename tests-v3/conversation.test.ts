@@ -147,6 +147,69 @@ test("OpenAI verdict turn drops tools, Anthropic keeps the cached tools prefix (
   assert.deepEqual(aVerdict.tools, anthropic.tools);
 });
 
+test("#1790 review: the Anthropic verdict turn carries tools AND output_config.format together", () => {
+  const c = new Conversation();
+  c.system = "reviewer prompt";
+  c.addUser("hello");
+  c.addAssistantToolCalls([{ id: "a", name: "read_file", arguments: '{"path":"src/a.ts"}' }]);
+  c.addToolResult("a", "file body");
+
+  const loop = c.toRequestPayload("anthropic", "m", {});
+  // The native-loop closing turn as src/tools/harness.ts actually sends it:
+  // full history, effort AND the structured-output opt-in asserted.
+  const verdict = c.toRequestPayload("anthropic", "m", {
+    verdictTurn: true,
+    keepFullHistoryOnVerdict: true,
+    responseFormat: "json_schema",
+    reasoningEffort: "high",
+    anthropicEffortSupported: true,
+    anthropicStructuredOutputSupported: true,
+  });
+
+  // Anthropic documents JSON outputs and tool use as compatible in ONE request
+  // (platform.claude.com structured-outputs "Feature compatibility": combined
+  // usage works, only citations and message prefilling return 400 — and the
+  // verdict turn never prefills, it ends on a user turn).
+  const outputConfig = verdict.output_config as { effort?: string; format?: Record<string, unknown> };
+  assert.equal(outputConfig.effort, "high");
+  assert.equal(outputConfig.format?.type, "json_schema");
+  assert.deepEqual(
+    outputConfig.format?.schema,
+    (OPENAI_VERDICT_JSON_SCHEMA as { json_schema: { schema: unknown } }).json_schema.schema,
+  );
+  // The format is additive: the cached tools prefix stays byte-identical to the
+  // loop turn, and the Anthropic wire never grows OpenAI's `response_format`.
+  assert.deepEqual(verdict.tools, loop.tools);
+  assert.equal("response_format" in verdict, false);
+  assert.equal(JSON.stringify(loop).includes("output_config"), false, "loop turns carry no verdict schema");
+
+  // The #1678 run-pinning rides the same combination.
+  const pinned = c.toRequestPayload("anthropic", "m", {
+    verdictTurn: true,
+    keepFullHistoryOnVerdict: true,
+    responseFormat: "json_schema",
+    anthropicStructuredOutputSupported: true,
+    verdictRequirementIds: ["REQ-1"],
+  });
+  assert.deepEqual(pinned.tools, loop.tools);
+  const pinnedFormat = (pinned.output_config as {
+    format: { schema: { properties: Record<string, { minItems?: number; items?: { properties?: { requirement_id?: { enum?: string[] } } } }> } };
+  }).format;
+  const coverage = pinnedFormat.schema.properties.requirement_coverage!;
+  assert.equal(coverage.minItems, 1);
+  assert.deepEqual(coverage.items?.properties?.requirement_id?.enum, ["REQ-1"]);
+
+  // Without the opt-in the same turn stays byte-identical to `off`: no
+  // `output_config`, while the tools block still rides (#1790 is unconditional).
+  const unasserted = c.toRequestPayload("anthropic", "m", {
+    verdictTurn: true,
+    keepFullHistoryOnVerdict: true,
+    responseFormat: "json_schema",
+  });
+  assert.equal("output_config" in unasserted, false);
+  assert.deepEqual(unasserted.tools, loop.tools);
+});
+
 test("#1220: Anthropic prompt caching advances through the growing native-loop transcript", () => {
   const c = new Conversation();
   c.system = "reviewer prompt";
