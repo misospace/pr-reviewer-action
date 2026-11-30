@@ -1030,6 +1030,31 @@ test("handler: an ignored delivery records nothing, so its repeat is ignored aga
   assert.equal(second.status, 200);
 });
 
+test("handler: in signing mode a duplicate or changed event UUID never re-keys the delivery (#1677)", async () => {
+  const seen: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({
+    secret: SIGNING_SECRET,
+    onEvent: (event) => { seen.push(event); },
+  });
+  // ONE byte-identical signed delivery, sent under three different unsigned headers.
+  const signed = signedHeaders(MR_OPEN);
+  const base = { "x-gitlab-event": "Merge Request Hook", ...signed };
+  assert.equal((await runHandler(handler, { headers: { ...base, "x-gitlab-event-uuid": ["uuid-a", "uuid-b"] }, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(handler, { headers: { ...base, "x-gitlab-event-uuid": "uuid-swapped" }, body: MR_OPEN })).status, 200, "the signed webhook-id keys the replay");
+  assert.equal((await runHandler(handler, { headers: base, body: MR_OPEN })).status, 200);
+  assert.equal(seen.length, 1);
+
+  const secretSeen: CanonicalForgeEvent[] = [];
+  const secretHandler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: (event) => { secretSeen.push(event); },
+  });
+  const ambiguous = { ...MR_HEADERS, "x-gitlab-event-uuid": ["uuid-a", "uuid-b"] };
+  assert.equal((await runHandler(secretHandler, { headers: ambiguous, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(secretHandler, { headers: ambiguous, body: MR_OPEN })).status, 202, "an ambiguous header array contributes no identity to key");
+  assert.equal(secretSeen.length, 2);
+});
+
 test("dispatch: a replayed identity is refused without a dispatch (#1677)", async () => {
   const replaySet = createGitLabDeliveryReplaySet(() => 0);
   const seen: CanonicalForgeEvent[] = [];
@@ -1125,6 +1150,17 @@ test("dispatch: a failed dispatch gives its claim back, so the retry is processe
   assert.deepEqual(await dispatchGitLabWebhookEvent(signed, options), { status: "error" });
   assert.deepEqual(await dispatchGitLabWebhookEvent(signed, options), { status: "error" }, "the retry dispatches again, it is not swallowed as a replay");
   assert.equal(attempts, 2);
+});
+
+test("a claim expires with the window, so the same identity becomes claimable again (#1677)", () => {
+  let clock = 0;
+  const set = createGitLabDeliveryReplaySet(() => clock);
+  assert.equal(set.claim("delivery-expiring"), true);
+  clock = GITLAB_DELIVERY_REPLAY_WINDOW_MS - 1;
+  assert.equal(set.claim("delivery-expiring"), false, "still inside the window");
+  clock = GITLAB_DELIVERY_REPLAY_WINDOW_MS;
+  assert.equal(set.has("delivery-expiring"), false);
+  assert.equal(set.claim("delivery-expiring"), true, "outside the window the identity is new again");
 });
 
 test("the replay set evicts the oldest identity over its capacity and releases claims (#1677)", () => {
