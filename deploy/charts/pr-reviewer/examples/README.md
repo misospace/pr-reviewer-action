@@ -4,6 +4,39 @@ Each example is a complete (or layerable) values file. Secrets are NEVER
 put in values — the placeholder manifests below create the prerequisite
 Secrets in the release namespace first.
 
+## Start here: the minimal standard install
+
+`values-standard-minimal.yaml` is the canonical starting point for an
+ordinary production topology: one GitHub App, one model profile, Kubernetes
+review workers, the webhook plus periodic reconciliation, an external
+PostgreSQL Secret, two operator-provided shared PVCs, one Gateway API
+HTTPRoute, and a ServiceMonitor. It lists only facts specific to your
+environment — repository identities, the App/installation IDs, Secret names,
+the model endpoint, the database Secret, the PVC names, and the hostname.
+Everything the chart can derive from its own release coordinate it derives:
+both images, the worker resources/TTL/security posture, the listener and
+Service ports, the executor profile, the HTTPRoute rules, and the
+ServiceMonitor target.
+
+```sh
+# 1. Prerequisite Secrets and the two PVCs (edit the placeholder data).
+kubectl apply -f secrets.yaml
+
+# 2. The chart, from the published OCI coordinate.
+helm install pr-reviewer oci://ghcr.io/misospace/charts/pr-reviewer \
+  --version <X.Y.Z> \
+  -n pr-reviewer --create-namespace \
+  -f deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml
+```
+
+This fixture is a permanent regression contract (#1769): CI renders it,
+validates the generated instance config through the production parser, and
+fails the standard path if any internal deployment boilerplate
+(controller/worker images, an executor profile, listener ports, route
+backends, or duplicated claim mappings) reappears on it. Use the raw
+examples below only when you genuinely need an override the standard mode
+cannot express.
+
 ## Install
 
 ```sh
@@ -93,6 +126,81 @@ helm install pr-reviewer deploy/charts/pr-reviewer \
 ```
 
 ## Prerequisite Secrets
+
+### Minimal standard install (`values-standard-minimal.yaml`)
+
+The minimal fixture reads these Secret names plus two operator-provided
+PVCs. The PVCs are shared by the controller and its review workers and must
+exist in the release namespace before install (the chart consumes them, it
+does not create them).
+
+```yaml
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pr-reviewer-postgres
+  namespace: pr-reviewer
+stringData:
+  dsn: postgresql://pr_reviewer:REPLACE_ME@postgres.example.com:5432/pr_reviewer
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pr-reviewer-github-app
+  namespace: pr-reviewer
+stringData:
+  private-key.pem: |
+    -----BEGIN PRIVATE KEY-----
+    REPLACE_ME
+    -----END PRIVATE KEY-----
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pr-reviewer-model
+  namespace: pr-reviewer
+stringData:
+  api-key: REPLACE_ME
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pr-reviewer-webhook
+  namespace: pr-reviewer
+stringData:
+  webhook-secret: REPLACE_ME
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pr-reviewer-admin
+  namespace: pr-reviewer
+stringData:
+  token: REPLACE_ME
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pr-reviewer-runs
+  namespace: pr-reviewer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pr-reviewer-workspace-cache
+  namespace: pr-reviewer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+```
 
 ### Forgejo instance (`values-controller-only.yaml`)
 
