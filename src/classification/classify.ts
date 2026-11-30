@@ -4676,7 +4676,9 @@ function hasDependencyPinContent(filename: string, region: string): boolean {
         // enclosing block, or a wrapper key on the same compact line.
         const depContext = depsNamed || found.depKeyInResidue
           || stack.some((key) => key !== null && DEP_CONTAINER_KEY_RE.test(key));
-        if (found.pairs.every((pair) => isDependencyPinValue(pair.value)
+        // The line advertises a pin when ANY pair is one; unrelated metadata
+        // sharing the line (`"name": "widget"`) neither proves nor hides it.
+        if (found.pairs.some((pair) => isDependencyPinValue(pair.value)
           && (depContext || !/^(?:version|appversion)$/i.test(pair.key)))) return true;
       }
     }

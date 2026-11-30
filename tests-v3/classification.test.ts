@@ -151,11 +151,26 @@ test("nested dependency objects and compact maps in scaffolds enter the dependen
 
   const compactNested = '-"deps": {"widget": {"version": "1.0.0"}}\n+"deps": {"widget": {"version": "1.1.0"}}\n';
   assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compactNested }).prKind, "dependency_upgrade");
+
+  const compactArray = [
+    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
+    "--- a/templates/service-manifest.json",
+    "+++ b/templates/service-manifest.json",
+    "@@ -1 +1 @@",
+    '-{"dependencies":[{"name":"widget","version":"1.0.0"}]}',
+    '+{"dependencies":[{"name":"widget","version":"1.1.0"}]}',
+  ].join("\n");
+  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compactArray }).prKind, "dependency_upgrade");
+  assert.equal(parseDependencyScope(compactArray).available, false);
 });
 
 test("date values and context-free nested versions are not dependency pins", () => {
   const releaseDate = '-"releaseDate": "2026-11-30"\n+"releaseDate": "2026-12-01"\n';
   assert.notEqual(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: releaseDate }).prKind, "dependency_upgrade");
+
+  // Metadata sharing the line does not lend its version an application context.
+  const appMetadata = '-{"name": "myapp", "version": "1.0.0"}\n+{"name": "myapp", "version": "1.1.0"}\n';
+  assert.notEqual(classifyPr({ prFiles: files("templates/config.json"), diffText: appMetadata }).prKind, "dependency_upgrade");
 
   const appNested = [
     "diff --git a/templates/config.json b/templates/config.json",
