@@ -78,10 +78,9 @@ Prerequisite Secrets: `pr-reviewer-control-plane` (key `dsn`),
 `model-credentials` (key `api-key`) — manifests below. The repositories
 you list are adopted and enabled, not merely eligible; a repository can
 still switch review off for itself with `enabled: false` in its own
-config file. Until #1766 synthesizes the default Kubernetes executor
-profile, the `config` section carries no executor profile, and because
-standard and raw mode cannot be mixed, an install that runs reviews uses
-raw mode instead of this section; see the example header.
+config file. The example runs Kubernetes workers, and the chart writes
+the matching executor profile into the generated config (#1766), so it
+needs no raw-mode executor boilerplate to review a pull request.
 
 ### Exposure (#1768)
 

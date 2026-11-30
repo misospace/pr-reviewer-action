@@ -5,6 +5,12 @@
 // feeds this script the rendered `helm template` output of a
 // standard-config posture; it fails non-zero (with the parser's own
 // message) when the generated document is not a valid instance config.
+//
+// #1766 adds the second half: the synthesized executor profile is only
+// complete once the chart's own `PR_REVIEWER_KUBERNETES_*` env supplies
+// what the profile omits, so this script resolves every generated
+// Kubernetes profile against the SAME env the rendered controller
+// receives and refuses any required fact neither side provides.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -36,6 +42,7 @@ const bundle = await build({
   stdin: {
     contents:
       'export { parseInstanceConfigText } from "./src/config/instance-config.js";\n' +
+      'export { parseKubernetesDeploymentDefaults, parseKubernetesSharedVolumes, resolveKubernetesExecutorSpec } from "./src/config/instance-config.js";\n' +
       'export { validateContract } from "./src/config/contract.js";\n' +
       'export { decideAdoption } from "./src/config/adoption.js";\n' +
       'export { normalizeRepoFullName } from "./src/platform/repo-identity.js";\n',
@@ -53,8 +60,15 @@ const bundle = await build({
 const entry = path.join(mkdtempSync(path.join(os.tmpdir(), "pr-reviewer-instance-config-check-")), "entry.cjs");
 writeFileSync(entry, bundle.outputFiles[0].contents);
 const loaded = await import(pathToFileURL(entry).href);
-const { parseInstanceConfigText, validateContract, decideAdoption, normalizeRepoFullName } =
-  loaded.parseInstanceConfigText ? loaded : loaded.default;
+const {
+  parseInstanceConfigText,
+  parseKubernetesDeploymentDefaults,
+  parseKubernetesSharedVolumes,
+  resolveKubernetesExecutorSpec,
+  validateContract,
+  decideAdoption,
+  normalizeRepoFullName,
+} = loaded.parseInstanceConfigText ? loaded : loaded.default;
 
 const contract = validateContract(parse(readFileSync(path.join(repoRoot, "contracts/action-v3.yml"), "utf8")));
 const text = generated[0].stringData["instance-config.yaml"];
@@ -64,6 +78,44 @@ console.log(
     `(forge ${parsed.forges.map((forge) => forge.name).join(",") || "-"}, ` +
     `model ${parsed.defaultModelProfile}, adoption ${parsed.adoption.mode})`,
 );
+
+// #1766: the generated profile is intentionally minimal, so it is only a
+// complete spec once the chart's own env supplies the rest. Resolve it
+// against exactly what the rendered controller receives.
+const chartEnv = (name) =>
+  docs
+    .flatMap((doc) => doc?.spec?.template?.spec?.containers ?? [])
+    .flatMap((container) => container?.env ?? [])
+    .find((entry) => entry?.name === name)?.value;
+
+const kubeProfiles = parsed.executorProfiles.filter((profile) => profile.kind === "kubernetes");
+const defaultsText = chartEnv("PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS");
+const sharedText = chartEnv("PR_REVIEWER_KUBERNETES_SHARED_VOLUMES");
+if (kubeProfiles.length === 0) {
+  console.log("executor profiles: none (workerExecutor.mode stays disabled)");
+} else if (defaultsText === undefined || sharedText === undefined) {
+  console.error(
+    "the generated config carries kubernetes executor profiles but the rendered controller lacks " +
+      "PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS/PR_REVIEWER_KUBERNETES_SHARED_VOLUMES to inherit from",
+  );
+  process.exit(2);
+} else {
+  const defaults = parseKubernetesDeploymentDefaults(defaultsText);
+  const sharedVolumes = parseKubernetesSharedVolumes(sharedText);
+  if (parsed.defaultExecutorProfile === null || !kubeProfiles.some((profile) => profile.name === parsed.defaultExecutorProfile)) {
+    console.error(`kubernetes executor profiles exist but default-executor-profile (${parsed.defaultExecutorProfile}) names none of them`);
+    process.exit(2);
+  }
+  for (const profile of kubeProfiles) {
+    const spec = resolveKubernetesExecutorSpec(profile.kubernetes, defaults, profile.name, sharedVolumes);
+    console.log(
+      `executor profile '${profile.name}' resolves to a complete spec ` +
+        `(image ${spec.image}, namespace ${spec.namespace}, service-account ${spec.serviceAccount}, ` +
+        `ttl ${spec.ttlSecondsAfterFinished}, ${spec.volumes.length} shared claim mapping(s): ` +
+        `${spec.volumes.map((volume) => volume.claim).join(",")})`,
+    );
+  }
+}
 
 if (parsed.adoption.mode !== "allowlist") {
   console.error(`expected adoption mode "allowlist", got "${parsed.adoption.mode}"`);

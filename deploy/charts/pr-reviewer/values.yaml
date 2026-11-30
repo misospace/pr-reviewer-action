@@ -26,9 +26,10 @@
 # .credentials`, `controller.reconcile.repos` / `.githubInstallationId`).
 # Product defaults (unknown-profile-policy: reject, the GitHub API
 # endpoint, stable internal names) are the chart's, not operator
-# boilerplate. Synthesizing the default Kubernetes executor profile is
-# #1766: until that lands, a daemon-runnable standard install still
-# needs the executor profile via raw mode.
+# boilerplate. With `workerExecutor.mode: kubernetes` the generated
+# document also carries the synthesized default executor profile (#1766),
+# so a Kubernetes-worker install needs no operator-authored executor
+# configuration at all.
 config:
   # The adopted repository set (`owner/name`): the single source for
   # BOTH the instance config's adoption allowlist AND the reconciliation
@@ -358,10 +359,19 @@ controller:
 workerExecutor:
   # disabled: nothing is provisioned. kubernetes: create the worker
   # service account, the namespace-scoped Role/RoleBinding the
-  # controller's service account needs, and the shared volume claims.
+  # controller's service account needs, and the shared volume claims — and,
+  # in standard config mode, synthesize the default executor profile from
+  # this section plus the release namespace (#1766).
   mode: disabled
   # Namespace the worker Jobs run in (default: the release namespace).
   namespace: ""
+  # Concurrent reviews the synthesized executor profile admits (#1766);
+  # 1..64. This is the profile-level cap, distinct from `config.concurrency`
+  # (the instance-wide queue cap). Unset keeps the runtime default. Under
+  # raw instance-config mode the profile is operator-authored, and with
+  # `mode: disabled` no profile is synthesized, so setting this fails the
+  # render rather than being ignored.
+  maxReviews: null
   serviceAccount:
     create: true
     # Dedicated worker service account; the executor never falls back to

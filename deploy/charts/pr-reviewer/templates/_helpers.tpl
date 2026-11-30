@@ -402,7 +402,8 @@ the credential Secret references are wired once. Raw
 controller.instanceConfig / instanceConfigExistingSecret is the advanced
 escape hatch and mutually exclusive with this section; so is every
 advanced entry that would shadow the derived forgeAuth / credentials /
-reconcile wiring. Executor-profile synthesis is #1766.
+reconcile wiring. With `workerExecutor.mode: kubernetes` the document also
+carries the synthesized default executor profile (#1766).
 */}}
 {{- define "pr-reviewer.std.instance-config" -}}
 {{- $c := .Values.config | default dict -}}
@@ -412,6 +413,11 @@ reconcile wiring. Executor-profile synthesis is #1766.
 {{- $concurrency := $c.concurrency | default "" | toString -}}
 {{- $enabled := or (not (empty $repos)) (not (empty $github.appId)) (not (empty $github.installationId)) (not (empty $github.existingSecret)) (not (empty $github.secret)) (not (empty $model.endpoint)) (not (empty $model.model)) (not (empty $model.existingSecret)) (not (empty $model.secret)) (ne $concurrency "") -}}
 {{- if not $enabled -}}
+{{- /* #1766: nothing consumes maxReviews unless this section generates a profile. */ -}}
+{{- $worker := .Values.workerExecutor | default dict -}}
+{{- if not (empty ($worker.maxReviews | default "" | toString)) -}}
+{{- fail "workerExecutor.maxReviews configures the executor profile the standard config section synthesizes; raw instance-config mode authors max-reviews on the profile itself" -}}
+{{- end -}}
 {{- dict "enabled" false | toYaml -}}
 {{- else -}}
 {{- $v := .Values.controller | default dict -}}
@@ -512,6 +518,49 @@ reconcile wiring. Executor-profile synthesis is #1766.
 {{- $_ := set $document "adoption" (dict "mode" "allowlist" "allowlist" $repos "discovered-default" "adopt") -}}
 {{- if ne $concurrency "" -}}
 {{- $_ := set $document "queue" (dict "max-concurrent-reviews" $concurrencyInt) -}}
+{{- end -}}
+{{- /* #1766: the profile carries only what the runtime cannot inherit. Image,
+       resources, TTL, and the shared claim mappings arrive through the
+       controller's PR_REVIEWER_KUBERNETES_* env (#1761/#1767), and the
+       namespace and ServiceAccount are the ones this section provisions. */ -}}
+{{- $worker := .Values.workerExecutor | default dict -}}
+{{- if eq (dig "mode" "disabled" $worker) "kubernetes" -}}
+{{- $maxReviews := $worker.maxReviews | default "" | toString -}}
+{{- $maxReviewsInt := 0 -}}
+{{- if ne $maxReviews "" -}}
+{{- if not (regexMatch "^[0-9]+$" $maxReviews) -}}
+{{- fail "workerExecutor.maxReviews must be an integer between 1 and 64" -}}
+{{- end -}}
+{{- $maxReviewsInt = int $maxReviews -}}
+{{- if or (lt $maxReviewsInt 1) (gt $maxReviewsInt 64) -}}
+{{- fail "workerExecutor.maxReviews must be an integer between 1 and 64" -}}
+{{- end -}}
+{{- end -}}
+{{- $serviceAccount := dig "name" "" ($worker.serviceAccount | default dict) -}}
+{{- if empty $serviceAccount -}}
+{{- fail "workerExecutor.serviceAccount.name is required in standard config mode (the synthesized executor profile references the provisioned ServiceAccount by name)" -}}
+{{- end -}}
+{{- $namespace := default .Release.Namespace $worker.namespace -}}
+{{- /* Mirror the runtime's DNS-1123 grammar (KUBERNETES_NAME_RE in
+       src/config/instance-config.ts): the profile is validated at controller
+       startup, so a name the API server would reject must refuse the render. */ -}}
+{{- $k8sName := `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` -}}
+{{- if not (regexMatch $k8sName $namespace) -}}
+{{- fail (printf "the synthesized executor profile namespace %q must be a DNS-1123 label (lowercase alphanumerics and '-'): it comes from workerExecutor.namespace or the release namespace, and the worker objects are provisioned in the same one" $namespace) -}}
+{{- end -}}
+{{- if not (regexMatch $k8sName $serviceAccount) -}}
+{{- fail (printf "workerExecutor.serviceAccount.name %q must be a DNS-1123 label (lowercase alphanumerics and '-'): the synthesized profile and the provisioned ServiceAccount must both name it" $serviceAccount) -}}
+{{- end -}}
+{{- $profileName := "k8s-jobs" -}}
+{{- $profile := dict "name" $profileName "kind" "kubernetes" -}}
+{{- if ne $maxReviewsInt 0 -}}
+{{- $_ := set $profile "max-reviews" $maxReviewsInt -}}
+{{- end -}}
+{{- $_ := set $profile "kubernetes" (dict "namespace" $namespace "service-account" $serviceAccount) -}}
+{{- $_ := set $document "executor-profiles" (list $profile) -}}
+{{- $_ := set $document "default-executor-profile" $profileName -}}
+{{- else if not (empty ($worker.maxReviews | default "" | toString)) -}}
+{{- fail "workerExecutor.maxReviews configures the executor profile the standard config section synthesizes; set workerExecutor.mode: kubernetes, or unset workerExecutor.maxReviews (with the worker off no profile is synthesized)" -}}
 {{- end -}}
 {{- dict "enabled" true "document" ($document | toYaml) "repos" $repos "appId" ($github.appId | toString) "installationId" ($github.installationId | toString) "appKeyRefName" ($github.existingSecret | default "") "appKeyRefKey" (default "private-key.pem" $github.secretKey) "appKeyInline" ($github.secret | default "") "modelKeyRefName" ($model.existingSecret | default "") "modelKeyRefKey" (default "api-key" $model.secretKey) "modelKeyInline" ($model.secret | default "") | toYaml -}}
 {{- end -}}
@@ -965,6 +1014,25 @@ dict "ctx" <component context> "root" <chart root>
 {{- if eq ($claim.name | lower) $mapping.claim -}}
 {{- fail (printf "workerExecutor.volumeClaims must not redeclare the chart-created standard claim %q (derived from controller.persistence.%s, #1767); volumeClaims is for additional non-standard claims, or for provisioning a claim named by controller.persistence.*.existingClaim" $mapping.claim $mapping.key) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $stdConfig.enabled (not (empty ($workerExecutor.volumeClaims | default list))) -}}
+{{- /* #1766: the synthesized profile declares no volumes, so a worker mounts
+       exactly the derived mappings. An entry naming a claim the operator
+       provides is that claim's provisioner (the posture the guard above
+       documents) and stays allowed; chart-created spellings already refused
+       there. An entry naming anything else provisions a PVC no worker ever
+       mounts, so it refuses with the reason rather than silently. */ -}}
+{{- $operatorClaims := list -}}
+{{- range $mapping := $mappings -}}
+{{- if not $mapping.chartCreated -}}
+{{- $operatorClaims = append $operatorClaims ($mapping.claim | lower) -}}
+{{- end -}}
+{{- end -}}
+{{- range $claim := $workerExecutor.volumeClaims -}}
+{{- if not (has ($claim.name | default "" | lower) $operatorClaims) -}}
+{{- fail (printf "workerExecutor.volumeClaims entry %q provisions a claim the synthesized profile never mounts: the standard profile inherits only the derived runs/workspace-cache mappings (#1767), so name a claim the operator provides through controller.persistence.*.existingClaim, or author the profile in raw mode" $claim.name) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

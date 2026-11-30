@@ -212,6 +212,7 @@
       "properties": {
         "mode": { "enum": ["disabled", "kubernetes"] },
         "namespace": { "type": "string" },
+        "maxReviews": { "type": ["integer", "null"], "minimum": 1, "maximum": 64, "description": "Concurrent reviews the synthesized standard executor profile admits (#1766); unset keeps the runtime default. Standard config mode with workerExecutor.mode kubernetes only — the render refuses it otherwise." },
         "serviceAccount": {
           "type": "object",
           "additionalProperties": false,

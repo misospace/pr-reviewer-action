@@ -133,6 +133,7 @@ import { normalizeRepoFullName } from "../platform/repo-identity.js";
 import type { FollowUpForgeAdapter } from "../ingress/followup-host.js";
 import type { ReconcileReport } from "../ingress/reconcile.js";
 import {
+  executorProfileSchedulerScope,
   startControllerDaemon,
   type ControllerDaemon,
   type ControllerDaemonOptions,
@@ -1530,6 +1531,11 @@ export async function controllerMain(
   const defaultEvidence = startup.instance.defaultEvidenceProfile ?? "";
   const resolveProfiles = async (_job: unknown): Promise<ExecutionProfiles> =>
     Object.freeze({ executor: defaultExecutor, model: defaultModel, evidence: defaultEvidence });
+  // The profile's `max-reviews` is a live scheduler sub-limit (#1766): this
+  // host's resolution above is static, so one executor-profile scope covers
+  // every dispatched job. A per-job resolveProfiles here would need its own
+  // scope keys.
+  const executorScope = executorProfileSchedulerScope(startup.instance);
 
   // The run's worker credential references come from the binding composed
   // with the control plane above, so the durable plan and the late
@@ -1647,6 +1653,8 @@ export async function controllerMain(
       workspaceCacheRoot: startup.workspaceCacheRoot,
       forge,
       resolveProfiles,
+      scopeKeyOf: executorScope.scopeKeyOf,
+      scopeLimitOf: executorScope.scopeLimitOf,
       credentialRefs: credentialBinding.credentialRefs,
       executors,
       kubernetesDeploymentDefaults: startup.kubernetesDeploymentDefaults,

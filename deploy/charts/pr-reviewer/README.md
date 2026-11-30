@@ -97,7 +97,7 @@ helm install pr-reviewer \
 
 Two standard layers state intent instead of internal wiring: the `config` section generates the controller's instance config (#1765), and the exposure sections derive the listener, Service, route, and monitor wiring (#1768). Each layer keeps its advanced escape hatch, and contradictory standard and advanced settings fail rendering instead of merging.
 
-### Instance config (#1765)
+### Instance config (#1765, #1766)
 
 State the forge, the model, and the adopted repositories; the chart compiles them into the controller's #727 instance config and mounts it. No internal profile names or credential aliases to coordinate:
 
@@ -113,9 +113,21 @@ config:
     model: glm-5.3-flash
     existingSecret: model-credentials        # key api-key (or inline secret)
   concurrency: 2  # optional; queue.max-concurrent-reviews
+
+workerExecutor:
+  mode: kubernetes  # also writes the executor profile (#1766)
+  maxReviews: 2     # optional; 1..64, caps reviews on that profile
 ```
 
-The one `repos` list drives both adoption and the reconciliation poll targets, and the chart sets the product's adopt-by-default (`discovered-default: adopt`) so the repositories you list are enabled, not merely eligible. A repository can still switch review off for itself with `enabled: false` in its own config file. Product defaults stay the chart's: `unknown-profile-policy: reject`, the GitHub API endpoint (override only for GitHub Enterprise Server via `github.endpoint`), and the stable internal names (forge `github`, model profile `primary`, credential references `github-app` and `model`). CI validates the generated document through the same production parser raw configs use, and checks the adoption decisions themselves: a listed repository ends up enabled, an unlisted one does not, and a repository that disables review stays disabled. Standard mode contradicts `controller.instanceConfig` / `instanceConfigExistingSecret` and any advanced `controller.forgeAuth`, `controller.credentials`, or `controller.reconcile.repos` / `.githubInstallationId` content. Synthesizing the default Kubernetes executor profile is #1766: until that lands the `config` section carries no executor profile, and because the two cannot be mixed, an install that runs reviews uses raw mode instead of this section. Forgejo and multi-profile policy keep the raw instance-config surface.
+The one `repos` list drives both the adoption allowlist and the reconciliation poll targets, and the chart sets the product's adopt-by-default (`discovered-default: adopt`) so the repositories you list are enabled, not merely eligible. A repository can still switch review off for itself with `enabled: false` in its own config file. Product defaults stay the chart's: `unknown-profile-policy: reject`, the GitHub API endpoint (override only for GitHub Enterprise Server via `github.endpoint`), and the stable internal names (forge `github`, model profile `primary`, credential references `github-app` and `model`). CI validates the generated document through the same production parser raw configs use, and checks the adoption decisions themselves: a listed repository ends up enabled, an unlisted one does not, and a repository that disables review stays disabled. Standard mode contradicts `controller.instanceConfig` / `instanceConfigExistingSecret` and any advanced `controller.forgeAuth`, `controller.credentials`, or `controller.reconcile.repos` / `.githubInstallationId` content. Forgejo keeps the raw instance-config surface.
+
+#### Executor profile (#1766)
+
+`workerExecutor.mode: kubernetes` provisions the worker ServiceAccount, the Role the controller needs, and the shared claims. It now also writes the matching executor profile into the generated instance config, so a Kubernetes-worker install states no executor configuration at all.
+
+The profile names only the two facts the controller cannot inherit: the namespace and the ServiceAccount. Both are read from the same values that provision them, so the render has exactly one owner of each, and both must be DNS-1123 labels — the render checks that grammar, rather than letting the controller refuse the generated config at startup. Everything else — worker image, resources, TTL, and the shared `runs` and `workspace-cache` claim mappings — arrives through the controller's own `PR_REVIEWER_KUBERNETES_*` environment, and CI resolves the generated profile against that environment to prove it is complete.
+
+Author a profile by hand in raw mode (`values-kubernetes-executor.yaml`) only for more than one profile, a second namespace, a custom runtime class, extra claims mounted in workers, or non-`kubernetes` backends. `workerExecutor.maxReviews` belongs to the generated profile, so the render fails rather than ignoring it whenever nothing would consume it: under raw mode, and under standard mode with `workerExecutor.mode: disabled`.
 
 ### Exposure (#1768)
 
@@ -281,8 +293,12 @@ points them, and a mismatch surfaces at review time, not render time.
 A name that redeclares a chart-created standard or durable-state claim
 refuses the render. One legacy shape stays valid: when a standard entry
 uses `existingClaim`, a `volumeClaims` entry of the same name is the
-claim's provisioner (the pre-#1767 documented posture). Raw, advanced
-instance-config volume mappings stay supported: the chart never merges
+claim's provisioner (the pre-#1767 documented posture). In standard config
+mode that provisioner posture is the only one `volumeClaims` can express:
+the synthesized profile declares no volumes and inherits exactly the derived
+claims, so an entry naming any other claim refuses the render rather than
+provisioning a PVC no worker mounts. Raw, advanced instance-config volume
+mappings stay supported: the chart never merges
 derived mappings into operator config, and mappings on non-standard
 claims are not validated against the derived storage.
 

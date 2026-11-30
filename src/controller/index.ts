@@ -31,6 +31,7 @@ export {
 } from "./run-lifecycle.js";
 export {
   createAdoptionIdentityResolver,
+  executorProfileSchedulerScope,
   startControllerDaemon,
   type ControllerDaemon,
   type ControllerDaemonOptions,

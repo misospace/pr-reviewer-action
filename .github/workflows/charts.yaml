@@ -1009,7 +1009,9 @@ jobs:
           # parser raw configs use (scripts/validate-chart-instance-config.mjs
           # bundles src/config/instance-config.ts and the shipped contract).
           npm ci --no-audit --no-fund
-          node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config.yaml
+          node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config.yaml \
+            > /var/tmp/render-standard-config-check.txt 2>&1
+          cat /var/tmp/render-standard-config-check.txt
           # Single-source repository list: the same config.repos value is
           # the adoption allowlist (the validator above proves the poll
           # targets and the allowlist carry the same identities) and the
@@ -1024,12 +1026,41 @@ jobs:
           grep -A1 'name: PR_REVIEWER_GITHUB_APP_INSTALLATION_ID' /var/tmp/render-standard-config.yaml | grep -q 'value: "4242"'
           grep -A4 'name: PR_REVIEWER_CREDENTIAL_MODEL' /var/tmp/render-standard-config.yaml | grep -q 'name: model-credentials'
           grep -A4 'name: PR_REVIEWER_CREDENTIAL_MODEL' /var/tmp/render-standard-config.yaml | grep -q 'key: api-key'
-          # No release/image/resource/TTL duplication in the generated
-          # document: executor-profiles are #1766's to synthesize.
+          # #1766: the synthesized profile resolves to a COMPLETE spec from
+          # the chart's own env, and every fact it inherits (image, TTL, the
+          # shared claim mappings) plus the namespace and ServiceAccount it
+          # names come from the provisioning side, not from operator input.
+          grep -q "executor profile 'k8s-jobs' resolves to a complete spec" \
+            /var/tmp/render-standard-config-check.txt
+          grep -q 'image ghcr.io/misospace/pr-reviewer-worker:' \
+            /var/tmp/render-standard-config-check.txt
+          grep -q 'namespace pr-reviewer, service-account pr-reviewer-worker' \
+            /var/tmp/render-standard-config-check.txt
+          grep -q '2 shared claim mapping' /var/tmp/render-standard-config-check.txt
           awk 'BEGIN{RS="---"} /name: pr-reviewer-instance-config/ && /kind: Secret/' \
             /var/tmp/render-standard-config.yaml > /var/tmp/render-standard-config-secret.yaml
-          if grep -Eq 'executor-profiles|image:|ttl|max-reviews' /var/tmp/render-standard-config-secret.yaml; then
-            echo "the generated instance config must carry no executor/release boilerplate (#1766 owns executor synthesis)" >&2
+          grep -q 'default-executor-profile: k8s-jobs' /var/tmp/render-standard-config-secret.yaml
+          grep -q 'max-reviews: 2' /var/tmp/render-standard-config-secret.yaml
+          # Exactly one profile, and it restates no deployment fact the
+          # chart already owns: no image, resources, TTL, volumes, or
+          # runtime class appears in the generated document.
+          if [ "$(grep -c 'kind: kubernetes' /var/tmp/render-standard-config-secret.yaml)" != "1" ]; then
+            echo "standard Kubernetes mode must synthesize exactly one executor profile" >&2
+            exit 1
+          fi
+          if grep -Eq 'image:|ttl|resources:|volumes:|runtime-class-name' /var/tmp/render-standard-config-secret.yaml; then
+            echo "the generated instance config must not restate executor deployment facts the chart provides through its env" >&2
+            exit 1
+          fi
+          # With the Kubernetes worker off, nothing is synthesized (and the
+          # profile-only knob has to be unset for the render to pass at all,
+          # pinned in the refusal below).
+          if helm template pr-reviewer "$chart" --namespace pr-reviewer -f "$example" \
+               --set workerExecutor.mode=disabled \
+               --set workerExecutor.maxReviews=null \
+               | awk 'BEGIN{RS="---"} /name: pr-reviewer-instance-config/ && /kind: Secret/' \
+               | grep -q 'executor-profiles'; then
+            echo "workerExecutor.mode: disabled must not synthesize an executor profile" >&2
             exit 1
           fi
           # The configured set has to ADOPT, not merely become eligible: the
@@ -1062,10 +1093,102 @@ jobs:
           expect_refusal 'must be a Kubernetes Secret key name' --set config.model.secretKey=..data
           expect_refusal 'config.github.existingSecret and config.github.secret are mutually exclusive' --set config.github.secret=inline
           expect_refusal 'config.model.existingSecret and config.model.secret are mutually exclusive' --set config.model.secret=inline
+          # #1766: the synthesized profile is the standard mode's only
+          # executor owner. What it cannot express refuses rather than
+          # provision a resource no worker would mount.
+          expect_refusal 'workerExecutor.volumeClaims entry "extra" provisions a claim the synthesized profile never mounts' \
+            --set 'workerExecutor.volumeClaims[0].name=extra' --set 'workerExecutor.volumeClaims[0].size=1Gi'
+          # The documented pre-#1767 provisioner posture stays allowed here:
+          # a volumeClaims entry naming a claim the operator provides through
+          # controller.persistence.*.existingClaim provisions exactly the claim
+          # the synthesized profile inherits by mapping, so it is mounted.
+          helm template pr-reviewer "$chart" -f "$example" --namespace pr-reviewer \
+            --set controller.persistence.runs.existingClaim=ops-runs \
+            --set 'workerExecutor.volumeClaims[0].name=ops-runs' \
+            --set 'workerExecutor.volumeClaims[0].size=20Gi' \
+            > /var/tmp/render-standard-config-provisioner.yaml
+          # Provisioned once, referenced by the derived mapping, and the other
+          # standard claim keeps its chart-created name.
+          [ "$(grep -c '^kind: PersistentVolumeClaim$' /var/tmp/render-standard-config-provisioner.yaml)" -eq 3 ]
+          awk 'BEGIN{RS="---"} /kind: PersistentVolumeClaim/ && /\n  name: ops-runs\n/ {found=1} END{exit !found}' /var/tmp/render-standard-config-provisioner.yaml
+          grep -A1 -- '- name: PR_REVIEWER_KUBERNETES_SHARED_VOLUMES' /var/tmp/render-standard-config-provisioner.yaml \
+            | grep -q 'value:.*{"claim":"ops-runs","controllerRoot":"\/var\/lib\/pr-reviewer\/runs"}'
+          node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config-provisioner.yaml \
+            | grep -q '2 shared claim mapping'
+          # The chart-created spelling keeps the precise #1767 message, not the
+          # generic one above, so the guard ordering stays diagnosable.
+          expect_refusal 'must not redeclare the chart-created standard claim' \
+            --set 'workerExecutor.volumeClaims[0].name=pr-reviewer-runs' --set 'workerExecutor.volumeClaims[0].size=1Gi'
+          expect_refusal 'workerExecutor.serviceAccount.name is required in standard config mode' \
+            --set workerExecutor.serviceAccount.name=
+          # #1766 review: the disabled-mode case refuses too rather than
+          # silently dropping the profile-only knob.
+          expect_refusal 'set workerExecutor.mode: kubernetes, or unset workerExecutor.maxReviews' \
+            --set workerExecutor.mode=disabled
+          # #1766 review: the OVERRIDE postures the profile derives from must
+          # actually render, and the generated profile must name the very
+          # objects the chart provisions under those overrides (a profile that
+          # drifted from the provisioned ServiceAccount/namespace is what a
+          # source-string assertion cannot see).
+          helm template pr-reviewer "$chart" -f "$example" --namespace pr-reviewer \
+            --set workerExecutor.serviceAccount.name=dedicated-worker \
+            --set workerExecutor.namespace=pr-reviewer \
+            > /var/tmp/render-standard-config-overrides.yaml
+          node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config-overrides.yaml \
+            > /var/tmp/render-standard-config-overrides-check.txt 2>&1
+          cat /var/tmp/render-standard-config-overrides-check.txt
+          grep -q 'namespace pr-reviewer, service-account dedicated-worker' \
+            /var/tmp/render-standard-config-overrides-check.txt
+          awk 'BEGIN{RS="---"} /name: pr-reviewer-instance-config/ && /kind: Secret/' \
+            /var/tmp/render-standard-config-overrides.yaml > /var/tmp/render-standard-config-overrides-secret.yaml
+          grep -q 'service-account: dedicated-worker' /var/tmp/render-standard-config-overrides-secret.yaml
+          grep -q 'namespace: pr-reviewer' /var/tmp/render-standard-config-overrides-secret.yaml
+          # The names in the profile are the provisioned object's own names.
+          awk 'BEGIN{RS="---"} /kind: ServiceAccount/ && /\n  name: dedicated-worker\n/ && /\n  namespace: pr-reviewer\n/ {found=1} END{exit !found}' \
+            /var/tmp/render-standard-config-overrides.yaml
+          # And both synthesized names must satisfy the runtime's DNS-1123
+          # grammar at RENDER time: the profile is only parsed when the
+          # controller boots, so an ungrammatical name would deploy and then
+          # crash-loop instead of refusing the install.
+          expect_refusal 'workerExecutor.serviceAccount.name "Bad_Name" must be a DNS-1123 label' \
+            --set workerExecutor.serviceAccount.name=Bad_Name
+          expect_refusal 'synthesized executor profile namespace "Bad_NS" must be a DNS-1123 label' \
+            --set workerExecutor.namespace=Bad_NS
+          # The grammar check is not incidental to the #1767 namespace-equality
+          # guard: with an all-existingClaim posture no claim is chart-created,
+          # so equality stays silent and only the grammar refuses.
+          expect_refusal 'synthesized executor profile namespace "Bad_NS" must be a DNS-1123 label' \
+            --set controller.persistence.runs.existingClaim=ops-runs \
+            --set controller.persistence.workspace-cache.existingClaim=ops-cache \
+            --set workerExecutor.namespace=Bad_NS
+          # The release namespace is the other source of that same value.
+          if output=$(helm template pr-reviewer "$chart" -f "$example" \
+               --namespace Bad_NS 2>&1); then
+            echo "expected refusal: a release namespace the API server would reject" >&2
+            exit 1
+          fi
+          printf '%s' "$output" | grep -Fq 'must be a DNS-1123 label'
+          # The grammar's own boundary, not just an obviously bad name: 63
+          # characters is the DNS-1123 label limit and must render, 64 must
+          # refuse exactly as the runtime's parser would.
+          label63="$(printf 'a%.0s' {1..63})"
+          helm template pr-reviewer "$chart" -f "$example" --namespace pr-reviewer \
+            --set "workerExecutor.serviceAccount.name=$label63" > /dev/null
+          expect_refusal 'must be a DNS-1123 label' \
+            --set "workerExecutor.serviceAccount.name=${label63}b"
           # The standard section stays inert when it carries no content:
           # raw mode alone keeps rendering exactly as before.
           helm template pr-reviewer "$chart" --namespace pr-reviewer \
             -f "$chart/examples/values-kubernetes-executor.yaml" > /dev/null
+          # And a standard-mode knob left set under raw mode refuses too —
+          # nothing there would consume it.
+          if output=$(helm template pr-reviewer "$chart" --namespace pr-reviewer \
+               -f "$chart/examples/values-kubernetes-executor.yaml" \
+               --set workerExecutor.maxReviews=4 2>&1); then
+            echo "expected refusal: workerExecutor.maxReviews under raw instance-config mode" >&1
+            exit 1
+          fi
+          printf '%s' "$output" | grep -Fq 'workerExecutor.maxReviews configures the executor profile'
 
       - name: kubeconform rendered output
         # kubeconform ships no maintained GitHub action; run the pinned
