@@ -4,6 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -117,10 +118,18 @@ test("the node transport hands the socket the pinned lookup and keeps SNI and Ho
   let captured: https.RequestOptions | undefined;
   (https as { request: unknown }).request = (options: https.RequestOptions) => {
     captured = options;
-    const fake = new http.ClientRequest("http://127.0.0.1:1", () => undefined);
-    fake.on("error", () => undefined);
-    process.nextTick(() => fake.destroy(new Error("stubbed")));
-    return fake;
+    // A fully inert double (#1779, same shape as #1778): the request surface
+    // the transport uses is an EventEmitter plus end/destroy stubs. No
+    // ClientRequest is constructed and no socket is ever opened; `end` only
+    // schedules the error that settles the call.
+    const request = Object.assign(new EventEmitter(), {
+      write: (): boolean => true,
+      end: (): void => {
+        process.nextTick(() => request.emit("error", new Error("stubbed transport")));
+      },
+      destroy: (): void => undefined,
+    });
+    return request as unknown as http.ClientRequest;
   };
   try {
     await assert.rejects(createNodeExchange()({
