@@ -156,7 +156,13 @@ unique scope keys).
   across all four terminal states; export/seed round-trip.
 - `tests-v3/state-postgres.test.ts`: the same checkpoint scenarios
   against PostgreSQL (DSN-gated), covering fence, expiry, purge,
-  terminal clear, replay, and export.
+  terminal clear, replay, and export; the upgrade path is also run
+  against a FROZEN verbatim copy of the shipped v1 schema with a
+  genuine v1 row (ledger at version 1), asserting the real runner
+  applies 2+3 and lands on the exact fresh-install shape, with the
+  legacy row loading unbound and refusing checkpoint writes
+  fail-closed — production-schema compatibility, not replay-against-
+  itself.
 - `tests-v3/state-migrations.test.ts`: migration 2's shape plus the
   retained schema secret-scan.
 

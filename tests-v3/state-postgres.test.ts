@@ -682,7 +682,6 @@ async function runConformanceBattery(
   });
 
   await testFn("conformance: an unbound run scope/head/base/config is refused fail-closed", async () => {
-    await hooks.beforeEach?.();
     const refusals: Array<[Partial<RunRecord>, string]> = [
       [{ platform: "" }, "put-checkpoint: forge scope not bound on the run"],
       [{ installationId: "" }, "put-checkpoint: forge scope not bound on the run"],
@@ -693,6 +692,9 @@ async function runConformanceBattery(
       [{ configFingerprint: "" }, "put-checkpoint: config fingerprint not bound on the run"],
     ];
     for (const [overrides, reason] of refusals) {
+      // Each iteration re-creates run-1: the shared-PG-table backend needs the
+      // per-scenario truncate here too, not just once per test.
+      await hooks.beforeEach?.();
       const store = await makeStore();
       await store.apply([{ kind: "create-run", record: makeRun("run-1", "job-1", overrides) }]);
       assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
@@ -1033,6 +1035,176 @@ pgTest("pg: a pre-migration-3 run row with NULL scope columns loads unbound and 
     );
   } finally {
     await pool.end();
+  }
+});
+
+/** The deployed production schema at the shipped v1 head: a FROZEN,
+ * verbatim copy of migration 1's DDL plus the runner's ledger table with
+ * version 1 applied. Deliberately NOT replayed from CONTROL_PLANE_MIGRATIONS
+ * — the deployed schema is a fact, and replaying current code against itself
+ * proves nothing about it (the #1863 review finding). If migration 1's
+ * statements are ever rewritten, the upgraded-shape comparison below fails. */
+const FROZEN_V1_SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE cp_schema_migrations (
+  version integer PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+)`,
+  `CREATE TABLE cp_installations (
+  installation_id text PRIMARY KEY,
+  platform text NOT NULL,
+  profile_name text NOT NULL,
+  account_login text NOT NULL,
+  config_ref text NOT NULL,
+  created_at_ms bigint NOT NULL,
+  updated_at_ms bigint NOT NULL
+)`,
+  `CREATE TABLE cp_adopted_repositories (
+  platform text NOT NULL,
+  installation_id text NOT NULL,
+  repo_full_name text NOT NULL,
+  adoption_epoch text NOT NULL,
+  config_fingerprint text NOT NULL,
+  head_fingerprint text NOT NULL,
+  enabled boolean NOT NULL,
+  adopted_at_ms bigint NOT NULL,
+  updated_at_ms bigint NOT NULL,
+  PRIMARY KEY (platform, installation_id, repo_full_name)
+)`,
+  `CREATE TABLE cp_runs (
+  run_id text PRIMARY KEY,
+  job_id text NOT NULL,
+  kind text NOT NULL,
+  state text NOT NULL,
+  executor_identity text NOT NULL,
+  attempt bigint NOT NULL,
+  head_sha text NOT NULL,
+  config_fingerprint text NOT NULL,
+  lease_owner text NOT NULL,
+  lease_expires_at_ms bigint NOT NULL,
+  result_head_sha text NOT NULL,
+  failure_reason text NOT NULL,
+  superseded_by_job_id text NOT NULL,
+  created_at_ms bigint NOT NULL,
+  updated_at_ms bigint NOT NULL,
+  started_at_ms bigint NOT NULL,
+  finished_at_ms bigint NOT NULL
+)`,
+  `CREATE INDEX cp_runs_job_id_idx ON cp_runs (job_id)`,
+  `CREATE TABLE cp_idempotency_keys (
+  key text PRIMARY KEY,
+  binding text NOT NULL,
+  created_at_ms bigint NOT NULL,
+  expires_at_ms bigint NOT NULL
+)`,
+  `CREATE INDEX cp_idempotency_keys_expiry_idx ON cp_idempotency_keys (expires_at_ms)
+  WHERE expires_at_ms <> 0`,
+  `CREATE TABLE cp_publications (
+  job_id text PRIMARY KEY,
+  publication_state text NOT NULL,
+  destination text NOT NULL,
+  publication_id text NOT NULL,
+  attempt bigint NOT NULL,
+  last_error text NOT NULL,
+  result_head_sha text NOT NULL,
+  result_payload text NOT NULL,
+  history jsonb NOT NULL,
+  created_at_ms bigint NOT NULL,
+  updated_at_ms bigint NOT NULL
+)`,
+  `CREATE TABLE cp_usage (
+  usage_id text PRIMARY KEY,
+  run_id text NOT NULL,
+  route text NOT NULL,
+  role text NOT NULL,
+  request_count bigint NOT NULL,
+  input_tokens bigint NOT NULL,
+  cache_read_tokens bigint NOT NULL,
+  cache_write_tokens bigint NOT NULL,
+  output_tokens bigint NOT NULL,
+  cost_micros bigint NOT NULL,
+  cost_provenance text NOT NULL,
+  recorded_at_ms bigint NOT NULL
+)`,
+  `CREATE INDEX cp_usage_run_id_idx ON cp_usage (run_id)`,
+  `CREATE INDEX cp_usage_route_role_idx ON cp_usage (route, role)`,
+  `CREATE TABLE cp_queue_snapshot (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  revision bigint NOT NULL,
+  snapshot jsonb NOT NULL
+)`,
+];
+
+pgTest("pg: migrations upgrade a frozen copy of the shipped v1 schema to the fresh-install shape", async () => {
+  // Production-schema compatibility (#1863 review): P1+ upgrades must apply
+  // cleanly to a COPY of the schema a deployed controller actually holds —
+  // ledger at version 1, v1 DDL verbatim, one genuine v1 run row (SQL NULL
+  // scope columns) — and land on exactly the shape a fresh install builds.
+  const scratch = (name: string) => {
+    const url = new URL(DSN);
+    url.pathname = `/${name}`;
+    return url.toString();
+  };
+  const admin = new Pool({ connectionString: DSN });
+  const frozen = new Pool({ connectionString: scratch("cp_upgrade_v1_frozen") });
+  const fresh = new Pool({ connectionString: scratch("cp_upgrade_fresh") });
+  try {
+    for (const name of ["cp_upgrade_v1_frozen", "cp_upgrade_fresh"]) {
+      await admin.query(`DROP DATABASE IF EXISTS ${name}`);
+      await admin.query(`CREATE DATABASE ${name}`);
+    }
+    for (const statement of FROZEN_V1_SCHEMA_STATEMENTS) await frozen.query(statement);
+    await frozen.query("INSERT INTO cp_schema_migrations (version) VALUES (1)");
+    await frozen.query(
+      `INSERT INTO cp_runs
+         (run_id, job_id, kind, state, executor_identity, attempt, head_sha, config_fingerprint,
+          lease_owner, lease_expires_at_ms, result_head_sha, failure_reason, superseded_by_job_id,
+          created_at_ms, updated_at_ms, started_at_ms, finished_at_ms)
+       VALUES ('run-1', 'job-1', 'review', 'queued', 'local:v1', 0, 'abcdef1234567', 'abcdef1234567890',
+               '', 0, '', '', '', $1, $1, 0, 0)`,
+      [T0],
+    );
+
+    assert.deepEqual(await runControlPlaneMigrations(fresh), [1, 2, 3]);
+    assert.deepEqual(await runControlPlaneMigrations(frozen), [2, 3]);
+
+    const shape = async (pool: Pool) =>
+      (
+        await pool.query(
+          `SELECT table_name, column_name, data_type, is_nullable
+             FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name LIKE 'cp\\_%'
+            ORDER BY table_name, ordinal_position`,
+        )
+      ).rows;
+    assert.deepEqual(await shape(frozen), await shape(fresh));
+
+    // The upgraded deployed copy is fully usable under the #1854 rules: the
+    // legacy row loads unbound and its checkpoint writes are refused
+    // fail-closed, while a post-upgrade bound run writes and reads normally.
+    const store = new PostgresControlPlaneStore(frozen);
+    const legacy = await store.getRun("run-1");
+    assert.equal(legacy?.platform, "");
+    assert.equal(legacy?.baseSha, "");
+    assert.equal(await store.claimRun("run-1", "worker-a", T0, 1_000_000), true);
+    await assert.rejects(
+      () =>
+        store.apply([
+          { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1 },
+        ]),
+      (error: unknown) =>
+        error instanceof StateConflictError &&
+        error.message === "put-checkpoint: forge scope not bound on the run",
+    );
+    await createAndClaimRun(store, "run-2", "job-2");
+    const record = makeCheckpoint({ runId: "run-2", jobId: "job-2" });
+    await store.apply([
+      { kind: "put-checkpoint", record, leaseOwner: "worker-a", nowMs: T0 + 1 },
+    ]);
+    assert.deepEqual(await store.getCheckpoint(checkpointScope(), T0 + 1), record);
+  } finally {
+    await frozen.end();
+    await fresh.end();
+    await admin.end();
   }
 });
 

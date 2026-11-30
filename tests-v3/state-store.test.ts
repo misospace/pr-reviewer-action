@@ -556,7 +556,6 @@ test("seedControlPlaneStore fails closed on malformed exports", async () => {
 });
 
 test("a legacy export whose run rows predate the #1854 forge scope loads as unbound", async () => {
-  const store = new InMemoryControlPlaneStore();
   const bound = makeRun("run-1", "job-1");
   const legacy = Object.fromEntries(
     Object.entries(bound).filter(
