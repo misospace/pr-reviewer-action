@@ -31,6 +31,7 @@ import {
   StateConflictError,
   newRunRecord,
   type ControlPlaneStore,
+  type ControlPlanePlatform,
   type RunKind,
   type RunRecord,
   type RunTransitionPatch,
@@ -106,6 +107,13 @@ export interface RunAttemptIdentity {
   readonly executorIdentity: string;
   readonly headSha: string;
   readonly configFingerprint: string;
+  /** The job's forge scope, bound onto the run row so the checkpoint write
+   * fence can validate a writer's scope claims (#1854). */
+  readonly platform: ControlPlanePlatform;
+  readonly installationId: string;
+  readonly repoFullName: string;
+  readonly prNumber: number;
+  readonly baseSha: string;
   /** The queue attempt this run is (mirrors `JobRecord.attempt`). */
   readonly attempt: number;
 }
@@ -138,6 +146,11 @@ export async function startRunRecord(
       executorIdentity: identity.executorIdentity,
       headSha: identity.headSha,
       configFingerprint: identity.configFingerprint,
+      platform: identity.platform,
+      installationId: identity.installationId,
+      repoFullName: identity.repoFullName,
+      prNumber: identity.prNumber,
+      baseSha: identity.baseSha,
       attempt: identity.attempt,
     },
     options.nowMs,

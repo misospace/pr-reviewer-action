@@ -2238,6 +2238,8 @@ function controlPlaneWithSlowRelease(
     },
     claimRun: (runId, owner, nowMs, ttlMs) => inner.claimRun(runId, owner, nowMs, ttlMs),
     heartbeatRun: (runId, owner, nowMs, ttlMs) => inner.heartbeatRun(runId, owner, nowMs, ttlMs),
+    getCheckpoint: (scope, nowMs) => inner.getCheckpoint(scope, nowMs),
+    purgeExpiredCheckpoints: (nowMs) => inner.purgeExpiredCheckpoints(nowMs),
     getInstallation: (installationId: string): Promise<InstallationRecord | null> =>
       inner.getInstallation(installationId),
     getAdoptedRepository: (
@@ -4198,6 +4200,11 @@ test("cancelRun: a queued generation's durable run settles cancelled-by-operator
           executorIdentity: "local",
           headSha: HEAD,
           configFingerprint: "",
+          platform: "github",
+          installationId: "1",
+          repoFullName: "octo/widget",
+          prNumber: 11,
+          baseSha: "dddd4444eeee5555ffff6666aaaa1111bbbb2222",
           attempt: 1,
         },
         clock.t,

@@ -32,6 +32,11 @@ function makeRun(runId: string, jobId: string, overrides: Partial<RunRecord> = {
       executorIdentity: "local:v1",
       headSha: "abcdef1234567",
       configFingerprint: "abcdef1234567890",
+      platform: "github",
+      installationId: "987",
+      repoFullName: "octo-org/repo",
+      prNumber: 7,
+      baseSha: "1234567abcdef",
     },
     T0,
   );
@@ -548,6 +553,31 @@ test("seedControlPlaneStore fails closed on malformed exports", async () => {
       }),
     /duplicate idempotency key/,
   );
+});
+
+test("a legacy export whose run rows predate the #1854 forge scope loads as unbound", async () => {
+  const bound = makeRun("run-1", "job-1");
+  const legacy = Object.fromEntries(
+    Object.entries(bound).filter(
+      ([key]) =>
+        !["platform", "installationId", "repoFullName", "prNumber", "baseSha"].includes(key),
+    ),
+  );
+  const seeded = seedControlPlaneStore({
+    version: 1,
+    installations: [],
+    adoptedRepositories: [],
+    runs: [legacy],
+    idempotencyKeys: [],
+    publications: [],
+    usage: [],
+  });
+  const loaded = (await seeded.getRun("run-1"))!;
+  assert.equal(loaded.platform, "");
+  assert.equal(loaded.installationId, "");
+  assert.equal(loaded.repoFullName, "");
+  assert.equal(loaded.prNumber, 0);
+  assert.equal(loaded.baseSha, "");
 });
 
 test("export is frozen and mutations do not leak through it", async () => {

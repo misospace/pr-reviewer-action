@@ -103,6 +103,11 @@ function seededRun(store: InMemoryControlPlaneStore, overrides: { configFingerpr
       executorIdentity: "local:v1",
       headSha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
       configFingerprint: overrides.configFingerprint ?? "aaaaaaaaaaaaaaaa",
+      platform: "github",
+      installationId: "1",
+      repoFullName: "octo/widget",
+      prNumber: 11,
+      baseSha: "bbbb2222cccc3333dddd4444eeee5555ffff6666",
       attempt: 1,
     },
     1000,
@@ -536,7 +541,7 @@ test("run-addressed policy read retains the run's historical fingerprint after a
   // A run recorded with no fingerprint reports the fingerprint as
   // explicitly unavailable, never substituted from current adoption.
   const unrecorded = newRunRecord(
-    { runId: "run-2", jobId: "job-github-1", kind: "review", executorIdentity: "local:v1", headSha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555", configFingerprint: "", attempt: 1 },
+    { runId: "run-2", jobId: "job-github-1", kind: "review", executorIdentity: "local:v1", headSha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555", configFingerprint: "", platform: "github", installationId: "1", repoFullName: "octo/widget", prNumber: 11, baseSha: "bbbb2222cccc3333dddd4444eeee5555ffff6666", attempt: 1 },
     1500,
   );
   void store.apply([{ kind: "create-run", record: unrecorded }]);

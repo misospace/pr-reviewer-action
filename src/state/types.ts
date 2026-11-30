@@ -416,6 +416,17 @@ export interface RunRecord {
   /** jobId of the generation that superseded this run; "" unless
    * superseded (mirrors `JobRecord.supersededByJobId`). */
   readonly supersededByJobId: string;
+  /** Forge scope this run is bound to (#1854): the checkpoint write fence
+   * trusts these, not the writer's claims, so a lease can never
+   * checkpoint under another tenant's scope. `""`/`0` is the unbound
+   * sentinel of a pre-#1854 row, which the fence refuses fail-closed. */
+  readonly platform: ControlPlanePlatform | "";
+  readonly installationId: string;
+  readonly repoFullName: string;
+  readonly prNumber: number;
+  /** The review's base/merge-base SHA; "" is legitimate for follow_up
+   * runs, so an empty base is refused by the fence like any unbound field. */
+  readonly baseSha: string;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
   /** First dispatch epoch ms; 0 = never started. */
@@ -454,6 +465,23 @@ export function validateRun(value: unknown): RunRecord | null {
   if (failureReason === null) return null;
   const supersededByJobId = optionalIdentifier(value["supersededByJobId"], 256);
   if (supersededByJobId === null) return null;
+  // #1854 forge scope: absent (a legacy row or export) maps to the unbound
+  // sentinel, which the checkpoint write fence refuses fail-closed.
+  const platform = value["platform"] ?? "";
+  if (platform !== "" && !isPlatform(platform)) return null;
+  const installationId = value["installationId"] ?? "";
+  if (
+    installationId !== "" &&
+    !(isString(installationId) && INSTALLATION_ID_PATTERN.test(installationId))
+  ) {
+    return null;
+  }
+  const repoFullName = optionalIdentifier(value["repoFullName"] ?? "", 256);
+  if (repoFullName === null) return null;
+  const prNumber = value["prNumber"] ?? 0;
+  if (!isSafeNonNegativeInteger(prNumber)) return null;
+  const baseSha = shaOrEmpty(value["baseSha"] ?? "");
+  if (baseSha === null) return null;
   const createdAtMs = value["createdAtMs"];
   if (!isSafeNonNegativeInteger(createdAtMs)) return null;
   const updatedAtMs = value["updatedAtMs"];
@@ -476,6 +504,11 @@ export function validateRun(value: unknown): RunRecord | null {
     resultHeadSha,
     failureReason,
     supersededByJobId,
+    platform,
+    installationId,
+    repoFullName,
+    prNumber,
+    baseSha,
     createdAtMs,
     updatedAtMs,
     startedAtMs,
@@ -499,6 +532,11 @@ export function newRunRecord(
     readonly executorIdentity: string;
     readonly headSha: string;
     readonly configFingerprint: string;
+    readonly platform: ControlPlanePlatform;
+    readonly installationId: string;
+    readonly repoFullName: string;
+    readonly prNumber: number;
+    readonly baseSha: string;
     readonly attempt?: number;
   },
   nowMs: number,
@@ -509,6 +547,25 @@ export function newRunRecord(
   const attempt = input.attempt ?? 0;
   if (!isSafeNonNegativeInteger(attempt)) {
     throw new RangeError(`attempt must be a safe non-negative integer, got ${String(attempt)}`);
+  }
+  // A production run is always born from a ReviewJob, so its forge scope is
+  // known at creation and must be bound (baseSha may legitimately be "" for
+  // a follow_up); an unbound scope only ever comes from a legacy row.
+  // `installationId` is the one dimension a webhook-sourced job may
+  // legitimately omit: such a run stays unbound there and the checkpoint
+  // write fence refuses it fail-closed.
+  if (
+    !isPlatform(input.platform) ||
+    !(
+      input.installationId === "" ||
+      (typeof input.installationId === "string" &&
+        INSTALLATION_ID_PATTERN.test(input.installationId))
+    ) ||
+    identifier(input.repoFullName, 256) === null ||
+    !isSafeNonNegativeInteger(input.prNumber) ||
+    input.prNumber < 1
+  ) {
+    throw new RangeError("newRunRecord: forge scope must be bound on a new run");
   }
   const seeded = validateRun({
     runId: input.runId,
@@ -524,6 +581,11 @@ export function newRunRecord(
     resultHeadSha: "",
     failureReason: "",
     supersededByJobId: "",
+    platform: input.platform,
+    installationId: input.installationId,
+    repoFullName: input.repoFullName,
+    prNumber: input.prNumber,
+    baseSha: input.baseSha,
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
     startedAtMs: 0,
@@ -701,6 +763,387 @@ export function validatePublication(value: unknown): PublicationRecord | null {
     createdAtMs,
     updatedAtMs,
   });
+  return record;
+}
+
+// ── ReviewCheckpointRecord (#1854) ──────────────────────────────────────
+
+/** Version tag of the checkpoint schema. A codec reader refuses ANY other
+ * value (never best-effort adopts a schema it cannot name); a schema
+ * change bumps this number and lands a new decode path, forward-only. */
+export const CHECKPOINT_SCHEMA_VERSION = 1;
+
+/** Hard cap on the canonical JSON encoding of one checkpoint record, in
+ * UTF-8 bytes. A checkpoint is bounded investigation state, not a second
+ * prompt corpus: the cap keeps a durable row far below anything the
+ * review pipeline would treat as content, and makes the size bound
+ * testable at every write path (the validator, not only the store). */
+export const CHECKPOINT_MAX_ENCODED_BYTES = 65_536;
+
+/** Maximum number of completed-read evidence entries; the writer keeps
+ * the most recent and REFUSES beyond the cap (never silently truncates
+ * evidence a resume would trust). */
+export const CHECKPOINT_READS_CAP = 128;
+
+/** Maximum number of outstanding-lead entries. */
+export const CHECKPOINT_LEADS_CAP = 32;
+
+/** Maximum checkpoint lifetime: `expiresAtMs - createdAtMs` may not
+ * exceed this. Sanitized evidence is durable state with a retention
+ * policy; an unbounded TTL is not an option the schema offers. */
+export const CHECKPOINT_MAX_TTL_MS = 86_400_000;
+
+/** Maximum length of a checkpoint detail/summary/query string. */
+export const CHECKPOINT_DETAIL_MAX_CHARS = 512;
+
+/** Maximum length of a persisted checkpoint path (repo-relative read
+ * target). Generous for deep trees, bounded nonetheless. */
+export const CHECKPOINT_PATH_MAX_CHARS = 1024;
+
+/** A content digest: a lowercase sha256 hex digest of the (sanitized)
+ * read content, so a resume can verify what a checkpoint claims. */
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+
+/** The provenance vocabulary a completed read may claim — the SAME
+ * representation enum the source-evidence provenance layer (#1015)
+ * defines; a checkpoint never invents a stronger claim than
+ * `committed_source`, and never stores the material itself, only its
+ * digest + bounded summary. */
+export type CheckpointEvidenceRepresentation =
+  | "committed_source"
+  | "sanitized_source"
+  | "untrusted_text";
+
+function isCheckpointEvidenceRepresentation(value: unknown): value is CheckpointEvidenceRepresentation {
+  return (
+    value === "committed_source" || value === "sanitized_source" || value === "untrusted_text"
+  );
+}
+
+/** The exact-match lookup scope of one checkpoint: forge/repository/PR
+ * identity plus the EXACT head and base the investigation covered. One
+ * checkpoint exists per scope (the newest fenced write replaces the
+ * previous one), so a lookup for a different head or base can never
+ * return a checkpoint written against another — cross-head reuse is
+ * structurally impossible at this seam. */
+export interface CheckpointScope {
+  readonly platform: ControlPlanePlatform;
+  readonly installationId: string;
+  readonly repoFullName: string;
+  readonly prNumber: number;
+  readonly headSha: string;
+  readonly baseSha: string;
+}
+
+/** Validate an unknown value as a `CheckpointScope` (the read-path
+ * boundary: a malformed scope throws at the store call, never silently
+ * matches nothing the caller meant). */
+export function validateCheckpointScope(value: unknown): CheckpointScope | null {
+  if (!isPlainObject(value)) return null;
+  const platform = value["platform"];
+  if (!isPlatform(platform)) return null;
+  const installationId = value["installationId"];
+  if (!isString(installationId) || !INSTALLATION_ID_PATTERN.test(installationId)) {
+    return null;
+  }
+  const repoFullName = identifier(value["repoFullName"], 256);
+  if (repoFullName === null) return null;
+  const prNumber = value["prNumber"];
+  if (!isSafeNonNegativeInteger(prNumber) || prNumber < 1) return null;
+  const headSha = value["headSha"];
+  if (!isString(headSha) || !SHA_PATTERN.test(headSha)) return null;
+  const baseSha = value["baseSha"];
+  if (!isString(baseSha) || !SHA_PATTERN.test(baseSha)) return null;
+  return Object.freeze({ platform, installationId, repoFullName, prNumber, headSha, baseSha });
+}
+
+/** The full identity a checkpoint binds: forge/repository/PR, the exact
+ * head/base, the effective config fingerprint and engine-schema
+ * fingerprint, and the job generation + lease whose worker wrote it. A
+ * resume may only trust a checkpoint whose identity equals the CURRENT
+ * run's identity field-for-field; the store's write fence additionally
+ * validates the generation/lease claims against the live run row. */
+export interface CheckpointIdentity {
+  readonly platform: ControlPlanePlatform;
+  readonly installationId: string;
+  readonly repoFullName: string;
+  readonly prNumber: number;
+  readonly headSha: string;
+  readonly baseSha: string;
+  readonly configFingerprint: string;
+  readonly engineFingerprint: string;
+  readonly jobId: string;
+  readonly runId: string;
+  /** The run's attempt counter when this checkpoint was written (the
+   * job generation, mirroring `RunRecord.attempt`). */
+  readonly attempt: number;
+  /** The lease owner whose worker wrote this checkpoint; the write
+   * fence is exactly this lease's live authority over `runId`. */
+  readonly leaseOwner: string;
+}
+
+function validateCheckpointIdentity(value: unknown): CheckpointIdentity | null {
+  if (!isPlainObject(value)) return null;
+  const scope = validateCheckpointScope({
+    platform: value["platform"],
+    installationId: value["installationId"],
+    repoFullName: value["repoFullName"],
+    prNumber: value["prNumber"],
+    headSha: value["headSha"],
+    baseSha: value["baseSha"],
+  });
+  if (scope === null) return null;
+  const configFingerprint = value["configFingerprint"];
+  if (!isString(configFingerprint) || !CONFIG_FINGERPRINT_PATTERN.test(configFingerprint)) {
+    return null;
+  }
+  const engineFingerprint = value["engineFingerprint"];
+  if (!isString(engineFingerprint) || !CONFIG_FINGERPRINT_PATTERN.test(engineFingerprint)) {
+    return null;
+  }
+  const jobId = identifier(value["jobId"], 256);
+  if (jobId === null) return null;
+  const runId = identifier(value["runId"], 128);
+  if (runId === null) return null;
+  const attempt = value["attempt"];
+  if (!isSafeNonNegativeInteger(attempt)) return null;
+  const leaseOwner = value["leaseOwner"];
+  if (!isString(leaseOwner) || !TOKEN_PATTERN.test(leaseOwner)) return null;
+  return Object.freeze({
+    platform: scope.platform,
+    installationId: scope.installationId,
+    repoFullName: scope.repoFullName,
+    prNumber: scope.prNumber,
+    headSha: scope.headSha,
+    baseSha: scope.baseSha,
+    configFingerprint,
+    engineFingerprint,
+    jobId,
+    runId,
+    attempt,
+    leaseOwner,
+  });
+}
+
+/** Route metadata: which model/tool route and wire the investigation ran
+ * on. Reference-shaped identity only (profile/route/model NAMES);
+ * credentials live behind the #735 broker and never appear here. */
+export interface CheckpointRoute {
+  readonly route: string;
+  readonly model: string;
+  readonly wire: "chat-completions" | "messages";
+}
+
+function validateCheckpointRoute(value: unknown): CheckpointRoute | null {
+  if (!isPlainObject(value)) return null;
+  const route = identifier(value["route"], 128);
+  if (route === null) return null;
+  const model = identifier(value["model"], 128);
+  if (model === null) return null;
+  const wire = value["wire"];
+  if (wire !== "chat-completions" && wire !== "messages") return null;
+  return Object.freeze({ route, model, wire });
+}
+
+/** Bounded remaining/consumed budgets. The point of persisting budgets
+ * is that a resume must NOT reset them: consumption carries forward and
+ * what remains is the honest remainder, so "resume forever" cannot
+ * launder an exhausted budget. */
+export interface CheckpointBudgets {
+  readonly modelCallsConsumed: number;
+  readonly modelCallsRemaining: number;
+  readonly toolCallsConsumed: number;
+  readonly toolCallsRemaining: number;
+}
+
+function validateCheckpointBudgets(value: unknown): CheckpointBudgets | null {
+  if (!isPlainObject(value)) return null;
+  const fields = [
+    "modelCallsConsumed",
+    "modelCallsRemaining",
+    "toolCallsConsumed",
+    "toolCallsRemaining",
+  ] as const;
+  for (const field of fields) {
+    if (!isSafeNonNegativeInteger(value[field])) return null;
+  }
+  return Object.freeze({
+    modelCallsConsumed: value["modelCallsConsumed"] as number,
+    modelCallsRemaining: value["modelCallsRemaining"] as number,
+    toolCallsConsumed: value["toolCallsConsumed"] as number,
+    toolCallsRemaining: value["toolCallsRemaining"] as number,
+  });
+}
+
+/** One completed, immutable read the investigation already paid for.
+ * Carries provenance + the exact revision and a content digest — the
+ * resume re-verifies against the digest instead of trusting prose, and
+ * NO raw content is persisted (a digest and a bounded sanitized summary
+ * are the whole footprint). */
+export interface CheckpointReadEvidence {
+  readonly tool: string;
+  /** Repo-relative path the read targeted; "" when the tool has no path
+   * (a query-shaped read). */
+  readonly path: string;
+  /** Sanitized single-line query/args summary; "" when none. */
+  readonly query: string;
+  /** The commit SHA the read observed; "" only when the tool result is
+   * revision-independent. */
+  readonly revision: string;
+  readonly contentDigest: string;
+  readonly representation: CheckpointEvidenceRepresentation;
+  readonly redactionCount: number;
+  /** Sanitized single-line summary of what the read established;
+   * "" when none. */
+  readonly summary: string;
+}
+
+function validateCheckpointReadEvidence(value: unknown): CheckpointReadEvidence | null {
+  if (!isPlainObject(value)) return null;
+  const tool = identifier(value["tool"], 64);
+  if (tool === null) return null;
+  const path = optionalIdentifier(value["path"], CHECKPOINT_PATH_MAX_CHARS);
+  if (path === null) return null;
+  const query = optionalIdentifier(value["query"], CHECKPOINT_DETAIL_MAX_CHARS);
+  if (query === null) return null;
+  const revision = shaOrEmpty(value["revision"]);
+  if (revision === null) return null;
+  const contentDigest = value["contentDigest"];
+  if (!isString(contentDigest) || !DIGEST_PATTERN.test(contentDigest)) return null;
+  const representation = value["representation"];
+  if (!isCheckpointEvidenceRepresentation(representation)) return null;
+  const redactionCount = value["redactionCount"];
+  if (!isSafeNonNegativeInteger(redactionCount)) return null;
+  const summary = optionalIdentifier(value["summary"], CHECKPOINT_DETAIL_MAX_CHARS);
+  if (summary === null) return null;
+  return Object.freeze({
+    tool,
+    path,
+    query,
+    revision,
+    contentDigest,
+    representation,
+    redactionCount,
+    summary,
+  });
+}
+
+/** One outstanding investigation lead: what the interrupted review had
+ * not yet read. Leads are advisory next-steps, never verdict authority. */
+export interface CheckpointLead {
+  readonly kind: string;
+  readonly detail: string;
+}
+
+function validateCheckpointLead(value: unknown): CheckpointLead | null {
+  if (!isPlainObject(value)) return null;
+  const kind = identifier(value["kind"], 64);
+  if (kind === null) return null;
+  const detail = optionalIdentifier(value["detail"], CHECKPOINT_DETAIL_MAX_CHARS);
+  if (detail === null) return null;
+  return Object.freeze({ kind, detail });
+}
+
+/** One durable investigation checkpoint (#1854): the bounded, sanitized,
+ * versioned state that lets a future engine slice (#1855) resume an
+ * interrupted SAME-head review without re-paying for completed reads.
+ *
+ * This is the persistence foundation only — NO resume/retry policy lives
+ * here. What the record guarantees:
+ *
+ *   - exact identity binding (forge/repo/PR, head/base, effective config
+ *     + engine schema, job generation + lease);
+ *   - only necessary completed immutable read evidence with provenance
+ *     (digest + sanitized summary, never raw content), bounded budgets,
+ *     outstanding leads, and route metadata;
+ *   - NO hidden reasoning, raw credentials, or opaque provider-session
+ *     blobs: every string field is a bounded control-char-free value, the
+ *     whole canonical encoding must be a fixed point of the shared
+ *     content sanitizer (`containsSecretShapedContent` refuses rather
+ *     than normalizes), and unknown fields are dropped on rebuild.
+ */
+export interface ReviewCheckpointRecord {
+  readonly schemaVersion: 1;
+  readonly identity: CheckpointIdentity;
+  readonly route: CheckpointRoute;
+  readonly budgets: CheckpointBudgets;
+  readonly completedReads: readonly CheckpointReadEvidence[];
+  readonly outstandingLeads: readonly CheckpointLead[];
+  /** Monotonic per-writer write counter (>= 1): a same-generation
+   * replay of an identical record is a no-op, a divergent same-sequence
+   * replay is a conflict, and an older sequence can never rewind a
+   * newer checkpoint. */
+  readonly sequence: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+/** Validate an unknown value as a `ReviewCheckpointRecord`; returns a
+ * rebuilt, frozen record (extras dropped) or null when malformed. The
+ * whole-record secret-shape and byte-size boundaries are enforced HERE,
+ * so every write path shares them and none can persist past them. */
+export function validateReviewCheckpoint(value: unknown): ReviewCheckpointRecord | null {
+  if (!isPlainObject(value)) return null;
+  if (value["schemaVersion"] !== CHECKPOINT_SCHEMA_VERSION) return null;
+  const identity = validateCheckpointIdentity(value["identity"]);
+  if (identity === null) return null;
+  const route = validateCheckpointRoute(value["route"]);
+  if (route === null) return null;
+  const budgets = validateCheckpointBudgets(value["budgets"]);
+  if (budgets === null) return null;
+  const rawReads = value["completedReads"];
+  if (!Array.isArray(rawReads)) return null;
+  if (rawReads.length > CHECKPOINT_READS_CAP) return null;
+  const completedReads: CheckpointReadEvidence[] = [];
+  for (const element of rawReads) {
+    const entry = validateCheckpointReadEvidence(element);
+    if (entry === null) return null;
+    completedReads.push(entry);
+  }
+  const rawLeads = value["outstandingLeads"];
+  if (!Array.isArray(rawLeads)) return null;
+  if (rawLeads.length > CHECKPOINT_LEADS_CAP) return null;
+  const outstandingLeads: CheckpointLead[] = [];
+  for (const element of rawLeads) {
+    const entry = validateCheckpointLead(element);
+    if (entry === null) return null;
+    outstandingLeads.push(entry);
+  }
+  const sequence = value["sequence"];
+  if (!isSafeNonNegativeInteger(sequence) || sequence < 1) return null;
+  const createdAtMs = value["createdAtMs"];
+  if (!isSafeNonNegativeInteger(createdAtMs)) return null;
+  const updatedAtMs = value["updatedAtMs"];
+  if (!isSafeNonNegativeInteger(updatedAtMs)) return null;
+  const expiresAtMs = value["expiresAtMs"];
+  if (!isSafeNonNegativeInteger(expiresAtMs)) return null;
+  // TTL bounds are structural, not operator-configurable: a checkpoint
+  // must expire, must expire strictly after creation, and never lives
+  // beyond the retention cap.
+  if (expiresAtMs <= createdAtMs) return null;
+  if (expiresAtMs - createdAtMs > CHECKPOINT_MAX_TTL_MS) return null;
+  const record: ReviewCheckpointRecord = Object.freeze({
+    schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+    identity,
+    route,
+    budgets,
+    completedReads: Object.freeze(completedReads),
+    outstandingLeads: Object.freeze(outstandingLeads),
+    sequence,
+    createdAtMs,
+    updatedAtMs,
+    expiresAtMs,
+  });
+  // Byte bound on the canonical encoding (what every backend persists),
+  // then the shared durable-content boundary: the canonical bytes must
+  // be a fixed point of the content sanitizer and free of
+  // credential-shaped property names — refuse, never normalize. The
+  // rebuilt record's keys are schema-fixed, so the only unsanitized
+  // surface is string VALUES, exactly what the fixed point judges.
+  const encoded = JSON.stringify(record);
+  if (Buffer.byteLength(encoded, "utf8") > CHECKPOINT_MAX_ENCODED_BYTES) return null;
+  if (containsSecretShapedContent(encoded)) return null;
   return record;
 }
 
