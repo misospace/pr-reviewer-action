@@ -268,7 +268,15 @@ export function runFailureReason(raw: string, fallback: string): string {
   const singleLine = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   if (singleLine === "") return fallback;
   if (singleLine.length <= FAILURE_REASON_MAX_CHARS) return singleLine;
-  return `${singleLine.slice(0, FAILURE_REASON_MAX_CHARS - 1)}…`;
+  // Cap in UTF-16 units, the counting the durable validator uses (a
+  // code-point cap lets astral characters overshoot it), and drop a split
+  // high surrogate: the validator's C0 rule cannot refuse one, so a half
+  // character would persist and render as U+FFFD (#1787). Same rule as
+  // `sanitizeCheckpointLine` (`src/state/checkpoint.ts`).
+  const last = singleLine.charCodeAt(FAILURE_REASON_MAX_CHARS - 2);
+  const split = last >= 0xd800 && last <= 0xdbff;
+  const end = split ? FAILURE_REASON_MAX_CHARS - 2 : FAILURE_REASON_MAX_CHARS - 1;
+  return `${singleLine.slice(0, end)}…`;
 }
 
 /** Validate and perform a state transition: throws RangeError when
