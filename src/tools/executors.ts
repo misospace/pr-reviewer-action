@@ -1228,6 +1228,32 @@ export async function runCommand(command: string, ctx: ToolContext): Promise<Obj
  * the point; ensure_ascii matches v2 byte-for-byte). */
 const pyCompactJson = pyDumpsCompact;
 
+function projectGhApiResponse(endpoint: string, data: unknown): { data: unknown; projected: boolean } {
+  const path = endpoint.split("?", 1)[0]!.replace(/^\/+|\/+$/g, "");
+  const parts = path.split("/");
+  if (parts[0] === "repos") parts.shift();
+  const route = parts.slice(2);
+  const record = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value);
+  const pick = (value: Obj, keys: string[]): Obj => Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
+  const releaseKeys = ["tag_name", "name", "published_at", "html_url", "body", "draft", "prerelease"];
+  if (route[0] === "releases" && (route.length === 1 || (route.length === 2 && route[1] !== "assets") || (route.length === 3 && route[1] === "tags"))) {
+    if (record(data)) return { data: pick(data, releaseKeys), projected: true };
+    if (route.length === 1 && Array.isArray(data) && data.every(record)) return { data: data.map((item) => pick(item, releaseKeys)), projected: true };
+  }
+  if (route[0] === "compare" && route.length === 2 && record(data)) {
+    const result = pick(data, ["html_url", "status", "ahead_by", "behind_by", "total_commits"]);
+    if (Array.isArray(data.commits)) result.commits = data.commits.map((commit: unknown) => {
+      if (!record(commit)) return commit;
+      const entry = pick(commit, ["sha", "html_url"]);
+      if (record(commit.commit)) entry.commit = pick(commit.commit, ["message"]);
+      return entry;
+    });
+    if (Array.isArray(data.files)) result.files = data.files.map((file: unknown) => record(file) ? pick(file, ["filename", "status", "additions", "deletions", "changes", "previous_filename"]) : file);
+    return { data: result, projected: true };
+  }
+  return { data, projected: false };
+}
+
 /**
  * Execute a single tool request and return the result dict — the port of
  * `execute_tool_request`. Every tool result passes redaction + byte caps
@@ -1461,16 +1487,19 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         }
         let text = "";
         let responseTruncated = false;
+        let projected = false;
         if (data !== null && typeof data === "object") {
           // The module invariant: every result passes secret redaction + a
           // byte cap before it reaches the conversation (#1210 review). The
           // forge payload is untrusted data — mask the FULL text first so a
           // credential straddling the cap is masked whole (#926 order).
-          const body = maskAndTruncate(pyCompactJson(data), cap);
+          const projection = projectGhApiResponse(endpoint, data);
+          const body = maskAndTruncate(pyCompactJson(projection.data), cap);
           text = body.text;
           responseTruncated = body.truncated;
+          projected = projection.projected;
         }
-        result = { response: text, truncated: responseTruncated };
+        result = { response: text, truncated: responseTruncated, ...(projected ? { projected: true } : {}) };
         break;
       }
       case "web_fetch": {

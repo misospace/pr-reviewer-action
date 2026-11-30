@@ -227,6 +227,39 @@ test("gh_api decodes Contents API file objects instead of slicing base64 (#913)"
   assert.equal(meta.result.response, '{"number":913,"title":"x"}');
 });
 
+test("gh_api projects release and compare evidence before the response cap (#1838)", async () => {
+  const call = (endpoint: string, payload: unknown, maxResponseBytes = 12000) =>
+    executeToolRequest("gh_api", { endpoint }, ctx("/tmp", {
+      allowedGhRepos: ["o/r"], maxResponseBytes,
+      deps: { ...deps(), ghApi: async () => ({ data: payload }) },
+    }));
+  const release = { tag_name: "v2", assets: [{ uploader: "x".repeat(15000) }], body: "Important release notes", html_url: "https://example.test/v2" };
+  const result = await call("repos/o/r/releases/tags/v2?per_page=1", release);
+  assert.equal(result.result.projected, true);
+  assert.equal(result.result.truncated, false);
+  assert.equal(JSON.parse(result.result.response).body, release.body);
+  assert.equal(JSON.parse(result.result.response).assets, undefined);
+  const listed = await call("o/r/releases", [release]);
+  assert.equal(JSON.parse(listed.result.response)[0].body, release.body);
+
+  const compare = { base_commit: { noise: "x".repeat(15000) }, status: "ahead", total_commits: 1,
+    commits: [{ sha: "abc", author: { noise: "x".repeat(15000) }, commit: { message: "Fix regression", tree: { sha: "tree" } } }],
+    files: [{ filename: "a.ts", status: "modified", patch: "x".repeat(15000) }] };
+  const delta = await call("/repos/o/r/compare/v1...v2", compare);
+  assert.equal(delta.result.truncated, false);
+  assert.equal(delta.result.projected, true);
+  const parsed = JSON.parse(delta.result.response);
+  assert.equal(parsed.commits[0].commit.message, "Fix regression");
+  assert.equal(parsed.files[0].filename, "a.ts");
+  assert.equal(parsed.base_commit, undefined);
+  const clipped = await call("repos/o/r/releases/tags/v2", { ...release, body: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 " + "release notes ".repeat(200) }, 100);
+  assert.equal(clipped.result.truncated, true);
+  assert.doesNotMatch(clipped.result.response, /ghp_/);
+  const unrelated = await call("repos/o/r/releases/1/assets", { body: "notes", assets: [1] });
+  assert.equal(unrelated.result.projected, undefined);
+  assert.deepEqual(JSON.parse(unrelated.result.response), { body: "notes", assets: [1] });
+});
+
 test("gh_api and repo_contents fail closed without a wired forge capability (#1210)", async () => {
   const unwired = ctx("/tmp", { allowedGhRepos: ["o/r"], deps: deps() });
   const api = await executeToolRequest("gh_api", { endpoint: "repos/o/r/pulls/1" }, unwired);
