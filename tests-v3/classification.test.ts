@@ -95,6 +95,12 @@ test("scaffold pin changes enter the dependency lane and cannot certify metadata
   }
   const versionDiff = '-"version": "1.0.0"\n+"version": "1.1.0"\n';
   assert.equal(classifyPr({ prFiles: files("templates/deps.json"), diffText: versionDiff }).prKind, "dependency_upgrade");
+  const rangeDiff = '-"widget": ">=1.0.0 <2.0.0"\n+"widget": ">=1.0.0 <3.0.0"\n';
+  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: rangeDiff }).prKind, "dependency_upgrade");
+  const unionDiff = '-"widget": "^1.0.0 || ^2.0.0"\n+"widget": "^1.0.0 || ^3.0.0"\n';
+  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: unionDiff }).prKind, "dependency_upgrade");
+  const quotedProse = '-See "1.0.0 release notes" for details.\n+See "1.1.0 release notes" for details.\n';
+  assert.notEqual(classifyPr({ prFiles: files("templates/notes.tpl"), diffText: quotedProse }).prKind, "dependency_upgrade");
   const manifest = "package.json";
   const scaffold = "templates/service-manifest.json";
   const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;

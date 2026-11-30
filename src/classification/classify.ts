@@ -4592,14 +4592,26 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
 // Restrict ambiguous version assignments to dependency-named or scaffold surfaces.
 const PIN_CONTENT_FILE_RE = /\.(?:jsonc?|toml|tpl|tmpl|template|j2)$/i;
 const PIN_SURFACE_NAME_RE = /(?:^|\/)(?:templates?|scaffolds?)(?:\/|$)|(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i;
-const PIN_CONTENT_LINE_RE = /^\s*(?:["']([^"']+)["']|([A-Za-z_][\w.-]*))\s*[:=]\s*["']([~^<>=v\d.*| \t-]+(?:\.[\w.*+-]+)+)["']\s*,?\s*$/;
+// The line regex only captures key and value; the value's pin shape is
+// validated by a linear token walk below, never by a nested-quantifier regex
+// (CodeQL js/redos).
+const PIN_CONTENT_LINE_RE = /^\s*(?:["']([^"']+)["']|([A-Za-z_][\w.-]*))\s*[:=]\s*["']([^"']{1,128})["']\s*,?\s*$/;
+const PIN_VALUE_TOKEN_RE = /^[~^<>=|]*v?\d[\w.*+-]*$/;
+
+/** A pin value is one or more range-ish tokens (`1.2.3`, `^1.0.0`,
+ * `>=1.0.0 <2.0.0`, `^1.0.0 || ^2.0.0`); prose fails the token walk. */
+function isDependencyPinValue(value: string): boolean {
+  const tokens = value.trim().split(/\s+/);
+  return tokens.length > 0 && tokens.length <= 8
+    && tokens.every((token) => token === "||" || PIN_VALUE_TOKEN_RE.test(token));
+}
 
 function hasDependencyPinContent(filename: string, region: string): boolean {
   if (!PIN_CONTENT_FILE_RE.test(filename) || !PIN_SURFACE_NAME_RE.test(filename)) return false;
   return region.split("\n").some((line) => {
     if ((!line.startsWith("+") && !line.startsWith("-")) || line.startsWith("+++") || line.startsWith("---")) return false;
     const match = PIN_CONTENT_LINE_RE.exec(line.slice(1));
-    if (match === null) return false;
+    if (match === null || !isDependencyPinValue(match[3] ?? "")) return false;
     const key = match[1] ?? match[2] ?? "";
     return !/^(?:version|appversion)$/i.test(key)
       || /(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i.test(filename);
