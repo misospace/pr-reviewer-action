@@ -93,6 +93,8 @@ test("scaffold pin changes enter the dependency lane and cannot certify metadata
     assert.equal(result.prKind, "dependency_upgrade", name);
     assert.ok(result.mustCheck.some((check) => check.includes("upstream")), name);
   }
+  const versionDiff = '-"version": "1.0.0"\n+"version": "1.1.0"\n';
+  assert.equal(classifyPr({ prFiles: files("templates/deps.json"), diffText: versionDiff }).prKind, "dependency_upgrade");
   const manifest = "package.json";
   const scaffold = "templates/service-manifest.json";
   const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;

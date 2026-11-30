@@ -3029,8 +3029,7 @@ function isDependencyUpgrade(
 ): boolean {
   const filenames = files.map((file) => file.filename);
   const regions = diffFileRegions(fullDiffText, files);
-  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name)
-    || hasDependencyPinContent(name, regions.get(name) ?? ""));
+  const hasDepFile = filenames.some((name) => isDependencyClaimSurface(name, regions.get(name) ?? ""));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
@@ -4607,6 +4606,11 @@ function hasDependencyPinContent(filename: string, region: string): boolean {
   });
 }
 
+function isDependencyClaimSurface(filename: string, region: string): boolean {
+  return matchesAny(filename, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(filename)
+    || hasDependencyPinContent(filename, region);
+}
+
 /** The `+`/`-` content-line counts of one file's diff regions: the same
  * counts the platform's file listing reports. Hunk/file headers, `index`
  * lines and `\ No newline` markers are not edits. A content line starting
@@ -4638,9 +4642,7 @@ export function evaluateFirstPartyMetadataEdits(
   const regions = diffFileRegions(fullDiffText, files);
   const touched = files.filter((file) =>
     isProjectMetadataSurface(file.filename)
-    || matchesAny(file.filename, DEPENDENCY_PATTERNS)
-    || isDependencyAdvertisementSurface(file.filename)
-    || hasDependencyPinContent(file.filename, regions.get(file.filename) ?? ""));
+    || isDependencyClaimSurface(file.filename, regions.get(file.filename) ?? ""));
   if (touched.length === 0) return null;
   // "No dependency delta anywhere" is an only-claim: it needs the proven-
   // complete listing and the untruncated diff, exactly like the #909 rules.
