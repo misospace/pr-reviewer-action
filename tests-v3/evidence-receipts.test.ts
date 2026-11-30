@@ -1338,8 +1338,7 @@ test("#1821: a no-trace run with verified comparisons is a valid code-owned ledg
 // objective-row gate for the WHOLE ledger, so the no-trace branch must derive
 // the same certified corpus-diff and CI receipts the trace-present path does —
 // otherwise a no-tool mixed run newly rejects rows its own records cover.
-// Without any derived comparison receipt nothing changes: the gate stays
-// inert and the case is byte-identical to the pre-#1627 no-ledger fold.
+// Each derived receipt class independently activates the gate.
 test("#1821/#1836: a no-trace code-owned ledger carries the same corpus-diff and CI derivations; nothing derived stays unavailable", () => {
   const rawDiff = "diff --git a/src/config.yaml b/src/config.yaml\n--- a/src/config.yaml\n+++ b/src/config.yaml\n@@ -1 +1 @@\n-x\n+y\n";
   const ciEvidence = { headSha: HEAD, finalState: "success" as const, checks: [{ name: "Unit Tests", state: "success" as const, conclusion: "success" as const }] };
@@ -1367,9 +1366,21 @@ test("#1821/#1836: a no-trace code-owned ledger carries the same corpus-diff and
   assert.equal(traced.state, "valid");
   for (const id of ids) assert.ok(traced.receipts.some((receipt) => receipt.id === id), id);
   assert.deepEqual(evidenceLedgerFromArtifact(evidenceLedgerToArtifact(ledger)), ledger);
-  // Nothing derived: certified payloads and CI rows alone do NOT activate
-  // the gate — the unavailable case stays byte-identical.
-  assert.equal(buildEvidenceLedger({ ...shared }).state, "unavailable");
+  for (const noTrace of [{}, { toolCalls: [], toolResults: [] }]) {
+    for (const facts of [
+      { ...shared, ciEvidence: null },
+      { ciEvidence, reviewedHeadSha: HEAD },
+      shared,
+    ]) {
+      const derived = buildEvidenceLedger({ ...facts, ...noTrace });
+      assert.equal(derived.state, "valid");
+      assert.deepEqual(evidenceLedgerFromArtifact(evidenceLedgerToArtifact(derived)), derived);
+      const withTrace = buildEvidenceLedger({ ...facts, toolCalls: [{ tool: "read_file", args: { path: "README.md" }, status: "ok" }], toolResults: [{ status: "ok", result: { content: "readme", truncated: false } }] });
+      assert.deepEqual(withTrace.receipts.filter((receipt) => !receipt.id.startsWith("call-")), derived.receipts);
+    }
+  }
+  assert.equal(buildEvidenceLedger({ ...shared, toolCalls: [null], toolResults: [] }).state, "refused");
+  assert.deepEqual(buildEvidenceLedger({ certifiedDiffPayloads: ["partial"], rawDiff, candidatePaths: ["src/config.yaml"], ciEvidence: { ...ciEvidence, checks: [] } }), { state: "unavailable", receipts: [] });
 });
 
 // #1822 (round 2): the writer side of the uncovered-cell boundary — a

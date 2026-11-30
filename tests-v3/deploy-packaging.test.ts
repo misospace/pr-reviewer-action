@@ -213,6 +213,7 @@ test("#1762: no example restates the controller image (zero-image upstream insta
     "deploy/charts/pr-reviewer/examples/values-admin-oidc.yaml",
     "deploy/charts/pr-reviewer/examples/values-standard.yaml",
     "deploy/charts/pr-reviewer/examples/values-standard-config.yaml",
+    "deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml",
   ]) {
     const doc = parse(read(example)) as Record<string, unknown>;
     const controller = doc.controller as Record<string, unknown>;
@@ -460,6 +461,80 @@ test("#1766: standard Kubernetes mode synthesizes the executor profile instead o
       `the derived ${derived} must be validated at render time`,
     );
   }
+});
+
+test("#1769: the canonical minimal standard install stays free of internal boilerplate", () => {
+  const path = "deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml";
+  const text = read(path);
+  const doc = parse(text) as Record<string, any>;
+
+  // It states the ordinary production topology through standard intent only.
+  assert.ok(Array.isArray(doc.config.repos) && doc.config.repos.length > 0);
+  assert.ok(doc.config.github.appId && doc.config.github.installationId && doc.config.github.existingSecret);
+  assert.ok(doc.config.model.endpoint && doc.config.model.model && doc.config.model.existingSecret);
+  assert.equal(doc.workerExecutor.mode, "kubernetes");
+  assert.equal(doc.webhook.enabled, true);
+  assert.equal(doc.dashboard.enabled, true);
+  assert.equal(doc.route.enabled, true);
+  assert.equal(doc.monitoring.serviceMonitor.enabled, true);
+  assert.ok(doc.controller.controlPlaneUrlExistingSecret.name, "the PostgreSQL Secret is operator-owned");
+  assert.ok(doc.controller.persistence.runs.existingClaim, "the runs claim is operator-provided");
+  assert.ok(doc.controller.persistence["workspace-cache"].existingClaim, "the workspace-cache claim is operator-provided");
+
+  // It never touches the raw or advanced owners the standard path derives.
+  assert.equal(doc.controller.instanceConfig, undefined);
+  assert.equal(doc.controller.instanceConfigExistingSecret, undefined);
+  assert.equal(doc.controller.forgeAuth, undefined);
+  assert.equal(doc.controller.credentials, undefined);
+  assert.equal(doc.controller.reconcile, undefined);
+  assert.equal(doc.controller.controllers, undefined, "no controller image restatement (#1762)");
+
+  // The durable regression contract: none of the known boilerplate classes
+  // reappear on the standard path. Strip comments — the prose explains the
+  // absence, so it must neither trip nor satisfy this check.
+  const code = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, ""))
+    .join("\n");
+  for (const token of [
+    "image:", "repository:", "tag:", "digest:",
+    "instanceConfig", "executor-profile", "executorProfile",
+    "forgeAuth", "credentials:", "reconcile:", "controllerRoot", "volumeClaims",
+    "backendRefs", "PathPrefix", "urlRewrite",
+    "resources:", "ttl", "port:", "targetPort",
+  ]) {
+    assert.ok(
+      !code.includes(token),
+      `the minimal fixture must not restate internal wiring: ${token}`,
+    );
+  }
+
+  // CI renders it, validates the generated config through the production
+  // parser, kubeconforms it, and re-asserts the boilerplate absence on every
+  // pull request that touches deploy/.
+  const workflow = read(".github/workflows/charts.yaml");
+  assert.ok(
+    workflow.includes("values-standard-minimal.yaml"),
+    "charts.yaml must render the canonical minimal fixture",
+  );
+  assert.match(
+    workflow,
+    /node scripts\/validate-chart-instance-config\.mjs \/var\/tmp\/render-minimal\.yaml/,
+    "charts.yaml must validate the minimal fixture's generated config through the production parser",
+  );
+  assert.match(
+    workflow,
+    /-summary \/var\/tmp\/render-minimal\.yaml/,
+    "charts.yaml must kubeconform the minimal fixture render",
+  );
+  assert.ok(
+    workflow.includes("must not restate") && workflow.includes("must not author"),
+    "charts.yaml must fail the standard path when a known boilerplate class is reintroduced",
+  );
+
+  // Docs lead with the minimal fixture as the primary install example.
+  assert.match(read("docs/self-hosted-deployment.md"), /values-standard-minimal\.yaml/);
+  assert.match(read("deploy/charts/pr-reviewer/examples/README.md"), /values-standard-minimal\.yaml/);
 });
 
 test("#1766 review: CI renders the override postures the profile derives from", () => {
@@ -1223,6 +1298,7 @@ test("example values parse and stay non-privileged", () => {
     "values-external-postgres.yaml",
     "values-admin-oidc.yaml",
     "values-standard-config.yaml",
+    "values-standard-minimal.yaml",
   ]) {
     const text = read(`deploy/charts/pr-reviewer/examples/${example}`);
     const values = parse(text) as Record<string, unknown> | null;

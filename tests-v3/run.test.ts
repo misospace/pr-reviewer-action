@@ -2213,6 +2213,51 @@ test("#969: native_loop + smart_review_requested escalates through a working sma
   }
 });
 
+test("#1882: terminal smart closing verdict skips the standard smart verdict request", async () => {
+  const primaryServer = await startMockServer((_req, _body, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(verdictBody(baseVerdict({ review_markdown: "Primary review.\n", smart_review_requested: true, smart_review_reason: "investigate" })));
+  });
+  const smartServer = await startMockServer((_req, body, res) => {
+    const request = JSON.parse(body) as { tools?: unknown[] };
+    const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+    if (smartServer.requests.length === 1 && hasTools) {
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "smart-read", type: "function", function: { name: "read_file", arguments: '{"path":"README.md"}' } }] } }] }));
+      return;
+    }
+    res.statusCode = 429;
+    res.end(JSON.stringify({ error: { code: "insufficient_quota" } }));
+  });
+  const { runDir, cleanup } = withRunDir();
+  try {
+    writeFileSync(join(runDir, "README.md"), "smart evidence\n");
+    gitInit(runDir);
+    const result = await runReview({
+      env: { IS_FORK_PR: "false" },
+      inputs: {
+        "github-token": "tok", repo: "o/r", "pr-number": "7",
+        "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
+        "ai-smart-base-url": smartServer.url, "ai-smart-model": "smart-m", "ai-smart-api-key": "smart-key",
+        "ai-stream": "false", "review-routing-mode": "auto", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-primary-retries": "0", "deep-review": "false",
+      },
+      runDir, workspace: runDir,
+      platformAdapter: mockPlatform(),
+      sleep: async () => {},
+      quiet: true,
+    });
+    const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.smart.json"), "utf8")) as { terminal_provider_failure?: string };
+    assert.equal(harness.terminal_provider_failure, "quota_exhausted");
+    assert.equal(smartServer.requests.length, 2, "terminal investigation and its streamed-recovery attempt only; no closing or standard verdict request");
+    assert.equal(result.outputs.reviewRoute, "primary");
+    assert.match(result.outputs.reviewMarkdown, /Primary review/);
+  } finally {
+    await primaryServer.close();
+    await smartServer.close();
+    cleanup();
+  }
+});
+
 test("#965: auto routing starts on primary even for an auth-risk PR", async () => {
   const primaryServer = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -2407,6 +2452,48 @@ test("#1305: a primary HTTP 524 gets one short retry, then hands off to fallback
     assert.match(fallbackLine!, /Primary model unavailable after 2 attempt\(s\) in [0-9.]+s \(last failure: http_status 524\); trying fallback: fallback-m @/);
     assert.ok(!fallbackLine!.includes("UPGRADE-INSTRUCTIONS"), `the hostile body must not reach the fallback line: ${fallbackLine}`);
     assert.match(result.outputs.reviewMarkdown, /Fallback review after primary 524\./);
+  } finally {
+    await primaryServer.close();
+    await fallbackServer.close();
+    cleanup();
+  }
+});
+
+test("#1882: terminal fallback native-loop investigation skips its standard verdict request", async () => {
+  const primaryServer = await startMockServer((_req, _body, res) => {
+    res.statusCode = 500;
+    res.end(JSON.stringify({ error: "primary unavailable" }));
+  });
+  const fallbackServer = await startMockServer((_req, body, res) => {
+    const request = JSON.parse(body) as { tools?: unknown[] };
+    if (Array.isArray(request.tools) && request.tools.length > 0) {
+      res.statusCode = 429;
+      res.end(JSON.stringify({ error: { code: "insufficient_quota" } }));
+      return;
+    }
+    res.end(verdictBody(baseVerdict({ review_markdown: "Unexpected fallback verdict." })));
+  });
+  const { runDir, cleanup } = withRunDir();
+  try {
+    writeFileSync(join(runDir, "README.md"), "hello\nworld\n");
+    gitInit(runDir);
+    await runReview({
+      env: { IS_FORK_PR: "false" },
+      inputs: {
+        "github-token": "tok", repo: "o/r", "pr-number": "7",
+        "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
+        "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-primary-retries": "0", "deep-review": "false",
+      },
+      runDir, workspace: runDir,
+      platformAdapter: mockPlatform(),
+      sleep: async () => {},
+      quiet: true,
+    });
+    const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.fallback.json"), "utf8")) as { native_loop_verdict_reason?: string };
+    assert.equal(harness.native_loop_verdict_reason, "terminal-provider-failure");
+    assert.equal(fallbackServer.requests.length, 1, "a terminal investigation failure must prevent the standard fallback verdict request");
   } finally {
     await primaryServer.close();
     await fallbackServer.close();

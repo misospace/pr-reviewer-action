@@ -100,12 +100,20 @@ jobs:
 
       - name: Run eval harness
         env:
-          AI_MODEL: ${{ secrets.AI_MODEL }}
-          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
-          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          # Use the configured local fallback profile as the sole eval lane.
+          # Keep FALLBACK_MODEL local; never inherit the paid primary profile.
+          AI_MODEL: ${{ vars.FALLBACK_MODEL }}
+          AI_BASE_URL: ${{ vars.LITELLM_URL }}
+          AI_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+          AI_API_FORMAT: ${{ vars.FALLBACK_FORMAT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+
+          : "${AI_MODEL:?Configure FALLBACK_MODEL with a local inference model}"
+          : "${AI_BASE_URL:?Configure LITELLM_URL}"
+          : "${AI_API_KEY:?Configure LITELLM_API_KEY}"
+          : "${AI_API_FORMAT:?Configure FALLBACK_FORMAT}"
 
           CORPUS="${{ inputs.corpus || 'evals/corpus-agentic.json' }}"
           MODES="${{ inputs.modes || 'tools_off native_loop' }}"
@@ -123,12 +131,9 @@ jobs:
           # (word-splitting inside an unquoted array element).
           IFS=' ' read -ra MODES_ARR <<<"$MODES"
 
-          # Credentials are NOT passed as arguments: the harness reads
-          # AI_API_KEY and GITHUB_TOKEN from the step's env block (#1410), so
-          # no secret ever lands in this process's argv or in the echoed
-          # command below.
-          CMD=(python scripts/eval_harness.py --corpus "$CORPUS" --modes "${MODES_ARR[@]}" \
-               --model "${AI_MODEL}" --base-url "${AI_BASE_URL}")
+          # The harness reads the model profile and credentials from the
+          # environment (#1410); no endpoint or key is echoed or passed in argv.
+          CMD=(python scripts/eval_harness.py --corpus "$CORPUS" --modes "${MODES_ARR[@]}")
           if [ -n "$MAX_PRS" ]; then
             CMD+=(--max-prs "$MAX_PRS")
           fi

@@ -1286,6 +1286,7 @@ function nonCodeDisposition(
   text: string,
   modelDisposition: string | null,
   modelReason: string,
+  hasValidCitation: boolean,
   prBody: string | null,
   cache: FileTextCache,
   workspace: string,
@@ -1302,6 +1303,17 @@ function nonCodeDisposition(
     }
     notes.push("non-code-reported-unmet");
     return "unmet";
+  }
+  if (modelDisposition === "not_applicable") {
+    if (!hasValidCitation) {
+      notes.push("not-applicable-no-valid-citation");
+      return "unverifiable";
+    }
+    if (modelReason === "") {
+      notes.push("missing-reason");
+      return "unverifiable";
+    }
+    return "not_applicable";
   }
   if (domain === "documentation") {
     const source = documentationProofSource(text);
@@ -2650,6 +2662,7 @@ const COVERAGE_STATUS_DISPOSITION: ReadonlyMap<string, string> = new Map([
   ["satisfied", "met"],
   ["violated", "unmet"],
   ["unknown", "unverifiable"],
+  ["not_applicable", "not_applicable"],
 ]);
 
 /** Map the wire `status` enum onto the fold's closed dispositions. Returns
@@ -2676,6 +2689,7 @@ interface CoverageClaimEvidence {
   enforcement: TraceLocation[];
   test: TraceLocation[];
   details: string[];
+  citedEvidence: Array<{ location: TraceLocation; detail: string }>;
 }
 
 /** Parse the #624 `evidence[]` list into citable locations and disclosure
@@ -2687,24 +2701,27 @@ function coverageClaimEvidence(claim: RawClaim): CoverageClaimEvidence {
   const enforcement: TraceLocation[] = [];
   const test: TraceLocation[] = [];
   const details: string[] = [];
-  if (!Array.isArray(claim.evidence)) return { enforcement, test, details };
+  const citedEvidence: Array<{ location: TraceLocation; detail: string }> = [];
+  if (!Array.isArray(claim.evidence)) return { enforcement, test, details, citedEvidence };
   for (const item of claim.evidence) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as { kind?: unknown; ref?: unknown; detail?: unknown };
     const kind = typeof entry.kind === "string" ? entry.kind.trim().toLowerCase() : "";
     const loc = coverageRefLocation(entry.ref);
+    const detail = typeof entry.detail === "string"
+      ? entry.detail.replace(/[\x00-\x1f\x7f]/g, " ").trim()
+      : "";
+    const locationKind = kind === "file" || kind === "diff" || kind === "test";
     if (kind === "test" && loc !== null && enforcement.length < MAX_TRACE_LOCATIONS) {
       test.push(loc);
       if (enforcement.length < MAX_TRACE_LOCATIONS) enforcement.push(loc);
     } else if ((kind === "file" || kind === "diff") && loc !== null && enforcement.length < MAX_TRACE_LOCATIONS) {
       enforcement.push(loc);
     }
-    if (typeof entry.detail === "string" && details.length < MAX_TRACE_LOCATIONS) {
-      const detail = entry.detail.replace(/[\x00-\x1f\x7f]/g, " ").trim();
-      if (detail !== "") details.push(detail);
-    }
+    if (detail !== "" && details.length < MAX_TRACE_LOCATIONS) details.push(detail);
+    if (locationKind && loc !== null && detail !== "" && citedEvidence.length < MAX_TRACE_LOCATIONS) citedEvidence.push({ location: loc, detail });
   }
-  return { enforcement, test, details };
+  return { enforcement, test, details, citedEvidence };
 }
 
 /**
@@ -2922,7 +2939,7 @@ function missingReasonFloor(
       parts.push("the cited locations do not resolve at reviewed head");
     }
   }
-  parts.push("next check: answer satisfied or violated from the evidence actually read at the reviewed head, or keep unknown naming the exact unverified behavior");
+  parts.push("next check: answer satisfied or violated from evidence actually read at the reviewed head, use not_applicable only with a substantive cited explanation that does not override refuted structural state, or keep unknown naming the exact unverified behavior");
   return capReason(parts.join("; "));
 }
 
@@ -3112,7 +3129,13 @@ export function validateRequirementTrace(
       enforcement = claim !== undefined ? parseLocations(claim.enforcement) : [];
       test = claim !== undefined ? parseLocations(claim.test) : [];
       reason = modelReason;
-      disposition = nonCodeDisposition(nonCode, entry.text, modelDisposition, modelReason, context.prBody ?? null, cache, workspace, notes);
+      const citedEvidence = claim !== undefined ? coverageClaimEvidence(claim).citedEvidence : [];
+      const naEvidence = citedEvidence.find((item) => locationValid(item.location, cache));
+      disposition = nonCodeDisposition(nonCode, entry.text, modelDisposition, modelReason, naEvidence !== undefined, context.prBody ?? null, cache, workspace, notes);
+      if (modelDisposition === "not_applicable" && disposition === "unverifiable") {
+        notes.push("not-applicable-claim-unresolved");
+      }
+      if (disposition === "not_applicable") reason = naEvidence?.detail ?? "";
       if (claim === undefined) notes.push("non-code-not-traced");
       // #1062 review follow-up: the advisory must be explainable from the
       // artifact alone — where the requirement came from, and (for an
@@ -3155,15 +3178,32 @@ export function validateRequirementTrace(
       }
       reason = capReason(claim.reason);
       if (reason === "" && coverage !== null && coverage.details.length > 0) reason = capReason(coverage.details.join("; "));
+      if (disposition === "not_applicable") {
+        const cited = coverageClaimEvidence(claim).citedEvidence.find((item) => locationValid(item.location, cache));
+        reason = cited === undefined ? "" : capReason(cited.detail);
+      }
 
       if (disposition === "not_applicable" || disposition === "unmet" || disposition === "unverifiable") {
-        // Every disposition other than `met` is a claim the reviewer cannot
-        // back with a location, so it must be backed with a reason instead —
-        // a bare "not_applicable"/"unmet"/"unverifiable" with nothing to
-        // read is as unusable as no trace at all.
         if (reason === "") {
           disposition = "unverifiable";
           notes.push("missing-reason");
+        }
+        if (disposition === "not_applicable" && !anyLocationValid(enforcement, cache)) {
+          disposition = "unverifiable";
+          notes.push("not-applicable-no-valid-citation");
+        }
+        // A semantic waiver cannot overrule a structural fact the checkout
+        // can directly refute.
+        if (disposition === "not_applicable" && structural !== null) {
+          const structuralCitation = enforcement.find((loc) => normalizeRepoPath(loc.file) === normalizeRepoPath(structural.file)
+            && structuralCitationLineInRange(loc, structural, cache));
+          if (structuralCitation === undefined) {
+            disposition = "unverifiable";
+            notes.push("not-applicable-no-structural-citation");
+          } else if (!structuralProofHolds(structural, cache, workspace)) {
+            disposition = "unverifiable";
+            notes.push("structural-proof-unconfirmed");
+          }
         }
       } else if (disposition === "met") {
         if (isDistributed && !distributedSet.overflow) {
@@ -3322,7 +3362,7 @@ export function validateRequirementTrace(
       resolution = "unresolved";
       materiality = "material";
       unresolvedMaterialIds.push(entry.id);
-    } else if (mechanicalProof) {
+    } else if (mechanicalProof || notes.includes("not-applicable-claim-unresolved")) {
       resolution = "unresolved";
       materiality = "material";
       unresolvedMaterialIds.push(entry.id);

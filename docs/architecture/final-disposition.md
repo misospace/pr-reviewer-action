@@ -8,6 +8,28 @@ There is no second authority: no downstream module may change an approve's
 native event, re-derive the conclusion from raw bits, or withhold approval
 through a parallel guardrail.
 
+## Requirement Applicability
+
+The requirement trace's investigation scope and approval materiality are separate.
+For the #1863 published shape, an edit to the standards document keeps the
+credential-transport requirement in investigation scope. The retained public
+trace reports an unresolved row, but the original structured model response
+and artifacts were not retained; it does not establish which component made
+its applicability decision.
+
+The requirement-coverage wire contract allows the reviewer to report
+`not_applicable` after investigating an in-scope requirement. The trace requires
+an explanation and current-head evidence provenance before settling the row;
+provenance establishes evidence identity, not the truth of the reviewer's
+semantic conclusion. Missing or unsupported claims remain unresolved. An
+`unknown` on an in-scope runtime requirement remains material: the trace summary
+feeds `traceUnresolvedMaterial` into the final disposition.
+
+A settled applicability decision does not suppress independent findings,
+material unknowns, or an objectively established violation. Do not infer
+non-applicability from unchanged paths, absence of findings, or an approving
+verdict. Provider-free contract tests cannot establish model reasoning quality.
+
 ## Where it lives
 
 | Piece | Location |

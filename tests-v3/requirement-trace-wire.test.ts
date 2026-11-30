@@ -24,6 +24,41 @@ function wireClaim(requirement_id: string, status: string, evidence: unknown[] =
   return { requirement_id, status, evidence };
 }
 
+test("not_applicable requires a reason and valid citation; structural refutations remain confirmed unmet", () => {
+  const workspace = makeWorkspace();
+  try {
+    writeFile(workspace, "config/settings.yaml", ["debug: true"]);
+    const ledger = ledgerWith([{ id: "req-struct", text: "`config/settings.yaml` must not contain `debug`.", kind: "acceptance" }]);
+    const waived = validateRequirementTrace([
+      { requirement_id: "req-struct", status: "not_applicable", evidence: [{ kind: "file", ref: "config/settings.yaml:1", detail: "This setting is unrelated to this change because the requirement governs a different deployment mode." }] },
+    ], ledger, workspace);
+    assert.equal(waived.rows[0]?.disposition, "unverifiable");
+    assert.equal(waived.rows[0]?.resolution, "confirmed_unmet");
+    assert.ok(waived.rows[0]?.notes.includes("structural-proof-unconfirmed"));
+    assert.deepEqual(waived.summary.confirmed_unmet, ["req-struct"]);
+    const unrelatedCitation = validateRequirementTrace([
+      { requirement_id: "req-struct", status: "not_applicable", evidence: [{ kind: "file", ref: "config/settings.yaml:1", detail: "The application reads this setting during startup, so it remains relevant even though the current patch changes only documentation." }] },
+    ], ledger, workspace);
+    assert.equal(unrelatedCitation.rows[0]?.resolution, "confirmed_unmet", "a rationale about evaluated behavior cannot suppress the structural refutation");
+
+    const missingCitation = validateRequirementTrace([
+      { requirement_id: "req-ordinary", status: "not_applicable", evidence: [{ kind: "file", ref: "src/missing.ts:1", detail: "The requirement does not apply to this change because the relevant integration is not part of the changed scope." }] },
+    ], ledgerWith([{ id: "req-ordinary", text: "The renderer must display the result.", kind: "acceptance" }]), workspace);
+    assert.equal(missingCitation.rows[0]?.disposition, "unverifiable");
+    assert.ok(missingCitation.rows[0]?.notes.includes("missing-reason"));
+    assert.equal(missingCitation.rows[0]?.materiality, "material", "unsupported non-code waiver stays unresolved rather than advisory");
+    assert.deepEqual(missingCitation.summary.unresolved_material, ["req-ordinary"]);
+
+    const valid = validateRequirementTrace([
+      { requirement_id: "req-valid", status: "not_applicable", evidence: [{ kind: "file", ref: "config/settings.yaml:1", detail: "The renderer does not load deployment configuration, so this startup setting cannot affect the rendered result under review." }] },
+    ], ledgerWith([{ id: "req-valid", text: "The renderer must display the result.", kind: "acceptance" }]), workspace);
+    assert.equal(valid.rows[0]?.disposition, "not_applicable");
+    assert.equal(valid.rows[0]?.reason, "The renderer does not load deployment configuration, so this startup setting cannot affect the rendered result under review.");
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("wire satisfied with a valid file ref is evidenced advisory and absent from unresolved summaries", () => {
   const workspace = makeWorkspace();
   try {

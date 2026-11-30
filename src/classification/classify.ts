@@ -2517,6 +2517,14 @@ export interface PRClassification {
    * contains untrusted text. Persisted additively as `lockfile_only_refresh`
    * by `classificationToArtifact` only when non-null. */
   lockfileOnlyRefresh: LockfileOnlyRefresh | null;
+  /** #1834: the exact-shape proof that every changed line on the touched
+   * dependency surfaces is first-party project license metadata (see
+   * {@link evaluateFirstPartyMetadataEdits}); non-null only when the proof
+   * holds, in which case the dependency-upgrade kind does not fire from a
+   * manifest/lockfile file name. Persisted additively as
+   * `first_party_metadata_edits` only when non-null. Counts only — never
+   * untrusted text. */
+  firstPartyMetadataEdits: FirstPartyMetadataEdits | null;
   /** #871: true when the PR's non-test source footprint is substantial — a
    * new non-test source module, or non-test source lines changed over
    * SUBSTANTIAL_SOURCE_LINE_THRESHOLD. role-selection forces the correctness
@@ -2603,6 +2611,15 @@ export function classificationToArtifact(classification: PRClassification): Reco
       parseable: classification.lockfileOnlyRefresh.parseable,
     };
   }
+  // #1834: persisted additively only when the first-party license-metadata
+  // proof held (a dependency-surface edit that is not a dependency upgrade);
+  // counts only, appended after the existing optional key.
+  if (classification.firstPartyMetadataEdits !== null) {
+    artifact["first_party_metadata_edits"] = {
+      surfaces: classification.firstPartyMetadataEdits.surfaces,
+      metadata_lines: classification.firstPartyMetadataEdits.metadataLines,
+    };
+  }
   return artifact;
 }
 
@@ -2618,6 +2635,9 @@ type KindPredicate = (
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
   metadata: PrMetadata,
+  /** #1834: the precomputed first-party license-metadata proof (consumed
+   * only by the dependency-upgrade rule). */
+  firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ) => boolean;
 const KIND_RULES: readonly { kind: string; matches: KindPredicate }[] = [
   { kind: "renovate_digest_only", matches: isRenovateDigestOnly },
@@ -3004,13 +3024,24 @@ function isDependencyUpgrade(
   _diffText: string,
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
+  _metadata: PrMetadata,
+  firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): boolean {
   const filenames = files.map((file) => file.filename);
-  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS));
+  // #1853: the lane trigger is the #1834 advertisement superset, so a bumped
+  // lockfile/manifest this repo's exact-name list misses (uv.lock,
+  // pnpm-workspace.yaml, a package.json.tmpl scaffold) still gets the #1379
+  // obligations. Identity stays name-established; file content never enters
+  // the lane — ambiguous scaffold content is the semantic reviewer's call.
+  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
-    return !hasK8s;
+    // #1834: a proven first-party license-metadata edit pins no dependency,
+    // so the file name alone must not take the dependency lane; every other
+    // shape (proof null — uncertain, unparsed, or carrying a real change)
+    // keeps the historical classification.
+    return !hasK8s && firstPartyMetadataEdits === null;
   }
   // #1379: Terraform provider/module version bumps. Every changed file must
   // be a modified `.tf` file — one resource file in the mix is a mixed PR.
@@ -3756,9 +3787,12 @@ function classifyPrKind(
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
   metadata: PrMetadata,
+  firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): string {
   for (const rule of KIND_RULES) {
-    if (rule.matches(files, diffText, fullDiffText, authoritativeChangedFiles, metadata)) return rule.kind;
+    if (rule.matches(files, diffText, fullDiffText, authoritativeChangedFiles, metadata, firstPartyMetadataEdits)) {
+      return rule.kind;
+    }
   }
   return DEFAULT_PR_KIND;
 }
@@ -4177,6 +4211,488 @@ export function evaluateLockfileOnlyRefresh(fullDiffText: string): LockfileOnlyR
  * proved an all-low-risk, parseable lockfile-only refresh. */
 function isLowRiskLockfileOnlyRefresh(triage: LockfileOnlyRefresh | null): boolean {
   return triage !== null && triage.parseable && triage.material === 0;
+}
+
+// ---------------------------------------------------------------------------
+// First-party project license metadata edits (#1834)
+// ---------------------------------------------------------------------------
+
+/** #1834: the exact-shape proof that every changed line on the PR's touched
+ * dependency surfaces is FIRST-PARTY project license metadata — the project's
+ * own `license` in an npm manifest, the mirror of that field in a lockfile
+ * root-project or workspace package entry, or a pyproject.toml
+ * `license`/`license-files` key. Such a PR pins no dependency declaration,
+ * resolved identity, version, source, or integrity, so it is not a dependency
+ * upgrade and must not enter the upstream-evidence obligation lane (the
+ * AGPL-migration PRs whose license-field edits were read as upgrades).
+ *
+ * The proof FAILS CLOSED — no exemption, the historical filename-driven
+ * classification stands — for every shape it cannot attribute exactly: any
+ * other changed line on a dependency surface (a version, range, source,
+ * integrity or relation edit), a license line whose enclosing object is a
+ * third-party `node_modules` entry or a dependency map, a license edit whose
+ * structural context is missing from its hunk, an added/removed/renamed
+ * surface, a touched surface this grammar cannot parse (any other lockfile or
+ * manifest), a truncated diff, an incomplete file listing, or a touched
+ * surface whose observed +/- lines disagree with the listing's authoritative
+ * per-file counts. Counts only: no package name, key, or license value is
+ * ever retained. */
+export interface FirstPartyMetadataEdits {
+  /** Dependency-surface files the proof covered. */
+  surfaces: number;
+  /** First-party license value lines the proof attributed. */
+  metadataLines: number;
+}
+
+/** pyproject.toml joins the npm shapes as a surface this grammar reads. */
+const PROJECT_METADATA_TOML_RE = /(^|\/)pyproject\.toml$/;
+
+/** A license metadata value line in an npm JSON surface: exactly one
+ * `"license": "<string>"` pair. An object-valued or multi-line spelling
+ * changes an opener or a body line and fails closed. */
+const PROJECT_LICENSE_JSON_LINE_RE = /^"license"\s*:\s*"[^"]*"\s*,?$/;
+
+/** A one-line `license`/`license-files` assignment in pyproject.toml; the
+ * captured VALUE is then classified by shape (below). A multi-line spelling
+ * changes an opener or a body line and fails closed. */
+const PROJECT_LICENSE_TOML_LINE_RE = /^(license-files|license)\s*=\s*(.+)$/;
+
+/** A TOML table header line (`[table]` / `[[array.of.tables]]`) in full
+ * dotted-key grammar, quoted key components included — a quoted header is
+ * real table context, never an invisible line. Escapes inside a quoted
+ * component are treated as unparseable (fail closed). */
+const PROJECT_METADATA_TOML_TABLE_RE =
+  /^\[\[?\s*((?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*'))*)\s*\]\]?$/;
+
+/** A quoted header spelling (`["project"]`, `[project."optional-dependencies"]`)
+ * or a bracketed line this grammar cannot parse leaves the enclosing table
+ * uncertain, so it scopes nothing the allowlist below can accept. */
+const UNATTRIBUTED_TOML_TABLE = "\u0000uncertain-table";
+
+/** The TOML tables whose `license`/`license-files` key is project license
+ * metadata. EVERYWHERE ELSE the same keys carry dependency semantics:
+ * `[tool.poetry.dependencies]`, `[project.optional-dependencies]` and
+ * `[dependency-groups]` entries are keyed by PACKAGE name (a package may be
+ * named `license`), so any other visible table fails the proof closed —
+ * including its quoted key spellings (`["project.optional-dependencies"]`
+ * and `[project."optional-dependencies"]` are the same tables). With NO
+ * visible table (a deep single-line hunk) only a value shape that spells no
+ * dependency value in ANY table is accepted: bare SPDX strings and
+ * `text`/`file` license tables (no admitted key is a Poetry/PEP 508 source
+ * or version key). An array (`license-files = [...]`) is exactly the
+ * `[dependency-groups]`/`[project.optional-dependencies]` entry value shape,
+ * so it proves metadata only from a visible allowlist table. */
+const PROJECT_LICENSE_TOML_TABLES: ReadonlySet<string> = new Set([
+  "project", "project.license", "tool.poetry",
+]);
+
+/** PEP 440 pre-release/dev/post segment keywords; the dotless-pin shape is
+ * digits followed by one of these (optionally then digits, e.g. `0a1`). */
+const PEP440_SEGMENT_KEYWORD_RE = /^(?:a|b|c|rc|alpha|beta|pre|preview|dev|post|r|rev)$/i;
+
+/** URL scheme prefix (RFC 3986 charset, so `git+https` counts): a
+ * scheme-bearing string is a source reference, never an SPDX expression. */
+const LICENSE_SOURCE_URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/** Poetry pre-2.0 keyword constraints stored verbatim in
+ * `tool.poetry.dependencies` — string-valued pins no version guard sees. No
+ * SPDX expression is one of these words. */
+const POETRY_KEYWORD_CONSTRAINT_RE = /^(?:latest|next|previous)$/i;
+
+/** True when a quoted TOML string is a license expression, never a package
+ * version specifier. Every PEP 440 / Poetry specifier starts with a digit or
+ * spells an operator (`*`, `^`, `~`, `<`, `>`, `=`, `!`) or contains `|`,
+ * possibly behind PEP 440's insignificant leading `v`, or is one of Poetry's
+ * legacy keyword channels (`latest`/`next`/`previous`); no SPDX expression
+ * does — the one documented license spelling with angle brackets
+ * ("SEE LICENSE IN <file>") is allowed by exact prefix. A digit-leading
+ * value is admitted only as digit-then-LETTERS-END whose letters are not a
+ * PEP 440 segment keyword: that admits the digit-leading SPDX ids ("0BSD")
+ * while rejecting every dotless prerelease/dev pin (`0a`, `0a1`, `1rc`,
+ * `2dev1`, `v2dev`) a package named `license` could be pinned to. A
+ * scheme-bearing value (`https://…`, `git+ssh://…`) is a source reference —
+ * PEP 508 direct references and Poetry VCS URLs spell dependencies that way
+ * and `+` is not an operator character the guard above catches — so it is
+ * rejected before any other shape is considered. */
+function isProjectLicenseString(value: string): boolean {
+  if (LICENSE_SOURCE_URL_RE.test(value)) return false;
+  if (value.startsWith("SEE LICENSE IN ")) return true;
+  if (POETRY_KEYWORD_CONSTRAINT_RE.test(value)) return false;
+  if (/[<>=~^!|*]/.test(value)) return false;
+  const version = /^[vV](?=[0-9])/.test(value) ? value.slice(1) : value;
+  if (/^[0-9]/.test(version)) {
+    const pin = /^([0-9]+)([A-Za-z]+)$/.exec(version);
+    return pin !== null && !PEP440_SEGMENT_KEYWORD_RE.test(pin[2] ?? "");
+  }
+  return value !== "";
+}
+
+/** True when `key = value` on a pyproject.toml line is a first-party license
+ * metadata assignment: `license` takes an SPDX string or a
+ * `{ text = "…" }` / `{ file = "…" }` / `{ text = "…", file = "…" }` table
+ * (the legacy setuptools spelling carries both; optionally with a glob
+ * `files` array) — value shapes no dependency value spells, so a contextless
+ * hunk may still attribute them by shape;
+ * `license-files` takes an array of glob strings, the same value shape a
+ * dependency-group entry has, so it counts ONLY when `attributed` proves a
+ * visible allowlist table. Source tables (`{ git = … }`), version ranges,
+ * marker arrays and dependency lists — the spellings of a dependency named
+ * `license` — match nothing here. The shape guard must see the value the
+ * package manager sees, so any spelling whose raw inner text TOML decodes
+ * differently fails closed before the guard runs. */
+function isProjectLicenseTomlAssignment(key: string, value: string, attributed: boolean): boolean {
+  const basic = /^"(.*)"$/.exec(value);
+  // A basic string decodes escapes and a `"""` spelling is one string, so the
+  // raw inner text can hide the decoded value from the shape guard
+  // (`"\u0031.0"` IS the pin `1.0`; `"""1.0"""` IS `1.0`): any escape or
+  // inner quote fails closed. A plain literal string ('…') is verbatim.
+  if (basic !== null && /["\\]/.test(basic[1] ?? "")) return false;
+  const literal = basic === null ? /^'(.*)'$/.exec(value) : null;
+  if (literal !== null && (literal[1] ?? "").includes("'")) return false;
+  const textValue = basic ?? literal;
+  if (key === "license") {
+    if (textValue !== null) return isProjectLicenseString(textValue[1] ?? "");
+    const table = /^\{\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*'))?(?:\s*,\s*files\s*=\s*\[[^[\]]*\])?\s*,?\s*\}$/.exec(value);
+    if (table === null) return false;
+    const files = /files\s*=\s*\[([^[\]]*)\]/.exec(value);
+    return files === null || tomlGlobArrayIsClean(files[1] ?? "");
+  }
+  // license-files: an array of plain glob strings (no nested tables, no
+  // unquoted tokens). An array under a dependency-keyed group that merely
+  // happens to spell `license-files` is a valid dependency-group entry, so
+  // the value shape proves nothing — require the visible table.
+  if (!attributed) return false;
+  const array = /^\[\s*([^[\]]*)\s*\]$/.exec(value);
+  if (array === null) return false;
+  return tomlGlobArrayIsClean(array[1] ?? "");
+}
+
+/** One-line TOML string-array body: every element a quoted path/glob with no
+ * version-specifier or source characters (globs may keep `*` and `?`), and a
+ * path SHAPE — a `/`, `.`, glob char, or an uppercase run the way license
+ * files are actually named. With the visible-table attribution above this is
+ * defense-in-depth, not the sole proof: package names carry `.` too. */
+function tomlGlobArrayIsClean(body: string): boolean {
+  const trimmed = body.trim();
+  if (trimmed === "") return true;
+  for (const element of trimmed.split(",")) {
+    const item = /^"([^"]*)"$/.exec(element.trim()) ?? /^'([^']*)'$/.exec(element.trim());
+    if (item === null) return false;
+    const path = item[1] ?? "";
+    if (/[<>=~^!|]/.test(path)) return false;
+    if (!/[*?/.]|[A-Z]/.test(path)) return false;
+  }
+  return true;
+}
+
+/** A pretty-printed JSON object opener (`"key": {`), the empty key included —
+ * the lockfile root-project entry is keyed `""`. */
+const PROJECT_METADATA_OPENER_RE = /^"((?:[^"\\]|\\.)*)"\s*:\s*\{$/;
+/** A pretty-printed array opener — elements are content, not metadata. */
+const PROJECT_METADATA_ARRAY_OPENER_RE = /^"((?:[^"\\]|\\.)*)"\s*:\s*\[$/;
+/** A one-line scalar pair: string (escapes allowed), number, boolean, null. */
+const PROJECT_METADATA_PAIR_RE =
+  /^"((?:[^"\\]|\\.)+)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*,?$/;
+/** A one-line balanced inline object/array value — opens no frame. */
+const PROJECT_METADATA_INLINE_RE = /^"[^"]*"\s*:\s*[\[{].*[}\]]\s*,?$/;
+/** A bare string element inside a pretty-printed array. */
+const PROJECT_METADATA_ARRAY_ITEM_RE = /^"(?:[^"\\]|\\.)*"\s*,?$/;
+/** A close/punctuation-only line. */
+const PROJECT_METADATA_CLOSE_RE = /^[}\],]+$/;
+/** Frame labels: the file's root object (a bare `{` seen with an empty
+ * stack), an anonymous object (a bare `{` nested — never attributable), and
+ * the suffix marking an array frame. */
+const METADATA_ROOT_FRAME = "\u0000root";
+const METADATA_ANON_FRAME = "\u0000anon";
+const METADATA_ARRAY_SUFFIX = "\u0000arr";
+
+/** The file's project-license metadata line count, or null when the region
+ * holds a changed line this grammar cannot attribute to first-party license
+ * metadata. Attribution is hunk-local (frame state resets at every `@@`, the
+ * #1657 discipline): a JSON license line counts only when the hunk's visible
+ * structure places it directly inside a first-party object. */
+function countProjectMetadataLines(
+  region: string,
+  surface: MetadataGrammarSurface,
+  metadataLineIndexes?: Set<number>,
+  allowMixedChanges = false,
+): number | null {
+  const toml = surface === "toml";
+  const isLockfile = surface === "lockfile";
+  let frames: string[] = [];
+  // The last TOML table header VISIBLE in this hunk (null = none visible —
+  // e.g. the deep single-line change the real miso-gallery diff shows).
+  let tomlTable: string | null = null;
+  let licenseLines = 0;
+  let lines = 0;
+  const regionLines = region.split("\n");
+  for (let lineIndex = 0; lineIndex < regionLines.length; lineIndex += 1) {
+    const raw = regionLines[lineIndex] ?? "";
+    if (++lines > DEPENDENCY_SCOPE_MAX_LINES) return null;
+    if (raw.startsWith("@@") || raw.startsWith("diff --git ")
+      || raw.startsWith("--- ") || raw.startsWith("+++ ")) {
+      frames = [];
+      tomlTable = null;
+      continue;
+    }
+    if (BINARY_DIFF_LINE_RE.test(raw)) return null;
+    if (raw.startsWith("\\")) continue; // "\ No newline at end of file"
+    const sign = raw.startsWith("-") ? "-" : raw.startsWith("+") ? "+" : "";
+    const content = (sign === "" ? raw : raw.slice(1)).trim();
+    if (content === "") continue;
+    if (toml) {
+      const table = PROJECT_METADATA_TOML_TABLE_RE.exec(content);
+      if (table !== null || content.startsWith("[")) {
+        // A changed table header is a shape change; a context header scopes
+        // every following line of this hunk. Any quoting, mismatched bracket
+        // pairing, or unparseable bracket line scopes an unattributable
+        // table — even `["project"]`, whose quoting means the same table —
+        // and never inherits the previously visible one.
+        if (sign !== "") return null;
+        const name = (table?.[1] ?? "").replace(/\s*\.\s*/g, ".");
+        const paired = content.startsWith("[[") === content.endsWith("]]");
+        // An `[[array-of-tables]]` header is never a project table (PEP 621
+        // and Poetry define these as plain tables), so it may not scope the
+        // allowlist even when the dotted name matches.
+        tomlTable = table === null || !paired || content.startsWith("[[")
+          || /["']/.test(name)
+          ? UNATTRIBUTED_TOML_TABLE
+          : name;
+        continue;
+      }
+      if (sign === "") continue;
+      const assignment = PROJECT_LICENSE_TOML_LINE_RE.exec(content);
+      if (assignment === null) return null;
+      if (tomlTable !== null && !PROJECT_LICENSE_TOML_TABLES.has(tomlTable)) return null;
+      if (!isProjectLicenseTomlAssignment(assignment[1] ?? "", (assignment[2] ?? "").trim(),
+        tomlTable !== null)) return null;
+      if (metadataLineIndexes !== undefined) metadataLineIndexes.add(lineIndex);
+      licenseLines += 1;
+      continue;
+    }
+    if (content === "{") {
+      // A changed structural opener is a shape change, never metadata.
+      if (sign !== "") return null;
+      frames.push(frames.length === 0 ? METADATA_ROOT_FRAME : METADATA_ANON_FRAME);
+      continue;
+    }
+    if (PROJECT_METADATA_CLOSE_RE.test(content)) {
+      if (sign !== "") return null;
+      for (const ch of content) {
+        if ((ch === "}" || ch === "]") && frames.length > 0) frames.pop();
+      }
+      continue;
+    }
+    if (PROJECT_METADATA_INLINE_RE.test(content)) {
+      // A changed inline object/array value could be anything; context
+      // opens no frame.
+      if (sign !== "") return null;
+      continue;
+    }
+    const opener = PROJECT_METADATA_OPENER_RE.exec(content);
+    if (opener !== null) {
+      if (sign !== "") return null;
+      const key = opener[1] ?? "";
+      // JSON-escaped key spellings (`\u002f`-style path re-spellings) hide
+      // which entry a line belongs to — never attributable.
+      if (key.includes("\\")) return null;
+      frames.push(key);
+      continue;
+    }
+    const arrayOpener = PROJECT_METADATA_ARRAY_OPENER_RE.exec(content);
+    if (arrayOpener !== null) {
+      if (sign !== "") return null;
+      const key = arrayOpener[1] ?? "";
+      if (key.includes("\\")) return null;
+      frames.push(`${key}${METADATA_ARRAY_SUFFIX}`);
+      continue;
+    }
+    const pair = PROJECT_METADATA_PAIR_RE.exec(content);
+    if (pair !== null) {
+      if (sign === "") continue;
+      if (!PROJECT_LICENSE_JSON_LINE_RE.test(content)) {
+        if (allowMixedChanges) continue;
+        return null;
+      }
+      const top = frames[frames.length - 1] ?? "";
+      if (top.endsWith(METADATA_ARRAY_SUFFIX)) return null;
+      if (isLockfile ? !lockfileLicenseFramesAreFirstParty(frames)
+        : !(frames.length === 1 && frames[0] === METADATA_ROOT_FRAME)) return null;
+      if (metadataLineIndexes !== undefined) metadataLineIndexes.add(lineIndex);
+      licenseLines += 1;
+      continue;
+    }
+    if (PROJECT_METADATA_ARRAY_ITEM_RE.test(content)
+      && (frames[frames.length - 1] ?? "").endsWith(METADATA_ARRAY_SUFFIX)) {
+      if (sign !== "") return null;
+      continue;
+    }
+    // Unknown syntax may change the enclosing structure, even in context.
+    if (allowMixedChanges || sign !== "") return null;
+  }
+  return licenseLines;
+}
+
+/** The license line's enclosing entry inside an npm lockfile is provably the
+ * project's own: the full chain `packages → entry` (a `packages` child that
+ * is not a `node_modules/…` package is the root-project mirror or a
+ * workspace), or — for deep hunks that show the entry opener but never the
+ * `packages` header — a lone `""` opener (only the root project's entry is
+ * keyed `""`) or a repo-relative directory path (every third-party package
+ * under `packages` is keyed `node_modules/…`, and the legacy `dependencies`
+ * mirror keys bare or `@`-scoped names, neither an unscoped path). Anything
+ * else — including a license line nested inside an entry's own
+ * `dependencies` map, where a package could be named `license` — fails. */
+function lockfileLicenseFramesAreFirstParty(frames: readonly string[]): boolean {
+  const firstPartyEntryKey = (key: string): boolean =>
+    !key.endsWith(METADATA_ARRAY_SUFFIX) && !key.startsWith("@")
+    && !key.startsWith(METADATA_ROOT_FRAME) && !key.startsWith(METADATA_ANON_FRAME)
+    && !/(^|\/)node_modules(\/|$)/.test(key);
+  if (frames.length === 2 && frames[0] === "packages") {
+    const entry = frames[1] ?? "";
+    return firstPartyEntryKey(entry) && !entry.startsWith("\u0000");
+  }
+  if (frames.length === 1) {
+    const entry = frames[0] ?? "";
+    if (entry === "") return true;
+    // A lone path-key frame proves a workspace entry ONLY because the
+    // third-party spellings above are excluded; the root `{` was not
+    // visible, so `entry.includes("/")` is what separates a workspace path
+    // from a bare legacy-section package name.
+    return firstPartyEntryKey(entry) && entry.includes("/");
+  }
+  return false;
+}
+
+/** The grammar surfaces this file's reader understands. */
+type MetadataGrammarSurface = "toml" | "lockfile" | "manifest";
+
+/** The grammar surface an EXACT filename names, or null when this grammar
+ * cannot read it (a `node_modules` entry, or any lockfile/manifest it does not
+ * parse — poetry, requirements, gradle, …). */
+function exactMetadataSurface(filename: string): MetadataGrammarSurface | null {
+  if (/(^|\/)node_modules\//.test(filename)) return null;
+  if (PROJECT_METADATA_TOML_RE.test(filename)) return "toml";
+  if (NPM_LOCKFILE_SHAPE_RE.test(filename)) return "lockfile";
+  if (NPM_MANIFEST_SHAPE_RE.test(filename)) return "manifest";
+  return null;
+}
+
+/** A trailing template/variant extension on an otherwise-readable surface
+ * (`package.json.tmpl`, `pyproject.toml.orig`); stripping it reaches the
+ * surface the template generates. */
+const TEMPLATE_VARIANT_SUFFIX_RE =
+  /(?:\.(?:tmpl|template|tpl|orig|in|example|dist|sample|bak|j2|jinja2?|erb|tt2?))+$/i;
+
+/** The surface a touched file may be read as: an exact metadata surface, or an
+ * advertised template/variant whose base this grammar reads. A template over a
+ * surface the grammar cannot parse (`poetry.lock.tmpl`) stays null, so it
+ * breaks the claim exactly like the unparsed surface it advertises. */
+function metadataGrammarSurface(filename: string): MetadataGrammarSurface | null {
+  const exact = exactMetadataSurface(filename);
+  if (exact !== null) return exact;
+  const base = filename.replace(TEMPLATE_VARIANT_SUFFIX_RE, "");
+  return base === filename ? null : exactMetadataSurface(base);
+}
+
+function isProjectMetadataSurface(filename: string): boolean {
+  return exactMetadataSurface(filename) !== null;
+}
+
+/** Basename that advertises dependency pins in a spelling a naive name match
+ * would miss — a template or variant of a known manifest/lockfile name
+ * (`package.json.tmpl`, `pyproject.toml.orig`, `requirements-dev.txt`) — so a
+ * touched one never sits outside the license-metadata claim: a template whose
+ * base this grammar reads is parsed as that base (see
+ * {@link metadataGrammarSurface}); one whose base it cannot read breaks the
+ * claim. The name itself is required but not its ending: `(?![A-Za-z0-9])` lets any
+ * suffix through (`*.tmpl`, `*.orig`, `*.j2`) while a longer word
+ * (`go.model.ts`, `setup.pytorch.md`) stays a non-surface. Kept a superset of
+ * {@link UNPARSED_DEPENDENCY_SURFACE_RES}. */
+const DEPENDENCY_ADVERTISEMENT_SHAPE_RE =
+  /(^|\/)(?:package[.-]json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.ya?ml|pnpm-workspace\.ya?ml|bun\.lockb?|deno\.(?:jsonc?|lock)|poetry\.lock|uv\.lock|pipfile(?:\.lock)?|requirements[-\w.]*\.txt|conda-lock\.ya?ml|pyproject\.toml|setup\.(?:py|cfg)|go\.(?:mod|sum)|cargo\.(?:toml|lock)|gemfile(?:\.lock)?|composer\.(?:json|lock)|mix\.(?:exs|lock)|pubspec\.(?:ya?ml|lock)|(?:build|settings)\.gradle(?:\.kts)?|(?:libs\.versions|versions)\.toml|podfile(?:\.lock)?|packages\.lock\.json|pom\.xml|project\.assets\.json|packages\.config)(?![A-Za-z0-9])/i;
+
+function isDependencyAdvertisementSurface(filename: string): boolean {
+  return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
+}
+
+/** The `+`/`-` content-line counts of one file's diff regions: the same
+ * counts the platform's file listing reports. Hunk/file headers, `index`
+ * lines and `\ No newline` markers are not edits. A content line starting
+ * with `++ `/`-- ` collides with the `+++ `/`--- ` header spelling and goes
+ * uncounted, which only ever fails the reconciliation, never blesses it. */
+function countRegionLineChanges(region: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const raw of region.split("\n")) {
+    if (raw.startsWith("+++ ") || raw.startsWith("--- ") || raw.startsWith("\\")) continue;
+    if (raw.startsWith("+")) added += 1;
+    else if (raw.startsWith("-")) removed += 1;
+  }
+  return { added, removed };
+}
+
+/** Evaluate the #1834 first-party license-metadata proof over the COMPLETE
+ * diff. Non-null ONLY when at least one license metadata line was attributed,
+ * every changed line on every touched dependency surface is such a line, and
+ * each touched surface's observed `+`/`-` lines equal the listing's
+ * authoritative per-file counts (see {@link FirstPartyMetadataEdits}); every
+ * uncertain shape returns null so the caller keeps the historical
+ * `dependency_upgrade` classification. */
+export function evaluateFirstPartyMetadataEdits(
+  files: readonly ChangedFile[],
+  fullDiffText: string,
+  authoritativeChangedFiles: number | undefined,
+): FirstPartyMetadataEdits | null {
+  const touched = files.filter((file) =>
+    isProjectMetadataSurface(file.filename)
+    || matchesAny(file.filename, DEPENDENCY_PATTERNS)
+    || isDependencyAdvertisementSurface(file.filename));
+  if (touched.length === 0) return null;
+  // "No dependency delta anywhere" is an only-claim: it needs the proven-
+  // complete listing and the untruncated diff, exactly like the #909 rules.
+  if (!fileListComplete(files, authoritativeChangedFiles)) return null;
+  if (DIFF_TRUNCATION_MARKER_RE.test(fullDiffText)) return null;
+  // Listing-vs-diff reconciliation: a file the diff names but the
+  // proven-complete listing does not means the two reads disagree, and the
+  // claim surface is then not the reviewed change set. An unresolvable
+  // `diff --git` header (git's quoted-path form) names no file at all and
+  // fails closed exactly like the scope parser's rule for the same shape.
+  const listed = new Set(files.map((file) => file.filename));
+  for (const line of fullDiffText.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      const header = DIFF_GIT_HEADER.exec(line);
+      if (header === null || !listed.has(header[2] ?? "")) return null;
+    } else if (line.startsWith("+++ b/")) {
+      const path = line.slice(6).trim();
+      if (path !== "/dev/null" && !listed.has(path)) return null;
+    }
+  }
+  const regions = diffFileRegions(fullDiffText, files);
+  let surfaces = 0;
+  let metadataLines = 0;
+  for (const file of touched) {
+    // A surface this grammar cannot read (any other lockfile or manifest, or a
+    // template over one) breaks the claim; so does a surface the edit did not
+    // merely modify. An advertised template of a readable surface is parsed AS
+    // that surface, so its license-only hunks count and its pin hunks fail.
+    const surface = metadataGrammarSurface(file.filename);
+    if (surface === null) return null;
+    if (file.status !== "modified") return null;
+    const region = regions.get(file.filename);
+    if (region === undefined) return null;
+    // #909 discipline per touched file: a hunk the diff read dropped (or a
+    // listing without authoritative counts) must not let license-only hunks
+    // certify a surface that also moved a dependency.
+    const observed = countRegionLineChanges(region);
+    if (file.additions !== observed.added || file.deletions !== observed.removed) return null;
+    const counted = countProjectMetadataLines(region, surface);
+    if (counted === null) return null;
+    surfaces += 1;
+    metadataLines += counted;
+  }
+  if (metadataLines === 0) return null;
+  return { surfaces, metadataLines };
 }
 
 // ---------------------------------------------------------------------------
@@ -4621,6 +5137,14 @@ export function parseDependencyScope(
   npmSides?: Map<string, DependencyScopeSideProvenance>,
 ): DependencyScopeResult {
   const diffLines = fullDiffText.split("\n");
+  const regions = diffFileRegions(fullDiffText, []);
+  const metadataOnlyToml = new Set<string>();
+  for (const [path, region] of regions) {
+    if (!PROJECT_METADATA_TOML_RE.test(path)) continue;
+    const count = countProjectMetadataLines(region, "toml");
+    if (count !== null && count > 0) metadataOnlyToml.add(path);
+  }
+  let metadataLicenseLines = new Set<number>();
   // #1763 (review finding on #1782): file-level content recognition of Flux
   // OCIRepository manifests happens in a pre-pass over the WHOLE diff —
   // attribution below stays hunk-local, but recognition must not depend on
@@ -4965,7 +5489,8 @@ export function parseDependencyScope(
     // Any other changed line here is non-image content (a replicas count,
     // a comment) — neither scope nor failure.
   };
-  for (const line of diffLines) {
+  for (let diffIndex = 0; diffIndex < diffLines.length; diffIndex += 1) {
+    const line = diffLines[diffIndex] ?? "";
     if (++lines > DEPENDENCY_SCOPE_MAX_LINES) { scopeComplete = false; break; }
     const fileHeader = DIFF_GIT_HEADER.exec(line);
     if (fileHeader !== null) {
@@ -4975,7 +5500,12 @@ export function parseDependencyScope(
       // A changed dependency surface this parser does not read breaks the
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
-      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))) scopeComplete = false;
+      if ((UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+          && !metadataOnlyToml.has(currentFile))
+        || (isDependencyAdvertisementSurface(currentFile)
+          && !metadataOnlyToml.has(currentFile)
+          && !NPM_LOCKFILE_SHAPE_RE.test(currentFile) && !NPM_MANIFEST_SHAPE_RE.test(currentFile)
+          && !CHART_MANIFEST_SHAPE_RE.test(currentFile))) scopeComplete = false;
       continue;
     }
     if (line.startsWith("diff --git ")) {
@@ -5003,6 +5533,17 @@ export function parseDependencyScope(
     if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
+      metadataLicenseLines = new Set<number>();
+      const surface = exactMetadataSurface(currentFile);
+      if (surface === "manifest" || surface === "lockfile") {
+        let end = diffIndex + 1;
+        while (end < diffLines.length && end < DEPENDENCY_SCOPE_MAX_LINES
+          && !diffLines[end]!.startsWith("@@") && !diffLines[end]!.startsWith("diff --git ")) end++;
+        const indexes = new Set<number>();
+        if (countProjectMetadataLines(diffLines.slice(diffIndex, end).join("\n"), surface, indexes, true) !== null) {
+          metadataLicenseLines = new Set([...indexes].map((index) => diffIndex + index));
+        }
+      }
       // #1657 (review round 8): hunk-local attribution. A previous hunk's
       // block header, dependency section, chart identity, or split-key
       // registry proves nothing about the lines in THIS hunk — settle and
@@ -5014,6 +5555,7 @@ export function parseDependencyScope(
     }
     const sign = line.startsWith("-") && !line.startsWith("---") ? "-"
       : line.startsWith("+") && !line.startsWith("+++") ? "+" : "";
+    if (metadataLicenseLines.has(diffIndex)) continue;
     const content = line.slice(sign === "" ? 0 : 1).trim();
     if (sign === "") {
       // Context anchors the attribution state; it is never itself a
@@ -5112,6 +5654,7 @@ export function parseDependencyScope(
       continue;
     }
     if (inManifest) {
+      if (/^"license"\s*:/.test(content) && !NPM_SECTION_PAIR_RE.test(content)) { scopeComplete = false; continue; }
       if (NPM_SECTION_OPEN_RE.test(content)) { npmSectionDepth = 1; continue; }
       if (npmSectionDepth > 0) {
         if (NPM_SECTION_CLOSE_RE.test(content)) { npmSectionDepth = 0; continue; }
@@ -5501,7 +6044,22 @@ export function classifyPr(input: ClassifyInput): PRClassification {
   };
 
   const metadata = classifyPrMetadata(prAuthor, headBranch, prTitle);
-  const prKind = classifyPrKind(prFiles, diffText, fullDiffText ?? diffText, authoritativeChangedFiles, metadata);
+  // #1834: evaluate the first-party license-metadata proof once over the
+  // complete diff and share it between the dependency kind rule and the
+  // artifact provenance (same compute-once discipline as #749).
+  const firstPartyMetadataEdits = evaluateFirstPartyMetadataEdits(
+    prFiles,
+    fullDiffText ?? diffText,
+    authoritativeChangedFiles,
+  );
+  const prKind = classifyPrKind(
+    prFiles,
+    diffText,
+    fullDiffText ?? diffText,
+    authoritativeChangedFiles,
+    metadata,
+    firstPartyMetadataEdits,
+  );
   // #1595: bounded lockfile-only triage — only for a dependency_upgrade PR
   // whose every changed file is a lockfile, over the complete diff (the same
   // completeness surface the digest rules use). "Every changed file is a
@@ -5553,6 +6111,7 @@ export function classifyPr(input: ClassifyInput): PRClassification {
     linkedMetadataUncertainty: uncertainty.reasons,
     pathHandlingProvenance,
     lockfileOnlyRefresh,
+    firstPartyMetadataEdits,
     substantialCodeChange,
   };
 }

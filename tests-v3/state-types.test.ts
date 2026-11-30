@@ -21,7 +21,10 @@ import {
   type UsageRecord,
 } from "../src/state/index.js";
 import { validateRunPatch } from "../src/state/types.js";
-import { runFailureReason } from "../src/controller/run-lifecycle.js";
+import {
+  FAILURE_REASON_MAX_CHARS,
+  runFailureReason,
+} from "../src/controller/run-lifecycle.js";
 
 function validInstallation(): Record<string, unknown> {
   return {
@@ -596,4 +599,47 @@ test("an oversized executor failure reason is bounded before the durable record,
   // Same sanitizer keeps the reader's C0 contract for ANSI-bearing input.
   const dirty = runFailureReason("git fetch: exited 128: \u001b[31mfatal\u001b[0m", "execution-failed");
   assert.notEqual(validateRunPatch({ failureReason: dirty }), null);
+});
+
+test("a bounded failure reason never splits a surrogate pair (#1787)", () => {
+  // A lone surrogate is not a control character, so the record validator
+  // cannot refuse one, and the text column silently stores U+FFFD. The cap
+  // counts UTF-16 units (a code-point cap would overshoot the validator),
+  // so the unit at the cut decides: a split pair is dropped whole.
+  const reason = (raw: string) => {
+    const bounded = runFailureReason(raw, "execution-failed");
+    assert.ok(
+      bounded.length <= FAILURE_REASON_MAX_CHARS,
+      `bounded reason must fit the durable bound: ${bounded.length}`,
+    );
+    assert.equal(
+      bounded,
+      Buffer.from(bounded, "utf8").toString("utf8"),
+      "a bounded reason must survive the store's UTF-8 encoding unchanged",
+    );
+    assert.notEqual(
+      validateRunPatch({ failureReason: bounded }),
+      null,
+      "the bounded reason is accepted by the write-path validator",
+    );
+    return bounded;
+  };
+
+  // Astral character straddling the cut: the orphaned high surrogate goes.
+  const split = reason(`${"x".repeat(FAILURE_REASON_MAX_CHARS - 2)}😀tail`);
+  assert.equal(split.length, FAILURE_REASON_MAX_CHARS - 1);
+  assert.match(split, /^x+…$/, "the lead survives and the truncation is visible");
+
+  // A pair ending exactly at the cut is complete and stays.
+  const kept = reason(`${"y".repeat(FAILURE_REASON_MAX_CHARS - 3)}😀tail`);
+  assert.equal(kept.length, FAILURE_REASON_MAX_CHARS);
+  assert.ok(kept.endsWith("…"));
+  assert.ok(kept.includes("😀"), "a complete pair inside the cap is never dropped");
+
+  // An astral-heavy raw reason (the worst case for a code-point cap): the
+  // cut lands inside a pair at every even unit, so the kept head is one
+  // unit short of the cap rather than 255 code points (510 units) wide,
+  // which the write-path validator would refuse outright.
+  const astral = reason("😀".repeat(300));
+  assert.equal(astral, `${"😀".repeat((FAILURE_REASON_MAX_CHARS - 2) / 2)}…`);
 });

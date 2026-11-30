@@ -1,0 +1,88 @@
+# Canonical minimal standard install (#1769). This is the one example an
+# operator copying an ordinary production topology should start from: a
+# single GitHub App, one model profile, Kubernetes review workers, the
+# webhook plus periodic reconciliation, and the public HTTP surface —
+# described ONLY by facts specific to this environment. Everything the
+# chart can derive from its own release coordinate it derives: controller
+# and worker images, worker resources/TTL/security posture, listener and
+# Service ports, the executor profile, the HTTPRoute rules, and the
+# ServiceMonitor target. Nothing here restates internal composition.
+#
+#   helm install pr-reviewer oci://ghcr.io/misospace/charts/pr-reviewer \
+#     --version <X.Y.Z> \
+#     -n pr-reviewer --create-namespace \
+#     -f values-standard-minimal.yaml
+#
+# Prerequisite Secrets in the release namespace (see examples/README.md):
+#   pr-reviewer-postgres      key dsn              (PostgreSQL DSN)
+#   pr-reviewer-github-app    key private-key.pem  (GitHub App PEM key)
+#   pr-reviewer-model         key api-key          (model API key)
+#   pr-reviewer-webhook       key webhook-secret   (webhook HMAC secret)
+#   pr-reviewer-admin         key token            (admin bearer token)
+# Plus two operator-provided PVCs shared by the controller and workers:
+#   pr-reviewer-runs          pr-reviewer-workspace-cache
+#
+# The list below is deliberately short. If a future chart change tempts a
+# new key onto this file, that key is almost certainly internal wiring the
+# chart should derive, not an operator fact — CI fails the standard path
+# when this fixture grows the boilerplate classes it must stay free of.
+---
+# The instance: which repositories to adopt, the forge, and the model.
+# One `repos` list is both the adoption allowlist and the poll targets;
+# the chart sets adopt-by-default, so a listed repository is enabled.
+config:
+  repos:
+    - example-org/example-repo
+  github:
+    appId: "123456"
+    installationId: "4242"
+    existingSecret: pr-reviewer-github-app
+  model:
+    endpoint: http://litellm.llm:4000/v1
+    model: example-model
+    existingSecret: pr-reviewer-model
+  concurrency: 2
+
+# The control plane is operator-provided PostgreSQL (the chart never
+# deploys a database).
+controller:
+  controlPlaneUrlExistingSecret:
+    name: pr-reviewer-postgres
+    key: dsn
+  # Two operator-provided shared claims; the chart derives the worker-side
+  # mappings from these, so no claim/path plumbing is repeated here.
+  persistence:
+    runs:
+      existingClaim: pr-reviewer-runs
+    workspace-cache:
+      existingClaim: pr-reviewer-workspace-cache
+
+# Reviews run as Kubernetes Jobs. The image, resources, TTL, security
+# posture, ServiceAccount, and executor profile are all chart-derived; the
+# only intent here is "use Kubernetes workers" and the optional cap.
+workerExecutor:
+  mode: kubernetes
+  maxReviews: 2
+
+# Public exposure, stated as intent. The chart derives the webhook/admin
+# Services and their ports, the ordered HTTPRoute rules, and the
+# ServiceMonitor target from these flags.
+webhook:
+  enabled: true
+  existingSecret: pr-reviewer-webhook
+
+dashboard:
+  enabled: true
+  existingSecret: pr-reviewer-admin
+
+route:
+  enabled: true
+  hostnames:
+    - pr-reviewer.example.com
+  parentRefs:
+    - name: envoy-external
+      namespace: network
+
+monitoring:
+  serviceMonitor:
+    enabled: true

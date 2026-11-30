@@ -59,6 +59,7 @@ import { runEvidenceProvidersPhase } from "../evidence/index.js";
 import { runToolHarness, type HarnessDeps, type HarnessTransport } from "../tools/harness.js";
 import { GOVERNOR_PRIORITY_AUTHORITATIVE, GOVERNOR_PRIORITY_RECOVERY, GovernorCancelledError, inferenceEndpointKey, sharedRunInferenceGovernor } from "../model/governor.js";
 import { runChatRequest } from "../transport/transport.js";
+import { classifyTerminalProviderFailure } from "../transport/terminal.js";
 import { describedTransportFailure, TransportFailure } from "../transport/http.js";
 import { extraHeadersForEnv } from "../transport/headers.js";
 import { attachSseReassemblyQuality, readSseReassemblyQuality } from "../transport/sse.js";
@@ -902,7 +903,12 @@ export function harnessTransportAdapter(env: StageEnv, signal?: AbortSignal): Ha
     // the structured kind/status/wire-observation, so the native loop's
     // per-attempt classifier can say what the discarded attempt was (524?
     // timeout? closed connection?) without any body ever leaving the seam.
-    if (outcome.status === "failure") throw describedTransportFailure(outcome.failure, { secrets: [apiKey, ...(extra ? Object.values(extra) : [])] });
+    if (outcome.status === "failure") {
+      const failure = describedTransportFailure(outcome.failure, { secrets: [apiKey, ...(extra ? Object.values(extra) : [])] });
+      const terminal = classifyTerminalProviderFailure(outcome.failure);
+      if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);
+      throw failure;
+    }
     // A streamed turn's `raw` is the reassembled NormalizedModelResponse, not
     // provider JSON. The loop's tool-call extraction and usage accounting
     // read the OpenAI chat shape (as v2's reassembler produced), so project

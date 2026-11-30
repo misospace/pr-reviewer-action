@@ -329,6 +329,49 @@ test("#1220: the Anthropic native harness advances its cache breakpoint after to
   assert.equal(secondMarkers, 3, "system + tools + latest transcript block");
 });
 
+test("#1790: the Anthropic verdict turn keeps the cached tools prefix, and a tool_use answer is no verdict", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  fs.writeFileSync(path.join(root, "src.ts"), "export const x = 1;\n");
+  const anthropicCall = {
+    content: [{ type: "tool_use", id: "a1", name: "read_file", input: { path: "src.ts" } }],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 100, output_tokens: 5 },
+  };
+  const anthropicDone = {
+    content: [{ type: "text", text: "evidence gathered" }],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 110, output_tokens: 4 },
+  };
+  // The closing turn answers with a tool call: the loop is over, so no result
+  // provider exists. It must be refused as no verdict, not parsed as one.
+  const anthropicToolUseVerdict = {
+    content: [{ type: "tool_use", id: "v1", name: "read_file", input: { path: "src.ts" } }],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 120, output_tokens: 9 },
+  };
+  const scripted = [anthropicCall, anthropicDone, anthropicToolUseVerdict];
+  const payloads: Array<Record<string, unknown>> = [];
+  let transportCalls = 0;
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_API_FORMAT: "anthropic" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      payloads.push(structuredClone(payload));
+      return scripted[transportCalls++];
+    },
+  }));
+  assert.equal(transportCalls, 3, "no runaway retry on a refused verdict");
+  // The verdict request keeps the byte-identical tools block and its stable
+  // cache breakpoint, so its prefix hits what the loop rounds cached.
+  assert.deepEqual(payloads[2]!.tools, payloads[1]!.tools);
+  const verdictMarkers = JSON.stringify(payloads[2]).match(/"cache_control"/g)?.length ?? 0;
+  assert.equal(verdictMarkers, 3, "system + tools + latest block ride the verdict request too");
+  assert.equal(result.native_loop_verdict_produced, undefined);
+  assert.equal(result.native_loop_verdict_status, "fallback");
+  assert.equal(result.native_loop_verdict_reason, "parse");
+  assert.match(String(result.native_loop_verdict_error), /tool calls/);
+});
+
 test("#1094: the accepted-verdict artifact is a PROJECTION — a gateway echo of a configured header VALUE never reaches disk", async () => {
   // #252: the hostile shape itself, not a benign stand-in. A gateway answers
   // HTTP 200 with a VALID verdict envelope and quotes the configured
@@ -4783,6 +4826,147 @@ test("#1628: an ambiguous timeout keeps the configured deadline for the retry", 
   // the retry's authority (the run deadline still clamps it above).
   assert.equal(timeouts[0], 2);
   assert.equal(timeouts[1], 2);
+});
+
+test("#1880: a proven terminal quota 429 stops native-loop retries on the primary lane", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const payloads: Array<Record<string, unknown>> = [];
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "true" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      payloads.push(structuredClone(payload) as Record<string, unknown>);
+      throw new TransportFailure("http_status", "quota exhausted", {
+        status: 429,
+        body: JSON.stringify({ error: { message: "minimax: Token Plan usage limit reached. Upgrade your token plan or purchase credits to continue.", code: 2056, type: "rate_limit_error" } }),
+      });
+    },
+  }));
+  assert.equal(payloads.length, 1, "terminal 429 skips streamed-to-non-streamed recovery");
+  assert.equal(payloads[0]!.stream, true);
+  assert.equal(result.stop_reason, "request-error");
+  assert.equal(result.terminal_provider_failure, "quota_exhausted");
+  assert.equal(result.native_loop_verdict_status, "fallback");
+  assert.equal(result.native_loop_verdict_reason, "terminal-provider-failure");
+  const artifact = JSON.parse(fs.readFileSync(path.join(root, "tool-harness.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(artifact.terminal_provider_failure, "quota_exhausted");
+});
+
+test("#1882: terminal compaction failure prevents later native-loop requests", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\\n+ change\\n");
+  const payloads: Array<Record<string, unknown>> = [];
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "false", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_CONVERSATION_TOKENS: "1200" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      payloads.push(structuredClone(payload) as Record<string, unknown>);
+      if (payloads.length === 1) return openAiCall("c1", "read_file", '{"path":"src.ts"}');
+      if (payloads.length === 2) return openAiCall("c2", "read_file", '{"path":"README.md"}');
+      throw new TransportFailure("http_status", "quota exhausted", {
+        status: 429,
+        body: JSON.stringify({ error: { code: "insufficient_quota" } }),
+      });
+    },
+    toolIo: {},
+  }));
+  assert.equal(payloads.length, 3, "two investigation requests and one compaction request; no later investigation or verdict request");
+  assert.equal(payloads[2]!.stream, false, "the terminal failure comes from the digest request");
+  assert.equal(result.terminal_provider_failure, "quota_exhausted");
+  assert.equal(result.native_loop_verdict_reason, "terminal-provider-failure");
+});
+
+test("#1880: a terminal closing-verdict failure reaches the harness artifact without retry", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  let calls = 0;
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "false" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      calls += 1;
+      if (calls === 1) return openAiCall("c1", "read_file", '{"path":"src.ts"}');
+      if (calls === 2) return openAiText("investigation complete");
+      throw new TransportFailure("http_status", "quota exhausted", {
+        status: 429,
+        body: JSON.stringify({ error: { message: "minimax: Token Plan usage limit reached. Upgrade your token plan or purchase credits to continue.", code: 2056, type: "rate_limit_error" } }),
+      });
+    },
+  }));
+  assert.equal(calls, 3, "one closing verdict attempt, no same-lane retry");
+  assert.equal(result.terminal_provider_failure, "quota_exhausted");
+  assert.equal(result.native_loop_verdict_reason, "terminal-provider-failure");
+  const artifact = JSON.parse(fs.readFileSync(path.join(root, "tool-harness.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(artifact.terminal_provider_failure, "quota_exhausted");
+});
+
+test("#1880: a terminal failure during the closing verdict skips its streamed retry", async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const outcome = await produceNativeVerdict(verdictInput(async (_baseUrl, _apiFormat, payload) => {
+    calls.push(structuredClone(payload) as Record<string, unknown>);
+    throw new TransportFailure("http_status", "quota exhausted", {
+      status: 429,
+      body: JSON.stringify({ error: { message: "minimax: Token Plan usage limit reached. Upgrade your token plan or purchase credits to continue.", code: 2056, type: "rate_limit_error" } }),
+    });
+  }, { verdictPayload: { messages: [{ role: "user", content: "conversation" }], stream: true } }));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.stream, true);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.terminalProviderFailure, "quota_exhausted");
+  assert.equal(outcome.retryKind, "");
+});
+
+test("#1880: a terminal failure during streamed closing-verdict recovery is latched", async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const outcome = await produceNativeVerdict(verdictInput(async (_baseUrl, _apiFormat, payload) => {
+    calls.push(structuredClone(payload) as Record<string, unknown>);
+    if (calls.length === 1) return { error: { type: "server_error", message: "stream ended unusably" } };
+    throw new TransportFailure("http_status", "quota exhausted", {
+      status: 429,
+      body: JSON.stringify({ error: { message: "minimax: Token Plan usage limit reached. Upgrade your token plan or purchase credits to continue.", code: 2056, type: "rate_limit_error" } }),
+    });
+  }, { verdictPayload: { messages: [{ role: "user", content: "conversation" }], stream: true } }));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((payload) => payload.stream), [true, false]);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.terminalProviderFailure, "quota_exhausted");
+  assert.equal(outcome.retryKind, "stream");
+});
+
+test("#1880: a transient rate limit remains eligible for streamed recovery", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const streams: unknown[] = [];
+  let calls = 0;
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "true" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      streams.push(payload.stream);
+      calls += 1;
+      if (calls === 1) throw new TransportFailure("http_status", "rate limited", { status: 429, body: JSON.stringify({ error: { message: "rate limited; please retry shortly", type: "rate_limit_error" } }) });
+      if (calls === 2) return openAiText("investigation complete");
+      return validVerdict();
+    },
+  }));
+  assert.deepEqual(streams, [true, false]);
+  assert.equal(result.terminal_provider_failure, undefined);
+});
+
+test("#1880: a closed streamed connection remains eligible for non-streamed recovery", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const streams: unknown[] = [];
+  let calls = 0;
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "true" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      streams.push(payload.stream);
+      calls += 1;
+      if (calls === 1) throw new TransportFailure("network", "connection closed");
+      if (calls === 2) return openAiText("investigation complete");
+      return validVerdict();
+    },
+  }));
+  assert.deepEqual(streams, [true, false]);
+  assert.equal(result.terminal_provider_failure, undefined);
 });
 
 test("#1628: a cancelled streamed attempt reports its record and is never retried", async () => {

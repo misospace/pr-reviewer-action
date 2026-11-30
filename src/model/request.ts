@@ -84,7 +84,7 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
             type: "object",
             properties: {
               requirement_id: { type: "string" },
-              status: { type: "string", enum: ["satisfied", "violated", "unknown"] },
+              status: { type: "string", enum: ["satisfied", "violated", "unknown", "not_applicable"] },
               evidence: {
                 type: ["array", "null"],
                 items: {
@@ -207,7 +207,7 @@ export const ANTHROPIC_VERDICT_OUTPUT_FORMAT: Record<string, unknown> = {
  * drift). Lives here because the run-specific pinning below is the wire
  * layer's own job and `verdict-contract.ts` imports this module, never the
  * other way around. */
-const REQUIREMENT_DECISION_WIRE_STATUSES = ["satisfied", "violated", "unknown"] as const;
+const REQUIREMENT_DECISION_WIRE_STATUSES = ["satisfied", "violated", "unknown", "not_applicable"] as const;
 
 /**
  * #1678 hardening: the run-specific strict verdict schema — the pinned
@@ -239,7 +239,7 @@ export function buildRunVerdictSchema(
   coverage.type = "array";
   coverage.minItems = count;
   coverage.maxItems = count;
-  coverage.description = `Exactly ${count} requirement decision row(s): one per required requirement ID, no others. satisfied = current-head evidence establishes the requirement; violated = current-head evidence establishes it is not met; unknown = neither conclusion can be established. Unknown is always preferable to omission.`;
+  coverage.description = `Exactly ${count} requirement decision row(s): one per required requirement ID, no others. satisfied = current-head evidence supports the requirement; violated = current-head evidence establishes it is not met; unknown = neither conclusion can be established; not_applicable = a substantive evidence detail explains why the requirement does not apply to this change, backed by a repository-relative citation resolving at the reviewed head. Citation validity proves provenance, not the explanation's substance; unchanged paths or lack of edits alone are not sufficient. Never use not_applicable to override an objectively refuted structural requirement. Unknown is always preferable to omission.`;
   const items = structuredClone(baseItems) as Record<string, unknown>;
   const itemProps: Record<string, unknown> = asObject(items.properties) ?? {};
   itemProps.requirement_id = {

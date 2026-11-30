@@ -379,7 +379,7 @@ test("the durable publisher publishes a private repository's head through the co
     now: () => 5000,
   });
 
-  assert.equal(await publisher.publish(record), true, "the gate published — no retry-later");
+  assert.equal((await publisher.publish(record)).kind, "published", "the gate published — no retry-later");
 
   const publication = await store.getPublication(jobId);
   assert.notEqual(publication, null);

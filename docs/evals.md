@@ -81,7 +81,14 @@ The `eval-harness` workflow has two triggers:
   must not stay the destination for the weekly telemetry (#1799). Change the
   destination with the `telemetry-issue` input.
 
-The JSON report is uploaded as the `eval-report` artifact on every run
+For CI, the workflow uses the existing local fallback profile: repository
+variables `FALLBACK_MODEL`, `FALLBACK_FORMAT`, and `LITELLM_URL`, plus the
+`LITELLM_API_KEY` secret. Keep that profile pointed at local inference; the
+sweep does not inherit the primary or smart model. Missing configuration
+fails before launching individual evaluations. The standalone harness still
+accepts its ordinary `AI_*` environment configuration.
+
+The JSON report is uploaded as the `eval-report` artifact when a report exists
 (including failed runs) so regressions can be diffed week-over-week.
 
 ## Merge-safety disposition scoring (#661)

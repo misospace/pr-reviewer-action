@@ -214,11 +214,10 @@ test("#1681 drift pin: the rewritten trace fragment teaches only satisfied/viola
   // The .replace hook in applyRequirementTraceFragment must keep matching:
   // the fragment still STARTS with the anchor sentence.
   assert.ok(fragment.startsWith(TRACE_ANCHOR));
-  // Only the three requirement_coverage statuses are taught.
-  for (const status of ["satisfied", "violated", "unknown"]) assert.ok(fragment.includes(status));
-  // The #1681 rewrite dropped every token the verdict contract no longer
-  // recognizes — exact tokens, case-sensitive.
-  for (const stale of ["disposition", "enforcement", "not_applicable", "unverifiable"]) {
+  // The requirement decision vocabulary, including not_applicable, is taught.
+  for (const status of ["satisfied", "violated", "unknown", "not_applicable"]) assert.ok(fragment.includes(status));
+  // Internal-only additive fields stay out of the strict wire contract.
+  for (const stale of ["disposition", "enforcement", "unverifiable"]) {
     assert.ok(!fragment.includes(stale), `fragment must not teach stale token ${stale}`);
   }
   // With a scope, the substituted sentence still lands (the hook fires on

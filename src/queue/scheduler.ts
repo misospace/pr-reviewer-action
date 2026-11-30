@@ -68,10 +68,25 @@ export interface JobExecutor {
   start(record: JobRecord, signal: AbortSignal): Promise<ExecutionOutcome>;
 }
 
-/** Publication seam: idempotent publish of the durable result;
- * `false` means "retry later" (no executor rerun). */
+/** What one publish call tells the scheduler about the generation:
+ *
+ * - `published` — the result is on the forge; the generation settles
+ *   `completed`.
+ * - `refused` — the publication was TERMINALLY refused (#1792): nothing
+ *   reached the forge and no retry can change that. The generation settles
+ *   `failed` carrying the reason, so the queue record and the control
+ *   plane's run mirror tell the same story.
+ * - `retry` — retry later from the durable record (no executor rerun);
+ *   the generation stays `publishing` with backoff. */
+export type PublishDisposition =
+  | { readonly kind: "published" }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "retry" };
+
+/** Publication seam: idempotent publish of the durable result; reports
+ * which terminal outcome (or retry-later) the call established. */
 export interface JobPublisher {
-  publish(record: JobRecord): Promise<boolean>;
+  publish(record: JobRecord): Promise<PublishDisposition>;
 }
 
 /** Controller configuration; all timing in epoch-ms / durations. */
@@ -1100,13 +1115,13 @@ export class ReviewQueueController {
       this.publishInFlight.delete(jobId);
       return;
     }
-    let published: boolean;
+    let disposition: PublishDisposition;
     try {
-      published = await publisher.publish(record);
+      disposition = await publisher.publish(record);
     } catch {
-      // A throwing publisher behaves exactly like a `false` return:
+      // A throwing publisher behaves exactly like a `retry` return:
       // bounded backoff retry, never a crashed pass.
-      published = false;
+      disposition = { kind: "retry" };
     } finally {
       this.publishInFlight.delete(jobId);
     }
@@ -1124,7 +1139,7 @@ export class ReviewQueueController {
     // prKey.
     if (!this.mayPublish(current)) {
       if (isOperatorCancellation(current)) {
-        if (published) {
+        if (disposition.kind === "published") {
           // The publish ALREADY succeeded: the review comment is on the
           // forge, and a cancellation cannot unpublish it. The truthful
           // account of what the forge now carries is the normal
@@ -1172,11 +1187,29 @@ export class ReviewQueueController {
       this.save();
       return;
     }
-    if (published) {
+    if (disposition.kind === "published") {
       this.records.set(
         jobId,
         Object.freeze({
           ...withState(current, "completed", now),
+          nextRetryAtMs: 0,
+          leaseOwner: "",
+          leaseExpiresAtMs: 0,
+        }),
+      );
+    } else if (disposition.kind === "refused") {
+      // #1792: a terminally refused publication settles the generation
+      // `failed` with the reason — `completed` would tell the queue the
+      // review reached the forge while the run mirror already closed the
+      // attempt as failed. The publisher keeps the durable publication
+      // record (and the run's account) as the explanation; the queue's
+      // own terminal record agrees with both.
+      this.records.set(
+        jobId,
+        Object.freeze({
+          ...withState(current, "failed", now),
+          // Same bounded single-line rule every terminal reason obeys.
+          failureReason: runFailureReason(disposition.reason, "publication-refused"),
           nextRetryAtMs: 0,
           leaseOwner: "",
           leaseExpiresAtMs: 0,

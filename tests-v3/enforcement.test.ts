@@ -689,7 +689,7 @@ test("requirement coverage credits grounded claims, downgrades unsafe claims, an
   assert.equal(normalized.coverage[1]!.status, "unknown");
   assert.ok(normalized.coverage[1]!.notes.includes("downgraded-invariant-unverified"));
   assert.equal(normalized.coverage[2]!.status, "unknown");
-  assert.ok(normalized.coverage[2]!.notes.includes("downgraded-na-without-deterministic-scope-proof"));
+  assert.ok(normalized.coverage[2]!.notes.includes("not-applicable-pending-trace-validation"));
   assert.ok(normalized.errors.includes("duplicate-coverage-r3"));
   assert.ok(normalized.errors.includes("dropped-coverage-outsider"));
   const noEvidence = normalizeRequirementCoverage([{ requirement_id: "r", status: "violated" }], { requirements: [{ id: "r" }] });
