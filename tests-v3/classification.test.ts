@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact, type DependencyScopeSideProvenance } from "../src/classification/classify.js";
-import type { DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
+import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence, type DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
 import { dependencyObligationForCheckText } from "../src/tools/loop.js";
 import {
   classificationFromArtifact,
@@ -3119,6 +3119,72 @@ function assertNoDependencyObligations(result: ReturnType<typeof classifyPr>): v
   }
   assert.ok(!("lockfile_only_refresh" in artifact));
 }
+
+test("#1851: mixed first-party license edits preserve a settleable dependency scope", () => {
+  const bump = '@@ -20,4 +20,4 @@\n   "node_modules/example-pkg": {\n-    "version": "1.2.3",\n+    "version": "1.4.0",\n   }\n';
+  const diff = surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY + bump)
+    + surfaceFileDiff("package.json", LICENSE_MANIFEST_BODY)
+    + surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY);
+  const scope = parseDependencyScope(diff);
+  assert.deepEqual(scope, { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
+  const result = classifyPr({
+    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY, bump), surfaceEntry("package.json", LICENSE_MANIFEST_BODY), surfaceEntry("pyproject.toml", LICENSE_PYPROJECT_BODY)],
+    authoritativeChangedFiles: 3,
+    diffText: diff,
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
+
+  const checks = [
+    "establish upstream provenance for the updated dependency: publisher and canonical source repository",
+    "inspect the exact old→new upstream release delta for the updated dependency",
+    "check upstream security advisories for the updated dependency version range, or report the advisory check as not performed",
+  ];
+  const tags = checkEvidenceTagsFromArtifact(mustCheckEvidenceTagsToArtifact(result.mustCheckEvidence))
+    .filter((tag) => checks.includes(tag.text));
+  const ledger = buildEvidenceLedger({
+    toolCalls: [
+      { tool: "web_fetch", args: { url: "https://registry.npmjs.org/example-pkg/1.4.0" }, status: "ok" },
+      { tool: "web_fetch", args: { url: "https://github.com/example/example-pkg/compare/v1.2.3...v1.4.0" }, status: "ok" },
+      { tool: "web_search", args: { query: "example-pkg 1.2.3 1.4.0 security advisory CVE" }, status: "ok" },
+    ],
+    toolResults: [
+      { status: "ok", result: { content: '{"name":"example-pkg","version":"1.4.0","repository":{"type":"git","url":"git+https://github.com/example/example-pkg.git"}}', truncated: false } },
+      { status: "ok", result: { content: "Compare 1.2.3...1.4.0 · example/example-pkg", truncated: false } },
+      { status: "ok", result: { results: '[{"title":"example-pkg 1.2.3 security advisory CVE"}]', truncated: false } },
+    ],
+  });
+  assert.equal(tags.length, 3);
+  for (const tag of tags) {
+    assert.equal(evaluateRowEvidence(tag, tag.text, ledger).state, "receipt-backed");
+  }
+});
+
+test("#1851: first-party metadata and a dependency bump may share a hunk", () => {
+  const body = '@@ -1,10 +1,10 @@\n   "packages": {\n     "": {\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n     },\n     "node_modules/example-pkg": {\n-      "version": "1.2.3"\n+      "version": "1.4.0"\n     }\n';
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", body)), { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
+});
+
+test("#1851: workspace metadata is hunk-local and dependency maps are not exempt", () => {
+  const bump = '@@ -20,4 +20,4 @@\n   "node_modules/example-pkg": {\n-    "version": "1.2.3",\n+    "version": "1.4.0",\n   }\n';
+  const workspace = parseDependencyScope(surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_WORKSPACE_BODY + bump));
+  assert.deepEqual(workspace, { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
+  const nested = '@@ -1,4 +1,4 @@\n   "": {\n     "dependencies": {\n-      "license": "1.0.0",\n+      "license": "2.0.0",\n';
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", nested + bump)), { available: false });
+  const separateHunk = LICENSE_LOCKFILE_ROOT_BODY + '@@ -40 +40 @@\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n' + bump;
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", separateHunk)), { available: false });
+});
+
+test("#1851: third-party and unattributed license edits remain in scope or fail closed", () => {
+  const thirdParty = surfaceFileDiff("package-lock.json", '@@ -1,4 +1,4 @@\n   "node_modules/example-pkg": {\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n   }\n');
+  assert.deepEqual(parseDependencyScope(thirdParty), { available: true, entries: [{ slug: "example-pkg", versions: [], raw_versions: [] }] });
+  for (const [path, body] of [
+    ["package-lock.json", '@@ -10 +10 @@\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n'],
+    ["package.json", '@@ -10 +10 @@\n-  "license": "MIT",\n+  "license": "Apache-2.0",\n'],
+    ["package.json", '@@ -1,4 +1,4 @@\n {\n-  "license": {\n+  "license": [\n'],
+    ["package-lock.json", '@@ -1,4 +1,4 @@\n   "": {\n     "dependencies": {\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n'],
+    ["pyproject.toml", '@@ -1,3 +1,3 @@\n [tool.poetry.dependencies]\n-license = "1.0"\n+license = "2.0"\n'],
+  ]) assert.deepEqual(parseDependencyScope(surfaceFileDiff(path!, body!)), { available: false });
+});
 
 test("#1834 shape 1: an npm manifest license-field edit creates no dependency obligation", () => {
   const changed = [surfaceEntry("package.json", LICENSE_MANIFEST_BODY),
