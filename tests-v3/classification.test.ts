@@ -119,6 +119,59 @@ test("prose and ordinary application versions do not advertise dependency pins",
   }
 });
 
+test("nested dependency objects and compact maps in scaffolds enter the dependency lane", () => {
+  const nested = [
+    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
+    "--- a/templates/service-manifest.json",
+    "+++ b/templates/service-manifest.json",
+    "@@ -1,7 +1,7 @@",
+    " {",
+    '   "dependencies": {',
+    '     "widget": {',
+    '-      "version": "1.0.0"',
+    '+      "version": "1.1.0"',
+    "     }",
+    "   }",
+    " }",
+  ].join("\n");
+  const nestedResult = classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: nested });
+  assert.equal(nestedResult.prKind, "dependency_upgrade");
+  assert.equal(parseDependencyScope(nested).available, false);
+
+  const compact = [
+    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
+    "--- a/templates/service-manifest.json",
+    "+++ b/templates/service-manifest.json",
+    "@@ -1 +1 @@",
+    '-"dependencies": {"widget": "^1.0.0", "gadget": "~2.0.0"}',
+    '+"dependencies": {"widget": "^1.1.0", "gadget": "~2.1.0"}',
+  ].join("\n");
+  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compact }).prKind, "dependency_upgrade");
+  assert.equal(parseDependencyScope(compact).available, false);
+
+  const compactNested = '-"deps": {"widget": {"version": "1.0.0"}}\n+"deps": {"widget": {"version": "1.1.0"}}\n';
+  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compactNested }).prKind, "dependency_upgrade");
+});
+
+test("date values and context-free nested versions are not dependency pins", () => {
+  const releaseDate = '-"releaseDate": "2026-11-30"\n+"releaseDate": "2026-12-01"\n';
+  assert.notEqual(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: releaseDate }).prKind, "dependency_upgrade");
+
+  const appNested = [
+    "diff --git a/templates/config.json b/templates/config.json",
+    "--- a/templates/config.json",
+    "+++ b/templates/config.json",
+    "@@ -1,5 +1,5 @@",
+    " {",
+    '   "app": {',
+    '-    "version": "1.0.0"',
+    '+    "version": "1.1.0"',
+    "   }",
+    " }",
+  ].join("\n");
+  assert.notEqual(classifyPr({ prFiles: files("templates/config.json"), diffText: appNested }).prKind, "dependency_upgrade");
+});
+
 test("k8s manifests beat dependency files", () => {
   const result = classifyPr({ prFiles: files("k8s/deployment.yaml", "requirements.txt") });
   assert.equal(result.prKind, "k8s_manifest");
