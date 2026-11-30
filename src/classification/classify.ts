@@ -3028,7 +3028,12 @@ function isDependencyUpgrade(
   firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): boolean {
   const filenames = files.map((file) => file.filename);
-  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS));
+  // #1853: the lane trigger is the #1834 advertisement superset, so a bumped
+  // lockfile/manifest this repo's exact-name list misses (uv.lock,
+  // pnpm-workspace.yaml, a package.json.tmpl scaffold) still gets the #1379
+  // obligations. Identity stays name-established; file content never enters
+  // the lane — ambiguous scaffold content is the semantic reviewer's call.
+  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
@@ -5448,7 +5453,10 @@ export function parseDependencyScope(
       // A changed dependency surface this parser does not read breaks the
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
-      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))) scopeComplete = false;
+      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+        || (isDependencyAdvertisementSurface(currentFile)
+          && !NPM_LOCKFILE_SHAPE_RE.test(currentFile) && !NPM_MANIFEST_SHAPE_RE.test(currentFile)
+          && !CHART_MANIFEST_SHAPE_RE.test(currentFile))) scopeComplete = false;
       continue;
     }
     if (line.startsWith("diff --git ")) {

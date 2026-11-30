@@ -86,6 +86,53 @@ test("a YAML version line on a changed line defeats digest-only", () => {
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
+// #1853: dependency identity is name-established only. A file whose name
+// advertises a manifest/lockfile (the #1834 superset) enters the lane and
+// gets the #1379 obligations; content alone never does.
+test("manifest-advertised names enter the dependency lane", () => {
+  for (const name of ["uv.lock", "pnpm-workspace.yaml", "gradle/libs.versions.toml", "templates/package.json.tmpl", "pkg/requirements-dev.txt"]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+    const result = classifyPr({ prFiles: [digestFile(name, 1, 1)], authoritativeChangedFiles: 1, diffText: diff });
+    assert.equal(result.prKind, "dependency_upgrade", name);
+    assert.ok(result.mustCheck.some((check) => check.includes("upstream")), name);
+  }
+});
+
+test("project-invented scaffold names stay out of the dependency lane", () => {
+  // The deterministic classifier does not read content for pins; the
+  // semantic reviewer investigates version-shaped text in these files.
+  for (const name of ["templates/service-manifest.json", "chart/config/app-dependencies.tpl", "api/openapi.json"]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+    assert.notEqual(classifyPr({ prFiles: files(name), diffText: diff }).prKind, "dependency_upgrade", name);
+  }
+});
+
+test("an advertised-but-unparsed manifest template fails dependency scope closed", () => {
+  const diff = [
+    "diff --git a/package-lock.json b/package-lock.json",
+    "--- a/package-lock.json",
+    "+++ b/package-lock.json",
+    "@@ -1,3 +1,3 @@",
+    '   "node_modules/left-pad": {',
+    '-    "version": "1.3.0",',
+    '+    "version": "1.3.1",',
+    "diff --git a/templates/package.json.tmpl b/templates/package.json.tmpl",
+    "--- a/templates/package.json.tmpl",
+    "+++ b/templates/package.json.tmpl",
+    "@@ -1 +1 @@",
+    '-"widget": "1.0.0"',
+    '+"widget": "1.1.0"',
+  ].join("\n");
+  assert.equal(parseDependencyScope(diff).available, false);
+});
+
+test("a manifest-advertised surface still breaks the license-metadata exemption", () => {
+  const manifest = "package.json";
+  const lockfile = "uv.lock";
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${lockfile} b/${lockfile}\n--- a/${lockfile}\n+++ b/${lockfile}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+  assert.equal(classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(lockfile, 1, 1)], authoritativeChangedFiles: 2, diffText: diff }).prKind, "dependency_upgrade");
+});
+
 test("k8s manifests beat dependency files", () => {
   const result = classifyPr({ prFiles: files("k8s/deployment.yaml", "requirements.txt") });
   assert.equal(result.prKind, "k8s_manifest");
