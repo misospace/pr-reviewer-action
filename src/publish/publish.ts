@@ -1737,6 +1737,18 @@ function dispositionReasonText(disposition: { materialUnknowns: ReadonlyArray<{ 
   return MATERIAL_CODE_CLAUSES[first.code as MaterialDispositionCode] ?? "material review questions remain unresolved";
 }
 
+function renderReviewerDeclaredUnknowns(disposition: FinalDisposition, linkMode: UpstreamLinkMode): string {
+  if (disposition.kind !== "incomplete" || disposition.reason !== "material_unknown") return "";
+  const subjects = disposition.materialUnknowns.filter((entry) => entry.code === "reviewer_declared_unknown");
+  if (subjects.length === 0) return "";
+  const lines = subjects.slice(0, 8).map((entry) => {
+    const safe = escapeCodeSpan(stripReservedMarkers(redactText(entry.subject)), 200);
+    return `- \`${sanitizeMarkdown(safe, linkMode)}\``;
+  });
+  if (subjects.length > 8) lines.push(`- ${subjects.length - 8} additional reviewer-declared unknown(s) omitted.`);
+  return `\n**Reviewer-declared material unknowns** (unresolved questions, not proven defects):\n${lines.join("\n")}\n`;
+}
+
 /**
  * Evaluate the native approval guardrails (#1161): the final verdict
  * decides whether an approval is possible at all, and the cross-repository
@@ -2127,6 +2139,8 @@ export async function publishReview(
   const stateSection = (platformNotice = "", compensateFindings = true): string | undefined => {
     const parts: string[] = [];
     if (platformNotice !== "") parts.push(platformNotice);
+    const declaredUnknowns = input.finalDisposition === undefined ? "" : renderReviewerDeclaredUnknowns(input.finalDisposition, input.upstreamLinkMode);
+    if (declaredUnknowns !== "") parts.push(declaredUnknowns);
     if (strict) {
       parts.push(renderStrictStateBlock({ incompleteReason, findings: input.findings, linkMode: input.upstreamLinkMode }));
     } else if (!nativeSurface.supported && compensateFindings) {
