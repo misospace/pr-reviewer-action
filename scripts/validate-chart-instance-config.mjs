@@ -36,7 +36,9 @@ const bundle = await build({
   stdin: {
     contents:
       'export { parseInstanceConfigText } from "./src/config/instance-config.js";\n' +
-      'export { validateContract } from "./src/config/contract.js";\n',
+      'export { validateContract } from "./src/config/contract.js";\n' +
+      'export { decideAdoption } from "./src/config/adoption.js";\n' +
+      'export { normalizeRepoFullName } from "./src/platform/repo-identity.js";\n',
     resolveDir: repoRoot,
     sourcefile: "validate-entry.ts",
     loader: "ts",
@@ -51,7 +53,8 @@ const bundle = await build({
 const entry = path.join(mkdtempSync(path.join(os.tmpdir(), "pr-reviewer-instance-config-check-")), "entry.cjs");
 writeFileSync(entry, bundle.outputFiles[0].contents);
 const loaded = await import(pathToFileURL(entry).href);
-const { parseInstanceConfigText, validateContract } = loaded.parseInstanceConfigText ? loaded : loaded.default;
+const { parseInstanceConfigText, validateContract, decideAdoption, normalizeRepoFullName } =
+  loaded.parseInstanceConfigText ? loaded : loaded.default;
 
 const contract = validateContract(parse(readFileSync(path.join(repoRoot, "contracts/action-v3.yml"), "utf8")));
 const text = generated[0].stringData["instance-config.yaml"];
@@ -60,4 +63,51 @@ console.log(
   `generated instance config validates through the production parser ` +
     `(forge ${parsed.forges.map((forge) => forge.name).join(",") || "-"}, ` +
     `model ${parsed.defaultModelProfile}, adoption ${parsed.adoption.mode})`,
+);
+
+if (parsed.adoption.mode !== "allowlist") {
+  console.error(`expected adoption mode "allowlist", got "${parsed.adoption.mode}"`);
+  process.exit(2);
+}
+
+// The controller poll list is derived from the same values as the allowlist, so compare canonical identities.
+const reconcile = docs
+  .filter((doc) => doc?.kind === "Deployment")
+  .flatMap((doc) => doc.spec?.template?.spec?.containers ?? [])
+  .flatMap((container) => container?.env ?? [])
+  .find((env) => env?.name === "PR_REVIEWER_RECONCILE_REPOS");
+const reconcileValue = typeof reconcile?.value === "string" ? reconcile.value.trim() : "";
+if (reconcileValue === "") {
+  console.error("controller Deployment is missing or has an empty PR_REVIEWER_RECONCILE_REPOS env var");
+  process.exit(2);
+}
+const pollTargets = [
+  ...new Set(reconcileValue.split(",").map((target) => normalizeRepoFullName(target))),
+].sort();
+const allowlist = [...new Set(parsed.adoption.allowlist)].sort();
+if (pollTargets.length !== allowlist.length || pollTargets.some((t, i) => t !== allowlist[i])) {
+  console.error(
+    `reconcile targets [${pollTargets.join(",")}] diverge from adoption allowlist [${allowlist.join(",")}]`,
+  );
+  process.exit(2);
+}
+
+const listed = parsed.adoption.allowlist[0];
+const decide = (identity, repositoryConfigEnabled) =>
+  decideAdoption(parsed.adoption, { identity, operatorOptedIn: false, operatorOptedOut: false, repositoryConfigEnabled });
+const expect = (label, decision, predicate, expected) => {
+  if (!predicate(decision.state)) {
+    console.error(
+      `adoption decision failed for ${label}: expected ${expected}, got ${decision.state} (${decision.reason})`,
+    );
+    process.exit(2);
+  }
+};
+expect(`listed ${listed}`, decide(listed, null), (s) => s === "enabled", "enabled");
+const unlisted = decide("pr-reviewer-unlisted/unlisted-repo", null);
+expect("unlisted repo", unlisted, (s) => s !== "enabled" && s !== "adopted", "not enabled/adopted");
+expect(`listed ${listed} with repository config off`, decide(listed, false), (s) => s === "disabled", "disabled");
+
+console.log(
+  `adoption adopt-by-default verified: ${listed} enabled, unlisted ${unlisted.state}, repository-config disable honored`,
 );

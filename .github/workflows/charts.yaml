@@ -1011,8 +1011,9 @@ jobs:
           npm ci --no-audit --no-fund
           node scripts/validate-chart-instance-config.mjs /var/tmp/render-standard-config.yaml
           # Single-source repository list: the same config.repos value is
-          # the adoption allowlist (asserted by the parser run above) and
-          # the reconciliation poll target.
+          # the adoption allowlist (the validator above proves the poll
+          # targets and the allowlist carry the same identities) and the
+          # reconciliation poll target.
           grep -A1 'name: PR_REVIEWER_RECONCILE_REPOS' /var/tmp/render-standard-config.yaml \
             | grep -q 'value: example-org/example-repo'
           grep -A1 'name: PR_REVIEWER_RECONCILE_INTERVAL_MS' /var/tmp/render-standard-config.yaml \
@@ -1031,6 +1032,9 @@ jobs:
             echo "the generated instance config must carry no executor/release boilerplate (#1766 owns executor synthesis)" >&2
             exit 1
           fi
+          # The configured set has to ADOPT, not merely become eligible: the
+          # parser's own default for discovered-default is skip.
+          grep -q 'discovered-default: adopt' /var/tmp/render-standard-config-secret.yaml
           # Raw mode and standard mode cannot co-own; advanced residue
           # cannot shadow the derived wiring.
           expect_refusal() {
@@ -1048,7 +1052,14 @@ jobs:
           expect_refusal 'the advanced Forgejo wiring' --set controller.forgeAuth.platform=forgejo
           expect_refusal 'controller.forgeAuth.github conflicts with the standard config.github section' --set-string controller.forgeAuth.github.appId=99
           expect_refusal 'config.repos is required' --set-json 'config.repos=[]'
-          expect_refusal 'must not contain a dot-only segment' --set 'config.repos[0]=../x'
+          # A dot-only repository entry is refused by both layers: the values
+          # schema first, and the template when schema validation is skipped.
+          expect_refusal 'does not match pattern' --set 'config.repos[0]=../x'
+          expect_refusal 'must not contain a dot-only segment' --skip-schema-validation --set 'config.repos[0]=../x'
+          # Secret keys reach the cluster as Secret data keys and mounted file
+          # names, so the chart refuses names Kubernetes cannot mount.
+          expect_refusal 'must be a Kubernetes Secret key name' --set config.github.secretKey=..pem
+          expect_refusal 'must be a Kubernetes Secret key name' --set config.model.secretKey=..data
           expect_refusal 'config.github.existingSecret and config.github.secret are mutually exclusive' --set config.github.secret=inline
           expect_refusal 'config.model.existingSecret and config.model.secret are mutually exclusive' --set config.model.secret=inline
           # The standard section stays inert when it carries no content:

@@ -304,7 +304,11 @@ test("#1765: the standard config section owns instance-config generation with st
   assert.match(helpers, /"name" "github" "kind" "github"[^\n]*"credential" "github-app"/);
   assert.match(helpers, /"name" "primary" "endpoint"[^\n]*"credential" "model"/);
   assert.match(helpers, /"default-model-profile" "primary"/);
-  assert.match(helpers, /"adoption" \(dict "mode" "allowlist" "allowlist" \$repos\)/, "adoption must derive from the single repository list");
+  assert.match(
+    helpers,
+    /"adoption" \(dict "mode" "allowlist" "allowlist" \$repos "discovered-default" "adopt"\)/,
+    "adoption must derive from the single repository list AND adopt it: the parser defaults discovered-default to skip, which would leave every listed repository merely eligible",
+  );
   // The single repository list also drives reconciliation.
   assert.match(helpers, /\$_ := set \$v\.reconcile "repos" \$stdConfig\.repos/);
   // Raw mode and advanced residue cannot co-own the generated facts.
@@ -317,19 +321,42 @@ test("#1765: the standard config section owns instance-config generation with st
     "config.github.existingSecret and config.github.secret are mutually exclusive",
     "config.model.existingSecret and config.model.secret are mutually exclusive",
     "config.repos is required in standard config mode",
+    "must be a Kubernetes Secret key name",
   ]) {
     assert.ok(helpers.includes(fragment), `missing fail-closed guard: ${fragment}`);
   }
-  // CI validates the generated document through the production parser.
+  // CI validates the generated document through the production parser and
+  // the real adoption decision, and asserts both dot-only layers.
   const workflow = read(".github/workflows/charts.yaml");
   assert.match(
     workflow,
     /node scripts\/validate-chart-instance-config\.mjs \/var\/tmp\/render-standard-config\.yaml/,
     "charts.yaml must pin the production-parser validation of the generated config",
   );
+  assert.match(
+    workflow,
+    /grep -q 'discovered-default: adopt' \/var\/tmp\/render-standard-config-secret\.yaml/,
+    "charts.yaml must pin that the generated document states adopt-by-default",
+  );
+  assert.match(
+    workflow,
+    /expect_refusal 'does not match pattern' --set 'config\.repos\[0\]=\.\.\/x'/,
+    "charts.yaml must keep the values-schema refusal of a dot-only repository",
+  );
+  assert.match(
+    workflow,
+    /expect_refusal 'must not contain a dot-only segment' --skip-schema-validation/,
+    "charts.yaml must keep the template refusal even when schema validation is skipped",
+  );
   const validator = read("scripts/validate-chart-instance-config.mjs");
   assert.match(validator, /parseInstanceConfigText/);
   assert.match(validator, /validateContract/);
+  // The generated policy is checked by deciding, not by printing its mode.
+  assert.match(validator, /decideAdoption\(parsed\.adoption/);
+  assert.match(validator, /s === "enabled"/);
+  assert.match(validator, /s !== "enabled" && s !== "adopted"/);
+  assert.match(validator, /s === "disabled"/);
+  assert.match(validator, /PR_REVIEWER_RECONCILE_REPOS/);
 });
 
 test("#1765: standard config values, schema, and example agree on the structured surface", () => {
@@ -349,6 +376,24 @@ test("#1765: standard config values, schema, and example agree on the structured
     Object.keys(schema.properties.config.properties).sort(),
     ["concurrency", "github", "model", "repos"],
   );
+  // The schema is the first line of defense for the two identity-shaped
+  // strings, so its pattern has to carry the same dot-only refusal the
+  // template keeps (a dot-only segment survives a charset check and is
+  // rewritten by URL normalization).
+  const reposPattern = new RegExp(schema.properties.config.properties.repos.items.pattern);
+  assert.ok(reposPattern.test("example-org/example-repo"));
+  for (const rejected of ["../x", "x/..", "./x", "a/.", "..", "org/repo/../x"]) {
+    assert.ok(!reposPattern.test(rejected), `schema must reject ${rejected}`);
+  }
+  for (const [scope, key] of [
+    ["github", "private-key.pem"],
+    ["model", "api-key"],
+  ] as const) {
+    const secretKey = schema.properties.config.properties[scope].properties.secretKey;
+    assert.equal(secretKey.pattern, "^[A-Za-z0-9._-]+$", `${scope} Secret key needs the Kubernetes key charset`);
+    assert.ok(new RegExp(secretKey.pattern).test(key));
+    assert.ok(!new RegExp(secretKey.pattern).test("../key"));
+  }
   const example = parse(read("deploy/charts/pr-reviewer/examples/values-standard-config.yaml")) as Record<string, any>;
   assert.ok(Array.isArray(example.config.repos) && example.config.repos.length > 0);
   assert.ok(example.config.github.appId && example.config.github.installationId && example.config.github.existingSecret);

@@ -57,6 +57,7 @@ Secrets:
 helm install pr-reviewer deploy/charts/pr-reviewer \
   -f deploy/charts/pr-reviewer/examples/values-admin-oidc.yaml
 ```
+
 ## Standard mode
 
 ### Instance config (#1765)
@@ -66,7 +67,6 @@ section: the chart generates the instance config (no hand-authored
 schema, no internal credential aliases) and the one `repos` list drives
 both adoption and reconciliation. Standalone install:
 
-
 ```sh
 helm install pr-reviewer deploy/charts/pr-reviewer \
   -n pr-reviewer \
@@ -75,15 +75,17 @@ helm install pr-reviewer deploy/charts/pr-reviewer \
 
 Prerequisite Secrets: `pr-reviewer-control-plane` (key `dsn`),
 `github-app-private-key` (key `private-key.pem`), and
-`model-credentials` (key `api-key`) — manifests below. Until #1766
-synthesizes the default Kubernetes executor profile, an install that
-runs reviews still needs an executor profile through raw mode; see the
-example header.
+`model-credentials` (key `api-key`) — manifests below. The repositories
+you list are adopted and enabled, not merely eligible; a repository can
+still switch review off for itself with `enabled: false` in its own
+config file. Until #1766 synthesizes the default Kubernetes executor
+profile, the `config` section carries no executor profile, and because
+standard and raw mode cannot be mixed, an install that runs reviews uses
+raw mode instead of this section; see the example header.
 
 ### Exposure (#1768)
 
 Layer the standard exposure values over the Kubernetes-executor example. The referenced webhook and admin Secrets are listed below.
-
 
 ```sh
 helm install pr-reviewer deploy/charts/pr-reviewer \

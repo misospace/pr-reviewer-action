@@ -32,7 +32,9 @@
 config:
   # The adopted repository set (`owner/name`): the single source for
   # BOTH the instance config's adoption allowlist AND the reconciliation
-  # poll's repository targets. Required non-empty in standard mode.
+  # poll's repository targets. Required non-empty in standard mode. The
+  # chart adopts them (discovered-default: adopt), so a listed repository
+  # is enabled; its own `enabled: false` config still turns review off.
   repos: []
   github:
     # The GitHub App identity. `appId` and `installationId` are required;

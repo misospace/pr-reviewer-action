@@ -21,10 +21,14 @@
 # the `config` section fails the render instead of silently merging.
 #
 # Synthesizing the default Kubernetes executor profile is #1766: until
-# that ships, an install that actually runs reviews needs an executor
-# profile, which today means raw mode (see
+# that ships the `config` section carries no executor profile, and
+# because standard and raw mode cannot be mixed, an install that
+# actually runs reviews uses raw mode instead of this section (see
 # values-kubernetes-executor.yaml). Everything except the executor
-# profile comes from the values below.
+# profile comes from the values below, and the listed repositories are
+# adopted and enabled (the chart sets the instance config's
+# discovered-default to adopt); a repository can still opt out with
+# `enabled: false` in its own config file.
 ---
 config:
   # One list drives both semantics: the adoption allowlist in the

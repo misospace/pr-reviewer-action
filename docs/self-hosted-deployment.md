@@ -172,23 +172,30 @@ config:
 
 The one `repos` list is single-source: it becomes the instance config's
 adoption allowlist AND the reconciliation poll targets, and the chart
-wires the App key and model credential Secrets to its own stable internal
-credential references — the operator never coordinates internal aliases.
-Product defaults (`unknown-profile-policy: reject`, the GitHub API
+sets the product's adopt-by-default (`discovered-default: adopt`) so the
+listed repositories are enabled rather than only eligible. A repository
+can still switch review off for itself with `enabled: false` in its own
+config file. The chart wires the App key and model credential Secrets to
+its own stable internal credential references — the operator never
+coordinates internal aliases. Product defaults
+(`unknown-profile-policy: reject`, the GitHub API
 endpoint, the internal profile/credential names) are the chart's, not
 values boilerplate; override `github.endpoint` only for GitHub Enterprise
 Server. CI renders the standard example and validates the generated
 document through the same production parser raw configs use
-(`scripts/validate-chart-instance-config.mjs`). Raw mode stays the
-escape hatch for unusual multi-profile or externally managed
+(`scripts/validate-chart-instance-config.mjs`), which also runs the real
+adoption decision: a listed repository ends up enabled, an unlisted one
+does not, and a repository that disables review stays disabled. Raw mode
+stays the escape hatch for unusual multi-profile or externally managed
 configurations, and standard and raw ownership are mutually exclusive:
 content in `config` beside `controller.instanceConfig` /
 `instanceConfigExistingSecret`, `controller.forgeAuth`,
 `controller.credentials`, or `controller.reconcile.repos` /
 `.githubInstallationId` fails the render. Synthesizing the default
-Kubernetes executor profile is #1766 — until that lands, an install that
-actually runs reviews still needs the executor profile through raw mode
-(see `values-kubernetes-executor.yaml`), and Forgejo keeps the raw
+Kubernetes executor profile is #1766 — until that lands the `config`
+section carries no executor profile, and because the two cannot be mixed,
+an install that actually runs reviews uses raw mode instead of this
+section (see `values-kubernetes-executor.yaml`), and Forgejo keeps the raw
 surface too.
 
 Set exposure intent without repeating listener or Service wiring:

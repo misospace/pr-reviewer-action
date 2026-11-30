@@ -493,13 +493,23 @@ reconcile wiring. Executor-profile synthesis is #1766.
 {{- fail "config.concurrency must be an integer between 1 and 256" -}}
 {{- end -}}
 {{- end -}}
+{{- /* Secret keys land as Kubernetes Secret data keys and as mounted file
+       names, so they need the Kubernetes charset, not just non-emptiness. */ -}}
+{{- range $name, $key := dict "config.github.secretKey" (toString (default "" $github.secretKey)) "config.model.secretKey" (toString (default "" $model.secretKey)) -}}
+{{- if and (ne $key "") (or (not (regexMatch "^[A-Za-z0-9._-]+$" $key)) (regexMatch "\\.\\." $key)) -}}
+{{- fail (printf "%s must be a Kubernetes Secret key name (letters, digits, '.', '_' or '-', without '..' — reserved for mounted-file symlinks)" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- /* Stable chart-owned internal names: operators never restate or
-       coordinate them. */ -}}
+       coordinate them. The configured set must actually ADOPT, so the
+       document states the product's adopt-by-default explicitly: the
+       parser's own default is skip, which holds every listed repository
+       at `eligible` and reviews nothing. */ -}}
 {{- $document := dict "version" 1 -}}
 {{- $_ := set $document "forges" (list (dict "name" "github" "kind" "github" "endpoint" $forgeEndpoint "credential" "github-app")) -}}
 {{- $_ := set $document "model-profiles" (list (dict "name" "primary" "endpoint" $model.endpoint "api-format" $apiFormat "credential" "model" "model" $model.model)) -}}
 {{- $_ := set $document "default-model-profile" "primary" -}}
-{{- $_ := set $document "adoption" (dict "mode" "allowlist" "allowlist" $repos) -}}
+{{- $_ := set $document "adoption" (dict "mode" "allowlist" "allowlist" $repos "discovered-default" "adopt") -}}
 {{- if ne $concurrency "" -}}
 {{- $_ := set $document "queue" (dict "max-concurrent-reviews" $concurrencyInt) -}}
 {{- end -}}
