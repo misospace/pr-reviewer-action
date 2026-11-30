@@ -3724,6 +3724,14 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
     // operator character, so the scheme guard is what rejects them.
     ['"https://spdx.org/licenses/MIT"', '"https://spdx.org/licenses/Apache-2.0"'],
     ['"git+https://github.com/example/license.git"', '"git+ssh://git@github.com/example/license.git"'],
+    // TOML decodes basic strings, so the raw spelling can hide the decoded
+    // value from the shape guard: `"\u0031.0"` IS the pin `1.0`,
+    // `"\u003E\u003D1.0"` IS `>=1.0`, and a triple-quoted `"""1.0"""` IS
+    // `1.0`. Escaped or triple-quoted spellings must fail closed.
+    ['"\\u0031.0"', '"\\u0032.0"'],
+    ['"\\u003E\\u003D1.0"', '"\\u003E\\u003D2.0"'],
+    ['"""1.0"""', '"""2.0"""'],
+    ["'''1.0'''", "'''2.0'''"],
   ]) {
     const body = "@@ -40,0 +41,2 @@\n"
       + `-license = ${oldValue}\n`
@@ -3735,6 +3743,22 @@ test("#1834 control: dependency-shaped license-key values fail the TOML shape gu
     });
     assert.equal(result.prKind, "dependency_upgrade", `${oldValue} -> ${newValue} must keep the lane`);
   }
+});
+
+test("#1834 control: an escaped basic string fails closed even under a visible allowlist table", () => {
+  // The escape guard is uniform: when the raw text is not the decoded value,
+  // no table attribution can prove what the package manager sees, so even an
+  // escaped SPDX id under [project] keeps the dependency lane.
+  const body = "@@ -8,2 +8,2 @@\n"
+    + " [project]\n"
+    + '-license = "\\u004DIT"\n'
+    + '+license = "AGPL-3.0-only"\n';
+  const result = classifyPr({
+    prFiles: [surfaceEntry("pyproject.toml", body)],
+    authoritativeChangedFiles: 1,
+    diffText: surfaceFileDiff("pyproject.toml", body),
+  });
+  assert.equal(result.prKind, "dependency_upgrade");
 });
 
 test("#1834: digit-leading SPDX ids (0BSD) stay accepted while dotless pins do not", () => {

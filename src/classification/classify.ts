@@ -4337,9 +4337,19 @@ function isProjectLicenseString(value: string): boolean {
  * dependency-group entry has, so it counts ONLY when `attributed` proves a
  * visible allowlist table. Source tables (`{ git = … }`), version ranges,
  * marker arrays and dependency lists — the spellings of a dependency named
- * `license` — match nothing here. */
+ * `license` — match nothing here. The shape guard must see the value the
+ * package manager sees, so any spelling whose raw inner text TOML decodes
+ * differently fails closed before the guard runs. */
 function isProjectLicenseTomlAssignment(key: string, value: string, attributed: boolean): boolean {
-  const textValue = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
+  const basic = /^"(.*)"$/.exec(value);
+  // A basic string decodes escapes and a `"""` spelling is one string, so the
+  // raw inner text can hide the decoded value from the shape guard
+  // (`"\u0031.0"` IS the pin `1.0`; `"""1.0"""` IS `1.0`): any escape or
+  // inner quote fails closed. A plain literal string ('…') is verbatim.
+  if (basic !== null && /["\\]/.test(basic[1] ?? "")) return false;
+  const literal = basic === null ? /^'(.*)'$/.exec(value) : null;
+  if (literal !== null && (literal[1] ?? "").includes("'")) return false;
+  const textValue = basic ?? literal;
   if (key === "license") {
     if (textValue !== null) return isProjectLicenseString(textValue[1] ?? "");
     const table = /^\{\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*')(?:\s*,\s*(?:text|file)\s*=\s*(?:"[^"]*"|'[^']*'))?(?:\s*,\s*files\s*=\s*\[[^[\]]*\])?\s*,?\s*\}$/.exec(value);
