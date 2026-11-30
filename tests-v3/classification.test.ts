@@ -86,105 +86,51 @@ test("a YAML version line on a changed line defeats digest-only", () => {
   assert.equal(result.prKind, "dependency_upgrade");
 });
 
-test("scaffold pin changes enter the dependency lane and cannot certify metadata-only edits", () => {
-  for (const name of ["templates/service-manifest.json", "chart/config/app-dependencies.tpl", "pkg/deps.json.template", "uv.lock"]) {
-    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "^1.0.0"\n+"widget": "^1.1.0"\n`;
+// #1853: dependency identity is name-established only. A file whose name
+// advertises a manifest/lockfile (the #1834 superset) enters the lane and
+// gets the #1379 obligations; content alone never does.
+test("manifest-advertised names enter the dependency lane", () => {
+  for (const name of ["uv.lock", "pnpm-workspace.yaml", "gradle/libs.versions.toml", "templates/package.json.tmpl", "pkg/requirements-dev.txt"]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
     const result = classifyPr({ prFiles: [digestFile(name, 1, 1)], authoritativeChangedFiles: 1, diffText: diff });
     assert.equal(result.prKind, "dependency_upgrade", name);
     assert.ok(result.mustCheck.some((check) => check.includes("upstream")), name);
   }
-  const versionDiff = '-"version": "1.0.0"\n+"version": "1.1.0"\n';
-  assert.equal(classifyPr({ prFiles: files("templates/deps.json"), diffText: versionDiff }).prKind, "dependency_upgrade");
-  const rangeDiff = '-"widget": ">=1.0.0 <2.0.0"\n+"widget": ">=1.0.0 <3.0.0"\n';
-  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: rangeDiff }).prKind, "dependency_upgrade");
-  const unionDiff = '-"widget": "^1.0.0 || ^2.0.0"\n+"widget": "^1.0.0 || ^3.0.0"\n';
-  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: unionDiff }).prKind, "dependency_upgrade");
-  const quotedProse = '-See "1.0.0 release notes" for details.\n+See "1.1.0 release notes" for details.\n';
-  assert.notEqual(classifyPr({ prFiles: files("templates/notes.tpl"), diffText: quotedProse }).prKind, "dependency_upgrade");
-  const manifest = "package.json";
-  const scaffold = "templates/service-manifest.json";
-  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
-  assert.equal(classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff }).prKind, "dependency_upgrade");
-  assert.equal(parseDependencyScope(diff).available, false);
 });
 
-test("prose and ordinary application versions do not advertise dependency pins", () => {
-  for (const [name, diff] of [
-    ["docs/guide.md", '-The service uses version 1.0.0.\n+The service uses version 1.1.0.\n'],
-    ["api/openapi.json", '-"version": "1.0.0"\n+"version": "1.1.0"\n'],
-    ["templates/readme.tpl", '-Version: 1.0.0 is the previous release.\n+Version: 1.1.0 is the current release.\n'],
-    ["templates/config.json", '-"version": "1.0.0"\n+"version": "1.1.0"\n'],
-  ] as const) {
+test("project-invented scaffold names stay out of the dependency lane", () => {
+  // The deterministic classifier does not read content for pins; the
+  // semantic reviewer investigates version-shaped text in these files.
+  for (const name of ["templates/service-manifest.json", "chart/config/app-dependencies.tpl", "api/openapi.json"]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
     assert.notEqual(classifyPr({ prFiles: files(name), diffText: diff }).prKind, "dependency_upgrade", name);
   }
 });
 
-test("nested dependency objects and compact maps in scaffolds enter the dependency lane", () => {
-  const nested = [
-    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
-    "--- a/templates/service-manifest.json",
-    "+++ b/templates/service-manifest.json",
-    "@@ -1,7 +1,7 @@",
-    " {",
-    '   "dependencies": {',
-    '     "widget": {',
-    '-      "version": "1.0.0"',
-    '+      "version": "1.1.0"',
-    "     }",
-    "   }",
-    " }",
-  ].join("\n");
-  const nestedResult = classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: nested });
-  assert.equal(nestedResult.prKind, "dependency_upgrade");
-  assert.equal(parseDependencyScope(nested).available, false);
-
-  const compact = [
-    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
-    "--- a/templates/service-manifest.json",
-    "+++ b/templates/service-manifest.json",
+test("an advertised-but-unparsed manifest template fails dependency scope closed", () => {
+  const diff = [
+    "diff --git a/package-lock.json b/package-lock.json",
+    "--- a/package-lock.json",
+    "+++ b/package-lock.json",
+    "@@ -1,3 +1,3 @@",
+    '   "node_modules/left-pad": {',
+    '-    "version": "1.3.0",',
+    '+    "version": "1.3.1",',
+    "diff --git a/templates/package.json.tmpl b/templates/package.json.tmpl",
+    "--- a/templates/package.json.tmpl",
+    "+++ b/templates/package.json.tmpl",
     "@@ -1 +1 @@",
-    '-"dependencies": {"widget": "^1.0.0", "gadget": "~2.0.0"}',
-    '+"dependencies": {"widget": "^1.1.0", "gadget": "~2.1.0"}',
+    '-"widget": "1.0.0"',
+    '+"widget": "1.1.0"',
   ].join("\n");
-  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compact }).prKind, "dependency_upgrade");
-  assert.equal(parseDependencyScope(compact).available, false);
-
-  const compactNested = '-"deps": {"widget": {"version": "1.0.0"}}\n+"deps": {"widget": {"version": "1.1.0"}}\n';
-  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compactNested }).prKind, "dependency_upgrade");
-
-  const compactArray = [
-    "diff --git a/templates/service-manifest.json b/templates/service-manifest.json",
-    "--- a/templates/service-manifest.json",
-    "+++ b/templates/service-manifest.json",
-    "@@ -1 +1 @@",
-    '-{"dependencies":[{"name":"widget","version":"1.0.0"}]}',
-    '+{"dependencies":[{"name":"widget","version":"1.1.0"}]}',
-  ].join("\n");
-  assert.equal(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: compactArray }).prKind, "dependency_upgrade");
-  assert.equal(parseDependencyScope(compactArray).available, false);
+  assert.equal(parseDependencyScope(diff).available, false);
 });
 
-test("date values and context-free nested versions are not dependency pins", () => {
-  const releaseDate = '-"releaseDate": "2026-11-30"\n+"releaseDate": "2026-12-01"\n';
-  assert.notEqual(classifyPr({ prFiles: files("templates/service-manifest.json"), diffText: releaseDate }).prKind, "dependency_upgrade");
-
-  // Metadata sharing the line does not lend its version an application context.
-  const appMetadata = '-{"name": "myapp", "version": "1.0.0"}\n+{"name": "myapp", "version": "1.1.0"}\n';
-  assert.notEqual(classifyPr({ prFiles: files("templates/config.json"), diffText: appMetadata }).prKind, "dependency_upgrade");
-
-  const appNested = [
-    "diff --git a/templates/config.json b/templates/config.json",
-    "--- a/templates/config.json",
-    "+++ b/templates/config.json",
-    "@@ -1,5 +1,5 @@",
-    " {",
-    '   "app": {',
-    '-    "version": "1.0.0"',
-    '+    "version": "1.1.0"',
-    "   }",
-    " }",
-  ].join("\n");
-  assert.notEqual(classifyPr({ prFiles: files("templates/config.json"), diffText: appNested }).prKind, "dependency_upgrade");
+test("a manifest-advertised surface still breaks the license-metadata exemption", () => {
+  const manifest = "package.json";
+  const lockfile = "uv.lock";
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-  "license": "MIT"\n+  "license": "Apache-2.0"\ndiff --git a/${lockfile} b/${lockfile}\n--- a/${lockfile}\n+++ b/${lockfile}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+  assert.equal(classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(lockfile, 1, 1)], authoritativeChangedFiles: 2, diffText: diff }).prKind, "dependency_upgrade");
 });
 
 test("k8s manifests beat dependency files", () => {

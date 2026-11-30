@@ -3028,8 +3028,12 @@ function isDependencyUpgrade(
   firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): boolean {
   const filenames = files.map((file) => file.filename);
-  const regions = diffFileRegions(fullDiffText, files);
-  const hasDepFile = filenames.some((name) => isDependencyClaimSurface(name, regions.get(name) ?? ""));
+  // #1853: the lane trigger is the #1834 advertisement superset, so a bumped
+  // lockfile/manifest this repo's exact-name list misses (uv.lock,
+  // pnpm-workspace.yaml, a package.json.tmpl scaffold) still gets the #1379
+  // obligations. Identity stays name-established; file content never enters
+  // the lane — ambiguous scaffold content is the semantic reviewer's call.
+  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
@@ -3046,6 +3050,7 @@ function isDependencyUpgrade(
   // The module/provider marker must be attributed per file through its own
   // diff region (same discipline as the chart rule): a marker in one file's
   // region says nothing about a sibling file.
+  const regions = diffFileRegions(fullDiffText, files);
   const terraformDependency = files.every((file) => {
     const region = regions.get(file.filename) ?? "";
     return TERRAFORM_MODULE_MARKER_RE.test(region);
@@ -4589,111 +4594,6 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
-// Restrict ambiguous version assignments to dependency-named or scaffold surfaces.
-const PIN_CONTENT_FILE_RE = /\.(?:jsonc?|toml|tpl|tmpl|template|j2)$/i;
-const PIN_SURFACE_NAME_RE = /(?:^|\/)(?:templates?|scaffolds?)(?:\/|$)|(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i;
-const PIN_DEPS_NAME_RE = /(?:dependenc(?:y|ies)|deps)(?:[._-]|$)/i;
-// Pair extraction and structural tracking stay linear: bounded negated
-// classes, disjoint alternations, no nested quantifiers (CodeQL js/redos);
-// values are validated by the token walk below, never by the regex.
-const PIN_PAIR_RE = /(?:["']([^"']{1,128})["']|([A-Za-z_][\w.-]*))\s*[:=]\s*["']([^"']{1,128})["']/g;
-const PIN_PAIR_RESIDUE_RE = /^(?:[\s,{}\[\]:]|"[^"\\]{1,128}")*$/;
-const PIN_VALUE_TOKEN_RE = /^[~^<>=|]*v?\d[\w.*+-]*$/;
-// A bare YYYY-MM-DD token is a release date, not a pin (calver pins use dots).
-const ISO_DATE_TOKEN_RE = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/;
-const DEP_CONTAINER_KEY_RE = /^(?:dependencies|dependency|deps|devdependencies|peerdependencies|optionaldependencies)$/i;
-const STRUCT_TOKEN_RE = /["']([^"']{1,128})["']\s*:\s*[{[]|[{}[\]]/g;
-const PIN_LINE_MAX_CHARS = 2048;
-
-/** A pin value is one or more range-ish tokens (`1.2.3`, `^1.0.0`,
- * `>=1.0.0 <2.0.0`, `^1.0.0 || ^2.0.0`); prose and ISO dates fail the walk. */
-function isDependencyPinValue(value: string): boolean {
-  const tokens = value.trim().split(/\s+/);
-  return tokens.length > 0 && tokens.length <= 8
-    && tokens.every((token) => token === "||"
-      || (!ISO_DATE_TOKEN_RE.test(token) && PIN_VALUE_TOKEN_RE.test(token)));
-}
-
-/** Every `key: "value"` pair on the line — a single assignment or a compact
- * map — plus whether the text between pairs carries a dependency-container
- * wrapper key. Null when anything outside the pairs is not structural
- * punctuation or a quoted wrapper key, so prose around a quoted version
- * never qualifies. */
-function pinPairsOnLine(content: string): { pairs: { key: string; value: string }[]; depKeyInResidue: boolean } | null {
-  const trimmed = content.trim();
-  if (trimmed === "" || trimmed.length > PIN_LINE_MAX_CHARS) return null;
-  PIN_PAIR_RE.lastIndex = 0;
-  const pairs: { key: string; value: string }[] = [];
-  let residue = "";
-  let last = 0;
-  let match: RegExpExecArray | null;
-  while ((match = PIN_PAIR_RE.exec(trimmed)) !== null) {
-    residue += trimmed.slice(last, match.index);
-    pairs.push({ key: match[1] ?? match[2] ?? "", value: match[3] ?? "" });
-    last = match.index + match[0].length;
-  }
-  if (pairs.length === 0) return null;
-  residue += trimmed.slice(last);
-  if (!PIN_PAIR_RESIDUE_RE.test(residue)) return null;
-  const quoted = /"([^"\\]{1,128})"/g;
-  let depKeyInResidue = false;
-  let residueMatch: RegExpExecArray | null;
-  while ((residueMatch = quoted.exec(residue)) !== null) {
-    if (DEP_CONTAINER_KEY_RE.test(residueMatch[1] ?? "")) depKeyInResidue = true;
-  }
-  return { pairs, depKeyInResidue };
-}
-
-/** Push/pop the enclosing object keys one content line opens or closes, so a
- * changed `"version"` line can be read against the dependency block that
- * contains it. Escaped quotes inside strings are not modeled; a misread only
- * gains or loses lane-entry context, which never grants an exemption. */
-function scanPinStructure(content: string, stack: (string | null)[]): void {
-  STRUCT_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = STRUCT_TOKEN_RE.exec(content)) !== null) {
-    if (match[1] !== undefined) stack.push(match[1]);
-    else if (match[0] === "}" || match[0] === "]") stack.pop();
-    else stack.push(null);
-  }
-}
-
-function hasDependencyPinContent(filename: string, region: string): boolean {
-  if (!PIN_CONTENT_FILE_RE.test(filename) || !PIN_SURFACE_NAME_RE.test(filename)) return false;
-  const depsNamed = PIN_DEPS_NAME_RE.test(filename);
-  const stack: (string | null)[] = [];
-  for (const rawLine of region.split("\n")) {
-    const prefix = rawLine.charAt(0);
-    if (rawLine.startsWith("+++") || rawLine.startsWith("---") || rawLine.startsWith("diff --git")
-      || rawLine.startsWith("index ") || rawLine.startsWith("@@") || prefix === "\\") continue;
-    const changed = prefix === "+" || prefix === "-";
-    const content = changed || prefix === " " ? rawLine.slice(1) : rawLine;
-    if (changed) {
-      const found = pinPairsOnLine(content);
-      if (found !== null) {
-        // A bare version/appVersion key is an ordinary application version
-        // unless a dependency container owns it: the file's own name, an
-        // enclosing block, or a wrapper key on the same compact line.
-        const depContext = depsNamed || found.depKeyInResidue
-          || stack.some((key) => key !== null && DEP_CONTAINER_KEY_RE.test(key));
-        // The line advertises a pin when ANY pair is one; unrelated metadata
-        // sharing the line (`"name": "widget"`) neither proves nor hides it.
-        if (found.pairs.some((pair) => isDependencyPinValue(pair.value)
-          && (depContext || !/^(?:version|appversion)$/i.test(pair.key)))) return true;
-      }
-    }
-    // Removed lines describe the old file; new-file structure comes from
-    // context and added lines only.
-    if (prefix !== "-") scanPinStructure(content, stack);
-  }
-  return false;
-}
-
-function isDependencyClaimSurface(filename: string, region: string): boolean {
-  return matchesAny(filename, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(filename)
-    || hasDependencyPinContent(filename, region);
-}
-
 /** The `+`/`-` content-line counts of one file's diff regions: the same
  * counts the platform's file listing reports. Hunk/file headers, `index`
  * lines and `\ No newline` markers are not edits. A content line starting
@@ -4722,10 +4622,10 @@ export function evaluateFirstPartyMetadataEdits(
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
 ): FirstPartyMetadataEdits | null {
-  const regions = diffFileRegions(fullDiffText, files);
   const touched = files.filter((file) =>
     isProjectMetadataSurface(file.filename)
-    || isDependencyClaimSurface(file.filename, regions.get(file.filename) ?? ""));
+    || matchesAny(file.filename, DEPENDENCY_PATTERNS)
+    || isDependencyAdvertisementSurface(file.filename));
   if (touched.length === 0) return null;
   // "No dependency delta anywhere" is an only-claim: it needs the proven-
   // complete listing and the untruncated diff, exactly like the #909 rules.
@@ -4746,6 +4646,7 @@ export function evaluateFirstPartyMetadataEdits(
       if (path !== "/dev/null" && !listed.has(path)) return null;
     }
   }
+  const regions = diffFileRegions(fullDiffText, files);
   let surfaces = 0;
   let metadataLines = 0;
   for (const file of touched) {
@@ -5225,17 +5126,6 @@ export function parseDependencyScope(
   let scopeComplete = true;
   let lines = 0;
   let currentFile = "";
-  // Unrecognized scaffold/template files buffer their lines so the shared
-  // pin-content detection (structural context included) runs once per file
-  // at the next file boundary; a hit fails the scope closed. The scope never
-  // parses these files into trusted entries.
-  let pinCandidateLines: string[] = [];
-  const flushPinCandidate = (): void => {
-    if (pinCandidateLines.length > 0 && hasDependencyPinContent(currentFile, pinCandidateLines.join("\n"))) {
-      scopeComplete = false;
-    }
-    pinCandidateLines = [];
-  };
   // Per-file attribution state (reset at each diff file header AND at every
   // `@@` hunk header): the npm JSON brace depth, the `node_modules/<name>`
   // package block a line belongs to, the npm dependency-section nesting
@@ -5558,7 +5448,6 @@ export function parseDependencyScope(
     const fileHeader = DIFF_GIT_HEADER.exec(line);
     if (fileHeader !== null) {
       flushImageHunk();
-      flushPinCandidate();
       currentFile = fileHeader[1] ?? "";
       resetAttribution();
       // A changed dependency surface this parser does not read breaks the
@@ -5579,7 +5468,6 @@ export function parseDependencyScope(
       // a changed file this parser cannot even name is the most complete
       // kind of incompleteness.
       flushImageHunk();
-      flushPinCandidate();
       currentFile = "";
       resetAttribution();
       scopeComplete = false;
@@ -5593,10 +5481,7 @@ export function parseDependencyScope(
     // OCIRepository manifests, the file's own `kind:` content marker).
     const inImageSurface = IMAGE_SURFACE_SHAPE_RES.some((pattern) => pattern.test(currentFile))
       || fluxOciSurfaceFiles.has(currentFile);
-    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) {
-      if (PIN_CONTENT_FILE_RE.test(currentFile) && PIN_SURFACE_NAME_RE.test(currentFile)) pinCandidateLines.push(line);
-      continue;
-    }
+    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
       // #1657 (review round 8): hunk-local attribution. A previous hunk's
@@ -5735,7 +5620,6 @@ export function parseDependencyScope(
     }
   }
   flushImageHunk();
-  flushPinCandidate();
   if (!scopeComplete) return { available: false };
   return {
     available: true,
