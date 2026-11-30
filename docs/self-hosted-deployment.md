@@ -156,6 +156,17 @@ repository values (#1765), and the exposure sections derive the
 listener/Service/route wiring (#1768). Describe an ordinary GitHub App
 install without ever hand-authoring the internal schema:
 
+The canonical starting point is
+`deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml` (#1769) —
+one file carrying a complete ordinary production topology (one GitHub App,
+one model profile, Kubernetes workers, webhook plus reconciliation, an
+external PostgreSQL Secret, two operator-provided shared PVCs, one
+HTTPRoute, and a ServiceMonitor) described ONLY by environment-specific
+facts. Start an install from it; it is the shortest path that reviews a
+pull request, and CI keeps internal deployment boilerplate off it. The two
+layers below explain what it composes; the raw examples are the advanced
+escape hatch.
+
 ```yaml
 config:
   repos: [example-org/example-repo]
@@ -245,14 +256,15 @@ standard section).
 
 Every release publishes the chart to GHCR as an OCI artifact
 (`.github/workflows/publish-chart.yaml`), so a self-hosted installation
-consumes a stable coordinate instead of a source checkout:
+consumes a stable coordinate instead of a source checkout. The standard
+install points at the canonical minimal fixture (#1769):
 
 ```sh
 helm install pr-reviewer \
   oci://ghcr.io/misospace/charts/pr-reviewer \
   --version 3.9.1 \
   -n pr-reviewer --create-namespace \
-  -f values-controller-only.yaml
+  -f deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml
 ```
 
 Upgrade follows the same shape — pin the version of the release you are
@@ -263,7 +275,7 @@ helm upgrade pr-reviewer \
   oci://ghcr.io/misospace/charts/pr-reviewer \
   --version 3.9.1 \
   -n pr-reviewer \
-  -f values-controller-only.yaml
+  -f deploy/charts/pr-reviewer/examples/values-standard-minimal.yaml
 ```
 
 How the chart artifact relates to the release:

@@ -1190,6 +1190,118 @@ jobs:
           fi
           printf '%s' "$output" | grep -Fq 'workerExecutor.maxReviews configures the executor profile'
 
+      - name: Render (minimal standard install fixture #1769)
+        # The canonical minimal example is the regression contract for the
+        # #1764 umbrella: an ordinary production topology expressed ONLY by
+        # environment-specific facts. A future chart change that pushes
+        # internal controller/worker composition back onto this file must
+        # break here. The assertions are semantic — they name the known
+        # boilerplate classes the fixture stays free of — never a brittle
+        # line count.
+        run: |
+          set -euo pipefail
+          chart=deploy/charts/pr-reviewer
+          minimal=$chart/examples/values-standard-minimal.yaml
+          helm lint --namespace pr-reviewer "$chart" -f "$minimal"
+          helm template pr-reviewer "$chart" --namespace pr-reviewer -f "$minimal" \
+            > /var/tmp/render-minimal.yaml
+          # The synthesized instance config validates through the SAME
+          # production parser raw configs use, and resolves the Kubernetes
+          # profile to a complete spec from the chart's own environment.
+          node scripts/validate-chart-instance-config.mjs /var/tmp/render-minimal.yaml \
+            > /var/tmp/render-minimal-check.txt 2>&1
+          cat /var/tmp/render-minimal-check.txt
+          grep -q "executor profile 'k8s-jobs' resolves to a complete spec" \
+            /var/tmp/render-minimal-check.txt
+
+          # ── the fixture carries none of the boilerplate classes ──────
+          # Scan a comment-stripped copy: the file's prose explains WHY each
+          # class is absent, and prose must not trip (or satisfy) the check.
+          sed 's/#.*$//' "$minimal" > /var/tmp/render-minimal-values-nocomments.yaml
+          scan=/var/tmp/render-minimal-values-nocomments.yaml
+          # Explicit release-coupled images: the chart derives both from its
+          # own appVersion, so the file names neither repository nor tag nor
+          # digest.
+          for token in 'image:' 'repository:' 'tag:' 'digest:'; do
+            if grep -Fq "$token" "$scan"; then
+              echo "::error::the minimal fixture must not restate an image ($token)" >&2
+              exit 1
+            fi
+          done
+          # A hand-authored instance config / executor profile / Forge auth /
+          # credential map / reconcile block: the standard section and the
+          # chart derive all of these from the single sources above.
+          for token in 'instanceConfig' 'executor-profile' 'executorProfile' \
+            'forgeAuth' 'credentials:' 'reconcile:' 'controllerRoot' 'volumeClaims'; do
+            if grep -Fq "$token" "$scan"; then
+              echo "::error::the minimal fixture must not author $token" >&2
+              exit 1
+            fi
+          done
+          # Hand-authored standard route backend plumbing — the chart builds
+          # the rules; only hostnames and parentRefs are operator facts.
+          for token in 'raw:' 'backendRefs' 'PathPrefix' 'urlRewrite' 'value: /'; do
+            if grep -Fq "$token" "$scan"; then
+              echo "::error::the minimal fixture must not author route plumbing ($token)" >&2
+              exit 1
+            fi
+          done
+          # Duplicated worker resources / TTL, and explicit listener/Service
+          # ports: all chart-owned defaults here.
+          for token in 'resources:' 'ttl' 'port:' 'targetPort'; do
+            if grep -Fq "$token" "$scan"; then
+              echo "::error::the minimal fixture must not restate $token" >&2
+              exit 1
+            fi
+          done
+
+          # ── the chart-supplied defaults actually reach the workload ──
+          app_version="$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' "$chart/Chart.yaml")"
+          # Controller main container renders the release coordinate with no
+          # image values in the file.
+          grep -q "image: ghcr.io/misospace/pr-reviewer-controller:$app_version$" /var/tmp/render-minimal.yaml
+          # Worker image, resources, and TTL arrive as typed chart defaults.
+          grep -A1 'name: PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS' /var/tmp/render-minimal.yaml \
+            | grep -q "ghcr.io/misospace/pr-reviewer-worker:$app_version"
+          grep -A1 'name: PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS' /var/tmp/render-minimal.yaml \
+            | grep -Eq 'resources.*ttlSecondsAfterFinished'
+          # The two operator claims become the derived worker mappings; no
+          # operator-authored mapping appears in the file.
+          grep -A1 'name: PR_REVIEWER_KUBERNETES_SHARED_VOLUMES' /var/tmp/render-minimal.yaml \
+            | grep -q 'pr-reviewer-runs.*controllerRoot.*\/var\/lib\/pr-reviewer\/runs.*pr-reviewer-workspace-cache'
+          # Listener and Service ports follow the chart defaults (8080 intake,
+          # 8081 admin) without any port in the file.
+          grep -A1 'name: PR_REVIEWER_WEBHOOK_PORT' /var/tmp/render-minimal.yaml | grep -q 'value: "8080"'
+          grep -A1 'name: PR_REVIEWER_ADMIN_PORT' /var/tmp/render-minimal.yaml | grep -q 'value: "8081"'
+          # The ordinary topology renders end to end: two derived Services,
+          # one HTTPRoute with the dashboard + intake rules, a derived
+          # ServiceMonitor on the admin port, and the namespace-scoped worker
+          # RBAC (never a ClusterRole).
+          [ "$(grep -c '^kind: Service$' /var/tmp/render-minimal.yaml)" -eq 2 ]
+          grep -q '^kind: HTTPRoute$' /var/tmp/render-minimal.yaml
+          for path in /hook /admin /dashboard; do grep -Fq "value: $path" /var/tmp/render-minimal.yaml; done
+          grep -q '^kind: ServiceMonitor$' /var/tmp/render-minimal.yaml
+          grep -q 'port: 8081' /var/tmp/render-minimal.yaml
+          grep -q '^kind: Role$' /var/tmp/render-minimal.yaml
+          if grep -q '^kind: ClusterRole' /var/tmp/render-minimal.yaml; then
+            echo "::error::the minimal fixture must stay namespace-scoped (no ClusterRole)" >&2
+            exit 1
+          fi
+          # The two operator PVCs are consumed, not recreated: the chart adds
+          # no runs/workspace-cache claim of its own here.
+          awk '/^kind: Deployment$/,0' /var/tmp/render-minimal.yaml | grep -q 'claimName: pr-reviewer-runs'
+          awk '/^kind: Deployment$/,0' /var/tmp/render-minimal.yaml | grep -q 'claimName: pr-reviewer-workspace-cache'
+
+          # ── explicit overrides stay first-class ───────────────────────
+          # A separate advanced posture proves an operator can still pin the
+          # release coordinate exactly: the same minimal intent plus an
+          # exact-byte controller digest renders repository@digest.
+          helm template pr-reviewer "$chart" --namespace pr-reviewer -f "$minimal" \
+            --set-string controller.controllers.main.containers.main.image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            > /var/tmp/render-minimal-pinned.yaml
+          grep -q "image: ghcr.io/misospace/pr-reviewer-controller@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$" \
+            /var/tmp/render-minimal-pinned.yaml
+
       - name: kubeconform rendered output
         # kubeconform ships no maintained GitHub action; run the pinned
         # release binary with its CHECKSUMS-verified tarball instead. The
@@ -1219,3 +1331,6 @@ jobs:
           ./kubeconform -strict -skip ServiceMonitor \
             -schema-location default -schema-location "$crd_catalog" \
             -summary /var/tmp/render-standard-config.yaml
+          ./kubeconform -strict -skip ServiceMonitor \
+            -schema-location default -schema-location "$crd_catalog" \
+            -summary /var/tmp/render-minimal.yaml

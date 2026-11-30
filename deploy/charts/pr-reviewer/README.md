@@ -97,6 +97,8 @@ helm install pr-reviewer \
 
 Two standard layers state intent instead of internal wiring: the `config` section generates the controller's instance config (#1765), and the exposure sections derive the listener, Service, route, and monitor wiring (#1768). Each layer keeps its advanced escape hatch, and contradictory standard and advanced settings fail rendering instead of merging.
 
+Start from `examples/values-standard-minimal.yaml` (#1769): it composes both layers into one file carrying an ordinary production topology described only by environment-specific facts. CI renders it and fails the standard path if internal controller/worker composition reappears as operator configuration.
+
 ### Instance config (#1765, #1766)
 
 State the forge, the model, and the adopted repositories; the chart compiles them into the controller's #727 instance config and mounts it. No internal profile names or credential aliases to coordinate:
