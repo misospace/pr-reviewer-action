@@ -329,6 +329,49 @@ test("#1220: the Anthropic native harness advances its cache breakpoint after to
   assert.equal(secondMarkers, 3, "system + tools + latest transcript block");
 });
 
+test("#1790: the Anthropic verdict turn keeps the cached tools prefix, and a tool_use answer is no verdict", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  fs.writeFileSync(path.join(root, "src.ts"), "export const x = 1;\n");
+  const anthropicCall = {
+    content: [{ type: "tool_use", id: "a1", name: "read_file", input: { path: "src.ts" } }],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 100, output_tokens: 5 },
+  };
+  const anthropicDone = {
+    content: [{ type: "text", text: "evidence gathered" }],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 110, output_tokens: 4 },
+  };
+  // The closing turn answers with a tool call: the loop is over, so no result
+  // provider exists. It must be refused as no verdict, not parsed as one.
+  const anthropicToolUseVerdict = {
+    content: [{ type: "tool_use", id: "v1", name: "read_file", input: { path: "src.ts" } }],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 120, output_tokens: 9 },
+  };
+  const scripted = [anthropicCall, anthropicDone, anthropicToolUseVerdict];
+  const payloads: Array<Record<string, unknown>> = [];
+  let transportCalls = 0;
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_API_FORMAT: "anthropic" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      payloads.push(structuredClone(payload));
+      return scripted[transportCalls++];
+    },
+  }));
+  assert.equal(transportCalls, 3, "no runaway retry on a refused verdict");
+  // The verdict request keeps the byte-identical tools block and its stable
+  // cache breakpoint, so its prefix hits what the loop rounds cached.
+  assert.deepEqual(payloads[2]!.tools, payloads[1]!.tools);
+  const verdictMarkers = JSON.stringify(payloads[2]).match(/"cache_control"/g)?.length ?? 0;
+  assert.equal(verdictMarkers, 3, "system + tools + latest block ride the verdict request too");
+  assert.equal(result.native_loop_verdict_produced, undefined);
+  assert.equal(result.native_loop_verdict_status, "fallback");
+  assert.equal(result.native_loop_verdict_reason, "parse");
+  assert.match(String(result.native_loop_verdict_error), /tool calls/);
+});
+
 test("#1094: the accepted-verdict artifact is a PROJECTION — a gateway echo of a configured header VALUE never reaches disk", async () => {
   // #252: the hostile shape itself, not a benign stand-in. A gateway answers
   // HTTP 200 with a VALID verdict envelope and quotes the configured

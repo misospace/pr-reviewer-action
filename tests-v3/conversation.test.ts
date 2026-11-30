@@ -117,7 +117,7 @@ test("#1222: turn notes are append-only history and survive full-history verdict
   assert.ok(!collapsedMessages.some((m) => m.content === "note one" || m.content === "note two"));
 });
 
-test("verdict turn drops tools unconditionally and applies response_format", () => {
+test("OpenAI verdict turn drops tools, Anthropic keeps the cached tools prefix (#1790), response_format applies", () => {
   const c = new Conversation();
   c.addUser("hello");
   const plain = c.toRequestPayload("openai", "m", { verdictTurn: true });
@@ -140,8 +140,11 @@ test("verdict turn drops tools unconditionally and applies response_format", () 
   const anthropic = c.toRequestPayload("anthropic", "m", {});
   const aTools = anthropic.tools as Array<Record<string, unknown>>;
   assert.deepEqual(Object.keys(aTools[0]!).sort(), ["description", "input_schema", "name"]);
+  // #1790: the Anthropic verdict turn keeps the tools block BYTE-IDENTICAL to
+  // the loop turn's — dropping it diverged the request prefix right after
+  // `system`, re-billing the whole transcript on every closing turn.
   const aVerdict = c.toRequestPayload("anthropic", "m", { verdictTurn: true });
-  assert.equal(aVerdict.tools, undefined);
+  assert.deepEqual(aVerdict.tools, anthropic.tools);
 });
 
 test("#1220: Anthropic prompt caching advances through the growing native-loop transcript", () => {
@@ -201,6 +204,11 @@ test("#1220: Anthropic prompt caching advances through the growing native-loop t
   const verdictTail = verdictMessages.at(-1)!.content as Array<Record<string, unknown>>;
   assert.equal(verdictTail.at(-1)!.type, "text");
   assert.deepEqual(verdictTail.at(-1)!.cache_control, { type: "ephemeral" });
+  // #1790: the verdict request keeps the stable tools breakpoint too — without
+  // the tools block itself there is nothing at that position to match on.
+  const verdictTools = verdict.tools as Array<Record<string, unknown>>;
+  assert.equal(verdictTools.length, TOOL_SCHEMAS.length);
+  assert.deepEqual(verdictTools.at(-1)!.cache_control, { type: "ephemeral" });
 });
 
 test("collapsed verdict turn folds history into the system note and keeps a closing user turn", () => {
