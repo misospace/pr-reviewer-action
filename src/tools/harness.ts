@@ -38,7 +38,7 @@ import { fenceDelimiterFor, escapeCodeSpan } from "../context/fence.js";
 import { fenceSafeLength } from "../context/related-context.js";
 import { KNOWN_SECRET_REDACTED, containsKnownSecret, maskAndTruncate, maskDiagnostic, maskKnownSecrets, maskKnownSecretsDeep, MIN_KNOWN_SECRET_CONTENT_LEN } from "../context/redact.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
-import { endpointUrlCredentialOrEmpty } from "../transport/http.js";
+import { endpointUrlCredentialOrEmpty, TransportFailure } from "../transport/http.js";
 import { reframeForCorpus, renderRepoMapMarkdown, repoMapFromArtifact, trustFramingOverhead } from "../context/repo-map.js";
 import { parseVerdictResponse, verdictCompletionText } from "../model/verdict.js";
 // #1678 hardening: the closing-verdict requirement-decision contract (one
@@ -119,6 +119,7 @@ import {
 import { DEPENDENCY_EVIDENCE_KINDS } from "../classification/classify.js";
 import { normalizeUsageTelemetry, type UsageTelemetry } from "../model/telemetry.js";
 import { readTransportTiming, type TransportTiming } from "../transport/timing.js";
+import { classifyTerminalProviderFailure, type TerminalProviderReason } from "../transport/terminal.js";
 import {
   COVERAGE_NOTICE_MAX_ITEMS,
   computePartialCoverage,
@@ -980,6 +981,7 @@ export interface NativeVerdictOutcome {
    * the discarded initial non-streamed attempt; `retry_elapsed_sec` is the
    * retry's own time (null when the retry failed closed unsent). */
   transportRetry?: StreamedAttemptFailureRecord;
+  terminalProviderFailure?: TerminalProviderReason;
   /** #1678 hardening: present when the closing verdict failed the exact
    * requirement-decision contract and the turn spent (or refused) its ONE
    * bounded serialization-correction turn. Content-free by construction:
@@ -1093,6 +1095,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
   // `ai-response.<tier>.json` body below).
   const knownSecrets = callKnownSecrets(input.apiKey, input.extraHeaders, endpointUrlCredentialOrEmpty(input.baseUrl));
 
+  let terminalProviderFailure: TerminalProviderReason | undefined;
   const request = async (
     payload: Record<string, unknown>,
     // #1628's terminal cap for the #1687 retry: the caller may lower the
@@ -1121,6 +1124,14 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
       // reads the TYPED TransportFailure (kind/status/wire observation), never
       // a prose match on the described message.
       attemptProbes.push(null);
+      if (exc instanceof TransportFailure) {
+        const terminal = exc.terminalProviderReason !== undefined
+          ? { reason: exc.terminalProviderReason }
+          : exc.kind === "http_status"
+            ? classifyTerminalProviderFailure(exc)
+            : null;
+        if (terminal !== null) terminalProviderFailure = terminal.reason;
+      }
       return { response: null, transportError: exc instanceof Error ? exc.message : String(exc), thrown: exc };
     }
   };
@@ -1202,7 +1213,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
     detail = firstAttempt.transportError ?? "request failed";
   }
 
-  if (!ok && attemptedStream) {
+  if (!ok && attemptedStream && terminalProviderFailure === undefined) {
     retried = true;
     retryKind = "stream";
     streamFailureKind = reason;
@@ -1280,7 +1291,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
   // raise (a transport failure carries no token-cap evidence), and never a
   // third attempt: this branch cannot run when the #637 streamed fallback
   // already spent the turn's one retry (`retried`).
-  if (!ok && !attemptedStream && response === null && !retried && firstAttempt.thrown !== null) {
+  if (!ok && !attemptedStream && response === null && !retried && firstAttempt.thrown !== null && terminalProviderFailure === undefined) {
     const classification = classifyThrownStreamedAttempt(firstAttempt.thrown);
     if (VERDICT_TRANSIENT_RETRY_REASONS.has(classification.reason)) {
       retried = true;
@@ -1512,6 +1523,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
     timing,
     ...(finalDiagnostics !== null ? { diagnostics: finalDiagnostics } : {}),
     ...(finalBudgetRaisedTo !== null ? { budgetRaisedTo: finalBudgetRaisedTo } : {}),
+    ...(terminalProviderFailure !== undefined ? { terminalProviderFailure } : {}),
   };
 }
 
@@ -2802,6 +2814,7 @@ export type HarnessResult = Record<string, unknown> & {
   planning_error?: string;
   error?: string;
   stop_reason?: string;
+  terminal_provider_failure?: TerminalProviderReason;
   /** #1597: the distinct execution partitions written by every loop path
    * (issued / attempted-executed / ok-subset / refused / deduplicated),
    * under issued = executed + refused + deduplicated and
@@ -3785,7 +3798,9 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     return Object.keys(categories).length > 0 ? categories : null;
   };
 
+  let terminalProviderFailure: TerminalProviderReason | null = null;
   const postFn = async (payload: Record<string, unknown>, turn?: ToolTurnSignal, sidecar?: UsageAccumulator, explorationDeadlineSec?: number): Promise<unknown> => {
+    if (terminalProviderFailure !== null) throw new Error("terminal provider failure");
     // #1464 (review): the effective deadline is the exploration boundary for
     // the main loop's rounds and the whole-run deadline for everything else
     // (the closing verdict, the #1145 repair continuation). An
@@ -3841,6 +3856,7 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     let streamClassification: StreamedAttemptClassification | null = null;
     let streamFailureElapsedSec: number | null = null;
     let cancelledExc: unknown = null;
+    let turnTerminalProviderFailure: TerminalProviderReason | null = null;
     let transportFailed = false;
     const attemptStartMs = performance.now();
     try {
@@ -3848,9 +3864,19 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
       turn?.reportTiming?.(readTransportTiming(response));
     } catch (exc) {
       turn?.reportTiming?.(null);
-      if (!streamed) throw exc;
+      const terminalFailure = classifyThrownStreamedAttempt(exc);
+      if (exc instanceof TransportFailure && exc.terminalProviderReason !== undefined) {
+        turnTerminalProviderFailure = exc.terminalProviderReason;
+      } else if (terminalFailure.reason === "http_status" && exc instanceof TransportFailure) {
+        const providerFailure = classifyTerminalProviderFailure(exc);
+        if (providerFailure !== null) turnTerminalProviderFailure = providerFailure.reason;
+      }
+      if (!streamed) {
+        if (turnTerminalProviderFailure !== null) terminalProviderFailure = turnTerminalProviderFailure;
+        throw exc;
+      }
       transportFailed = true;
-      streamClassification = classifyThrownStreamedAttempt(exc);
+      streamClassification = terminalFailure;
       streamFailureElapsedSec = (performance.now() - attemptStartMs) / 1000;
       if (streamClassification.reason === "cancelled") cancelledExc = exc;
     }
@@ -3883,6 +3909,12 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
         turn?.reportStreamFailure?.(recordFor(null));
         log(`  native loop: streamed turn cancelled (${formatStreamedAttemptFailure(recordFor(null))}); not retried`);
         throw cancelledExc;
+      }
+      if (turnTerminalProviderFailure !== null) {
+        terminalProviderFailure = turnTerminalProviderFailure;
+        turn?.reportStreamFailure?.(recordFor(null));
+        log(`  native loop: terminal provider failure (${formatStreamedAttemptFailure(recordFor(null))}); not retried on this lane`);
+        throw new Error("terminal provider failure");
       }
       // #1199: tell the driver this turn fell back to a non-streamed call so
       // the round's telemetry records it (the summarizer request passes no
@@ -3935,6 +3967,16 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
         const retryElapsed = (performance.now() - retryStartMs) / 1000;
         turn?.reportStreamFailure?.(recordFor(retryElapsed));
         const retryClassification = classifyThrownStreamedAttempt(exc);
+        if (exc instanceof TransportFailure) {
+          const terminal = exc.terminalProviderReason !== undefined
+            ? { reason: exc.terminalProviderReason }
+            : retryClassification.reason === "http_status"
+              ? classifyTerminalProviderFailure(exc)
+              : null;
+          if (terminal !== null) {
+            terminalProviderFailure = terminal.reason;
+          }
+        }
         log(
           `  native loop: streamed turn fallback non-streamed FAILED (${formatStreamedAttemptFailure(recordFor(retryElapsed))})` +
           ` retry_reason=${retryClassification.reason}${retryClassification.status !== null ? ` status=${retryClassification.status}` : ""}`,
@@ -4192,6 +4234,8 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     },
   );
 
+  if (terminalProviderFailure !== null) input.result.terminal_provider_failure = terminalProviderFailure;
+
   if (outcome.stopReason === "investigation-complete" && completionCorpus.size > 0) {
     input.result.corpus_diff_covered_files = [...completionCorpus].sort();
   }
@@ -4414,6 +4458,11 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     if (outcome.error) input.result.native_loop_error = maskKnownSecrets(outcome.error, harnessSecrets);
     input.result.native_loop_usage = usageWithCacheRatio(usageAcc);
     input.result.native_loop_unrecorded_usage = unrecordedUsageRecord();
+    if (terminalProviderFailure !== null) {
+      input.result.terminal_provider_failure = terminalProviderFailure;
+      input.result.native_loop_verdict_status = "fallback";
+      input.result.native_loop_verdict_reason = "terminal-provider-failure";
+    }
     return false;
   }
 
@@ -4442,11 +4491,20 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     return true;
   }
 
+  // A typed permanent provider failure is authoritative for this lane for this
+  // run; the engine will route availability recovery to the configured fallback.
+  if (terminalProviderFailure !== null) {
+    input.result.terminal_provider_failure = terminalProviderFailure;
+    input.result.native_loop_verdict_status = "fallback";
+    input.result.native_loop_verdict_reason = "terminal-provider-failure";
+    input.result.native_loop_verdict_error = "primary provider lane failed terminally";
+  }
+
   // ── In-conversation verdict (#205, Option 1) ─────────────────────────────
   // On the Anthropic format the closing instruction rides in the same user
   // message as the trailing tool_result blocks (adjacent user turns are a
   // 400). Skipped when no reviewer prompt resolved.
-  if (reviewSystem) {
+  if (reviewSystem && terminalProviderFailure === null) {
     // #1627: the must_check rows the planner was shown — the proof index's
     // identity block. Read once from the harness-authored candidates
     // artifact (empty on every path that never injected the rows).
@@ -4695,6 +4753,15 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
             deps.deleteArtifact?.(`ai-response.${input.tier}.json`);
           }
         }
+        if (verdict.terminalProviderFailure !== undefined) {
+          terminalProviderFailure = verdict.terminalProviderFailure;
+          input.result.terminal_provider_failure = verdict.terminalProviderFailure;
+          input.result.native_loop_verdict_status = "fallback";
+          input.result.native_loop_verdict_reason = "terminal-provider-failure";
+          input.result.native_loop_verdict_error = "primary provider lane failed terminally";
+          log("  native_loop: terminal provider failure during closing verdict; skipping standard primary verdict");
+          return null;
+        }
         if (verdictAccepted) {
           input.result.native_loop_verdict_produced = true;
           input.result.native_loop_verdict_status = "accepted";
@@ -4749,6 +4816,12 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
   // #1199 (review round 5): token/cost telemetry (loop turns + verdict turn +
   // the unrecorded categories) — the aggregate snapshot and its derived records
   // are stamped together, at exactly this point.
+  if (terminalProviderFailure !== null) {
+    input.result.terminal_provider_failure = terminalProviderFailure;
+    input.result.native_loop_verdict_status = "fallback";
+    input.result.native_loop_verdict_reason = "terminal-provider-failure";
+    input.result.native_loop_verdict_error = "primary provider lane failed terminally";
+  }
   input.result.usage = usageWithCacheRatio(usageAcc);
   input.result.native_loop_unrecorded_usage = unrecordedUsageRecord();
   if (input.tier === "smart" && timeFn() >= deadline) {
