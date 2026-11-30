@@ -4852,6 +4852,29 @@ test("#1880: a proven terminal quota 429 stops native-loop retries on the primar
   assert.equal(artifact.terminal_provider_failure, "quota_exhausted");
 });
 
+test("#1882: terminal compaction failure prevents later native-loop requests", async () => {
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\\n+ change\\n");
+  const payloads: Array<Record<string, unknown>> = [];
+  const { result } = await runToolHarness(deps({
+    env: { ...withPrompt.env, AI_STREAM: "false", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_CONVERSATION_TOKENS: "1200" },
+    transport: async (_baseUrl, _apiFormat, payload) => {
+      payloads.push(structuredClone(payload) as Record<string, unknown>);
+      if (payloads.length === 1) return openAiCall("c1", "read_file", '{"path":"src.ts"}');
+      if (payloads.length === 2) return openAiCall("c2", "read_file", '{"path":"README.md"}');
+      throw new TransportFailure("http_status", "quota exhausted", {
+        status: 429,
+        body: JSON.stringify({ error: { code: "insufficient_quota" } }),
+      });
+    },
+    toolIo: {},
+  }));
+  assert.equal(payloads.length, 3, "two investigation requests and one compaction request; no later investigation or verdict request");
+  assert.equal(payloads[2]!.stream, false, "the terminal failure comes from the digest request");
+  assert.equal(result.terminal_provider_failure, "quota_exhausted");
+  assert.equal(result.native_loop_verdict_reason, "terminal-provider-failure");
+});
+
 test("#1880: a terminal closing-verdict failure reaches the harness artifact without retry", async () => {
   const { root, deps } = workspace();
   fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");

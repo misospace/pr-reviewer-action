@@ -4796,6 +4796,10 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
  * the same cap. */
 export { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES } from "../corpus/budgets.js";
 
+function terminalProviderReason(value: unknown): TerminalProviderReason | null {
+  return value === "quota_exhausted" || value === "model_unavailable" ? value : null;
+}
+
 /** review.sh: the primary call (native-verdict fast path, then the standard
  * corpus review) and the fallback on total primary failure. */
 async function producePrimaryReview(input: ReviewCallInput & {
@@ -4844,9 +4848,8 @@ async function producePrimaryReview(input: ReviewCallInput & {
 
   // native_loop in-conversation verdict (#205/#637): parse the harness's own
   // verdict response and skip the separate review call when it is reusable.
-  const terminalReason = harness?.terminal_provider_failure;
-  const terminalNativeLoopFailure = toolMode === "native_loop"
-    && (terminalReason === "quota_exhausted" || terminalReason === "model_unavailable");
+  const terminalReason = terminalProviderReason(harness?.terminal_provider_failure);
+  const terminalNativeLoopFailure = toolMode === "native_loop" && terminalReason !== null;
   if (toolMode === "native_loop" && !terminalNativeLoopFailure && harness?.native_loop_verdict_produced === true) {
     const responseBytes = ws.read("ai-response.primary.json");
     if (responseBytes !== null && responseBytes.length > 0) {
@@ -4980,6 +4983,13 @@ async function producePrimaryReview(input: ReviewCallInput & {
   });
   if (fallbackHarnessRan) {
     const fallbackHarness = safeJson(ws.read("tool-harness.fallback.json"));
+    const terminalFallbackFailure = terminalProviderReason(fallbackHarness?.terminal_provider_failure);
+    if (terminalFallbackFailure !== null) {
+      errorLog("fallback native_loop encountered a terminal provider failure; skipping the standard fallback verdict");
+      const outcome = handleModelFailure("Fallback model failed terminally", env.ON_MODEL_FAILURE ?? "fail");
+      if (outcome.action === "fail") throw new RunReviewError(outcome.reason);
+      return noticeResult(ws, outcome);
+    }
     const status = String(fallbackHarness?.stop_reason ?? fallbackHarness?.native_loop_degraded ?? "");
     const produced = fallbackHarness?.native_loop_verdict_produced === true;
     const responseBytes = ws.read("ai-response.fallback.json");
@@ -5292,6 +5302,11 @@ async function runSmartReview(input: SmartReviewInput): Promise<{ ok: boolean }>
         }
       }
       const smartHarness = safeJson(ws.read("tool-harness.smart.json")) ?? {};
+      const terminalFailure = terminalProviderReason(smartHarness.terminal_provider_failure);
+      if (terminalFailure !== null) {
+        errorLog(`smart native_loop encountered terminal provider failure (${terminalFailure}); skipping the standard smart verdict`);
+        return { ok: false };
+      }
       const status = String(smartHarness.stop_reason ?? smartHarness.native_loop_degraded ?? "");
       const produced = smartHarness.native_loop_verdict_produced === true;
       const failureReason = String(smartHarness.native_loop_verdict_reason ?? "");

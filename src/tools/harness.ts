@@ -3800,6 +3800,7 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
 
   let terminalProviderFailure: TerminalProviderReason | null = null;
   const postFn = async (payload: Record<string, unknown>, turn?: ToolTurnSignal, sidecar?: UsageAccumulator, explorationDeadlineSec?: number): Promise<unknown> => {
+    if (terminalProviderFailure !== null) throw new Error("terminal provider failure");
     // #1464 (review): the effective deadline is the exploration boundary for
     // the main loop's rounds and the whole-run deadline for everything else
     // (the closing verdict, the #1145 repair continuation). An
@@ -3973,7 +3974,6 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
               ? classifyTerminalProviderFailure(exc)
               : null;
           if (terminal !== null) {
-            turnTerminalProviderFailure = terminal.reason;
             terminalProviderFailure = terminal.reason;
           }
         }
