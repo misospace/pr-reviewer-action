@@ -339,9 +339,11 @@ export function validateCredentialPlan(value: unknown): WorkerCredentialPlan {
     }
   }
 const platform = value["platform"];
-if (platform !== "github" && platform !== "forgejo") {
-  // #740: 'gitlab' stays refused here until #1677 composition.
-  throw new CredentialPlanError("credential plan.platform must be 'github' or 'forgejo' ('gitlab' is refused until #1677)");
+if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
+  // #740/#1677: a GitLab run has its own credential family (the token the
+  // `PRIVATE-TOKEN` header carries); the plan names the platform it is
+  // scoped to.
+  throw new CredentialPlanError("credential plan.platform must be 'github', 'forgejo', or 'gitlab'");
 }
   const fork = value["fork"];
   if (typeof fork !== "boolean") {

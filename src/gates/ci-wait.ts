@@ -347,7 +347,17 @@ export async function runCiWait(deps: CiWaitDeps): Promise<number> {
   const clock = deps.formatClock ?? localClock;
   const nowSec = (): number => Math.floor(now() / 1000);
 
-  const token = env(deps, "GH_TOKEN") || env(deps, "GITHUB_TOKEN");
+  // The credential is the PLATFORM's own (#1677): a GitLab run authenticates
+  // with `GITLAB_TOKEN` (the seam attaches it as the `PRIVATE-TOKEN`
+  // header), never with a GitHub token. `auto` never selects GitLab, so the
+  // declared platform alone names the family — the gate never resolves the
+  // platform here, because a Tangled run must skip (not throw) as it always
+  // did.
+  const gitlabLane = (deps.env.PLATFORM ?? "").trim().toLowerCase() === "gitlab";
+  const token = gitlabLane
+    ? env(deps, "GITLAB_TOKEN")
+    : env(deps, "GH_TOKEN") || env(deps, "GITHUB_TOKEN");
+  const tokenName = gitlabLane ? "GITLAB_TOKEN" : "GH_TOKEN";
   const repo = env(deps, "REPO") || env(deps, "GITHUB_REPOSITORY");
   const prNumber = env(deps, "PR_NUMBER");
   const headShaHint = env(deps, "PR_HEAD_SHA");
@@ -373,7 +383,7 @@ export async function runCiWait(deps: CiWaitDeps): Promise<number> {
     return 0;
   }
   if (token === "" || repo === "" || prNumber === "") {
-    stderr("Missing GH_TOKEN, REPO, or PR_NUMBER for CI status check");
+    stderr(`Missing ${tokenName}, REPO, or PR_NUMBER for CI status check`);
     output("ci_status_skipped=true");
     return 0;
   }

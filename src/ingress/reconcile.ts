@@ -35,7 +35,7 @@
  */
 
 import { DIAGNOSTIC_MAX_CHARS, maskDiagnostic } from "../context/redact.js";
-import { reconciliationPollEvent } from "../events/normalize.js";
+import { normalizeGitLabProjectPath, reconciliationPollEvent } from "../events/normalize.js";
 import { normalizeRepoFullName } from "../platform/repo-identity.js";
 import { buildReviewJob } from "../jobs/generation.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
@@ -175,8 +175,12 @@ export async function reconcileRepositories(
     // The polled target identity in the normalizer's own canonical form,
     // so the per-entry scope check below uses the SAME definition the
     // normalizer derived `event.repoFullName` with (#1025) — case and
-    // whitespace differences never bypass the boundary.
-    const targetRepo = normalizeRepoFullName(rawRepo);
+    // whitespace differences never bypass the boundary. #1677: the identity
+    // grammar is the POLATFORM's own — a GitLab project is a NESTED path
+    // (`group/subgroup/project`), normalized by the same normalizer the
+    // GitLab intake's canonical events use, so a nested project converges
+    // with the intake instead of being reported as a failed repository.
+    const targetRepo = (options.platform === "gitlab" ? normalizeGitLabProjectPath : normalizeRepoFullName)(rawRepo);
     if (targetRepo === "") {
       failed.push(rawRepo);
       continue;

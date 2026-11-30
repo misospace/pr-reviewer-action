@@ -551,9 +551,10 @@ function validateCallInput(input: GatewayCallInput): string {
   if (typeof input.reservationId !== "string" || input.reservationId.length === 0 || input.reservationId.length > 128 || input.reservationId !== input.reservationId.trim()) {
     return "gateway call reservation id is malformed";
   }
-  if (input.platform !== "github" && input.platform !== "forgejo") {
-    // #740: 'gitlab' stays refused here until #1677 composition.
-    return "gateway call platform must be 'github' or 'forgejo' ('gitlab' is refused until #1677)";
+  if (input.platform !== "github" && input.platform !== "forgejo" && input.platform !== "gitlab") {
+    // #740/#1677: the platform is the run's FORGE scope, forwarded to the
+    // credential broker's resolution request — GitLab is a scope of its own.
+    return "gateway call platform must be 'github', 'forgejo', or 'gitlab'";
   }
   if (typeof input.installationId !== "string" || input.installationId.length > 128) {
     return "gateway call installation id is malformed";

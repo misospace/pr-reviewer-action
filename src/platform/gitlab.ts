@@ -19,6 +19,12 @@
  * - project identity is a NESTED path validated by `parseGitLabProjectPath`
  *   and percent-encoded into `/projects/:id` by `gitlabProjectScopedUrl`;
  * - `prNumber` is the merge-request IID (project-scoped, like a PR number);
+ * - the open-MR listing projects the list payload onto the SAME GitHub-PR
+ *   shape the single-MR read produces, so the reconciliation poll reads one
+ *   vocabulary whatever the forge's own payload looks like;
+ * - the repo-less reads (the authenticated identity, the project-member
+ *   permission, the merge-request note) are module-level functions beside
+ *   the adapter: the controller composes them, it never speaks the wire;
  * - the MR payload carries `diff_refs` for the head/base shas and only
  *   `source_project_id`/`target_project_id` for the fork picture — the source
  *   project PATH is proven by the `source_project_id === target_project_id`
@@ -67,6 +73,62 @@ function gitlabUserLogin(user: unknown): string | undefined {
 function gitlabNumericId(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
+
+/** Fold the merge request's own source-branch head sha into the
+ * `diff_refs` block the PR-shape projection reads, for the instances whose
+ * LIST payload carries no `diff_refs` (the single-MR read always has it).
+ * The head is proven by whichever field the forge reported — never by
+ * neither: an MR with no head sha at all keeps an empty one, and the
+ * reconciliation poll then has no head to review. */
+function withHeadShaFallback(row: Record<string, unknown>): Record<string, unknown> {
+  const diffRefs = isObject(row.diff_refs) ? row.diff_refs : {};
+  if (typeof diffRefs.head_sha === "string" && diffRefs.head_sha !== "") return row;
+  const sha = typeof row.sha === "string" ? row.sha : "";
+  if (sha === "") return row;
+  return { ...row, diff_refs: { ...diffRefs, head_sha: sha } };
+}
+
+/** The validated REST base and origin of an instance WEB BASE: the GitLab
+ * adapters append `/api/v4` themselves, so a caller passes the web base and
+ * never a base that already carries the API path. */
+function gitlabApiBase(baseUrl: string): { readonly apiBase: string; readonly origin: string } {
+  const parsed = parsePlatformBaseUrl(baseUrl, "GitLab API base URL");
+  return { apiBase: `${parsed.base}/api/v4`, origin: parsed.origin };
+}
+
+/** The transport options every GitLab read carries: NO Authorization
+ * channel (the credential is the `PRIVATE-TOKEN` header the fetch wrapper
+ * attaches), the caller's timeout, and the validated origin the target must
+ * match. */
+function gitlabRequestOptions(options: {
+  readonly origin: string;
+  readonly fetchImpl: FetchLike;
+  readonly accept?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+}): Parameters<typeof requestJson>[1] {
+  return {
+    token: undefined,
+    accept: options.accept,
+    timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    fetchImpl: options.fetchImpl,
+    allowedOrigin: options.origin,
+  };
+}
+
+/** A GitLab username: the account a project membership is looked up for.
+ * GitLab usernames are letters, digits, `_`, `-` and `.`; anything else
+ * (including the empty string) names no account and proves nothing. */
+const GITLAB_LOGIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** A canonical note id: the digits a GitLab note carries. */
+const GITLAB_NOTE_ID_PATTERN = /^[1-9][0-9]{0,18}$/;
+
+/** The bounds of the note lookup: the merge requests of the project that
+ * are examined (most recently updated first) and the notes read per merge
+ * request. Both are hard bounds — the lookup is a bounded scan, never an
+ * unbounded walk of the project. */
+const GITLAB_NOTE_SCAN_MERGE_REQUESTS = 25;
+const GITLAB_NOTE_SCAN_PAGE_SIZE = 100;
 
 /** Wrap a fetch implementation so every request carries the GitLab
  * `PRIVATE-TOKEN` credential, preserving whatever headers the transport
@@ -188,6 +250,228 @@ export function gitlabPermissionFromAccessLevel(accessLevel: unknown): string | 
   return "none";
 }
 
+/** The open state word GitLab reports (`state: "opened"`), translated into
+ * the shared state vocabulary ("open"/"closed", #1301). ONLY that word is
+ * translated: every other value — "locked", "merged", an unknown one, an
+ * absent one — stays as it was, so a partial read is never evidence that
+ * the merge request is open. */
+export function gitlabPrStateWord(state: unknown): unknown {
+  return state === "opened" ? "open" : state;
+}
+
+/** The instance-level options every repo-less GitLab read takes. */
+export interface GitLabInstanceOptions {
+  /** The instance WEB BASE (the REST base is this + `/api/v4`). */
+  readonly baseUrl: string;
+  /** The RAW access token; it rides the `PRIVATE-TOKEN` header only. */
+  readonly token?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly fetchImpl?: FetchLike | undefined;
+}
+
+/**
+ * The login this token posts as (`GET /user` → `username`).
+ *
+ * REPO-LESS on purpose: the read adapter and the publish API are both
+ * project-scoped (their constructors validate a project path), but the
+ * controller's own identity probe names no project. Any failure is null —
+ * the caller fails closed on an unproven identity.
+ */
+export async function gitlabAuthenticatedIdentity(options: GitLabInstanceOptions): Promise<string | null> {
+  const { apiBase, origin } = gitlabApiBase(options.baseUrl);
+  try {
+    const { status, data } = await requestJson(
+      `${apiBase}/user`,
+      gitlabRequestOptions({
+        origin,
+        fetchImpl: gitlabFetch(options.token, options.fetchImpl ?? fetch),
+        accept: "application/json",
+        timeoutMs: options.timeoutMs,
+      }),
+    );
+    if (status !== 200) return null;
+    return gitlabUserLogin(data) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The outcome of a project-member permission read. */
+export type GitLabMemberPermissionResult =
+  | {
+      readonly ok: true;
+      /** The seam's permission vocabulary ("admin" | "write" | "read" | "none"). */
+      readonly permission: string;
+      /** The membership payload's OWN account — the subject the reading is
+       * about, never the username the lookup asked for. */
+      readonly subjectLogin: string;
+    }
+  | {
+      readonly ok: false;
+      /** `unknown-account`: the username resolved to no account at all;
+       * `unusable-payload`: the membership carried no usable access level;
+       * `not-visible`: the membership read answered 404 — GitLab hides a
+       * member the caller may not see behind the SAME 404, so it is NOT the
+       * forge's "not a member" answer; `unreadable`: any other failed read. */
+      readonly reason: "unknown-account" | "unusable-payload" | "not-visible" | "unreadable";
+      /** The HTTP status the read answered with; 0 when the request never
+       * completed (a transport failure). */
+      readonly status: number;
+    };
+
+/**
+ * The project membership of one account, as the seam's permission vocabulary
+ * plus the membership payload's own subject account.
+ *
+ * `members/all` is keyed by USER ID, so the lookup resolves the username
+ * first (`GET /users?username=`) and then reads the membership
+ * (`GET /projects/:id/members/all/:user_id`). `members/all` is the
+ * INHERITED list — a member of a parent namespace counts — which is what a
+ * nested project's authority question is about.
+ *
+ * The failure reasons are the honest ones (see
+ * {@link GitLabMemberPermissionResult}): a 404 stays UNPROVEN rather than
+ * becoming a "no permission" reading, because GitLab answers the same 404
+ * for a member the caller may not see.
+ */
+export async function gitlabMemberPermission(
+  options: GitLabInstanceOptions & { readonly repo: string; readonly login: string },
+): Promise<GitLabMemberPermissionResult> {
+  const { apiBase, origin } = gitlabApiBase(options.baseUrl);
+  const path = parseGitLabProjectPath(options.repo);
+  if (path === null) {
+    throw new Error(`Invalid GitLab project path: ${gitlabProjectPathForDiagnostics(options.repo)}`);
+  }
+  if (!GITLAB_LOGIN_PATTERN.test(options.login)) {
+    return { ok: false, reason: "unknown-account", status: 0 };
+  }
+  const requestOptions = gitlabRequestOptions({
+    origin,
+    fetchImpl: gitlabFetch(options.token, options.fetchImpl ?? fetch),
+    timeoutMs: options.timeoutMs,
+  });
+  let userId: number | null = null;
+  let userStatus = 0;
+  try {
+    const { status, data } = await requestJson(
+      `${apiBase}/users?username=${encodeURIComponent(options.login)}`,
+      requestOptions,
+    );
+    userStatus = status;
+    if (status === 200 && Array.isArray(data)) {
+      for (const row of data) {
+        if (!isObject(row)) continue;
+        const id = gitlabNumericId(row.id);
+        if (id === null) continue;
+        const username = typeof row.username === "string" ? row.username : "";
+        if (username.toLowerCase() === options.login.toLowerCase()) {
+          userId = id;
+          break;
+        }
+      }
+    }
+  } catch {
+    return { ok: false, reason: "unreadable", status: 0 };
+  }
+  if (userId === null) {
+    return userStatus === 200
+      ? { ok: false, reason: "unknown-account", status: 200 }
+      : { ok: false, reason: "unreadable", status: userStatus };
+  }
+  const url = gitlabProjectScopedUrl(apiBase, path, "/members/all/", String(userId));
+  if (url === null) return { ok: false, reason: "unreadable", status: 0 };
+  let status = 0;
+  let data: unknown = null;
+  try {
+    const result = await requestJson(url, requestOptions);
+    status = result.status;
+    data = result.data;
+  } catch {
+    return { ok: false, reason: "unreadable", status: 0 };
+  }
+  if (status === 404) return { ok: false, reason: "not-visible", status: 404 };
+  if (status !== 200) return { ok: false, reason: "unreadable", status };
+  const permission = isObject(data) ? gitlabPermissionFromAccessLevel(data.access_level) : null;
+  if (permission === null) return { ok: false, reason: "unusable-payload", status };
+  const subjectLogin = isObject(data) && typeof data.username === "string" ? data.username : "";
+  return { ok: true, permission, subjectLogin };
+}
+
+/**
+ * The body of one merge-request note, by its canonical note id.
+ *
+ * GitLab addresses a note through its MERGE REQUEST, and a caller that
+ * knows only the project and the note id has to find that merge request
+ * first: the project's most RECENTLY UPDATED merge requests are read (a
+ * note was just posted, so its merge request heads the list). The scan is
+ * BOUNDED — one page of the project's merge requests, at most
+ * {@link GITLAB_NOTE_SCAN_MERGE_REQUESTS} of them examined, one page of
+ * notes per merge request.
+ *
+ * `null` when no such note was found (or the project could not be read):
+ * the caller fails closed. An EMPTY body is returned as "" — the caller
+ * decides what an empty body means.
+ */
+export async function gitlabMergeRequestNoteBody(
+  options: GitLabInstanceOptions & { readonly repo: string; readonly commentId: string },
+): Promise<string | null> {
+  const { apiBase, origin } = gitlabApiBase(options.baseUrl);
+  const path = parseGitLabProjectPath(options.repo);
+  if (path === null) {
+    throw new Error(`Invalid GitLab project path: ${gitlabProjectPathForDiagnostics(options.repo)}`);
+  }
+  if (!GITLAB_NOTE_ID_PATTERN.test(options.commentId)) return null;
+  const requestOptions = gitlabRequestOptions({
+    origin,
+    fetchImpl: gitlabFetch(options.token, options.fetchImpl ?? fetch),
+    timeoutMs: options.timeoutMs,
+  });
+  const listUrl = gitlabProjectScopedUrl(
+    apiBase,
+    path,
+    "/merge_requests",
+    `?state=all&order_by=updated_at&sort=desc&per_page=${GITLAB_NOTE_SCAN_PAGE_SIZE}`,
+  );
+  if (listUrl === null) return null;
+  let listed: unknown[] = [];
+  try {
+    const { status, data } = await requestJson(listUrl, requestOptions);
+    if (status !== 200 || !Array.isArray(data)) return null;
+    listed = data;
+  } catch {
+    return null;
+  }
+  let examined = 0;
+  for (const row of listed) {
+    if (examined >= GITLAB_NOTE_SCAN_MERGE_REQUESTS) break;
+    if (!isObject(row)) continue;
+    const iid = gitlabNumericId(row.iid);
+    if (iid === null) continue;
+    examined += 1;
+    const notesUrl = gitlabProjectScopedUrl(
+      apiBase,
+      path,
+      "/merge_requests/",
+      `${iid}/notes?per_page=${GITLAB_NOTE_SCAN_PAGE_SIZE}`,
+    );
+    if (notesUrl === null) continue;
+    let notes: unknown[] = [];
+    try {
+      const { status, data } = await requestJson(notesUrl, requestOptions);
+      if (status !== 200 || !Array.isArray(data)) continue;
+      notes = data;
+    } catch {
+      continue;
+    }
+    for (const note of notes) {
+      if (!isObject(note)) continue;
+      if (String(note.id) !== options.commentId) continue;
+      return typeof note.body === "string" ? note.body : "";
+    }
+  }
+  return null;
+}
+
 /**
  * GitLab REST adapter implementing the platform read seam (#740).
  *
@@ -245,15 +529,14 @@ export class GitLabAdapter implements PlatformReadAdapter {
   }
 
   private options(accept?: string, timeoutMs?: number): Parameters<typeof requestJson>[1] {
-    return {
-      // GitLab never uses the Authorization header here: the credential is
-      // the PRIVATE-TOKEN header the constructor's fetch wrapper attaches.
-      token: undefined,
+    // GitLab never uses the Authorization header here: the credential is
+    // the PRIVATE-TOKEN header the constructor's fetch wrapper attaches.
+    return gitlabRequestOptions({
+      origin: this.origin,
+      fetchImpl: this.fetchImpl,
       accept,
       timeoutMs: timeoutMs ?? this.timeoutMs,
-      fetchImpl: this.fetchImpl,
-      allowedOrigin: this.origin,
-    };
+    });
   }
 
   /** One read; every failure maps onto the {@link ReadResult} error channel
@@ -562,6 +845,85 @@ export class GitLabAdapter implements PlatformReadAdapter {
         if (data.length < GITLAB_LIST_PAGE_SIZE) break;
       }
       return normalizeForgejoConversationComments(all);
+    });
+  }
+
+  /** The source project's `path_with_namespace`, resolved ONCE per distinct
+   * source project id and cached for the listing. `null` when the read
+   * failed or the payload carried no usable path — an UNPROVEN source
+   * project, never a guessed one. */
+  private async resolveSourceProjectPath(
+    sourceProjectId: number,
+    cache: Map<number, string | null>,
+  ): Promise<string | null> {
+    const cached = cache.get(sourceProjectId);
+    if (cached !== undefined) return cached;
+    let resolved: string | null = null;
+    try {
+      const { status, data } = await requestJson(this.projectByIdUrl(sourceProjectId), await this.options());
+      if (status === 200 && isObject(data) && typeof data.path_with_namespace === "string") {
+        resolved = parseGitLabProjectPath(data.path_with_namespace);
+      }
+    } catch {
+      resolved = null;
+    }
+    cache.set(sourceProjectId, resolved);
+    return resolved;
+  }
+
+  /** The project's OPEN merge requests, projected onto the GitHub-PR shape
+   * the reconciliation poll consumes (`reconciliationPollEvent`): the MR iid
+   * as the PR number, the head/base shas from `diff_refs`, the target
+   * project path as the repository identity.
+   *
+   * `GET /projects/:id/merge_requests?state=opened`, paged with this
+   * adapter's own page size and page cap. A failed page FAILS the whole
+   * read (the Forgejo listing's posture): a partial listing would present a
+   * project as having fewer open MRs than it has — the silent degradation
+   * the reconciliation poll cannot detect.
+   *
+   * The FORK picture: GitLab's list payload carries only
+   * `source_project_id`/`target_project_id`, so a cross-project MR's source
+   * path is resolved through ONE `GET /projects/:id` read per DISTINCT
+   * source project (cached for the listing). A source project that cannot
+   * be resolved leaves the MR's head repository UNPROVEN — the projection
+   * then reports no head repository, which the shared fork derivation reads
+   * as a fork (fail closed), never as "same repository". */
+  async listOpenMergeRequests(): Promise<ReadResult<unknown[]>> {
+    return this.read(async () => {
+      const all: unknown[] = [];
+      const sourcePaths = new Map<number, string | null>();
+      for (let page = 1; page <= GITLAB_LIST_MAX_PAGES; page += 1) {
+        const { status, data } = await requestJson(
+          this.projectUrl("/merge_requests", `?state=opened&per_page=${GITLAB_LIST_PAGE_SIZE}&page=${page}`),
+          await this.options(),
+        );
+        if (status !== 200 || !Array.isArray(data)) {
+          throw new Error(`gitlab merge request page ${page} failed with status ${status}`);
+        }
+        for (const row of data) {
+          if (!isObject(row)) continue;
+          const sourceProjectId = gitlabNumericId(row.source_project_id);
+          const targetProjectId = gitlabNumericId(row.target_project_id);
+          let sourceProjectPath = "";
+          if (sourceProjectId !== null && targetProjectId !== null) {
+            sourceProjectPath = sourceProjectId === targetProjectId
+              ? this.repo
+              : (await this.resolveSourceProjectPath(sourceProjectId, sourcePaths)) ?? "";
+          }
+          const projected = prToGitlabPrShape(
+            withHeadShaFallback(row),
+            this.repo,
+            sourceProjectPath,
+          );
+          if (projected !== null) all.push(projected);
+        }
+        if (data.length < GITLAB_LIST_PAGE_SIZE) break;
+        if (page === GITLAB_LIST_MAX_PAGES) {
+          throw new Error("gitlab merge request listing exceeded the page cap");
+        }
+      }
+      return all;
     });
   }
 

@@ -87,6 +87,66 @@ test("a Gitea-declared mirror acquires the family's PR refs and records the fami
   }
 });
 
+// #1677: a GitLab repository identity is a NESTED project path
+// (`group/subgroup/project`), so the mirror directory is keyed by the FULL
+// path — the two-segment grammar cannot address it, and a nested path never
+// shares a directory with another platform's project of the same name.
+test("mirrorDirName: a GitLab project path is nested and keyed whole (#1677)", () => {
+  const nested = mirrorDirName("gitlab", "group/subgroup/project");
+  assert.match(nested, /^[0-9a-f]{64}\.git$/);
+  assert.notEqual(
+    nested,
+    mirrorDirName("gitlab", "group/project"),
+    "the digest is keyed by the FULL project path",
+  );
+  assert.notEqual(
+    nested,
+    mirrorDirName("forgejo", "group/project"),
+    "a GitLab mirror never shares a two-segment project's directory",
+  );
+  assert.throws(
+    () => mirrorDirName("github", "group/subgroup/project"),
+    AcquisitionError,
+    "the two-segment forges still refuse a nested path",
+  );
+  assert.throws(() => mirrorDirName("gitlab", "single-segment"), AcquisitionError);
+  assert.throws(() => mirrorDirName("gitlab", "group/../escape"), AcquisitionError);
+});
+
+test("a GitLab-declared mirror acquires the merge-request refs of the nested project path (#1677)", async () => {
+  const fixture = await startGitHttpFixture();
+  try {
+    await initRepo(fixture, "group/subgroup/project");
+    const mrHead = await fixture.commit(
+      "group/subgroup/project",
+      "mr.txt",
+      "mr-only\n",
+      "mr head commit",
+      "refs/merge-requests/7/head",
+    );
+    const root = await tempRoot();
+    try {
+      const cache = new MirrorCache({
+        rootDir: root,
+        platform: "gitlab",
+        repoFullName: "group/subgroup/project",
+        cloneUrl: `${fixture.baseUrl}/group/subgroup/project.git`,
+      });
+      assert.equal(cache.platform, "gitlab", "the mirror carries the declared platform");
+      const info = await cache.ensureMirror();
+      assert.equal(
+        git(info.mirrorPath, ["cat-file", "-t", mrHead]).trim(),
+        "commit",
+        "the GitLab merge-request head ref is acquired",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("ensureMirror: a refused git spawn reports the launch reason, not exited unknown (#1722)", async () => {
   const root = await tempRoot();
   try {

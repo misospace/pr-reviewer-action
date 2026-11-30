@@ -133,6 +133,16 @@ forges:
     credential: forge-cred
 `;
 
+/** #1677: GitLab is a wire family of its own — the endpoint is the instance
+ * WEB BASE (the platform adapters append `/api/v4` themselves). */
+const GITLAB_INSTANCE_CONFIG = `${MIN_INSTANCE_CONFIG}
+forges:
+  - name: primary
+    kind: gitlab
+    endpoint: https://gitlab.example.com
+    credential: forge-cred
+`;
+
 /** #1711: the #727 operator contract taken literally — no
  * `evidence-profiles`, no `default-evidence-profile`. The doc's example
  * carries `default-evidence-profile: null`, and Action-mode parity makes
@@ -619,6 +629,128 @@ test("an instance config with no evidence profiles composes: 'no providers' is e
   const code = await started.stop();
   assert.equal(code, 0);
   assert.equal(started.daemon.stopped, true);
+});
+
+test("a gitlab instance without GITLAB_TOKEN: exit 2 (no forge integration)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctl-gl-notoken-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, GITLAB_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  try {
+    const stderr = captureStderr();
+    stderr.attach();
+    try {
+      const code = await controllerMain([], env);
+      assert.equal(code, 2);
+      assert.match(
+        stderr.lines().join(""),
+        /serves gitlab but no GitLab token is configured \(GITLAB_TOKEN\)/,
+      );
+    } finally {
+      stderr.detach();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  }
+});
+
+test("a gitlab instance with the Forgejo-only auth mode is refused (#1677)", async () => {
+  // The GitLab family's own reader owns the cross-family refusal: a GitLab
+  // run never authenticates by the Forgejo/Gitea-family Authorized
+  // Integration flow, so the startup refusal names THAT reason — not a
+  // misleading "no token".
+  const dir = mkdtempSync(join(tmpdir(), "ctl-gl-crossfamily-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, GITLAB_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  env.GITLAB_TOKEN = "glpat-token";
+  env.FORGEJO_AUTH_METHOD = "authorized_integration";
+  try {
+    const stderr = captureStderr();
+    stderr.attach();
+    try {
+      const code = await controllerMain([], env);
+      assert.equal(code, 2);
+      assert.match(stderr.lines().join(""), /GitLab runs do not support the Forgejo authorized_integration auth mode/);
+    } finally {
+      stderr.detach();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  }
+});
+
+test("a gitlab instance with the inert default auth method is not refused (#1677)", async (t) => {
+  // `forgejo-auth-method` defaults to "token" for EVERY run, and the stage
+  // env projects it into every run of every platform. It is inert for a
+  // GitLab run, so it must not refuse one — only the Forgejo-only
+  // `authorized_integration` mode is a cross-family misconfiguration.
+  const dir = mkdtempSync(join(tmpdir(), "ctl-gl-defaultauth-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, GITLAB_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  env.GITLAB_TOKEN = "glpat-token";
+  env.FORGEJO_AUTH_METHOD = "token";
+
+  let handle: ControllerMainHandle | null = null;
+  const stderr = captureStderr();
+  stderr.attach();
+  const running = controllerMain([], env, {
+    controlPlane: new InMemoryControlPlaneStore(),
+    executors: { local: () => new FakeExecution() },
+    onReady: (ready) => {
+      handle = ready;
+    },
+  });
+  t.after(async () => {
+    if (handle !== null) await handle!.stop().catch(() => undefined);
+    await running.catch(() => undefined);
+    stderr.detach();
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  });
+  await waitFor(() => handle !== null);
+  assert.notEqual(handle, null);
+  assert.match(stderr.lines().join(""), /platform=gitlab/);
+});
+
+test("a gitlab instance starts with GITLAB_TOKEN (#1677)", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ctl-gl-ok-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, GITLAB_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  env.GITLAB_TOKEN = "glpat-token";
+
+  let handle: ControllerMainHandle | null = null;
+  const stderr = captureStderr();
+  stderr.attach();
+  const running = controllerMain([], env, {
+    controlPlane: new InMemoryControlPlaneStore(),
+    executors: { local: () => new FakeExecution() },
+    onReady: (ready) => {
+      handle = ready;
+    },
+  });
+  t.after(async () => {
+    if (handle !== null) await handle.stop().catch(() => undefined);
+    await running.catch(() => undefined);
+    stderr.detach();
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  });
+  await waitFor(() => handle !== null);
+  assert.notEqual(handle, null);
+
+  // The REAL GitLab capability composition is what started (no injected
+  // forge fake): the startup summary names the served platform.
+  assert.match(stderr.lines().join(""), /platform=gitlab/);
+
+  // The graceful stop drains and exits 0, exactly the successful-boot contract.
+  const code = await handle!.stop();
+  assert.equal(code, 0);
+  assert.equal(handle!.daemon.stopped, true);
 });
 
 test("a gitea-kind instance without FORGEJO_TOKEN refuses startup (#1682)", async () => {
