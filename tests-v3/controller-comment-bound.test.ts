@@ -11,7 +11,7 @@
  * a size refusal cannot be fixed by a retry (the worker's bytes are
  * final), and publishing-with-result records are exempt from expiry
  * settlement with no terminal retry cap, so the publisher settles the
- * queue record and closes the run as failed instead of returning `false`.
+ * queue record and closes the run as failed with a `refused` disposition.
  * A pre-fix record already holding an oversized persisted payload is
  * settled terminally on replay too: the durable record closes failed
  * instead of retrying the renderer's fail-closed throw forever.
@@ -47,7 +47,7 @@ import {
   PUBLICATION_PAYLOAD_MAX_CHARS,
   newRunRecord,
 } from "../src/state/index.js";
-import { newJobRecord, withState } from "../src/queue/index.js";
+import { newJobRecord, withState, type PublishDisposition } from "../src/queue/index.js";
 import type { JobRecord } from "../src/queue/types.js";
 import type { ReviewJob } from "../src/jobs/types.js";
 
@@ -189,7 +189,7 @@ interface Harness {
   readonly store: InMemoryControlPlaneStore;
   readonly forge: FakeForge;
   readonly runsRoot: string;
-  publish(record: JobRecord): Promise<boolean>;
+  publish(record: JobRecord): Promise<PublishDisposition>;
 }
 
 function setup(): Harness {
@@ -254,10 +254,10 @@ test("#1558: an artifact whose payload overflows the comment envelope is refused
   assert.equal(durableResultPayloadFitsCeiling(canonical), false);
   writeArtifacts(h.runsRoot, "job-1", review);
   await plantRun(h.store, "job-1");
-  // TERMINAL settlement: `true` (the queue record settles). Returning
-  // `false` would retry forever — publishing-with-result is exempt from
+  // TERMINAL settlement: `refused` settles the queue record. Returning
+  // `retry` would retry forever — publishing-with-result is exempt from
   // expiry settlement and publication retries have no attempt cap.
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   // No durable publication record: the payload cannot be persisted by
   // contract, and there is nothing to replay.
   assert.equal(await h.store.getPublication("job-1"), null);
@@ -277,7 +277,7 @@ test("#1558: an artifact FILE past the payload byte cap is refused terminally to
   const review = { blob: "a".repeat(FORGE_COMMENT_MAX_BYTES + 16) };
   writeArtifacts(h.runsRoot, "job-1", review);
   await plantRun(h.store, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(await h.store.getPublication("job-1"), null);
   const run = await h.store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
@@ -301,7 +301,7 @@ test("#1558: an oversized artifact FILE settles terminally; an oversized ENVELOP
     "utf8",
   );
   await plantRun(h.store, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), false);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   assert.equal(await h.store.getPublication("job-1"), null);
   const run = await h.store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
@@ -318,8 +318,8 @@ test("#1558: a refused size verdict is stable across replays — no durable muta
   // A restarted controller re-fires publish on the same record: the
   // refusal settles again identically (already-terminal run is a no-op
   // mirror), never mutating durable state toward a write.
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(await h.store.getPublication("job-1"), null);
 });
 
@@ -354,7 +354,7 @@ test("#1558: a pre-fix record holding an oversized persisted payload settles ter
       },
     },
   ]);
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   // The durable record closes as failed with the bounded reason — the
   // replayed payload was never written to the forge.
   const persisted = await h.store.getPublication("job-1");
@@ -367,7 +367,7 @@ test("#1558: a pre-fix record holding an oversized persisted payload settles ter
   assert.match(run.failureReason, /does not fit the comment ceiling/);
   // A restarted controller re-fires publish on the same record: the
   // terminal settlement is stable, never mutating toward a write.
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
 });
 
 test("#1558: a payload that fits the comment envelope right down to the byte publishes", async (t) => {
@@ -390,7 +390,7 @@ test("#1558: a payload that fits the comment envelope right down to the byte pub
     h.forge.payloads.push(input.resultPayload);
     return { publicationId: "github-comment:99" };
   };
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   assert.equal(h.forge.payloads.length, 1);
   const persisted = await h.store.getPublication("job-1");
   assert.ok(persisted !== null);
@@ -407,7 +407,7 @@ test("#1558: a normal-sized review artifact is untouched by the ceiling admissio
     h.forge.payloads.push(input.resultPayload);
     return { publicationId: "github-comment:100" };
   };
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   assert.deepEqual(h.forge.payloads, [JSON.stringify(REVIEW_ARTIFACT)]);
   const persisted = await h.store.getPublication("job-1");
   assert.ok(persisted !== null);

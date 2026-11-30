@@ -37,6 +37,7 @@ export type {
   ExecutionOutcome,
   JobExecutor,
   JobPublisher,
+  PublishDisposition,
   SchedulerOptions,
   EnqueueDisposition,
   EnqueueResult,
