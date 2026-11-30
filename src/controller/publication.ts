@@ -39,12 +39,15 @@
  * (`validatePublication` refuses, never normalizes, a payload that is not
  * a fixed point of the producer's verdict-content sanitizer).
  *
- * Terminal semantics: `published`, a refused-as-stale/expired result, and
- * a deterministic size refusal (#1558) all return `true` (the queue record
- * settles; a stale result must never be retried forever against a moved
- * head — the durable publication record explains why nothing was written).
- * So does a persisted publication record that fails the CURRENT record
- * validator (#1561): a pre-fix record whose `resultPayload` passes its
+ * Terminal semantics (#1792): the seam reports WHAT became of the
+ * publication, not just that it settled. `published` means the result is
+ * on the forge; a refused-as-stale/expired result, a deterministic size
+ * refusal (#1558), and a persisted publication record that fails the
+ * CURRENT record validator (#1561) return `refused` with the bounded
+ * reason (the queue generation settles `failed` with that reason, matching
+ * the run mirror's account, and a stale result is never retried forever
+ * against a moved head — the durable publication record explains why
+ * nothing was written). A pre-fix record whose `resultPayload` passes its
  * write-time validation but fails a rule added since is refused by the
  * boundary on every replay — no attempt can be recorded against it (the
  * mutation revalidates the whole record and throws), the payload must not
@@ -55,15 +58,15 @@
  * queue's deadline/expiry settlement and publication retries carry no
  * terminal attempt limit, so the size refusals — which no retry can fix,
  * the artifact's bytes are final once the worker completed — are settled
- * HERE; returning `false` for one would strand the record in `publishing`
- * forever. A forge failure returns `false`: the
+ * HERE; a retry verdict for one would strand the record in `publishing`
+ * forever. A forge failure returns `retry`: the
  * scheduler retries later, and the retry path reads the payload from the
  * durable record — the worker's artifact file is consulted exactly once.
  *
  * ENVELOPE REFUSALS (#1560): a `publishing` record holding its durable
  * result is exempt from the queue's deadline/expiry settlement and
- * publication retries carry no terminal attempt limit, so a retry-later
- * `false` on a refusal that no retry can fix strands the record forever.
+ * publication retries carry no terminal attempt limit, so a retry verdict
+ * on a refusal that no retry can fix strands the record forever.
  * The envelope read therefore splits its failures: a CONTENT verdict on a
  * fully read envelope (not JSON, contract-invalid, a foreign correlation
  * identity, a non-completed status, or a head that disagrees with the
@@ -87,7 +90,7 @@
 import type { ReviewJob } from "../jobs/types.js";
 import { gateJobPublication } from "../ingress/dispatch.js";
 import { isTerminalState } from "../queue/index.js";
-import type { JobPublisher } from "../queue/scheduler.js";
+import type { JobPublisher, PublishDisposition } from "../queue/scheduler.js";
 import type { JobRecord } from "../queue/types.js";
 import { containsSecretShapedContent } from "../context/redact.js";
 import {
@@ -375,7 +378,7 @@ async function readReviewArtifact(
     // The dominant oversized shape: the artifact FILE exceeds the payload
     // byte cap. The read proves it on the same descriptor, and the
     // worker completed before the record reached `publishing`, so this
-    // is final — a retry-later `false` here would strand the record in
+    // is final — a retry verdict here would strand the record in
     // `publishing` forever (the class of bug #1558's review caught).
     return {
       kind: "refused",
@@ -417,9 +420,10 @@ async function readReviewArtifact(
   // retry-later): the worker completed, so its bytes are final and no
   // retry can shrink them, while a `publishing`-with-result record is
   // exempt from the queue's expiry settlement and publication retries have
-  // no terminal attempt limit — a `false` here would strand the record in
-  // `publishing` forever. The publisher settles it: the queue record
-  // completes and the run account closes as failed with this reason; no
+  // no terminal attempt limit — a retry verdict here would strand the
+  // record in `publishing` forever. The publisher settles it: the queue
+  // generation fails and the run account closes as failed with this
+  // reason; no
   // durable publication record is created, because the payload cannot be
   // persisted by contract and there is nothing to replay. A payload
   // already persisted by a pre-fix record is out of reach here; the
@@ -607,10 +611,12 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
    * is never reset, so every tracked run converges on the bound. */
   const envelopeReadFailures = new Map<string, number>();
   return {
-    async publish(record: JobRecord): Promise<boolean> {
-      if (record === null || typeof record !== "object") return false;
+    async publish(record: JobRecord): Promise<PublishDisposition> {
+      if (record === null || typeof record !== "object") return { kind: "retry" };
       // Only a publishing record holding its durable result can publish.
-      if (record.state !== "publishing" || record.resultHeadSha === "") return false;
+      if (record.state !== "publishing" || record.resultHeadSha === "") {
+        return { kind: "retry" };
+      }
       const nowMs = deps.now();
       const jobId = record.job.jobId;
       let existing: PublicationRecord | null;
@@ -633,14 +639,14 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
             "failed",
             { nowMs: deps.now(), patch: { failureReason: detail } },
           );
-          return true;
+          return { kind: "refused", reason: detail };
         }
         throw err;
       }
       if (existing !== null && existing.publicationState === "published") {
         // Already on the forge: a replayed publish call is a no-op, never
         // a second write.
-        return true;
+        return { kind: "published" };
       }
       let payload: string;
       let usage: readonly UsageRecord[];
@@ -672,7 +678,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
             "failed",
             { nowMs: deps.now(), patch: { failureReason: detail } },
           );
-          return true;
+          return { kind: "refused", reason: detail };
         }
         // A pre-fix record may hold a payload that can never render inside
         // the comment ceiling (#1558): the renderer would throw, the catch
@@ -702,7 +708,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
             "failed",
             { nowMs: deps.now(), patch: { failureReason: detail } },
           );
-          return true;
+          return { kind: "refused", reason: detail };
         }
         payload = existing.resultPayload;
         usage = [];
@@ -719,23 +725,23 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         if (artifact.kind === "refused") {
           // #1558: a deterministic size refusal is terminal — the
           // artifact's bytes are final, and a `publishing`-with-result
-          // record is exempt from expiry settlement, so `false` here
-          // would retry the identical read forever. Settle the queue
-          // record (`true`) and close the run's account as failed with
-          // the bounded reason. No durable publication record is
-          // created: resultPayload is REQUIRED non-empty and this
-          // payload can never be persisted or replayed. The run record
-          // is the durable explanation on the daemon path (it always
-          // exists — created before the worker launches); a missing or
-          // already-terminal run makes the mirror a no-op, and the
-          // queue's own terminal record remains.
+          // record is exempt from expiry settlement, so a retry would
+          // repeat the identical read forever. Report `refused`: the
+          // scheduler settles the queue generation `failed` and the run's
+          // account closes as failed with the same bounded reason. No
+          // durable publication record is created: resultPayload is
+          // REQUIRED non-empty and this payload can never be persisted or
+          // replayed. The run record is the durable explanation on the
+          // daemon path (it always exists — created before the worker
+          // launches); a missing or already-terminal run makes the mirror
+          // a no-op, and the queue's own terminal record remains.
           await mirrorRunTransition(
             deps.store,
             executionRunId(jobId, record.attempt),
             "failed",
             { nowMs: deps.now(), patch: { failureReason: artifact.reason } },
           );
-          return true;
+          return { kind: "refused", reason: artifact.reason };
         }
         if (artifact.kind === "unavailable") {
           // No durable publication record exists yet (resultPayload is
@@ -748,7 +754,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
           // review-artifact unavailability keeps its unbounded
           // retry-later contract (#1560 scopes the bound to the
           // envelope).
-          return false;
+          return { kind: "retry" };
         }
         payload = artifact.payload;
         usage = artifact.usage;
@@ -787,7 +793,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         await deps.store.apply(batch);
       } catch {
         // Durable persistence failed: no forge side effect may follow.
-        return false;
+        return { kind: "retry" };
       }
       // Freshness next: an UNREADABLE head (a transient forge failure) is
       // a retry-later, not a terminal refusal — the gate's own `stale`
@@ -806,7 +812,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
             detail: "current head unreadable",
           },
         ]);
-        return false;
+        return { kind: "retry" };
       }
       try {
         const gate = await gateJobPublication({
@@ -837,12 +843,13 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
               patch: { resultHeadSha: record.resultHeadSha },
             },
           );
-          return true;
+          return { kind: "published" };
         }
-        // Stale/expired: terminal refusals. The queue record settles
-        // (true); the durable record explains why nothing was written —
-        // `record-publication-attempt` with outcome "failed" sets the
-        // publication state and `lastError` itself.
+        // Stale/expired: terminal refusals. `refused` settles the queue
+        // generation `failed` with the reason (the scheduler mirrors the
+        // run's account below); the durable record explains why nothing
+        // was written — `record-publication-attempt` with outcome "failed"
+        // sets the publication state and `lastError` itself.
         const detail = gate.status === "stale" ? "stale-head" : "expired";
         await deps.store.apply([
           {
@@ -861,7 +868,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
           "failed",
           { nowMs: deps.now(), patch: { failureReason: detail } },
         );
-        return true;
+        return { kind: "refused", reason: detail };
       } catch (err) {
         // A forge-write rejection PROPAGATES through the gate by contract
         // ("the caller owns retry"); here the caller IS the publisher: the
@@ -878,7 +885,7 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
             detail: boundedDetail(message, 256),
           },
         ]);
-        return false;
+        return { kind: "retry" };
       }
     },
   };

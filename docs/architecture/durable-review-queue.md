@@ -133,8 +133,15 @@ adapter (see `docs/architecture/durable-control-plane-state.md`).
 - **Bounded retries.** A failed execution with attempts left requeues with
   exponential backoff `min(retryBaseMs × 2^(attempt−1), retryMaxMs)` via
   `nextRetryAtMs`. A completed execution persists its
-  `resultHeadSha`; a publisher returning `false` ("retry later") is
-  retried by later ticks **without rerunning the executor**.
+  `resultHeadSha`; a publisher reporting `retry` is retried by later ticks
+  **without rerunning the executor**. The publish seam's disposition is
+  three-valued (#1792): `published` settles the generation `completed`;
+  `refused` (a terminal refusal carrying the bounded reason — stale head,
+  expiry, permanent size/validator refusal) settles it `failed` with that
+  reason, so the queue record never claims completion for a review that
+  never reached the forge while the control plane's run mirror already
+  closed the attempt as failed; `retry` keeps the record `publishing`
+  with backoff.
 
 ## Liveness & fairness
 

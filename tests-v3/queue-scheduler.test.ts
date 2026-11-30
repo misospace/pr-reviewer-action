@@ -21,6 +21,7 @@ import {
   type JobExecutor,
   type JobPublisher,
   type JobRecord,
+  type PublishDisposition,
   type QueueSnapshot,
   type QueueStore,
   type SchedulerOptions,
@@ -111,15 +112,15 @@ class ControllableExecutor implements JobExecutor {
   }
 }
 
-/** Publisher whose returns come from a scripted queue (default true). */
+/** Publisher whose returns come from a scripted queue (default published). */
 class RecordingPublisher implements JobPublisher {
   readonly calls: JobRecord[] = [];
 
-  constructor(private readonly script: boolean[] = []) {}
+  constructor(private readonly script: PublishDisposition[] = []) {}
 
-  async publish(record: JobRecord): Promise<boolean> {
+  async publish(record: JobRecord): Promise<PublishDisposition> {
     this.calls.push(record);
-    return this.script.length > 0 ? this.script.shift()! : true;
+    return this.script.length > 0 ? this.script.shift()! : { kind: "published" };
   }
 }
 
@@ -458,7 +459,7 @@ test("attempt budget: lease expiry requeues without consuming an attempt, so the
 // ── publication gate & publish retry ────────────────────────────────────
 
 test("stale completion: a superseded generation never publishes", async () => {
-  const publisher = new RecordingPublisher([true]);
+  const publisher = new RecordingPublisher([{ kind: "published" }]);
   const { executor, controller } = setup({ publisher });
   controller.enqueue(makeJob("job-a"));
   await controller.tick();
@@ -475,7 +476,7 @@ test("stale completion: a superseded generation never publishes", async () => {
 });
 
 test("publish retry: publisher false then true completes WITHOUT rerunning the executor", async () => {
-  const publisher = new RecordingPublisher([false, true]);
+  const publisher = new RecordingPublisher([{ kind: "retry" }, { kind: "published" }]);
   const { clock, executor, controller } = setup({ publisher });
   controller.enqueue(makeJob("job-a"));
   await controller.tick();
@@ -505,13 +506,13 @@ test("publish throw: a throwing publisher retries like false and never crashes t
   const calls: JobRecord[] = [];
   let throwNext = true;
   const publisher: JobPublisher = {
-    async publish(record: JobRecord): Promise<boolean> {
+    async publish(record: JobRecord): Promise<PublishDisposition> {
       calls.push(record);
       if (throwNext) {
         throwNext = false;
         throw new Error("publisher exploded");
       }
-      return true;
+      return { kind: "published" };
     },
   };
   const { clock, executor, controller } = setup({ publisher });
@@ -553,25 +554,25 @@ test("crash during pending publish: durable result persists before await, restar
     // resolve it (resolving it would let the abandoned controller's
     // continuation race the fresh controller).
     const firstCalls: JobRecord[] = [];
-    const firstDeferredRef: { current: ((b: boolean) => void) | null } = {
+    const firstDeferredRef: { current: ((d: PublishDisposition) => void) | null } = {
       current: null,
     };
     const firstPublisher: JobPublisher = {
-      async publish(record: JobRecord): Promise<boolean> {
+      async publish(record: JobRecord): Promise<PublishDisposition> {
         firstCalls.push(record);
-        return new Promise<boolean>((resolve) => {
+        return new Promise<PublishDisposition>((resolve) => {
           firstDeferredRef.current = resolve;
         });
       },
     };
 
     // Second publisher: called by the fresh controller after the
-    // simulated crash. Returns true to complete the record.
+    // simulated crash. Reports published to complete the record.
     const secondCalls: JobRecord[] = [];
     const secondPublisher: JobPublisher = {
-      async publish(record: JobRecord): Promise<boolean> {
+      async publish(record: JobRecord): Promise<PublishDisposition> {
         secondCalls.push(record);
-        return true;
+        return { kind: "published" };
       },
     };
 
@@ -664,10 +665,10 @@ test("crash during pending publish: the operator's cancel after the restart is U
   try {
     // The first publisher hangs: the publication attempt is fired and
     // the process "dies" before its outcome is known.
-    const firstDeferredRef: { current: ((b: boolean) => void) | null } = { current: null };
+    const firstDeferredRef: { current: ((d: PublishDisposition) => void) | null } = { current: null };
     const firstPublisher: JobPublisher = {
-      async publish(_record: JobRecord): Promise<boolean> {
-        return new Promise<boolean>((resolve) => {
+      async publish(_record: JobRecord): Promise<PublishDisposition> {
+        return new Promise<PublishDisposition>((resolve) => {
           firstDeferredRef.current = resolve;
         });
       },
@@ -698,9 +699,9 @@ test("crash during pending publish: the operator's cancel after the restart is U
     // promise unresolved — this process never learns the outcome.
     const secondCalls: JobRecord[] = [];
     const secondPublisher: JobPublisher = {
-      async publish(record: JobRecord): Promise<boolean> {
+      async publish(record: JobRecord): Promise<PublishDisposition> {
         secondCalls.push(record);
-        return true;
+        return { kind: "published" };
       },
     };
     const secondStore = new JsonFileQueueStore(file);
@@ -737,13 +738,13 @@ test("crash durability: idempotent publish — restart with a completed record n
     const calls: JobRecord[] = [];
     let throwOnce = true;
     const publisher: JobPublisher = {
-      async publish(record: JobRecord): Promise<boolean> {
+      async publish(record: JobRecord): Promise<PublishDisposition> {
         calls.push(record);
         if (throwOnce) {
           throwOnce = false;
-          return false;
+          return { kind: "retry" };
         }
-        return true;
+        return { kind: "published" };
       },
     };
 
@@ -1089,7 +1090,7 @@ test("deadline expiry cancels the job and aborts its executor", async () => {
 });
 
 test("deadline expiry spares a publishing record holding its durable result", async () => {
-  const publisher = new RecordingPublisher([false, false]);
+  const publisher = new RecordingPublisher([{ kind: "retry" }, { kind: "retry" }]);
   const { clock, executor, controller } = setup({ publisher });
   controller.enqueue(makeJob("job-a", { deadlineAtMs: clock.t + 500 }));
   await controller.tick();
@@ -1172,10 +1173,10 @@ test("liveness: a never-resolving publisher for A does not block B's dispatch on
   // dispatch B's executor even though A's publish is in flight, because
   // (a) `countActive()` excludes `publishing` and (b) the publish path
   // is fire-and-forget so the tick never awaits the hung publisher.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1205,7 +1206,7 @@ test("liveness: a never-resolving publisher for A does not block B's dispatch on
 
   // Unblock A's publisher: the next tick should complete A without
   // re-running the executor.
-  deferred.current!(true);
+  deferred.current!({ kind: "published" });
   await flush();
   assert.equal(controller.recordFor("job-a")!.state, "completed", "A completes once the publisher resolves");
   assert.equal(executor.invocations.length, 2, "the executor is never rerun");
@@ -1216,10 +1217,10 @@ test("liveness: dispatch is not blocked by a hung publish on the initial-publish
   // settleCompleted path: A's executor settles, the durable
   // `publishing` snapshot is committed, the publish fires and hangs,
   // and B's dispatch must still proceed on a later tick.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1252,7 +1253,7 @@ test("liveness: dispatch is not blocked by a hung publish on the initial-publish
   );
 
   // Cleanup: resolve the hung publisher so the test can exit cleanly.
-  deferred.current!(true);
+  deferred.current!({ kind: "published" });
   await flush();
 });
 
@@ -1261,10 +1262,10 @@ test("liveness: shutdown(drainMs) resolves within bound even with a hung publish
   // `shutdown(drainMs)` must (a) return without waiting on the hung
   // publish, (b) preserve the publishing record so a later boot can
   // retry, and (c) still be bounded by its `drainMs` budget.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1302,7 +1303,7 @@ test("liveness: shutdown(drainMs) resolves within bound even with a hung publish
   );
 
   // Cleanup: resolve the publisher so the background promise can run.
-  deferred.current!(true);
+  deferred.current!({ kind: "published" });
   await flush();
 });
 
@@ -1313,10 +1314,10 @@ test("liveness: a stuck publish does not block tick() or dispatch of other prKey
   // `#731` calls "poison jobs cannot starve unrelated repos".
   // Use per-call deferreds so multiple records can each hang
   // independently.
-  const deferreds: Array<(b: boolean) => void> = [];
+  const deferreds: Array<(d: PublishDisposition) => void> = [];
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferreds.push(resolve);
       });
     },
@@ -1358,7 +1359,7 @@ test("liveness: a stuck publish does not block tick() or dispatch of other prKey
 
   // Cleanup: resolve all hung publishers so the background promises
   // can run.
-  for (const resolve of deferreds) resolve(true);
+  for (const resolve of deferreds) resolve({ kind: "published" });
   await flush();
 });
 
@@ -1370,10 +1371,10 @@ test("liveness: a hung publish does not consume a per-scope slot, so a same-scop
   // `scopeLimitOf: () => 1`, let A finish execution and hang in
   // `publishing` (no worker slot in use). B for an unrelated repo on
   // the same scope must still be able to dispatch.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1407,7 +1408,7 @@ test("liveness: a hung publish does not consume a per-scope slot, so a same-scop
   );
 
   // Cleanup: resolve the hung publisher so the background promise can run.
-  deferred.current!(true);
+  deferred.current!({ kind: "published" });
   await flush();
 });
 
@@ -1418,10 +1419,10 @@ test("liveness: a hung publish on the prior generation does not strand a newer g
   // is not an active slot for the prKey), and (b) when A's late
   // publisher finally resolves, retire A as `superseded` instead of
   // overwriting B's verdict or durable state.
-  const deferreds = new Map<string, (b: boolean) => void>();
+  const deferreds = new Map<string, (d: PublishDisposition) => void>();
   const hungPublisher: JobPublisher = {
-    async publish(record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferreds.set(record.job.jobId, resolve);
       });
     },
@@ -1473,7 +1474,7 @@ test("liveness: a hung publish on the prior generation does not strand a newer g
   assert.ok(deferreds.has("job-b"), "B's publish is in flight (will resolve immediately)");
 
   // B's publish resolves first; B must complete normally.
-  deferreds.get("job-b")!(true);
+  deferreds.get("job-b")!({ kind: "published" });
   await flush();
   assert.equal(
     controller.recordFor("job-b")!.state,
@@ -1484,7 +1485,7 @@ test("liveness: a hung publish on the prior generation does not strand a newer g
   // A's late publisher resolution: A must retire as `superseded`,
   // not overwrite B as `completed` (B was its own non-terminal
   // sibling when A's publish finally resolved).
-  deferreds.get("job-a")!(true);
+  deferreds.get("job-a")!({ kind: "published" });
   await flush();
   const aAfter = controller.recordFor("job-a")!;
   assert.equal(aAfter.state, "superseded", "A retires as superseded after the late publish");
@@ -1722,10 +1723,10 @@ test("publish: a publish that already succeeded settles completed, not cancelled
   // The publish is in flight when the operator cancels: the review
   // comment still lands on the forge, and a cancellation cannot
   // unpublish it — the truthful account is `completed`.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1745,7 +1746,7 @@ test("publish: a publish that already succeeded settles completed, not cancelled
   assert.equal(controller.cancel("job-a"), "publish-undetermined");
   assert.equal(controller.recordFor("job-a")!.cancelRequested, true, "the operator's intent is still registered");
 
-  deferred.current!(true);
+  deferred.current!({ kind: "published" });
   await flush();
   const settled = controller.recordFor("job-a")!;
   assert.equal(settled.state, "completed", "the published review is not reported as cancelled");
@@ -1757,12 +1758,12 @@ test("publish: an in-flight publication that fails settles cancelled-by-operator
   // and it FAILED: the review never reached the forge, so the
   // generation settles with the operator's attribution — and no retry
   // publishes it afterwards.
-  const deferred: { current: ((b: boolean) => void) | null } = { current: null };
+  const deferred: { current: ((d: PublishDisposition) => void) | null } = { current: null };
   const calls: number[] = [];
   const hungPublisher: JobPublisher = {
-    async publish(_record: JobRecord): Promise<boolean> {
+    async publish(_record: JobRecord): Promise<PublishDisposition> {
       calls.push(1);
-      return new Promise<boolean>((resolve) => {
+      return new Promise<PublishDisposition>((resolve) => {
         deferred.current = resolve;
       });
     },
@@ -1775,7 +1776,7 @@ test("publish: an in-flight publication that fails settles cancelled-by-operator
   assert.equal(controller.recordFor("job-a")!.state, "publishing");
 
   assert.equal(controller.cancel("job-a"), "publish-undetermined");
-  deferred.current!(false);
+  deferred.current!({ kind: "retry" });
   await flush();
   const settled = controller.recordFor("job-a")!;
   assert.equal(settled.state, "cancelled", "a publication that failed leaves the operator's cancellation in charge");
@@ -1792,7 +1793,7 @@ test("publish: an operator-cancelled generation is never published and settles c
   // The first publish attempt failed: the generation awaits a retry.
   // The operator cancels before the retry fires — the retry must never
   // publish, and the generation settles with the operator's reason.
-  const publisher = new RecordingPublisher([false]);
+  const publisher = new RecordingPublisher([{ kind: "retry" }]);
   const { clock, executor, controller } = setup({ publisher });
   controller.enqueue(makeJob("job-a"));
   await controller.tick();

@@ -13,6 +13,7 @@ import {
   type JobExecutor,
   type JobPublisher,
   type JobRecord,
+  type PublishDisposition,
   type SchedulerOptions,
 } from "../src/queue/index.js";
 import type { ReviewJob } from "../src/jobs/types.js";
@@ -58,9 +59,9 @@ class ControllableExecutor implements JobExecutor {
 class RecordingPublisher implements JobPublisher {
   readonly calls: JobRecord[] = [];
 
-  async publish(record: JobRecord): Promise<boolean> {
+  async publish(record: JobRecord): Promise<PublishDisposition> {
     this.calls.push(record);
-    return true;
+    return { kind: "published" };
   }
 }
 

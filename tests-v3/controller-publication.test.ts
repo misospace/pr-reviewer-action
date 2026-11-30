@@ -32,8 +32,17 @@ import {
   validatePublication,
   type PublicationRecord,
 } from "../src/state/index.js";
-import { newJobRecord, withState } from "../src/queue/index.js";
-import type { JobRecord } from "../src/queue/types.js";
+import {
+  InMemoryQueueStore,
+  ReviewQueueController,
+  newJobRecord,
+  withState,
+  type ExecutionOutcome,
+  type JobExecutor,
+  type JobRecord,
+  type PublishDisposition,
+  type SchedulerOptions,
+} from "../src/queue/index.js";
 import type { ReviewJob } from "../src/jobs/types.js";
 import {
   createDurablePublisher,
@@ -195,7 +204,7 @@ interface Harness {
   readonly forge: FakeForge;
   readonly heads: Array<string | null>;
   readonly runsRoot: string;
-  publish(record: JobRecord): Promise<boolean>;
+  publish(record: JobRecord): Promise<PublishDisposition>;
 }
 
 function setup(options: {
@@ -276,7 +285,7 @@ test("first publish persists the publication record before any forge side effect
     return originalPublish(input);
   };
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, true);
+  assert.equal(ok.kind, "published");
   assert.deepEqual(order, ["persisted"], "the record is durable before the forge call");
   const record = await h.store.getPublication("job-1");
   assert.notEqual(record, null);
@@ -298,7 +307,7 @@ test("the published payload is the review artifact, never the execution wrapper"
   const h = setup();
   t.after(() => cleanup(h));
   const { envelopePath } = writeArtifacts(h.runsRoot, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   const payload = h.forge.calls[0]!.resultPayload;
   const envelope = JSON.parse(readFileSync(envelopePath, "utf8")) as Record<string, unknown>;
   assert.notEqual(payload, JSON.stringify(envelope));
@@ -313,7 +322,7 @@ test("a forge failure records the attempt and a retry replays the durable payloa
   writeArtifacts(h.runsRoot, "job-1");
   h.forge.failOnce();
   const first = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(first, false, "a forge failure is a retry-later, not a completion");
+  assert.equal(first.kind, "retry", "a forge failure is a retry-later, not a completion");
   const pending = await h.store.getPublication("job-1");
   assert.notEqual(pending, null);
   assert.equal(pending!.publicationState, "pending", "a transient forge failure is a retry-later");
@@ -326,7 +335,7 @@ test("a forge failure records the attempt and a retry replays the durable payloa
   // durable record, never the filesystem, and never rerun the model.
   rmSync(executionRunDir(h.runsRoot, "job-1", 1), { recursive: true, force: true });
   const second = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(second, true);
+  assert.equal(second.kind, "published");
   assert.equal(h.forge.calls.length, 2);
   assert.equal(h.forge.calls[1]!.resultPayload, h.forge.calls[0]!.resultPayload);
   const done = await h.store.getPublication("job-1");
@@ -338,9 +347,9 @@ test("an already-published record short-circuits without a second forge write", 
   const h = setup();
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   assert.equal(h.forge.calls.length, 1);
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   assert.equal(h.forge.calls.length, 1, "the replay is a no-op, never a second write");
 });
 
@@ -349,7 +358,8 @@ test("a stale result never publishes and settles terminally", async (t) => {
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1");
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, true, "the queue record settles — a stale result is never retried forever");
+  assert.equal(ok.kind, "refused", "the queue record settles — a stale result is never retried forever");
+  assert.equal(ok.reason, "stale-head");
   assert.equal(h.forge.calls.length, 0, "the forge write never happened");
   const record = await h.store.getPublication("job-1");
   assert.equal(record!.publicationState, "failed");
@@ -366,7 +376,8 @@ test("an expired result never publishes", async (t) => {
     job: expiredJob,
   };
   const ok = await h.publish(record);
-  assert.equal(ok, true);
+  assert.equal(ok.kind, "refused");
+  assert.equal(ok.reason, "expired");
   assert.equal(h.forge.calls.length, 0);
   const publication = await h.store.getPublication("job-1");
   assert.equal(publication!.publicationState, "failed");
@@ -378,7 +389,7 @@ test("an unreadable current head fails closed: no write, retry later", async (t)
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1");
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, false);
+  assert.equal(ok.kind, "retry");
   assert.equal(h.forge.calls.length, 0);
   const record = await h.store.getPublication("job-1");
   assert.equal(record!.publicationState, "pending");
@@ -405,7 +416,7 @@ test("usage entries are recorded with stable ids and an identical replay does no
       ],
     },
   });
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   const once = await h.store.aggregateUsage();
   assert.equal(once.totals.requestCount, 2);
   assert.equal(once.totals.outputTokens, 50);
@@ -457,7 +468,11 @@ test("an artifact with a fabricated unknown-provenance cost is refused, never pe
     },
   });
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, false, "the publication refused (usage validation failed the batch)");
+  assert.equal(
+    ok.kind,
+    "retry",
+    "the invalid usage entry leaves the artifact unavailable: nothing published",
+  );
   assert.equal(h.forge.calls.length, 0, "no forge side effect followed a failed batch");
   const record = await h.store.getPublication("job-1");
   assert.equal(record, null, "the whole batch was rejected: nothing was persisted");
@@ -476,7 +491,7 @@ test("hostile result artifacts are refused without durable mutation", async (t) 
 
   for (const jobId of ["job-bad", "job-absent"]) {
     const ok = await h.publish(makePublishingRecord(jobId));
-    assert.equal(ok, false, `${jobId} must not publish`);
+    assert.equal(ok.kind, "retry", `${jobId} must not publish`);
     assert.equal(h.forge.calls.length, 0, `${jobId} must never reach the forge`);
     const record = await h.store.getPublication(jobId);
     assert.equal(record, null, `${jobId} must leave no durable payload behind`);
@@ -527,7 +542,8 @@ test("deterministic ENVELOPE refusals settle terminally (#1560)", async (t) => {
   for (const [jobId, reason] of cases) {
     await seedRun(h.store, jobId);
     const ok = await h.publish(makePublishingRecord(jobId));
-    assert.equal(ok, true, `${jobId}: the queue record settles — no retry can fix final bytes`);
+    assert.equal(ok.kind, "refused", `${jobId}: the queue record settles — no retry can fix final bytes`);
+    assert.equal(ok.reason, reason);
     assert.equal(h.forge.calls.length, 0, `${jobId} must never reach the forge`);
     const record = await h.store.getPublication(jobId);
     assert.equal(record, null, `${jobId} must leave no durable payload behind`);
@@ -548,8 +564,8 @@ test("transient envelope failures are bounded, then settle terminally (#1560)", 
   mkdirSync(executionRunDir(h.runsRoot, "job-1", 1), { recursive: true });
   for (let attempt = 1; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
     assert.equal(
-      await h.publish(makePublishingRecord("job-1")),
-      false,
+      (await h.publish(makePublishingRecord("job-1"))).kind,
+      "retry",
       `attempt ${String(attempt)} of ${String(MAX_ENVELOPE_READ_ATTEMPTS)} stays retry-later`,
     );
   }
@@ -557,7 +573,7 @@ test("transient envelope failures are bounded, then settle terminally (#1560)", 
   assert.equal(await runState(h.store, "job-1"), "queued", "no settlement while the bound holds");
 
   const settled = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(settled, true, "the bound is reached: the strand settles terminally");
+  assert.equal(settled.kind, "refused", "the bound is reached: the strand settles terminally");
   const run = await h.store.getRun(executionRunId("job-1", 1));
   assert.equal(run!.state, "failed");
   assert.ok(
@@ -583,24 +599,24 @@ test("a successful envelope read restarts the transient failure streak (#1560)",
 
   // Five missing-envelope failures count toward the streak…
   for (let attempt = 1; attempt <= 5; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord("job-1")), false);
+    assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   }
   // …a VALID envelope whose review artifact is merely missing clears it
   // (the envelope read succeeded; the artifact is the other class)…
   writeFileSync(envelopePath, JSON.stringify(executionEnvelope("job-1", {
     resultArtifactPath: reviewPath,
   })), "utf8");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), false);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   // …so the FULL bound is available again for the fresh failures.
   rmSync(envelopePath);
   for (let attempt = 1; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
     assert.equal(
-      await h.publish(makePublishingRecord("job-1")),
-      false,
+      (await h.publish(makePublishingRecord("job-1"))).kind,
+      "retry",
       `the restarted streak still has ${String(MAX_ENVELOPE_READ_ATTEMPTS - attempt)} reads left`,
     );
   }
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true, "the bound, then terminal");
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused", "the bound, then terminal");
 });
 
 test("a containment failure at the envelope coordinate joins the bounded class (#1560)", async (t) => {
@@ -608,9 +624,9 @@ test("a containment failure at the envelope coordinate joins the bounded class (
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1", { symlinkEnvelope: true });
   for (let attempt = 1; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord("job-1")), false);
+    assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   }
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(h.forge.calls.length, 0, "the planted symlink was never followed");
 });
 
@@ -622,26 +638,26 @@ test("a full tracking map never resets an active streak (#1560 review finding)",
     const jobId = `job-active-${String(index)}`;
     jobIds.push(jobId);
     await seedRun(h.store, jobId);
-    assert.equal(await h.publish(makePublishingRecord(jobId)), false, "one failure each");
+    assert.equal((await h.publish(makePublishingRecord(jobId))).kind, "retry", "one failure each");
   }
   // The map is full of ACTIVE (non-terminal-run) streaks: a 129th
   // failing run is retry-later, and NO tracked entry is dropped to
   // admit it — under the old evict-oldest rotation this admission reset
   // the oldest streak, and with cap+1 concurrent failures every streak
   // could be reset before reaching the bound, spinning forever.
-  assert.equal(await h.publish(makePublishingRecord("job-saturated")), false);
+  assert.equal((await h.publish(makePublishingRecord("job-saturated"))).kind, "retry");
   // The oldest tracked streak keeps its progress: it already holds 1,
   // so MAX-1 further consecutive failures settle it terminally.
   for (let attempt = 2; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
     assert.equal(
-      await h.publish(makePublishingRecord(jobIds[0]!)),
-      false,
+      (await h.publish(makePublishingRecord(jobIds[0]!))).kind,
+      "retry",
       `tracked read ${String(attempt)} of ${String(MAX_ENVELOPE_READ_ATTEMPTS)} stays retry-later`,
     );
   }
   assert.equal(
-    await h.publish(makePublishingRecord(jobIds[0]!)),
-    true,
+    (await h.publish(makePublishingRecord(jobIds[0]!))).kind,
+    "refused",
     "no reset: the streak reached its bound and settled",
   );
   const run = await h.store.getRun(executionRunId(jobIds[0]!, 1));
@@ -663,7 +679,7 @@ test("retired runs reclaim tracking capacity; active streaks never (#1560 review
     const jobId = `job-fill-${String(index)}`;
     jobIds.push(jobId);
     await seedRun(h.store, jobId);
-    assert.equal(await h.publish(makePublishingRecord(jobId)), false);
+    assert.equal((await h.publish(makePublishingRecord(jobId))).kind, "retry");
   }
   // Retire HALF the runs the way the daemon does it: the queue retired
   // the record, the reconcile pass mirrors the run account to terminal.
@@ -674,16 +690,16 @@ test("retired runs reclaim tracking capacity; active streaks never (#1560 review
   // A new failing run is ADMITTED on the full-map sweep (it converges
   // on its OWN bound — a saturated run would spin retry-later instead):
   for (let attempt = 1; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord("job-after")), false);
+    assert.equal((await h.publish(makePublishingRecord("job-after"))).kind, "retry");
   }
-  assert.equal(await h.publish(makePublishingRecord("job-after")), true, "admitted, then bounded");
+  assert.equal((await h.publish(makePublishingRecord("job-after"))).kind, "refused", "admitted, then bounded");
   // The UNRETIRED half kept every unit of progress: MAX-1 further
   // consecutive failures settle the last tracked streak.
   const active = jobIds[jobIds.length - 1]!;
   for (let attempt = 2; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord(active)), false);
+    assert.equal((await h.publish(makePublishingRecord(active))).kind, "retry");
   }
-  assert.equal(await h.publish(makePublishingRecord(active)), true);
+  assert.equal((await h.publish(makePublishingRecord(active))).kind, "refused");
 });
 
 test("an absent run record does not rotate active streaks under saturation (#1560 finding)", async (t) => {
@@ -698,21 +714,21 @@ test("an absent run record does not rotate active streaks under saturation (#156
   for (let index = 0; index < MAX_TRACKED_ENVELOPE_READ_FAILURES; index += 1) {
     const jobId = `job-noaccount-${String(index)}`;
     jobIds.push(jobId);
-    assert.equal(await h.publish(makePublishingRecord(jobId)), false);
+    assert.equal((await h.publish(makePublishingRecord(jobId))).kind, "retry");
   }
   // The 129th failing run triggers the sweep: absent is not proof of
   // retirement, so nothing is dropped and the new run is retry-later
   // (saturated).
-  assert.equal(await h.publish(makePublishingRecord("job-noaccount-new")), false);
+  assert.equal((await h.publish(makePublishingRecord("job-noaccount-new"))).kind, "retry");
   // The oldest tracked run keeps its progress — the sweep never drops
   // a streak whose run record is merely absent — and converges on the
   // remaining bound.
   for (let attempt = 2; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord(jobIds[0]!)), false);
+    assert.equal((await h.publish(makePublishingRecord(jobIds[0]!))).kind, "retry");
   }
   assert.equal(
-    await h.publish(makePublishingRecord(jobIds[0]!)),
-    true,
+    (await h.publish(makePublishingRecord(jobIds[0]!))).kind,
+    "refused",
     "absent is not proof: the active streak converged",
   );
   const run = await h.store.getRun(executionRunId(jobIds[0]!, 1));
@@ -721,9 +737,9 @@ test("an absent run record does not rotate active streaks under saturation (#156
   // admitted and converges on its own bound (9 tracked failures, then
   // the terminal 10th — its earlier saturated read was untracked).
   for (let attempt = 1; attempt < MAX_ENVELOPE_READ_ATTEMPTS; attempt += 1) {
-    assert.equal(await h.publish(makePublishingRecord("job-noaccount-new")), false);
+    assert.equal((await h.publish(makePublishingRecord("job-noaccount-new"))).kind, "retry");
   }
-  assert.equal(await h.publish(makePublishingRecord("job-noaccount-new")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-noaccount-new"))).kind, "refused");
 });
 
 test("a symlink planted at the artifact coordinate is never followed", async (t) => {
@@ -731,7 +747,7 @@ test("a symlink planted at the artifact coordinate is never followed", async (t)
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1", { symlinkReview: true });
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, false);
+  assert.equal(ok.kind, "retry");
   assert.equal(h.forge.calls.length, 0);
   assert.equal(await h.store.getPublication("job-1"), null);
 });
@@ -741,7 +757,7 @@ test("a symlink planted at the envelope coordinate is never followed", async (t)
   t.after(() => cleanup(h));
   writeArtifacts(h.runsRoot, "job-1", { symlinkEnvelope: true });
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, false);
+  assert.equal(ok.kind, "retry");
   assert.equal(h.forge.calls.length, 0);
   assert.equal(await h.store.getPublication("job-1"), null);
 });
@@ -756,7 +772,8 @@ test("an envelope whose head disagrees with the queue record settles terminally 
   // Both sides are durable and immutable once the record holds its
   // result: the disagreement can never resolve, so it is terminal.
   const ok = await h.publish(makePublishingRecord("job-1"));
-  assert.equal(ok, true, "the artifact on disk is not the result the queue publishes");
+  assert.equal(ok.kind, "refused", "the artifact on disk is not the result the queue publishes");
+  assert.equal(ok.reason, "execution result envelope head disagrees with the queue record");
   assert.equal(h.forge.calls.length, 0);
   assert.equal(await h.store.getPublication("job-1"), null);
   const run = await h.store.getRun(executionRunId("job-1", 1));
@@ -778,7 +795,7 @@ test("a duplicate-key review artifact publishes only its canonical parse", async
     review:
       '{"verdict":"issues","note":"ghp_ABCDEFGHIJKLMNOP","note":"safe"}',
   });
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "published");
   const payload = h.forge.calls[0]!.resultPayload;
   assert.equal(payload, JSON.stringify({ verdict: "issues", note: "safe" }));
   assert.equal(payload.includes("ghp_"), false);
@@ -788,12 +805,12 @@ test("publish ignores records that are not publishing with a durable result", as
   const h = setup();
   t.after(() => cleanup(h));
   const queued = newJobRecord(makeJob("job-1"), 1000, 0);
-  assert.equal(await h.publish(queued), false);
+  assert.equal((await h.publish(queued)).kind, "retry");
   const runningNoResult: JobRecord = {
     ...withState(withState(queued, "starting", 1000), "running", 1000),
     resultHeadSha: "",
   };
-  assert.equal(await h.publish(runningNoResult), false);
+  assert.equal((await h.publish(runningNoResult)).kind, "retry");
   assert.equal(h.forge.calls.length, 0);
   assert.equal(await h.store.getPublication("job-1"), null);
 });
@@ -894,9 +911,9 @@ test("#1561: a pre-fix record whose payload fails the current validator settles 
   const h = setup({ store });
   t.after(() => cleanup(h));
   await plantRun(store, "job-1");
-  // TERMINAL: `true` settles the queue record; `false` (or a throw) would
+  // TERMINAL: `refused` settles the queue record; `retry` (or a throw) would
   // retry the identical refused replay forever.
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(h.forge.calls.length, 0, "the refused payload is never replayed");
   const run = await store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
@@ -907,7 +924,7 @@ test("#1561: a pre-fix record whose payload fails the current validator settles 
   assert.equal(await store.getPublication("job-1"), stale);
   // A restarted controller re-fires publish on the same record: the
   // settlement is stable, never mutating toward a write.
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(h.forge.calls.length, 0);
 });
 
@@ -923,7 +940,7 @@ test("#1561: a pre-fix record carrying secret-shaped persisted content settles t
   const h = setup({ store });
   t.after(() => cleanup(h));
   await plantRun(store, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(h.forge.calls.length, 0);
   const run = await store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
@@ -935,7 +952,7 @@ test("#1561: a read-time validator refusal settles terminally without surfacing 
   const h = setup({ store });
   t.after(() => cleanup(h));
   await plantRun(store, "job-1");
-  assert.equal(await h.publish(makePublishingRecord("job-1")), true);
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "refused");
   assert.equal(h.forge.calls.length, 0);
   const run = await store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
@@ -953,4 +970,101 @@ test("#1561: a transient store failure on the read stays retry-later, never term
   const run = await store.getRun(executionRunId("job-1", 1));
   assert.ok(run !== null);
   assert.equal(run.state, "queued", "a transient failure records no terminal mirror");
+});
+
+// ── #1792: queue record and run mirror agree on a terminally refused
+// publication. The scheduler consumes the disposition end to end here —
+// a `refused` generation must settle `failed` with the reason, never
+// `completed` while the run mirror already closed the attempt as failed.
+
+interface IntegratedHarness {
+  readonly controller: ReviewQueueController;
+  readonly forge: FakeForge;
+  readonly state: () => JobRecord | null;
+  settleUntilTerminal: () => Promise<JobRecord>;
+}
+
+async function driveIntegratedPublish(
+  h: Harness,
+  jobId: string,
+): Promise<IntegratedHarness> {
+  const queue = new InMemoryQueueStore();
+  const executor: JobExecutor = {
+    async start(): Promise<ExecutionOutcome> {
+      return { status: "completed", resultHeadSha: HEAD, failureCategory: "" };
+    },
+  };
+  const options: SchedulerOptions = {
+    maxConcurrent: 1,
+    settleWindowMs: 0,
+    leaseTtlMs: 60_000,
+    maxAttempts: 3,
+    retryBaseMs: 100,
+    retryMaxMs: 1_000,
+    executor,
+    publisher: h,
+  };
+  const clock = { t: 10_000 };
+  const controller = new ReviewQueueController(queue, options, () => clock.t);
+  // The queue's intake validator pins the fingerprint to a hex token; the
+  // publication file's default label shape is for artifact fixtures only.
+  controller.enqueue(makeJob(jobId, { configFingerprint: "0123456789abcdef" }));
+  await controller.tick();
+  const state = () => controller.recordFor(jobId);
+  // The publish path is fire-and-forget and performs real fs reads;
+  // poll (with a bound) until the generation reaches its terminal state.
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    const record = state();
+    if (record !== null && record.state !== "publishing") {
+      return { controller, forge: h.forge, state, settleUntilTerminal: async () => record };
+    }
+    if (Date.now() > deadline) {
+      assert.fail(`the generation never left ${String(record?.state)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("#1792: a terminally refused publication settles the queue generation and the run mirror to the same failed account", async (t) => {
+  const store = new InMemoryControlPlaneStore();
+  const h = setup({ store, heads: [NEWER_HEAD] });
+  t.after(() => cleanup(h));
+  writeArtifacts(h.runsRoot, "job-1");
+  await seedRun(store, "job-1");
+
+  const driven = await driveIntegratedPublish(h, "job-1");
+  const record = await driven.settleUntilTerminal();
+  assert.equal(record.state, "failed", "a refused publication is not a completed generation");
+  assert.equal(record.failureReason, "stale-head", "the queue record carries the refusal reason");
+  const run = (await store.getRun(executionRunId("job-1", 1)))!;
+  assert.equal(run.state, "failed", "the run mirror agrees on the terminal state");
+  assert.equal(run.failureReason, "stale-head", "the run mirror carries the same reason");
+  const publication = await store.getPublication("job-1");
+  assert.equal(publication!.publicationState, "failed");
+  assert.equal(publication!.lastError, "stale-head");
+  assert.equal(driven.forge.calls.length, 0, "nothing reached the forge");
+
+  // A settled generation never retries: later ticks fire no publish and
+  // mutate nothing.
+  await driven.controller.tick();
+  assert.equal(driven.state()!.state, "failed");
+  assert.equal(driven.forge.calls.length, 0);
+});
+
+test("#1792: a successful publication still settles both accounts completed with no failure reason", async (t) => {
+  const store = new InMemoryControlPlaneStore();
+  const h = setup({ store });
+  t.after(() => cleanup(h));
+  writeArtifacts(h.runsRoot, "job-1");
+  await seedRun(store, "job-1");
+
+  const driven = await driveIntegratedPublish(h, "job-1");
+  const record = await driven.settleUntilTerminal();
+  assert.equal(record.state, "completed");
+  assert.equal(record.failureReason, "");
+  const run = (await store.getRun(executionRunId("job-1", 1)))!;
+  assert.equal(run.state, "completed");
+  assert.equal(run.resultHeadSha, HEAD);
+  assert.equal(driven.forge.calls.length, 1);
 });
