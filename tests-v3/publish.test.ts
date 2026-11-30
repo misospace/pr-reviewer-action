@@ -4110,3 +4110,21 @@ test("#1859: native incomplete body renders bounded, inert reviewer-declared sub
   assert.match(body, /2 additional reviewer-declared unknown\(s\) omitted/);
   assert.doesNotMatch(body, /question 8/);
 });
+
+test("#1859: malformed declaration stays incomplete and its sentinel is published", async () => {
+  const { parseVerdictResponse } = await import("../src/model/verdict.js");
+  const { computeFinalDisposition, dispositionEvidence } = await import("../src/disposition/final.js");
+  const parsed = parseVerdictResponse({ choices: [{ message: { content: JSON.stringify({ verdict: "approve", review_markdown: "Review.", material_unknowns: "invalid" }) }, finish_reason: "stop" }], usage: { completion_tokens: 10 } });
+  const subject = parsed.materialUnknowns![0]!.subject;
+  assert.equal(subject, "material_unknowns present but unusable");
+  const disposition = computeFinalDisposition({
+    reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
+    exactHead: true, publicationHeadBound: true, blockingFindingOpen: false,
+    evidenceProviderBlocker: false, provenUnmetRequirement: false, verdictBearing: true,
+    approvalScopeAllowed: true, evidence: [dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", subject)],
+  });
+  const api = new MockPublishApi();
+  await publishReview(input({ mode: "review_verdict", finalDisposition: disposition, reviewMarkdown: "Review." }), api, { diffText: "" });
+  assert.equal(api.submitted[0]!.event, "COMMENT");
+  assert.match(api.submitted[0]!.body, /`material_unknowns present but unusable`/);
+});
