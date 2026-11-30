@@ -213,7 +213,7 @@ test("#1678 corpus: OpenAI structured-output requests pin the exact-N schema, ve
       assert.equal(coverage.minItems, expected.length, `${label}: minItems pinned to N`);
       assert.equal(coverage.maxItems, expected.length, `${label}: maxItems pinned to N`);
       assert.deepEqual(coverage.items.properties.requirement_id.enum, expected, `${label}: IDs enum-pinned`);
-      assert.deepEqual(coverage.items.properties.status.enum, ["satisfied", "violated", "unknown"], `${label}: canonical status enum`);
+      assert.deepEqual(coverage.items.properties.status.enum, ["satisfied", "violated", "unknown", "not_applicable"], `${label}: canonical status enum`);
     }
     // The persisted correction request artifact agrees with the wire.
     const correctionArtifact = JSON.parse(
@@ -386,7 +386,7 @@ test("#1678 corpus: a recovery-tier json_schema request carries the run-specific
   assert.equal(coverage.minItems, laneUnitIds.length);
   assert.equal(coverage.maxItems, laneUnitIds.length);
   assert.deepEqual(coverage.items.properties.requirement_id.enum, laneUnitIds);
-  assert.deepEqual(coverage.items.properties.status.enum, ["satisfied", "violated", "unknown"]);
+  assert.deepEqual(coverage.items.properties.status.enum, ["satisfied", "violated", "unknown", "not_applicable"]);
 });
 
 test("#1678 corpus: a recovery-tier json_schema request pins output_config.format (Anthropic arm)", async () => {
