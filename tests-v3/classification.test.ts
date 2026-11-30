@@ -3174,6 +3174,13 @@ test("#1851: workspace metadata is hunk-local and dependency maps are not exempt
   assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", separateHunk)), { available: false });
 });
 
+test("#1851: an unrecognized inline opener cannot lend root attribution to a dependency named license", () => {
+  const body = '@@ -1,5 +1,5 @@\n {\n   "dependencies": { "other": "1.0.0",\n-    "license": "1.0.0"\n+    "license": "2.0.0"\n   }\n';
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package.json", body)), {
+    available: true, entries: [{ slug: "license", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] }],
+  });
+});
+
 test("#1851: third-party and unattributed license edits remain in scope or fail closed", () => {
   const thirdParty = surfaceFileDiff("package-lock.json", '@@ -1,4 +1,4 @@\n   "node_modules/example-pkg": {\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n   }\n');
   assert.deepEqual(parseDependencyScope(thirdParty), { available: true, entries: [{ slug: "example-pkg", versions: [], raw_versions: [] }] });

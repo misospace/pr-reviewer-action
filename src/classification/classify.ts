@@ -4527,9 +4527,8 @@ function countProjectMetadataLines(
       if (sign !== "") return null;
       continue;
     }
-    // In mixed-surface parsing, unrecognized changed pairs remain available
-    // to the dependency parser; the proof itself still records only licenses.
-    if (sign !== "" && !allowMixedChanges) return null;
+    // Unknown syntax may change the enclosing structure, even in context.
+    if (allowMixedChanges || sign !== "") return null;
   }
   return licenseLines;
 }
@@ -5140,50 +5139,12 @@ export function parseDependencyScope(
   const diffLines = fullDiffText.split("\n");
   const regions = diffFileRegions(fullDiffText, []);
   const metadataOnlyToml = new Set<string>();
-  const metadataUnsafeToml = new Set<string>();
-  const metadataLicenseLines = new Set<number>();
   for (const [path, region] of regions) {
     if (!PROJECT_METADATA_TOML_RE.test(path)) continue;
     const count = countProjectMetadataLines(region, "toml");
     if (count !== null && count > 0) metadataOnlyToml.add(path);
-    else metadataUnsafeToml.add(path);
   }
-  let hunkFile = "";
-  let hunkLines: string[] = [];
-  let hunkIndexes: number[] = [];
-  const recordMetadataHunk = (): void => {
-    if (hunkFile === "" || hunkLines.length === 0) return;
-    const surface = exactMetadataSurface(hunkFile);
-    const lineIndexes = new Set<number>();
-    if (surface !== null && surface !== "toml") {
-      const count = countProjectMetadataLines(hunkLines.join("\n"), surface, lineIndexes, true);
-      if (count !== null && count > 0) {
-        for (const lineIndex of lineIndexes) metadataLicenseLines.add(hunkIndexes[lineIndex] ?? -1);
-      }
-    }
-    hunkLines = [];
-    hunkIndexes = [];
-  };
-  for (let diffIndex = 0; diffIndex < diffLines.length; diffIndex += 1) {
-    const line = diffLines[diffIndex] ?? "";
-    const fileHeader = DIFF_GIT_HEADER.exec(line);
-    if (fileHeader !== null || line.startsWith("diff --git ")) {
-      recordMetadataHunk();
-      hunkFile = fileHeader?.[1] ?? "";
-      continue;
-    }
-    if (line.startsWith("@@")) {
-      recordMetadataHunk();
-      hunkLines = [line];
-      hunkIndexes = [diffIndex];
-      continue;
-    }
-    if (hunkFile !== "") {
-      hunkLines.push(line);
-      hunkIndexes.push(diffIndex);
-    }
-  }
-  recordMetadataHunk();
+  let metadataLicenseLines = new Set<number>();
   // #1763 (review finding on #1782): file-level content recognition of Flux
   // OCIRepository manifests happens in a pre-pass over the WHOLE diff —
   // attribution below stays hunk-local, but recognition must not depend on
@@ -5540,10 +5501,9 @@ export function parseDependencyScope(
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
       if ((UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
-          && !(PROJECT_METADATA_TOML_RE.test(currentFile) && metadataOnlyToml.has(currentFile)))
+          && !metadataOnlyToml.has(currentFile))
         || (isDependencyAdvertisementSurface(currentFile)
-          && (metadataUnsafeToml.has(currentFile)
-            || !(PROJECT_METADATA_TOML_RE.test(currentFile) && metadataOnlyToml.has(currentFile)))
+          && !metadataOnlyToml.has(currentFile)
           && !NPM_LOCKFILE_SHAPE_RE.test(currentFile) && !NPM_MANIFEST_SHAPE_RE.test(currentFile)
           && !CHART_MANIFEST_SHAPE_RE.test(currentFile))) scopeComplete = false;
       continue;
@@ -5565,15 +5525,25 @@ export function parseDependencyScope(
     // Trusted scope comes ONLY from recognized dependency surfaces.
     const inLockfile = NPM_LOCKFILE_SHAPE_RE.test(currentFile);
     const inManifest = NPM_MANIFEST_SHAPE_RE.test(currentFile);
-    const inMetadataToml = metadataOnlyToml.has(currentFile);
     const inChartYaml = CHART_MANIFEST_SHAPE_RE.test(currentFile);
     // #1763: container-image / OCI-chart surfaces (file name OR, for Flux
     // OCIRepository manifests, the file's own `kind:` content marker).
     const inImageSurface = IMAGE_SURFACE_SHAPE_RES.some((pattern) => pattern.test(currentFile))
       || fluxOciSurfaceFiles.has(currentFile);
-    if (!inLockfile && !inManifest && !inMetadataToml && !inChartYaml && !inImageSurface) continue;
+    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
+      metadataLicenseLines = new Set<number>();
+      const surface = exactMetadataSurface(currentFile);
+      if (surface === "manifest" || surface === "lockfile") {
+        let end = diffIndex + 1;
+        while (end < diffLines.length && end < DEPENDENCY_SCOPE_MAX_LINES
+          && !diffLines[end]!.startsWith("@@") && !diffLines[end]!.startsWith("diff --git ")) end++;
+        const indexes = new Set<number>();
+        if (countProjectMetadataLines(diffLines.slice(diffIndex, end).join("\n"), surface, indexes, true) !== null) {
+          metadataLicenseLines = new Set([...indexes].map((index) => diffIndex + index));
+        }
+      }
       // #1657 (review round 8): hunk-local attribution. A previous hunk's
       // block header, dependency section, chart identity, or split-key
       // registry proves nothing about the lines in THIS hunk — settle and
@@ -5611,8 +5581,6 @@ export function parseDependencyScope(
             plusBlock = { slug, rawName };
           }
         }
-      } else if (inMetadataToml) {
-        // Proven metadata-only pyproject hunks have no dependency identity.
       } else if (inManifest) {
         // The dependency section's structural lines anchor the pair state
         // (context or changed); only the pairs themselves must change.
@@ -5653,7 +5621,7 @@ export function parseDependencyScope(
       const blockState = sign === "-" ? minusBlock : plusBlock;
       if (braceDepth > 0 && blockState.slug !== null) {
         // A changed line inside the package's own attributed block proves
-        // the package's entry changed (a version edit or re-resolution).
+        // the package's entry changed (a version edit or a re-resolution).
         // Its version identity comes ONLY from the actual `"version"`
         // field value — never from relation values, resolved URLs, engines
         // or integrity hashes that merely contain version-shaped text.
@@ -5685,7 +5653,6 @@ export function parseDependencyScope(
       }
       continue;
     }
-    if (inMetadataToml) continue;
     if (inManifest) {
       if (/^"license"\s*:/.test(content) && !NPM_SECTION_PAIR_RE.test(content)) { scopeComplete = false; continue; }
       if (NPM_SECTION_OPEN_RE.test(content)) { npmSectionDepth = 1; continue; }
