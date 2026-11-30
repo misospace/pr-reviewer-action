@@ -191,7 +191,7 @@ export interface EvidenceReceipt {
 
 /** The ledger's own state:
  * - `unavailable` — no executed-call trace AND nothing code-owned derived
- *   (fresh standard-call and fork paths): the receipt gate is INERT and
+ *   (including standard-call and fork paths without derived facts): the gate is INERT and
  *   every fold keeps its pre-#1627 semantics byte-for-byte;
  * - `refused` — a trace was PRESENT but malformed: the gate is ACTIVE with
  *   nothing usable, so no objective satisfaction can discharge behind a
@@ -918,11 +918,9 @@ function receiptForTraceCall(
  * cannot parse — or whose aligned `tool_results` are missing or misaligned —
  * REFUSES the whole ledger (gate active, nothing usable, code-owned facts
  * included — nothing settles behind an unreadable trace); an absent or empty
- * trace is `unavailable` UNLESS the run derived code-owned comparison
- * receipts, which ride a `valid` ledger that carries the same certified
- * corpus-diff and CI receipts the trace-present path derives (#1821 review
- * of #1825; #1836 — the code-owned activation must not hide the run's other
- * recorded facts from the gate it opens). An over-cap trace is bounded by
+ * trace is `unavailable` unless the run derived receipts from comparisons,
+ * certified corpus diffs, or CI checks. Any derived receipt activates the
+ * ledger regardless of trace presence. An over-cap trace is bounded by
  * PREFIX truncation so the 1-based positional ids keep their exact
  * alignment (#1627 m1). Never throws.
  */
@@ -933,9 +931,6 @@ export function buildEvidenceLedger(input: EvidenceLedgerInput): EvidenceLedger 
   const derivedNpm = npmComparisonReceipts(input.npmPackageComparisons);
   const toolCalls = input.toolCalls;
   const tracePresent = Array.isArray(toolCalls) && toolCalls.length > 0;
-  if (!tracePresent && derivedNpm.length === 0) {
-    return { state: "unavailable", receipts: [] };
-  }
   const reviewedHeadSha = (input.reviewedHeadSha ?? "").toLowerCase();
   const receipts: EvidenceReceipt[] = [];
   // #1836: code-owned receipts ACTIVATE the objective-row gate for the whole
@@ -1038,6 +1033,7 @@ export function buildEvidenceLedger(input: EvidenceLedgerInput): EvidenceLedger 
     if (receipts.length >= MAX_EXECUTED_CALL_INDEX + MAX_CORPUS_DIFF_RECEIPTS + MAX_CI_RECEIPTS + MAX_NPM_COMPARISON_RECEIPTS) break;
     receipts.push(receipt);
   }
+  if (!tracePresent && receipts.length === 0) return { state: "unavailable", receipts: [] };
   return { state: "valid", receipts };
 }
 
@@ -1811,8 +1807,7 @@ const MAX_TRACE_RECEIPT_TOKENS = 2048;
  * the receipt gate's own semantics: `valid` credits exactly the token set;
  * `refused` (a present-but-malformed trace) credits nothing (#1634's
  * fail-closed rule — no objective satisfaction can discharge behind a trace
- * this runtime cannot verify); `unavailable` (fresh standard-call and fork
- * paths) credits nothing either — there is no acquisition record, so a
+ * this runtime cannot verify); `unavailable` (no trace or derived receipts) credits nothing either — there is no acquisition record, so a
  * receipt-kind evidence claim names an acquisition this run provably never
  * made and can never self-authorize the advisory omission path.
  */
