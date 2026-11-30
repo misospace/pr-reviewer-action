@@ -570,6 +570,24 @@ export type VerdictEvaluation =
   | { ok: true; reason: "accepted"; detail: "" }
   | { ok: false; reason: "transport" | "empty" | "parse"; detail: string };
 
+/** #1790: does a closing-turn response answer with tool calls? Covers the raw
+ * Anthropic body (`stop_reason: "tool_use"` / `tool_use` content blocks) and
+ * the OpenAI-shaped projection the stream reassembler emits for either wire
+ * (`finish_reason: "tool_calls"` / `message.tool_calls`). */
+function responseCarriesToolCalls(response: Record<string, unknown>): boolean {
+  if (response.stop_reason === "tool_use") return true;
+  const content = response.content;
+  if (Array.isArray(content) && content.some((block) => isEnvelopeRecord(block) && block.type === "tool_use")) return true;
+  const choices = response.choices;
+  if (Array.isArray(choices) && choices.length > 0 && isEnvelopeRecord(choices[0])) {
+    const finish = choices[0].finish_reason;
+    if (finish === "tool_calls" || finish === "tool_use") return true;
+    const message = choices[0].message;
+    if (isEnvelopeRecord(message) && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) return true;
+  }
+  return false;
+}
+
 /**
  * Validate a verdict response with the downstream verdict contract (#637).
  * Uses `parseVerdictResponse` — the exact contract the standard review path
@@ -592,6 +610,13 @@ export function evaluateNativeVerdict(response: unknown, secrets: readonly (stri
         ? (((error as Record<string, unknown>).message as string) ?? JSON.stringify(error))
         : String(error);
     return { ok: false, reason: "transport", detail: maskDiagnostic(rawDetail, secrets) };
+  }
+  // #1790: the Anthropic verdict turn keeps `tools` advertised so its request
+  // prefix matches the cached loop transcript. A reply that reaches for them
+  // has no result provider — it is "no verdict", not a parseable answer:
+  // refuse it so the existing retry/corpus-fallback path takes over.
+  if (responseCarriesToolCalls(res)) {
+    return { ok: false, reason: "parse", detail: "closing verdict turn answered with tool calls instead of a verdict" };
   }
   try {
     parseVerdictResponse(response, secrets);

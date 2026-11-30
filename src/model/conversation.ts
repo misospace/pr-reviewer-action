@@ -21,7 +21,8 @@
  *
  * The verdict-turn contract (#362 divergence map lives in the Python module
  * docstring; the shared invariants apply here verbatim): on the closing turn
- * `tools` is dropped unconditionally, `response_format` applies
+ * OpenAI drops `tools` while Anthropic keeps them byte-identical to the loop
+ * turns for prompt-cache prefix parity (#1790), `response_format` applies
  * (json_object/json_schema only, OpenAI only), the prior conversation is
  * either carried through in full or collapsed into a single system note, and
  * a non-empty closing user turn is always present (Anthropic 400s otherwise).
@@ -1368,9 +1369,10 @@ export class Conversation {
   /** Render the conversation as a wire-ready request body. Parameters mirror
    * the bash `build_model_request` in scripts/model_call.sh so the loop
    * driver can drop in with minimal reshuffling. `verdictTurn=true` triggers
-   * the `ai_response_format` switch: `tools` is dropped, and the prior
-   * conversation is either carried through (keepFullHistoryOnVerdict) or
-   * collapsed into a single system note via verdictTranscriptNote. */
+   * the `ai_response_format` switch: OpenAI drops `tools` (Anthropic keeps
+   * them for cache-prefix parity, #1790), and the prior conversation is
+   * either carried through (keepFullHistoryOnVerdict) or collapsed into a
+   * single system note via verdictTranscriptNote. */
   toRequestPayload(
     apiFormat: string,
     model: string,
@@ -1492,8 +1494,9 @@ export class Conversation {
     if (options.stream) {
       payload.stream_options = { include_usage: true };
     }
-    // The closing turn drops tools UNCONDITIONALLY — that is the verdict-turn
-    // contract. response_format is a separate, optional add-on (the bash
+    // The OpenAI closing turn drops tools UNCONDITIONALLY — its side of the
+    // verdict-turn contract (Anthropic keeps the block, #1790).
+    // response_format is a separate, optional add-on (the bash
     // build_model_request supports json_object and json_schema; we mirror its
     // shapes).
     if (options.verdictTurn) {
@@ -1565,7 +1568,14 @@ export class Conversation {
     if (options.temperature !== null) {
       payload.temperature = options.temperature;
     }
-    if (!options.verdictTurn && this.toolSchemas.length > 0) {
+    // #1790: the closing verdict keeps the SAME tools block the loop turns sent.
+    // Anthropic matches its prompt cache only against the bytes actually sent,
+    // with breakpoints on the stable system+tools prefix: dropping `tools` on
+    // this one turn diverges there and the verdict pays full price for the
+    // whole transcript the loop rounds just cached. A tool call answered on
+    // this turn has no result provider — `evaluateNativeVerdict` refuses it as
+    // no verdict, reusing the existing retry/fallback path.
+    if (this.toolSchemas.length > 0) {
       payload.tools = this.toolSchemas.map(toolToAnthropic);
     }
     // #1047: Anthropic-native structured output exists only as
@@ -1574,6 +1584,9 @@ export class Conversation {
     // so the resolved mode is enforced on the wire ONLY on the closing verdict
     // turn, ONLY as `json_schema`, and ONLY under the endpoint's explicit
     // opt-in. Mirrors the OpenAI arm's `verdictTurn` gate one-to-one.
+    // Upstream accepts this alongside `tools` (Anthropic lists combined JSON
+    // outputs + tool use as compatible; only citations/prefilling 400) and
+    // scopes the grammar to direct output, so a tool call stays possible.
     const structuredFormat = options.verdictTurn
       && options.anthropicStructuredOutputSupported
       && options.responseFormat === "json_schema"
