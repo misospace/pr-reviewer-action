@@ -4411,7 +4411,12 @@ const METADATA_ARRAY_SUFFIX = "\u0000arr";
  * metadata. Attribution is hunk-local (frame state resets at every `@@`, the
  * #1657 discipline): a JSON license line counts only when the hunk's visible
  * structure places it directly inside a first-party object. */
-function countProjectMetadataLines(region: string, surface: MetadataGrammarSurface): number | null {
+function countProjectMetadataLines(
+  region: string,
+  surface: MetadataGrammarSurface,
+  metadataLineIndexes?: Set<number>,
+  allowMixedChanges = false,
+): number | null {
   const toml = surface === "toml";
   const isLockfile = surface === "lockfile";
   let frames: string[] = [];
@@ -4420,7 +4425,9 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
   let tomlTable: string | null = null;
   let licenseLines = 0;
   let lines = 0;
-  for (const raw of region.split("\n")) {
+  const regionLines = region.split("\n");
+  for (let lineIndex = 0; lineIndex < regionLines.length; lineIndex += 1) {
+    const raw = regionLines[lineIndex] ?? "";
     if (++lines > DEPENDENCY_SCOPE_MAX_LINES) return null;
     if (raw.startsWith("@@") || raw.startsWith("diff --git ")
       || raw.startsWith("--- ") || raw.startsWith("+++ ")) {
@@ -4459,6 +4466,7 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
       if (tomlTable !== null && !PROJECT_LICENSE_TOML_TABLES.has(tomlTable)) return null;
       if (!isProjectLicenseTomlAssignment(assignment[1] ?? "", (assignment[2] ?? "").trim(),
         tomlTable !== null)) return null;
+      if (metadataLineIndexes !== undefined) metadataLineIndexes.add(lineIndex);
       licenseLines += 1;
       continue;
     }
@@ -4502,11 +4510,15 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
     const pair = PROJECT_METADATA_PAIR_RE.exec(content);
     if (pair !== null) {
       if (sign === "") continue;
-      if (!PROJECT_LICENSE_JSON_LINE_RE.test(content)) return null;
+      if (!PROJECT_LICENSE_JSON_LINE_RE.test(content)) {
+        if (allowMixedChanges) continue;
+        return null;
+      }
       const top = frames[frames.length - 1] ?? "";
       if (top.endsWith(METADATA_ARRAY_SUFFIX)) return null;
       if (isLockfile ? !lockfileLicenseFramesAreFirstParty(frames)
         : !(frames.length === 1 && frames[0] === METADATA_ROOT_FRAME)) return null;
+      if (metadataLineIndexes !== undefined) metadataLineIndexes.add(lineIndex);
       licenseLines += 1;
       continue;
     }
@@ -4515,8 +4527,8 @@ function countProjectMetadataLines(region: string, surface: MetadataGrammarSurfa
       if (sign !== "") return null;
       continue;
     }
-    // A changed line this grammar cannot place is never silently ignored.
-    if (sign !== "") return null;
+    // Unknown syntax may change the enclosing structure, even in context.
+    if (allowMixedChanges || sign !== "") return null;
   }
   return licenseLines;
 }
@@ -5125,6 +5137,14 @@ export function parseDependencyScope(
   npmSides?: Map<string, DependencyScopeSideProvenance>,
 ): DependencyScopeResult {
   const diffLines = fullDiffText.split("\n");
+  const regions = diffFileRegions(fullDiffText, []);
+  const metadataOnlyToml = new Set<string>();
+  for (const [path, region] of regions) {
+    if (!PROJECT_METADATA_TOML_RE.test(path)) continue;
+    const count = countProjectMetadataLines(region, "toml");
+    if (count !== null && count > 0) metadataOnlyToml.add(path);
+  }
+  let metadataLicenseLines = new Set<number>();
   // #1763 (review finding on #1782): file-level content recognition of Flux
   // OCIRepository manifests happens in a pre-pass over the WHOLE diff —
   // attribution below stays hunk-local, but recognition must not depend on
@@ -5469,7 +5489,8 @@ export function parseDependencyScope(
     // Any other changed line here is non-image content (a replicas count,
     // a comment) — neither scope nor failure.
   };
-  for (const line of diffLines) {
+  for (let diffIndex = 0; diffIndex < diffLines.length; diffIndex += 1) {
+    const line = diffLines[diffIndex] ?? "";
     if (++lines > DEPENDENCY_SCOPE_MAX_LINES) { scopeComplete = false; break; }
     const fileHeader = DIFF_GIT_HEADER.exec(line);
     if (fileHeader !== null) {
@@ -5479,8 +5500,10 @@ export function parseDependencyScope(
       // A changed dependency surface this parser does not read breaks the
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
-      if (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+      if ((UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+          && !metadataOnlyToml.has(currentFile))
         || (isDependencyAdvertisementSurface(currentFile)
+          && !metadataOnlyToml.has(currentFile)
           && !NPM_LOCKFILE_SHAPE_RE.test(currentFile) && !NPM_MANIFEST_SHAPE_RE.test(currentFile)
           && !CHART_MANIFEST_SHAPE_RE.test(currentFile))) scopeComplete = false;
       continue;
@@ -5510,6 +5533,17 @@ export function parseDependencyScope(
     if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
+      metadataLicenseLines = new Set<number>();
+      const surface = exactMetadataSurface(currentFile);
+      if (surface === "manifest" || surface === "lockfile") {
+        let end = diffIndex + 1;
+        while (end < diffLines.length && end < DEPENDENCY_SCOPE_MAX_LINES
+          && !diffLines[end]!.startsWith("@@") && !diffLines[end]!.startsWith("diff --git ")) end++;
+        const indexes = new Set<number>();
+        if (countProjectMetadataLines(diffLines.slice(diffIndex, end).join("\n"), surface, indexes, true) !== null) {
+          metadataLicenseLines = new Set([...indexes].map((index) => diffIndex + index));
+        }
+      }
       // #1657 (review round 8): hunk-local attribution. A previous hunk's
       // block header, dependency section, chart identity, or split-key
       // registry proves nothing about the lines in THIS hunk — settle and
@@ -5521,6 +5555,7 @@ export function parseDependencyScope(
     }
     const sign = line.startsWith("-") && !line.startsWith("---") ? "-"
       : line.startsWith("+") && !line.startsWith("+++") ? "+" : "";
+    if (metadataLicenseLines.has(diffIndex)) continue;
     const content = line.slice(sign === "" ? 0 : 1).trim();
     if (sign === "") {
       // Context anchors the attribution state; it is never itself a
@@ -5619,6 +5654,7 @@ export function parseDependencyScope(
       continue;
     }
     if (inManifest) {
+      if (/^"license"\s*:/.test(content) && !NPM_SECTION_PAIR_RE.test(content)) { scopeComplete = false; continue; }
       if (NPM_SECTION_OPEN_RE.test(content)) { npmSectionDepth = 1; continue; }
       if (npmSectionDepth > 0) {
         if (NPM_SECTION_CLOSE_RE.test(content)) { npmSectionDepth = 0; continue; }
