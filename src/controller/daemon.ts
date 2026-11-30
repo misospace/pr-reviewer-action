@@ -336,6 +336,13 @@ export interface ControllerDaemonOptions {
   readonly maxAttempts?: number;
   readonly retryBaseMs?: number;
   readonly retryMaxMs?: number;
+  /** The queue's per-scope sub-limits (#731), forwarded verbatim to the
+   * scheduler: `scopeKeyOf` maps an active record to a scope ("" = none)
+   * and `scopeLimitOf` caps a scope (0 = unbounded). An executor profile's
+   * `max-reviews` becomes live through these (see
+   * `executorProfileSchedulerScope`). Absent → no sub-limit. */
+  readonly scopeKeyOf?: (record: JobRecord) => string;
+  readonly scopeLimitOf?: (scopeKey: string) => number;
   /** Graceful-drain budget for shutdown, in ms. */
   readonly drainMs?: number;
   /** How long a minted generation's dedupe claim stays live (the
@@ -1104,6 +1111,27 @@ function createDaemonJobExecutor(
   };
 }
 
+/** The scheduler scope for a host whose `resolveProfiles` is STATIC — it
+ * returns the instance's default executor profile for every job (the
+ * production host composes exactly this). Every active execution then
+ * belongs to that profile's scope, so the profile's `max-reviews` is the
+ * scheduler's sub-limit on its concurrent reviews; a profile without one
+ * bounds nothing. A host whose `resolveProfiles` can return other profiles
+ * must derive its own keys: keying every job to the default profile would
+ * apply the wrong cap. */
+export function executorProfileSchedulerScope(instance: InstanceConfig): {
+  scopeKeyOf: (record: JobRecord) => string;
+  scopeLimitOf: (scopeKey: string) => number;
+} {
+  const profileName = instance.defaultExecutorProfile ?? "";
+  const maxReviews =
+    instance.executorProfiles.find((entry) => entry.name === profileName)?.maxReviews ?? null;
+  return Object.freeze({
+    scopeKeyOf: (): string => profileName,
+    scopeLimitOf: (scopeKey: string): number => (scopeKey === profileName ? (maxReviews ?? 0) : 0),
+  });
+}
+
 /** The daemon's forge-integration identity guard: the ONE rule every
  * queue handoff runs BEFORE it mutates the queue.
  *
@@ -1575,6 +1603,8 @@ export async function startControllerDaemon(
     maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     retryBaseMs: options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS,
     retryMaxMs: options.retryMaxMs ?? DEFAULT_RETRY_MAX_MS,
+    ...(options.scopeKeyOf !== undefined ? { scopeKeyOf: options.scopeKeyOf } : {}),
+    ...(options.scopeLimitOf !== undefined ? { scopeLimitOf: options.scopeLimitOf } : {}),
     executor: jobExecutor,
     publisher: createDurablePublisher({
       store: options.controlPlane,

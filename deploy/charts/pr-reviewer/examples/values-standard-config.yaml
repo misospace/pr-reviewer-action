@@ -1,9 +1,10 @@
-# Standard config-mode example (#1765): a GitHub App instance described
-# entirely by the chart-native `config` section. The chart generates the
-# controller's instance config — no `controller.instanceConfig` and no
-# internal credential-alias coordination — and derives the App wiring,
-# the model credential, and the reconciliation targets from these same
-# values. Install:
+# Standard config-mode example (#1765, #1766): a GitHub App instance
+# described entirely by the chart-native `config` section, running reviews
+# as Kubernetes Jobs. The chart generates the controller's instance config
+# — no `controller.instanceConfig`, no hand-written executor profile, and
+# no internal credential-alias coordination — and derives the App wiring,
+# the model credential, the reconciliation targets, and the default
+# executor profile from these same values. Install:
 #
 #   helm install pr-reviewer deploy/charts/pr-reviewer \
 #     -n pr-reviewer \
@@ -20,15 +21,15 @@
 # `controller.reconcile.repos` / `.githubInstallationId` content beside
 # the `config` section fails the render instead of silently merging.
 #
-# Synthesizing the default Kubernetes executor profile is #1766: until
-# that ships the `config` section carries no executor profile, and
-# because standard and raw mode cannot be mixed, an install that
-# actually runs reviews uses raw mode instead of this section (see
-# values-kubernetes-executor.yaml). Everything except the executor
-# profile comes from the values below, and the listed repositories are
-# adopted and enabled (the chart sets the instance config's
-# discovered-default to adopt); a repository can still opt out with
-# `enabled: false` in its own config file.
+# The generated profile repeats nothing the chart already provisions. The
+# worker image, resources, and TTL arrive as typed defaults, and the
+# shared runs and workspace-cache claims arrive as volume mappings, both
+# through the controller's own environment. Write an executor profile by
+# hand (raw mode, see values-kubernetes-executor.yaml) only for more than
+# one profile, a second namespace, a custom runtime class, or extra
+# claims. The listed repositories are adopted and enabled (the chart sets
+# the instance config's discovered-default to adopt); a repository can
+# still opt out with `enabled: false` in its own config file.
 ---
 config:
   # One list drives both semantics: the adoption allowlist in the
@@ -46,10 +47,21 @@ config:
     model: glm-5.3-flash
     existingSecret: model-credentials
 
-  # Optional: caps concurrent reviews (queue.max-concurrent-reviews).
+  # Optional: caps concurrent reviews for the whole instance
+  # (queue.max-concurrent-reviews).
   concurrency: 2
 
 controller:
   controlPlaneUrlExistingSecret:
     name: pr-reviewer-control-plane
     key: dsn
+
+workerExecutor:
+  # Kubernetes workers: the chart creates the worker ServiceAccount, the
+  # Role the controller needs to run Jobs, and the shared claims — and
+  # writes the matching executor profile into the generated config for
+  # you, naming this ServiceAccount and namespace (#1766).
+  mode: kubernetes
+  # Optional: caps concurrent reviews on that profile (1..64). Leave
+  # unset to keep the runtime default.
+  maxReviews: 2

@@ -49,12 +49,14 @@ import { reconcileRepositories, type ReconcileReport } from "../src/ingress/reco
 import type { ReadResult } from "../src/ingress/api-client.js";
 import {
   executionRunId,
+  executorProfileSchedulerScope,
   startControllerDaemon,
   type ControllerDaemon,
   type ControllerDaemonOptions,
   type ReconcileContext,
   type ReconcilePollBinding,
 } from "../src/controller/index.js";
+import type { JobRecord } from "../src/queue/types.js";
 import { buildReviewJob } from "../src/jobs/generation.js";
 
 const HEAD = "aa11bb22cc33dd44ee55ff667788990001122334";
@@ -4231,4 +4233,65 @@ test("cancelRun: a queued generation's durable run settles cancelled-by-operator
   const run = await waitForRun(h.controlPlane, runId, "cancelled");
   assert.equal(run.failureReason, "cancelled-by-operator");
   assert.equal(run.supersededByJobId, "", "the run was never superseded");
+});
+
+test("executorProfileSchedulerScope turns the default profile's max-reviews into a sub-limit (#1864 review)", () => {
+  const base = instanceConfig();
+  const profile = base.executorProfiles[0]!;
+  const record = {} as JobRecord;
+  const withCap: InstanceConfig = {
+    ...base,
+    executorProfiles: [{ ...profile, maxReviews: 3 }],
+  };
+  const scope = executorProfileSchedulerScope(withCap);
+  assert.equal(scope.scopeKeyOf(record), "default", "every job keys to the default profile");
+  assert.equal(scope.scopeLimitOf("default"), 3, "the profile's max-reviews caps its scope");
+  assert.equal(scope.scopeLimitOf("other"), 0, "an unknown scope bounds nothing");
+  assert.equal(
+    executorProfileSchedulerScope(base).scopeLimitOf("default"),
+    0,
+    "max-reviews absent bounds nothing",
+  );
+  assert.equal(
+    executorProfileSchedulerScope({ ...base, defaultExecutorProfile: null }).scopeKeyOf(record),
+    "",
+    "no default profile keys no scope",
+  );
+});
+
+test("the executor profile's max-reviews caps concurrent executions (#1864 review)", async (t) => {
+  // The production wiring: the static profile resolution's scheduler scope,
+  // with the default profile capped at one concurrent review.
+  const base = instanceConfig();
+  const profile = base.executorProfiles[0]!;
+  const scoped: InstanceConfig = {
+    ...base,
+    executorProfiles: [{ ...profile, maxReviews: 1 }],
+  };
+  const scope = executorProfileSchedulerScope(scoped);
+  const h = await start({
+    hangUntilAbort: true,
+    options: {
+      instance: scoped,
+      scopeKeyOf: scope.scopeKeyOf,
+      scopeLimitOf: scope.scopeLimitOf,
+    },
+  });
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    h.fake.dispose();
+    cleanup(h);
+  });
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  assert.equal(await h.daemon.ingest(event({ prNumber: 8, prId: 4243 })), "scheduled");
+  await waitFor(() => h.fake.started.length === 1);
+  // Several more ticks: the second PR stays queued while the scope is full
+  // (global maxConcurrent is 2, so only the profile cap can hold it).
+  await settleFor(300);
+  assert.equal(h.fake.started.length, 1, "the profile cap holds the second job queued");
+  // The first review settles; only THEN may the second dispatch.
+  h.fake.finish();
+  await waitFor(() => h.fake.started.length === 2);
+  assert.notEqual(h.fake.started[0]!.jobId, h.fake.started[1]!.jobId);
+  h.fake.finish();
 });

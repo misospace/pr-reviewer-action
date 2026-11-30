@@ -406,6 +406,130 @@ test("#1765: standard config values, schema, and example agree on the structured
   assert.equal(example.controller.reconcile, undefined);
 });
 
+test("#1766: standard Kubernetes mode synthesizes the executor profile instead of asking for one", () => {
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // Synthesis happens inside the SAME define that builds the document, so
+  // the generated config cannot drift from the provisioning side.
+  const define = helpers.slice(
+    helpers.indexOf('{{- define "pr-reviewer.std.instance-config" -}}'),
+    helpers.indexOf("The standard shared worker/controller storage"),
+  );
+  assert.ok(define.includes('{{- if eq (dig "mode" "disabled" $worker) "kubernetes" -}}'), "synthesis is gated on the Kubernetes worker mode");
+  // Both facts the profile must name are DERIVED from the single sources
+  // that provision them — the release namespace with the workerExecutor
+  // override, and the chart-created ServiceAccount name.
+  assert.ok(define.includes('default .Release.Namespace $worker.namespace'));
+  assert.ok(define.includes('dig "name" "" ($worker.serviceAccount | default dict)'));
+  assert.ok(define.includes('{{- $_ := set $document "default-executor-profile" $profileName -}}'));
+  // Nothing the chart already provides through PR_REVIEWER_KUBERNETES_*
+  // (#1761 image/resources/TTL, #1767 shared claim mappings) is mirrored
+  // into the generated profile.
+  for (const mirrored of ['set $profile "image"', 'set $profile "resources"', 'set $profile "ttl-', 'set $profile "volumes"', 'runtime-class-name']) {
+    assert.ok(!define.includes(mirrored), `the synthesized profile must not mirror ${mirrored}`);
+  }
+  // What the profile cannot express refuses rather than provisioning a
+  // resource no worker mounts, and the standard-mode-only knob refuses
+  // wherever nothing would consume it: under raw mode, and under standard
+  // mode with the Kubernetes worker off (#1766 review).
+  for (const fragment of [
+    "workerExecutor.serviceAccount.name is required in standard config mode",
+    "workerExecutor.maxReviews configures the executor profile the standard config section synthesizes; raw instance-config mode authors max-reviews on the profile itself",
+    "workerExecutor.maxReviews configures the executor profile the standard config section synthesizes; set workerExecutor.mode: kubernetes, or unset workerExecutor.maxReviews",
+    "provisions a claim the synthesized profile never mounts",
+  ]) {
+    assert.ok(helpers.includes(fragment), `missing fail-closed guard: ${fragment}`);
+  }
+  // The namespace and ServiceAccount the profile names are only parsed when
+  // the controller boots, so the render must enforce the runtime's own
+  // grammar (#1766 review). Pinned to ONE source: the exact regex
+  // src/config/instance-config.ts validates with.
+  const runtimeGrammar = /const KUBERNETES_NAME_RE = (\/.*\/);/.exec(
+    read("src/config/instance-config.ts"),
+  )?.[1];
+  assert.ok(runtimeGrammar, "the runtime must keep its named DNS-1123 grammar");
+  const runtimePattern = runtimeGrammar.slice(1, -1);
+  const chartPattern = /\$k8sName := `(.+?)`/.exec(define)?.[1];
+  assert.equal(
+    chartPattern,
+    runtimePattern,
+    "the chart's render-time grammar must be the runtime's KUBERNETES_NAME_RE, verbatim",
+  );
+  for (const derived of ["$namespace", "$serviceAccount"]) {
+    assert.ok(
+      define.includes(`regexMatch $k8sName ${derived}`),
+      `the derived ${derived} must be validated at render time`,
+    );
+  }
+});
+
+test("#1766 review: CI renders the override postures the profile derives from", () => {
+  // Source-string assertions cannot see a profile that drifted from the
+  // objects the chart provisions, so the workflow must render the overrides
+  // and cross-check the generated Secret against the ServiceAccount object.
+  const workflow = read(".github/workflows/charts.yaml");
+  const step = workflow.slice(
+    workflow.indexOf("Render (standard instance config #1765)"),
+    workflow.indexOf("kubeconform rendered output"),
+  );
+  assert.ok(
+    step.includes("--set workerExecutor.serviceAccount.name=dedicated-worker") &&
+      step.includes("--set workerExecutor.namespace=pr-reviewer"),
+    "the serviceAccount.name and namespace override postures must be rendered",
+  );
+  assert.ok(
+    step.includes("render-standard-config-overrides-check.txt") &&
+      step.includes("namespace pr-reviewer, service-account dedicated-worker"),
+    "the override render must be resolved through the production parser",
+  );
+  assert.ok(
+    /kind: ServiceAccount/.test(step) && /name: dedicated-worker/.test(step),
+    "the generated profile must be cross-checked against the provisioned ServiceAccount object",
+  );
+  // Both DNS-1123 refusals, including the all-existingClaim posture where
+  // the #1767 namespace-equality guard stays silent.
+  for (const fragment of [
+    'workerExecutor.serviceAccount.name "Bad_Name" must be a DNS-1123 label',
+    'synthesized executor profile namespace "Bad_NS" must be a DNS-1123 label',
+    "--set controller.persistence.runs.existingClaim=ops-runs",
+  ]) {
+    assert.ok(step.includes(fragment), `missing rendered refusal: ${fragment}`);
+  }
+  // The volumeClaims surface is asserted as postures too: the unrelated claim
+  // refuses, and the existingClaim provisioner posture keeps rendering with
+  // the claim it provisions named by the derived mapping.
+  for (const fragment of [
+    'workerExecutor.volumeClaims entry "extra" provisions a claim the synthesized profile never mounts',
+    "render-standard-config-provisioner.yaml",
+    '{"claim":"ops-runs","controllerRoot":"\\/var\\/lib\\/pr-reviewer\\/runs"}',
+    "must not redeclare the chart-created standard claim",
+  ]) {
+    assert.ok(step.includes(fragment), `missing rendered volumeClaims posture: ${fragment}`);
+  }
+});
+
+test("#1766: maxReviews is a declared value and the example shows a full Kubernetes posture", () => {
+  const values = parse(read("deploy/charts/pr-reviewer/values.yaml")) as Record<string, any>;
+  assert.equal(values.workerExecutor.maxReviews, null, "maxReviews must ship inert by default");
+  const schema = parse(read("deploy/charts/pr-reviewer/values.schema.json")) as Record<string, any>;
+  const maxReviews = schema.properties.workerExecutor.properties.maxReviews;
+  // The bound is the runtime cap (MAX_EXECUTOR_MAX_REVIEWS), so a value the
+  // production validator would refuse can never reach a deployed controller.
+  assert.equal(maxReviews.maximum, 64);
+  assert.equal(maxReviews.minimum, 1);
+  assert.ok(maxReviews.type.includes("null"));
+  const example = parse(read("deploy/charts/pr-reviewer/examples/values-standard-config.yaml")) as Record<string, any>;
+  assert.equal(example.workerExecutor.mode, "kubernetes", "the standard example shows the posture #1766 makes expressible");
+  assert.ok(Number(example.workerExecutor.maxReviews) >= 1);
+  // A standard-mode example never authors the internal profile it replaces.
+  assert.equal(example.workerExecutor.volumeClaims, undefined);
+  const workflow = read(".github/workflows/charts.yaml");
+  assert.match(
+    workflow,
+    /executor profile 'k8s-jobs' resolves to a complete spec/,
+    "charts.yaml must pin that the synthesized profile resolves against the chart's own env",
+  );
+});
+
 test("#1712: executor-mode token projection uses the bjw-s common 5.x `pod` key, never the v1 `podOptions` spelling", () => {  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
   // bjw-s common 5.x reads pod-level overrides from
   // `controllers.<name>.pod` (`templates/lib/pod/_getOption.tpl`);

@@ -191,12 +191,19 @@ configurations, and standard and raw ownership are mutually exclusive:
 content in `config` beside `controller.instanceConfig` /
 `instanceConfigExistingSecret`, `controller.forgeAuth`,
 `controller.credentials`, or `controller.reconcile.repos` /
-`.githubInstallationId` fails the render. Synthesizing the default
-Kubernetes executor profile is #1766 — until that lands the `config`
-section carries no executor profile, and because the two cannot be mixed,
-an install that actually runs reviews uses raw mode instead of this
-section (see `values-kubernetes-executor.yaml`), and Forgejo keeps the raw
-surface too.
+`.githubInstallationId` fails the render. With
+`workerExecutor.mode: kubernetes` the generated document also carries the
+executor profile (#1766): it names the namespace and worker ServiceAccount
+the chart provisions, and inherits the worker image, resources, TTL, and
+shared claim mappings from the controller's own environment, so a
+Kubernetes-worker install authors no executor configuration. The render checks
+both names against the runtime's DNS-1123 grammar, and `workerExecutor.maxReviews`
+refuses the render whenever no profile would consume it — under raw mode, or
+under standard mode with `workerExecutor.mode: disabled`. That cap is live in
+the controller: the daemon bounds the executor profile's concurrent executions
+at its `max-reviews` through the queue's per-scope sub-limit (#1766). Raw mode
+stays necessary for more than one profile, a second namespace, a custom runtime
+class, extra claims, or Forgejo.
 
 Set exposure intent without repeating listener or Service wiring:
 

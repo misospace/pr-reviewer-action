@@ -68,7 +68,7 @@ export const MAX_MODEL_CONTEXT_TOKENS = 10_000_000;
  * this ceiling (#1496) — keep them in sync; drift fails closed there. */
 const MAX_MODEL_ID_CHARS = 512;
 
-/** Hard ceiling for an executor profile's per-worker review concurrency. */
+/** Hard ceiling for an executor profile's `max-reviews` concurrent-review cap. */
 export const MAX_EXECUTOR_MAX_REVIEWS = 64;
 
 /** Hard ceiling for the controller's review concurrency. */

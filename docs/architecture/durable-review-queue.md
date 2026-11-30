@@ -70,7 +70,9 @@ verdict never appears in the state machine.
 - **Bounded concurrency.** A global `maxConcurrent` bound on active
   records, plus optional per-scope sub-limits (`scopeKeyOf`/`scopeLimitOf`
   for profile/model/executor pools; empty scope key or limit 0 =
-  unbounded).
+  unbounded). The production daemon wires the default executor profile's
+  `max-reviews` through these (#1766): its host resolves every job to that
+  one profile, so the profile's cap bounds its concurrent executions.
 - **Fairness.** Dispatch candidates are ordered by `enqueuedAtMs` (tie:
   jobId) and at most **one dispatch per prKey per tick** (round-robin), so
   a poison job or a busy repository cannot starve the rest of the queue.
