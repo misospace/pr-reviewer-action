@@ -89,7 +89,7 @@ type FoldCandidateRow = {
   row_class: string;
   gate?: string;
   obligations?: string[];
-  dependency_scope?: Array<{ slug: string; versions: string[]; kind?: string; digests?: string[] }>;
+  dependency_scope?: Array<{ slug: string; versions: string[]; kind?: string; digests?: string[]; raw_versions?: string[] }>;
 };
 
 const CANDIDATE_ROWS: FoldCandidateRow[] = [
@@ -115,7 +115,7 @@ const CANDIDATE_ROWS: FoldCandidateRow[] = [
     row_class: "objective",
     gate: "dependency-evidence",
     obligations: ["provenance"],
-    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"] }],
+    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"], raw_versions: ["7.4.12", "7.4.13"] }],
   },
   {
     id: "obligation-4",
@@ -124,7 +124,7 @@ const CANDIDATE_ROWS: FoldCandidateRow[] = [
     row_class: "objective",
     gate: "dependency-evidence",
     obligations: ["release_delta"],
-    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"] }],
+    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"], raw_versions: ["7.4.12", "7.4.13"] }],
   },
   {
     id: "obligation-5",
@@ -133,7 +133,7 @@ const CANDIDATE_ROWS: FoldCandidateRow[] = [
     row_class: "objective",
     gate: "dependency-evidence",
     obligations: ["security_advisory"],
-    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"] }],
+    dependency_scope: [{ slug: "astro", versions: ["7.4.12", "7.4.13"], raw_versions: ["7.4.12", "7.4.13"] }],
   },
 ];
 
@@ -918,7 +918,7 @@ const IMAGE_DIGEST_B = "fedcba9876543210".repeat(4);
 
 const IMAGE_SCOPE = [{
   slug: "ghcr.io/sirkirby/unifi-network-mcp",
-  versions: ["0.49.2", "0.50.0"],
+  versions: ["0.49.2", "0.50.0"], raw_versions: ["0.49.2", "0.50.0"],
   kind: "image",
   digests: [IMAGE_DIGEST_A, IMAGE_DIGEST_B],
 }];
@@ -1125,7 +1125,7 @@ test("#1782 round 2 organic GHCR replay: the registry host's OWN redirect chain 
 test("#1763 organic #12375 (OCI chart): the ghcr chart catalog + helm-charts compare + version advisory settle all three rows", () => {
   const rows = imageRows([{
     slug: "ghcr.io/prometheus-community/charts/prometheus-blackbox-exporter",
-    versions: ["11.21.3", "11.22.0"],
+    versions: ["11.21.3", "11.22.0"], raw_versions: ["11.21.3", "11.22.0"],
     kind: "chart",
   }]);
   const folded = foldDependencyRows(
@@ -1171,7 +1171,7 @@ test("#1782 round 2 organic OCI-chart replay: the %2f-joined nested-artifact red
     ],
     imageRows([{
       slug: "ghcr.io/prometheus-community/charts/prometheus-blackbox-exporter",
-      versions: ["11.21.3", "11.22.0"],
+      versions: ["11.21.3", "11.22.0"], raw_versions: ["11.21.3", "11.22.0"],
       kind: "chart",
     }]),
   );
@@ -1183,7 +1183,7 @@ test("#1782 round 2 organic OCI-chart replay: the %2f-joined nested-artifact red
 });
 
 test("#1763: Docker Hub spellings normalize to the docker.io/<name> identity — official spellings settle, an unrelated owner does not", () => {
-  const rows = imageRows([{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image" }]);
+  const rows = imageRows([{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image", raw_versions: ["3.20.1", "3.21.0"] }]);
   // The Docker Hub repository metadata shape: the `source`/`repository`
   // fields name the build repository (#1782's registry-metadata claim).
   const provenanceStateFor = (url: string): string | undefined => byId(foldDependencyRows(
@@ -1205,7 +1205,7 @@ test("#1763: Docker Hub spellings normalize to the docker.io/<name> identity —
   // #1782 round 2: the repository-API document is a canonical catalog
   // surface too — the publisher's own `source` field settles provenance
   // for the exact repository path…
-  const apiRows = imageRows([{ slug: "docker.io/alpinelinux/docker-alpine", versions: ["3.20.1", "3.21.0"], kind: "image" }]);
+  const apiRows = imageRows([{ slug: "docker.io/alpinelinux/docker-alpine", versions: ["3.20.1", "3.21.0"], kind: "image", raw_versions: ["3.20.1", "3.21.0"] }]);
   const apiProvenanceStateFor = (body: string): string | undefined => byId(foldDependencyRows(
     [{ tool: "web_fetch", args: { url: "https://hub.docker.com/v2/repositories/alpinelinux/docker-alpine/" }, status: "ok" }],
     [{ status: "ok", result: { content: body } }],
@@ -1356,7 +1356,7 @@ test("#1782 (independent review): a FETCHED surface binds an image entry only th
       { status: "ok", result: { content: catalogDocumentWithSource("https://github.com/acme/widget") } },
       { status: "ok", result: { content: "spurious tag pair" } },
     ],
-    imageRows([{ slug: "ghcr.io/acme/widget", versions: ["1.2.3", "1.2.4"], kind: "image" }]),
+    imageRows([{ slug: "ghcr.io/acme/widget", versions: ["1.2.3", "1.2.4"], kind: "image", raw_versions: ["1.2.3", "1.2.4"] }]),
   );
   const unrelatedDelta = byId(unrelatedSameOwner, "obligation-4");
   assert.equal(unrelatedDelta.status, "unresolved");
@@ -1723,7 +1723,7 @@ test("#1782 round 2: body clipping settles URL-attested cells but gates the ONE 
   // the slice, so it never settles — but it does enter the full-ledger
   // mapping the unverified-fill REASON-CODING pass consults, so the row
   // reads `receipt-unverified`, never a silent mismatch.
-  const hubRows = imageRows([{ slug: "docker.io/alpinelinux/docker-alpine", versions: ["3.20.1", "3.21.0"], kind: "image" }]);
+  const hubRows = imageRows([{ slug: "docker.io/alpinelinux/docker-alpine", versions: ["3.20.1", "3.21.0"], kind: "image", raw_versions: ["3.20.1", "3.21.0"] }]);
   const hubCall = { tool: "web_fetch", args: { url: "https://hub.docker.com/v2/repositories/alpinelinux/docker-alpine" }, status: "ok" };
   const hubBody = '{"name":"docker-alpine","source":"https://github.com/alpinelinux/docker-alpine"}';
   const provenanceStateFor = (result: Record<string, unknown>) => byId(foldDependencyRows(
@@ -1759,7 +1759,7 @@ test("#1782 round 2: body clipping settles URL-attested cells but gates the ONE 
 });
 
 test("#1763 (review): two-segment official-Hub identities settle advisories through the search NAME carry, never a fetched name", () => {
-  const rows = imageRows([{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image" }]);
+  const rows = imageRows([{ slug: "docker.io/alpine", versions: ["3.20.1", "3.21.0"], kind: "image", raw_versions: ["3.20.1", "3.21.0"] }]);
   // The base-image advisory shape names the ARTIFACT, not any owner: the
   // web-search channel carries it even with no owner segment to bind.
   const advisory = byId(foldDependencyRows(
@@ -1794,7 +1794,7 @@ test("#1763 (review): two-segment official-Hub identities settle advisories thro
 // proved — and nothing it did not.
 // ---------------------------------------------------------------------------
 
-const TYPES_NODE = [{ slug: "types/node", versions: ["26.6.7", "26.6.10"] }];
+const TYPES_NODE = [{ slug: "types/node", versions: ["26.6.7", "26.6.10"], raw_versions: ["26.6.7", "26.6.10"] }];
 
 const NPM1819_ROWS = [
   { text: "establish upstream provenance for the updated dependency: publisher and canonical source repository", row_class: "objective", gate: "dependency-evidence", obligations: ["provenance"], dependency_scope: TYPES_NODE },
@@ -1870,14 +1870,62 @@ test("#1821 replay negatives: failed, mismatched, and partial comparisons never 
   const aggregateRow = {
     text: "inspect the exact old→new upstream release delta for the updated dependency",
     row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"],
-    dependency_scope: [{ slug: "lodash", versions: ["4.17.21", "4.18.0"] }],
+    dependency_scope: [{ slug: "lodash", versions: ["4.17.21", "4.18.0"], raw_versions: ["4.17.21", "4.18.0"] }],
   };
   const aggregateTags = checkEvidenceTagsFromArtifact([
-    { ...aggregateRow, dependency_scope: [{ slug: "types/node", versions: ["26.6.7", "26.6.10"] }, { slug: "lodash", versions: ["4.17.21", "4.18.0"] }] },
+    { ...aggregateRow, dependency_scope: [{ slug: "types/node", versions: ["26.6.7", "26.6.10"], raw_versions: ["26.6.7", "26.6.10"] }, { slug: "lodash", versions: ["4.17.21", "4.18.0"], raw_versions: ["4.17.21", "4.18.0"] }] },
   ]);
   assert.equal(aggregateTags.length, 1);
   const partial = evaluateRowEvidence(aggregateTags[0]!, aggregateRow.text, npm1819Ledger([{ slug: "types/node", oldVersion: "26.6.7", newVersion: "26.6.10" }]));
   assert.ok(partial.state === "receipt-mismatch" || partial.state === "receipt-absent", `partial coverage must not settle, got ${partial.state}`);
+});
+
+test("#1831: trace evidence cannot settle folded raw versions, but exact-case trace and code-owned comparison can", () => {
+  const foldedScope = [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"], raw_versions: ["1.0.0-RC1", "1.0.1"] }];
+  const row = { text: "inspect the exact old→new upstream release delta for the updated dependency", row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: foldedScope };
+  const [tag] = checkEvidenceTagsFromArtifact([row]);
+  assert.ok(tag);
+  const artifactRoundTrip = checkEvidenceTagsFromArtifact(JSON.parse(JSON.stringify([row])));
+  assert.deepEqual(artifactRoundTrip[0]?.dependencyScope[0]?.raw_versions, ["1.0.0-RC1", "1.0.1"]);
+  const traceLedger = (version: string) => buildEvidenceLedger({
+    toolCalls: [{ tool: "web_fetch", args: { url: `https://registry.npmjs.org/astro/${version}/compare/1.0.1` }, status: "ok" }],
+    toolResults: [{ status: "ok", result: { content: "compared", status: 200 } }],
+  });
+  const folded = traceLedger("1.0.0-rc1");
+  assert.notEqual(evaluateRowEvidence(tag!, row.text, folded).state, "receipt-backed");
+  const exact = traceLedger("1.0.0-RC1");
+  assert.equal(evaluateRowEvidence(tag!, row.text, exact).state, "receipt-backed");
+  for (const version of ["1.0.0-RC1.foo", "1.0.0-RC1.2", "9.1.0.0-RC1"]) {
+    assert.equal(evaluateRowEvidence(tag!, row.text, traceLedger(version)).state, "receipt-mismatch", version);
+  }
+  const compare = buildEvidenceLedger({
+    toolCalls: [{ tool: "web_fetch", args: { url: "https://github.com/astro/astro/compare/1.0.0-RC1...1.0.1" }, status: "ok" }],
+    toolResults: [{ status: "ok", result: { content: "compared" } }],
+  });
+  assert.equal(evaluateRowEvidence(tag!, row.text, compare).state, "receipt-backed");
+  const unicodePrefix = traceLedger("İ/1.0.0-RC1");
+  assert.equal(evaluateRowEvidence(tag!, row.text, unicodePrefix).state, "receipt-backed",
+    "a non-ASCII prefix must not shift offsets used for ASCII version boundaries");
+  const unicodeSuffix = traceLedger("1.0.0-RC1/İ");
+  assert.equal(evaluateRowEvidence(tag!, row.text, unicodeSuffix).state, "receipt-backed");
+  for (const identity of ["https://registry.npmjs.org/astro/1.0.0-RC1/compare/1.0.1", "https://evil.example/compare?dep=astro&v=1.0.0-RC1suffix/1.0.1", "https://registry.npmjs.org/astro/v1.0.0-RC1/compare/1.0.1"]) {
+    const ledger = buildEvidenceLedger({
+      toolCalls: [{ tool: "web_fetch", args: { url: identity }, status: "ok" }],
+      toolResults: [{ status: "ok", result: { content: "compared", status: 200 } }],
+    });
+    if (identity.includes("evil.example")) assert.notEqual(evaluateRowEvidence(tag!, row.text, ledger).state, "receipt-backed");
+    else assert.equal(evaluateRowEvidence(tag!, row.text, ledger).state, "receipt-backed");
+  }
+  const mismatchedCodeOwned = npmNoTraceLedger([{ slug: "astro", oldVersion: "1.0.0-rc1", newVersion: "1.0.1" }]);
+  assert.notEqual(evaluateRowEvidence(tag!, row.text, mismatchedCodeOwned).state, "receipt-backed");
+  const canonicalRow = { ...row, dependency_scope: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"], raw_versions: ["1.0.0-rc1", "1.0.1"] }] };
+  const canonicalTag = checkEvidenceTagsFromArtifact([canonicalRow])[0]!;
+  assert.equal(evaluateRowEvidence(canonicalTag, row.text, mismatchedCodeOwned).state, "receipt-backed");
+  const legacy = checkEvidenceTagsFromArtifact([{ ...row, dependency_scope: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"] }] }])[0]!;
+  assert.deepEqual(legacy.dependencyScope[0]?.raw_versions, undefined);
+  assert.notEqual(evaluateRowEvidence(legacy, row.text, exact).state, "receipt-backed");
+  const legacyProvenance = checkEvidenceTagsFromArtifact([{ ...row, obligations: ["provenance"], dependency_scope: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"] }] }])[0]!;
+  assert.equal(evaluateRowEvidence(legacyProvenance, row.text, traceLedger("1.0.0-RC1")).state, "receipt-backed");
 });
 
 // Review of #1825: the artifact reader REJECTS a noncanonical identity field
@@ -2060,7 +2108,7 @@ test("#1822: an uncovered dependency row discloses the exact cells its receipts 
   // (c) An aggregate row naming two packages names the UNCOVERED package —
   // not one undifferentiated failure for the whole scope.
   const aggregateTags = checkEvidenceTagsFromArtifact([
-    { text: NPM1819_ROWS[1]!.text, row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: [TYPES_NODE[0]!, { slug: "lodash", versions: ["4.17.21", "4.18.0"] }] },
+    { text: NPM1819_ROWS[1]!.text, row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: [TYPES_NODE[0]!, { slug: "lodash", versions: ["4.17.21", "4.18.0"], raw_versions: ["4.17.21", "4.18.0"] }] },
   ]);
   assert.equal(aggregateTags.length, 1);
   const partial = evaluateRowEvidence(aggregateTags[0]!, NPM1819_ROWS[1]!.text, npm1819Ledger([{ slug: "types/node", oldVersion: "26.6.7", newVersion: "26.6.10" }]));

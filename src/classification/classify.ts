@@ -4629,7 +4629,7 @@ export function parseDependencyScope(
   // #1763: entries accumulate kind and digests beside versions; first-seen
   // order is preserved and the first writer's kind wins. npm-era entries
   // leave kind undefined and never gain digests.
-  const entries = new Map<string, { versions: Set<string>; digests: Set<string>; kind?: "image" | "chart" }>();
+  const entries = new Map<string, { versions: Set<string>; rawVersions: Map<string, Set<string>>; digests: Set<string>; kind?: "image" | "chart" }>();
   let scopeComplete = true;
   let lines = 0;
   let currentFile = "";
@@ -4715,12 +4715,21 @@ export function parseDependencyScope(
     }
     spellings.add(spelling);
   };
-  const recordVersion = (slug: string, version: string, sign?: "+" | "-", spelling?: string): void => {
+  const recordVersion = (slug: string, version: string, sign?: "+" | "-", spelling?: string, rawVersion?: string): void => {
     const entry = entries.get(slug);
     if (entry === undefined) return;
     if (!entry.versions.has(version)) {
       if (entry.versions.size >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) { scopeComplete = false; return; }
       entry.versions.add(version);
+    }
+    if (rawVersion !== undefined) {
+      let spellings = entry.rawVersions.get(version);
+      if (spellings === undefined) { spellings = new Set<string>(); entry.rawVersions.set(version, spellings); }
+      if (!spellings.has(rawVersion) && [...entry.rawVersions.values()].reduce((count, values) => count + values.size, 0) >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) {
+        scopeComplete = false;
+        return;
+      }
+      spellings.add(rawVersion);
     }
     if (sign === undefined) return;
     const sides = sideProvenance(slug);
@@ -4755,7 +4764,7 @@ export function parseDependencyScope(
         const sides = sideProvenance(slug);
         if (sides !== undefined) sides.noncanonicalVersion = true;
       }
-      recordVersion(slug, match[0].toLowerCase(), sign, spelling);
+      recordVersion(slug, match[0].toLowerCase(), sign, spelling, match[0]);
     }
   };
   // #1763: a changed image reference's manifest digest (bare lowercase hex,
@@ -4779,7 +4788,7 @@ export function parseDependencyScope(
       scopeComplete = false;
       return;
     }
-    recordVersion(slug, token);
+    recordVersion(slug, token, undefined, undefined, /^[vV]/.test(rawValue) ? rawValue.slice(1) : rawValue);
   };
   // A lockfile package block's `"version"` field: the exact version token,
   // or a fail-closed malformed version. Any other changed line inside the
@@ -4798,7 +4807,7 @@ export function parseDependencyScope(
     if (!usableSlug(name)) { scopeComplete = false; return; }
     if (!entries.has(name)) {
       if (entries.size >= DEPENDENCY_SCOPE_MAX_ENTRIES) { scopeComplete = false; return; }
-      entries.set(name, { versions: new Set<string>(), digests: new Set<string>(), ...(kind !== undefined ? { kind } : {}) });
+      entries.set(name, { versions: new Set<string>(), rawVersions: new Map<string, Set<string>>(), digests: new Set<string>(), ...(kind !== undefined ? { kind } : {}) });
     }
     if (versionSource !== null) recordVersions(name, versionSource, sign, rawName);
   };
@@ -5151,6 +5160,7 @@ export function parseDependencyScope(
     entries: [...entries].map(([slug, entry]) => ({
       slug,
       versions: [...entry.versions],
+      raw_versions: [...entry.rawVersions.values()].flatMap((spellings) => [...spellings]),
       ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
       ...(entry.digests.size > 0 ? { digests: [...entry.digests] } : {}),
     })),
@@ -5166,6 +5176,7 @@ function projectDependencyScopeEntry(entry: DependencyScopeEntry): DependencySco
     versions: [...entry.versions],
     ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
     ...(entry.digests !== undefined && entry.digests.length > 0 ? { digests: [...entry.digests] } : {}),
+    ...(entry.raw_versions !== undefined ? { raw_versions: [...entry.raw_versions] } : {}),
   };
 }
 

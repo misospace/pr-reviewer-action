@@ -503,26 +503,16 @@ function candidateToObligation(row: unknown): ReviewObligation | null {
     const obligations = Array.isArray(record.obligations)
       ? (record.obligations as DependencyEvidenceObligation[])
       : [];
-    // #1657 (review round 3): the trusted dependency update identity is the
-    // strict `{slug, versions}` entry set — an unparseable scope DROPS the
-    // row's metadata (the row falls back to `legacy`, gating), never
-    // half-trusted. #1657 (review round 8): an unparseable metadata field
-    // must not silently DELETE a mandatory row — the fail-closed outcome is
-    // the row surviving `legacy`-gated, exactly like an unparseable
-    // `row_class` above, not a dropped obligation.
+    // A malformed dependency scope removes scope authority, not the trusted
+    // objective class: an empty scope stays receipt-gated and cannot settle.
     let dependencyScope: DependencyScopeEntry[] | undefined;
-    let scopeUsable = true;
     if (record.dependency_scope !== undefined) {
-      const parsedScope = dependencyScopeEntriesFromArtifact(record.dependency_scope);
-      if (parsedScope === null) scopeUsable = false;
-      else dependencyScope = parsedScope;
+      dependencyScope = dependencyScopeEntriesFromArtifact(record.dependency_scope) ?? [];
     }
-    if (scopeUsable) {
-      if (rowClass === "objective" && gate !== null) {
-        metadata = { rowClass, gate, obligations, ...(dependencyScope !== undefined ? { dependencyScope } : {}) };
-      } else if (rowClass !== "objective" && gate === null && obligations.length === 0) {
-        metadata = { rowClass, gate: null, obligations: [], dependencyScope: [] };
-      }
+    if (rowClass === "objective" && gate !== null) {
+      metadata = { rowClass, gate, obligations, ...(dependencyScope !== undefined ? { dependencyScope } : {}) };
+    } else if (rowClass !== "objective" && gate === null && obligations.length === 0) {
+      metadata = { rowClass, gate: null, obligations: [], dependencyScope: [] };
     }
   }
   if (metadata?.rowClass === "attention") return null;

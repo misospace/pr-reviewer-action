@@ -878,11 +878,14 @@ function alignedResultPayload(entry: { tool: string; status: string; truncated?:
 
 /** A trusted producer tag for one check text (#1657 review: row class is
  * producer metadata, never inferred from wording). */
-function etag(text: string, rowClass: "attention" | "objective" | "review-prompt", gate?: "ci-evidence" | "dependency-evidence" | "source-identity", obligations?: string[], dependencyScope?: Array<string | { slug: string; versions: string[] }>): CheckEvidenceTagWithText {
+function etag(text: string, rowClass: "attention" | "objective" | "review-prompt", gate?: "ci-evidence" | "dependency-evidence" | "source-identity", obligations?: string[], dependencyScope?: Array<string | { slug: string; versions: string[]; raw_versions?: string[] }>): CheckEvidenceTagWithText {
   return {
     text, rowClass, gate: gate ?? null,
     obligations: (obligations ?? []) as CheckEvidenceTagWithText["obligations"],
-    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : entry),
+    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : {
+      ...entry,
+      raw_versions: entry.raw_versions ?? [...entry.versions],
+    }),
   };
 }
 
@@ -1101,7 +1104,7 @@ test("#1657: stale or wrong-head provenance is objectively invalid for a row tha
 
 test("#1657 (round 8): the candidates-less fallback carries the tag's dependency scope — both folds settle the scoped row identically", () => {
   const row = "inspect the exact old→new upstream release delta for the updated dependency";
-  const rowTag = etag(row, "objective", "dependency-evidence", ["release_delta"], [{ slug: "lodash", versions: ["4.17.15", "4.17.21"] }]);
+  const rowTag = etag(row, "objective", "dependency-evidence", ["release_delta"], [{ slug: "lodash", versions: ["4.17.15", "4.17.21"], raw_versions: ["4.17.15", "4.17.21"] }]);
   const ledger = ledgerWith([
     { tool: "web_fetch", args: { url: "https://github.com/lodash/lodash/compare/v4.17.15...v4.17.21" }, status: "ok" },
   ]);
@@ -1112,14 +1115,14 @@ test("#1657 (round 8): the candidates-less fallback carries the tag's dependency
   // fold settled this row receipt-absent while the coverage fold settled it
   // receipt-backed: the same classification folding two ways.
   const obligations = candidateRowsToObligations([], [row], [rowTag]);
-  assert.deepEqual(obligations[0]!.dependencyScope, [{ slug: "lodash", versions: ["4.17.15", "4.17.21"] }]);
+  assert.deepEqual(obligations[0]!.dependencyScope, [{ slug: "lodash", versions: ["4.17.15", "4.17.21"], raw_versions: ["4.17.15", "4.17.21"] }]);
   const folded = foldObligationDispositions(obligations, dispositions, ledger);
   const coverage = evaluateRequiredCheckCoverage([row], dispositions, ledger, [rowTag]);
   assert.deepEqual(folded.map((r) => [r.status, r.reason, r.evidence?.state]), [["satisfied", "ok", "receipt-backed"]]);
   assert.deepEqual(coverage.checks.map((r) => [r.status, r.reason, r.evidence?.state]), [["satisfied", "ok", "receipt-backed"]]);
 });
 
-test("#1657 (round 8): a malformed dependency_scope on a candidates row voids the trusted METADATA, never deletes the mandatory row", () => {
+test("#1831: malformed scope keeps objective evidence gating in both obligation paths", () => {
   const obligations = candidateRowsToObligations([
     {
       id: "obligation-1",
@@ -1131,12 +1134,11 @@ test("#1657 (round 8): a malformed dependency_scope on a candidates row voids th
       dependency_scope: ["../evil"],
     },
   ], [], []);
-  // The row survives — untrusted metadata means the pre-#1657 legacy gating
-  // default (exactly like an unparseable row_class), not a silently missing
-  // mandatory obligation.
+  // Scope authority is empty, but objective class is retained so prose-only
+  // satisfaction cannot take the legacy no-receipt path.
   assert.equal(obligations.length, 1);
-  assert.equal(obligations[0]!.rowClass, undefined);
-  assert.equal(obligations[0]!.dependencyScope, undefined);
+  assert.equal(obligations[0]!.rowClass, "objective");
+  assert.deepEqual(obligations[0]!.dependencyScope, []);
   const ledger = ledgerWith([
     { tool: "web_fetch", args: { url: "https://github.com/lodash/lodash/compare/v4.17.15...v4.17.21" }, status: "ok" },
   ]);
@@ -1145,8 +1147,18 @@ test("#1657 (round 8): a malformed dependency_scope on a candidates row voids th
     [{ check: obligations[0]!.text, status: "satisfied", rationale: "the release delta was inspected" }] as never,
     ledger,
   );
-  // Legacy semantics: discharged by the rationale, no receipt demand.
-  assert.deepEqual(legacyFold.map((r) => [r.status, r.reason]), [["satisfied", "ok"]]);
+  // Empty scope remains objective; a dependency receipt cannot invent the
+  // malformed scope, and satisfaction stays unresolved.
+  assert.deepEqual(legacyFold.map((r) => [r.status, r.reason, r.evidence?.state]), [["unresolved", "receipt-absent", "receipt-absent"]]);
+
+  const scopeLessTag = etag(obligations[0]!.text, "objective", "dependency-evidence", ["release_delta"]);
+  const fallback = candidateRowsToObligations([], [obligations[0]!.text], [scopeLessTag]);
+  assert.equal(fallback[0]!.rowClass, "objective");
+  assert.deepEqual(foldObligationDispositions(fallback, [{ check: obligations[0]!.text, status: "satisfied", rationale: "prose only" }] as never, ledger)
+    .map((r) => [r.status, r.reason]), [["unresolved", "receipt-absent"]]);
+
+  const forgedId = foldObligationDispositions(obligations, [{ check: "obligation-999", status: "satisfied", rationale: "call-1 proves it" }] as never, ledger);
+  assert.notEqual(forgedId[0]!.status, "satisfied");
 });
 
 // ── #1657 (review round 9): a versionless scope entry (reachable — the
@@ -1171,7 +1183,7 @@ test("#1657 (round 9): a versionless scoped release-delta row stays unresolved i
   // Same ledger, producer captured the complete pair → the identical row
   // settles; the refusal is about the MISSING captured identity, not the
   // acquisition.
-  const pairTag = etag(row, "objective", "dependency-evidence", ["release_delta"], [{ slug: "lodash", versions: ["4.17.15", "4.17.21"] }]);
+  const pairTag = etag(row, "objective", "dependency-evidence", ["release_delta"], [{ slug: "lodash", versions: ["4.17.15", "4.17.21"], raw_versions: ["4.17.15", "4.17.21"] }]);
   const settledFold = foldObligationDispositions(candidateRowsToObligations([], [row], [pairTag]), dispositions, ledger);
   assert.deepEqual(settledFold.map((r) => [r.status, r.reason, r.evidence?.state]), [["satisfied", "ok", "receipt-backed"]]);
 });

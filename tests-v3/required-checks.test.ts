@@ -416,11 +416,14 @@ test("#1379: missing release notes do not block the delta obligation — compare
 
 /** A trusted producer tag for one check text (#1657 review: row class is
  * producer metadata, never inferred from wording). */
-function etag(text: string, rowClass: "attention" | "objective" | "review-prompt", gate?: "ci-evidence" | "dependency-evidence" | "source-identity", obligations?: string[], dependencyScope?: Array<string | { slug: string; versions: string[] }>): CheckEvidenceTagWithText {
+function etag(text: string, rowClass: "attention" | "objective" | "review-prompt", gate?: "ci-evidence" | "dependency-evidence" | "source-identity", obligations?: string[], dependencyScope?: Array<string | { slug: string; versions: string[]; raw_versions?: string[] }>): CheckEvidenceTagWithText {
   return {
     text, rowClass, gate: gate ?? null,
     obligations: (obligations ?? []) as CheckEvidenceTagWithText["obligations"],
-    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : entry),
+    dependencyScope: (dependencyScope ?? []).map((entry) => typeof entry === "string" ? { slug: entry, versions: [] } : {
+      ...entry,
+      raw_versions: entry.raw_versions ?? [...entry.versions],
+    }),
   };
 }
 
