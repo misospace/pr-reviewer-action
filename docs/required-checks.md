@@ -652,10 +652,21 @@ The rules this buys, and their limits:
   is validated against acquisition receipts attributed by the shared #1379
   URL/query-shape rules, bound to the producer-parsed dependency scope. That
   scope (`dependency_scope` on the tagged rows) is the COMPLETE trustworthy
-  set of dependency updates the PR's diff actually changes — exact
-  `{slug, versions[, kind][, digests]}` entries parsed ONLY from
-  producer-recognized dependency surfaces (npm lockfile package blocks, npm
-   manifest dependency sections, Helm chart manifests, and — #1763 —
+  set of dependency updates the PR actually changes — exact
+  `{slug, versions[, kind][, digests][, raw_versions][, addition]}` entries. npm lockfile identity comes
+  from the bounded exact merge-base/head snapshot comparison
+  (`npm-review-inventory.ts`, #1636): direct updates, direct additions
+  (one-version entries carrying an `addition` marker — no old version
+  exists, so no release delta is
+  demanded; provenance and the advisory range still bind), and material
+  semver-major/prerelease/`0.x` same-path transitive transitions are
+  primary; ordinary same-major churn keeps the #1595 scoped advisory path as
+  per-slug version facts, with every transition (material or not) listed in
+  the corpus context for the reviewer's own materiality judgment. Missing
+  snapshots, malformed lockfiles, mixed package managers, and any
+  unprovable state fail the npm scope CLOSED — never an empty change
+  inventory. The remaining diff-parsed surfaces are npm manifest dependency
+  sections, Helm chart manifests, and — #1763 —
    container-image / OCI-chart surfaces: Kustomize files, Flux HelmReleases,
    Kubernetes workloads, compose files, Helm values files, Dockerfiles, and
    — Flux names OCIRepository manifests after the release, not the kind, so
@@ -703,8 +714,14 @@ The rules this buys, and their limits:
    search query proves nothing about who publishes the artifact. A versionless entry
   (the parser emits one for re-resolution-only changes) certifies
   `provenance` only — the identity proves WHO the dependency is, never an
-  exact delta or an updated version range — and a one-sided entry certifies
-  no release delta; a kind-matched acquisition of the right identity then
+  exact delta or an updated version range. A one-sided image/chart entry
+  certifies no release delta; a one-version npm entry settles the delta
+  cell ONLY when it carries the snapshot inventory's `addition` marker
+  (a proven primary addition — no old version exists, so the cell does
+  not apply; provenance and the advisory range still bind), while a
+  diff-parsed manifest addition keeps the strict no-delta rule. A
+  kind-matched
+  acquisition of the right identity then
    stays `receipt-mismatch` and the objective row stays material-unresolved
    through the existing disposition path (never a blocker, never versions
    inferred from prose, URLs, or receipt text). The dependency pool credits
@@ -717,13 +734,14 @@ The rules this buys, and their limits:
    gate in the rule above. `complete` stays on every receipt for all other
    ledger consumers, and a FAILED acquisition still splits to
    `receipt-unverified`. Attribution is HUNK-LOCAL: a
-  `@@` header resets the lockfile package, manifest section, chart identity,
-  and image/chart anchor, so a previous hunk's block header, dependency
+  `@@` header resets the manifest section, chart identity,
+  and image/chart anchor, so a previous hunk's dependency
   section, chart name, or image anchor never carries into this one (this
-  hunk's own context may re-establish it). Version identity is EXACT: a
-  lockfile version comes only from the package block's actual `"version"`
-  field validated as one version token — never from relation values, ranges,
-  resolved URLs, engines or integrity hashes; a chart version only from the
+  hunk's own context may re-establish it). Version identity is EXACT: an
+  npm snapshot version comes only from the lockfile/manifest-declared
+  package version the base/head comparison resolved — never from relation
+  values, ranges, resolved URLs, engines or integrity hashes; a chart
+  version only from the
   `version`/`appVersion` field anchored to chart identity in the same hunk;
   an image version only from the reference's own tag or an anchored
   `version:`/`appVersion:`/`tag:` line, as one exact token (full `x.y.z` or
@@ -735,13 +753,10 @@ The rules this buys, and their limits:
   clean host, two distinct hosts at one column, or any CHANGED `registry:`
   (a provenance switch, never a version refresh) fails the WHOLE scope
   CLOSED. Unchanged hunk-context neighbors never enter scope;
-  dependency-shaped text outside a recognized surface never does; on a
-  lockfile surface ANY changed line the current hunk cannot attribute to a
-  package block fails the WHOLE scope CLOSED rather than being silently
-  omitted — package content comes in every JSON value shape (boolean,
-  number, null, object, array), so the only changed lines that stay
-  non-scope metadata while unattributed are structural punctuation and the
-  lockfile root object's own keys inside the attributed root; on an image
+  dependency-shaped text outside a recognized surface never does; lockfile
+  content is never diff-attributed at all (the snapshot producer owns it —
+  an unavailable snapshot fails the npm scope CLOSED rather than leaving
+  the diff parser to guess); on an image
   surface an unanchored changed version line or an image-shaped-but-unparseable
   line (`newName:`/`newTag:`, a failed or quoted-key reference, a stray
   `oci://`, marker residue) likewise fails the WHOLE scope CLOSED, while

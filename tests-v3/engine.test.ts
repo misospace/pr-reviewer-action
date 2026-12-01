@@ -1707,6 +1707,19 @@ function gitInit(dir: string): void {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], { cwd: dir });
 }
 
+function lodashSnapshotCommits(dir: string): { base: string; head: string } {
+  const lock = (version: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { lodash: "*" } }, "node_modules/lodash": { version } } });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { lodash: "*" } }));
+  writeFileSync(join(dir, "package-lock.json"), lock("1.2.3"));
+  gitInit(dir);
+  const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+  writeFileSync(join(dir, "package-lock.json"), lock("4.5.6"));
+  execFileSync("git", ["add", "package-lock.json"], { cwd: dir });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "upgrade"], { cwd: dir });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+  return { base, head };
+}
+
 /** Scripted native-loop model endpoint: loop turn 1 executes a read (the
  * scoped dependency plan's lead-claim window admits the lockfile-targeted
  * read and refuses further untargeted reads — one executed call is the
@@ -1938,8 +1951,7 @@ test("#1726: the loop's upstream evidence settles its dependency rows end to end
     };
     const server = await startMockServer(handler);
     const root = mkdtempSync(join(tmpdir(), "v3-engine-dep-evidence-"));
-    writeFileSync(join(root, "package-lock.json"), '{\n  "lodash": "4.5.6"\n}\n');
-    gitInit(root);
+    const revisions = lodashSnapshotCommits(root);
     const result = await runReview({
       env: { IS_FORK_PR: "false" },
       inputs: {
@@ -1969,7 +1981,7 @@ test("#1726: the loop's upstream evidence settles its dependency rows end to end
         getPr: async () => ({
           number: 7, title: "chore(deps): bump lodash from 1.2.3 to 4.5.6",
           body: "Only one file changed. No CRDs changed and the CRD schema is unchanged.",
-          state: "open", draft: false, head: { sha: "a".repeat(40), ref: "renovate/lodash-4.x" }, base: { ref: "main" },
+          state: "open", draft: false, head: { sha: revisions.head, ref: "renovate/lodash-4.x" }, base: { ref: "main", sha: revisions.base },
           user: { login: "someone" }, changed_files: 1, additions: 2, deletions: 2,
         }),
         getPrDiff: async () => "diff --git a/package-lock.json b/package-lock.json\n    \"node_modules/lodash\": {\n-      \"version\": \"1.2.3\",\n+      \"version\": \"4.5.6\",\n    },\n",
@@ -2038,7 +2050,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
     cleanup: () => void;
     close: () => Promise<void>;
   }> {
-    const head = "a".repeat(40);
+    let head = "";
     let loopTurns = 0;
     const handler: NonNullable<Parameters<typeof startMockServer>[0]> = (req, body, res) => {
       res.setHeader("Content-Type", "application/json");
@@ -2071,8 +2083,8 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
     };
     const server = await startMockServer(handler);
     const root = mkdtempSync(join(tmpdir(), "v3-engine-dep-approve-"));
-    writeFileSync(join(root, "package-lock.json"), '{\n  "lodash": "4.5.6"\n}\n');
-    gitInit(root);
+    const revisions = lodashSnapshotCommits(root);
+    head = revisions.head;
     const result = await runReview({
       env: { IS_FORK_PR: "false" },
       inputs: {
@@ -2119,7 +2131,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         getPr: async () => ({
           number: 7, title: "chore(deps): bump lodash from 1.2.3 to 4.5.6",
           body: "Only one file changed. No CRDs changed and the CRD schema is unchanged.",
-          state: "open", draft: false, head: { sha: head, ref: "renovate/lodash-4.x" }, base: { ref: "main" },
+          state: "open", draft: false, head: { sha: head, ref: "renovate/lodash-4.x" }, base: { ref: "main", sha: revisions.base },
           user: { login: "someone" }, changed_files: 1, additions: 2, deletions: 2,
         }),
         getPrDiff: async () => "diff --git a/package-lock.json b/package-lock.json\n    \"node_modules/lodash\": {\n-      \"version\": \"1.2.3\",\n+      \"version\": \"4.5.6\",\n    },\n",
@@ -2152,7 +2164,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
       ["check upstream security advisories for the updated dependency version range, or report the advisory check as not performed", "satisfied", "dependency-evidence"],
     ]);
     const ciRow = persisted.obligations.find((row) => row.text === CITATION_CHECKS[1])!;
-    assert.deepEqual(ciRow.resolved_by, { kind: "ci-evidence", check: "test (node-22)", head_sha: "a".repeat(40) });
+    assert.deepEqual(ciRow.resolved_by, { kind: "ci-evidence", check: "test (node-22)", head_sha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: run.runDir, encoding: "utf8" }).trim() });
     assert.equal(ciRow.evidence?.state, "receipt-backed");
     assert.ok(persisted.obligations.filter((row) => row.reason === "dependency-evidence").every((row) => row.evidence?.state === "receipt-backed"));
     // Coverage complete and the run publishes CLEAN: native APPROVE.

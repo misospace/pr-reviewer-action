@@ -1,0 +1,19 @@
+{
+  "name": "musebridge",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "workspaces": [
+    "services/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=services/marketplace",
+    "typecheck": "npm run typecheck --workspace=services/marketplace",
+    "test": "npm run test --workspace=services/marketplace --",
+    "lint": "npm run lint --workspace=services/marketplace",
+    "start": "npm run start --workspace=services/marketplace"
+  }
+}

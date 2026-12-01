@@ -14,6 +14,8 @@ import { truncateClean } from "../corpus/truncate.js";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
+import { npmReviewInventory } from "../context/npm-review-inventory.js";
+import { fenced } from "../context/fence.js";
 import { type BoundedIdList } from "../context/id-lists.js";
 import { redactDiffText, redactPrTextDeep, redactPrTextLines, redactText } from "../context/redact.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
@@ -66,7 +68,7 @@ import {
   renderVerdictContractCorrectionMessage,
   validateVerdictRequirementContract,
 } from "../requirements/verdict-contract.js";
-import { classifyPr, classificationToArtifact, DEPENDENCY_UPDATE_KINDS } from "../classification/classify.js";
+import { classifyPr, classificationToArtifact, DEPENDENCY_UPDATE_KINDS, parseDependencyScope } from "../classification/classify.js";
 import { resolveReviewRoute, resolveTierProfiles, resolveConfidenceProfile, tierRequestShape, anthropicEffortInactiveWarning, anthropicJsonObjectsPromptOnlyWarning, anthropicStructuredOutputInactiveWarning, effectiveWireEffort, effectiveWireResponseFormat, type TierProfiles } from "../routing/tiers.js";
 import { reviewerRequestedEscalation } from "../routing/escalation.js";
 import { buildSpecialistCorpus } from "../specialists/corpus.js";
@@ -1621,6 +1623,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // Manifest context (context.sh tail).
   const manifest = buildManifestContext(rawFilesList, workspace);
   for (const [name, data] of manifest.artifacts) ws.write(name, data);
+  const npmInventory = await npmReviewInventory({ workspace, baseSha: pre.base_sha, headSha, files: rawFilesList.map(canonicalChangedFile), total: totalChangedFiles, diffScope: parseDependencyScope(diffText) });
+  if (npmInventory !== null && npmInventory.context !== "") {
+    const section = fenced("Exact npm snapshot inventory (untrusted repository data):", redactText(npmInventory.context));
+    ws.write("manifest-context.md", `${ws.readText("manifest-context.md") ?? ""}\n${section}\n`);
+  }
 
   // ── Advisory phases (the #371 background forks, in-process) ──────────
   const extraction = extractEnrichmentArtifacts(env, ws, diffText, pr);
@@ -1634,7 +1641,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ws.write("image-digest-context.md", "Image digest provenance analysis failed for this run.\n");
     return null;
   });
-  const npmPackagePromise = runNpmPackageProvenancePhase(ws, diffText, env, cancellation.scope.signal).catch((cause: unknown) => {
+  const npmPackagePromise = runNpmPackageProvenancePhase(ws, diffText, env, cancellation.scope.signal, npmInventory?.comparisons).catch((cause: unknown) => {
     errorLog(`npm package comparison failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     ws.write("npm-package-provenance.md", "npm published-package comparison failed for this run.\n");
     // The settlement artifact is cleared on the failure path too: nothing
@@ -1672,6 +1679,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // The PR object's authoritative changed-file count; the image-digest rule
     // reconciles the (single-page) file list and diff against it.
     authoritativeChangedFiles: totalChangedFiles,
+    ...(npmInventory !== null ? { dependencyScope: npmInventory.scope, npmPrimaryUpdate: npmInventory.primaryUpdate } : {}),
     // classifyPr sits behind the canonical LinkedIssue boundary
     // (src/context/types.ts): the linked-issue stage's raw collection —
     // GitHub refs with labels only when fetched, Linear records — is

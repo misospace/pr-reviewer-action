@@ -1,0 +1,189 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { npmReviewInventory } from "../src/context/npm-review-inventory.js";
+import { classifyPr } from "../src/classification/classify.js";
+import { checkEvidenceTagsFromArtifact, evaluateRowEvidence } from "../src/enforcement/evidence-receipts.js";
+import { mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
+
+const env = { ...process.env, GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid" };
+function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { env }).toString().trim(); }
+function file(root: string, name: string, contents: string) { const path = join(root, name); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, contents); }
+function changed(filename: string) { return { filename, status: "modified", additions: 1, deletions: 1, changes: 2, patch: "" }; }
+const fixture = (name: string) => readFileSync(`tests/fixtures/npm-pr1909/${name}`, "utf8");
+
+test("#1909 exact snapshots drive primary evidence rather than removal scope", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-"));
+  git(root, "init", "-q");
+  file(root, "site/package.json", fixture("base-manifest.json"));
+  file(root, "site/package-lock.json", fixture("base-lock.json"));
+  git(root, "add", "."); git(root, "commit", "-qm", "base"); const baseSha = git(root, "rev-parse", "HEAD");
+  file(root, "site/package.json", fixture("head-manifest.json"));
+  file(root, "site/package-lock.json", fixture("head-lock.json"));
+  git(root, "add", "."); git(root, "commit", "-qm", "head"); const headSha = git(root, "rev-parse", "HEAD");
+  const files = [changed("site/package-lock.json")];
+  const result = await npmReviewInventory({ workspace: root, baseSha, headSha, files, total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && result.primaryUpdate);
+  const slugs = result.scope.entries.map((entry) => entry.slug);
+  assert.ok(slugs.includes("astro"), "the primary Astro update is identified");
+  assert.ok(!slugs.includes("rolldown"), "removed-only versions are never invented into a pairing");
+  assert.deepEqual(result.comparisons?.find((item) => item.slug === "astro"), { slug: "astro", oldVersion: "7.4.13", newVersion: "7.4.14" });
+  const classification = classifyPr({ prFiles: files, authoritativeChangedFiles: 1, diffText: "", dependencyScope: result.scope, npmPrimaryUpdate: result.primaryUpdate });
+  const tags = checkEvidenceTagsFromArtifact(mustCheckEvidenceTagsToArtifact(classification.mustCheckEvidence));
+  const dependencyTags = tags.filter((tag) => tag.gate === "dependency-evidence");
+  assert.equal(dependencyTags.length, 3);
+  assert.ok(dependencyTags.every((tag) => evaluateRowEvidence(tag, tag.text, undefined).state === "no-ledger"));
+});
+
+test("missing exact revisions cannot certify an empty npm inventory", async () => {
+  const result = await npmReviewInventory({ workspace: ".", baseSha: "0".repeat(40), headSha: "1".repeat(40), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(result && !result.scope.available && result.primaryUpdate);
+});
+
+test("musebridge #295 resolves the changed workspace importer at exact snapshots", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-workspace-"));
+  const f = (name: string) => readFileSync(`tests/fixtures/npm-musebridge-295/${name}`, "utf8");
+  git(root, "init", "-q");
+  for (const side of ["base", "head"]) {
+    file(root, "package-lock.json", f(`${side}-package-lock.json`));
+    file(root, "package.json", f(`${side}-package.json`));
+    file(root, "services/marketplace/package.json", f(`${side}-marketplace-package.json`));
+    git(root, "add", "."); git(root, "commit", "-qm", side);
+    if (side === "base") file(root, "base-sha", git(root, "rev-parse", "HEAD"));
+  }
+  const baseSha = readFileSync(join(root, "base-sha"), "utf8");
+  const result = await npmReviewInventory({ workspace: root, baseSha, headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json"), changed("services/marketplace/package.json")], total: 2, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && result.primaryUpdate);
+  // The workspace importer's direct playwright update is primary; the
+  // same-major playwright-core refresh is routine churn (#1595) — it rides
+  // the corpus context, not per-package obligations.
+  assert.deepEqual(result.scope.entries, [{ slug: "playwright", versions: ["1.65.1", "1.65.2"], raw_versions: ["1.65.1", "1.65.2"] }]);
+  assert.deepEqual(result.comparisons, [
+    { slug: "playwright", oldVersion: "1.65.1", newVersion: "1.65.2" },
+    { slug: "playwright-core", oldVersion: "1.65.1", newVersion: "1.65.2" },
+  ]);
+  assert.equal(result.primaryUpdate, true);
+});
+
+test("material same-path transitive transitions become primary; ordinary churn keeps the scoped path", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-transitive-"));
+  const manifestText = JSON.stringify({ dependencies: { app: "*" } });
+  const lock = (version: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": { name: "app", version: "1.0.0", resolved: "https://registry.npmjs.org/app/-/app-1.0.0.tgz" }, "node_modules/left-pad": { name: "left-pad", version, resolved: `https://registry.npmjs.org/left-pad/-/left-pad-${version}.tgz` } } });
+  git(root, "init", "-q");
+  for (const [name, version] of [["base", "1.0.0"], ["head", "2.0.0"]] as const) {
+    file(root, "package.json", manifestText);
+    file(root, "package-lock.json", lock(version));
+    git(root, "add", "."); git(root, "commit", "-qm", name);
+  }
+  const baseSha = git(root, "rev-parse", "HEAD~1");
+  const major = await npmReviewInventory({ workspace: root, baseSha, headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(major && major.scope.available && major.primaryUpdate);
+  assert.deepEqual(major.scope.entries, [{ slug: "left-pad", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] }]);
+  assert.deepEqual(major.comparisons, [{ slug: "left-pad", oldVersion: "1.0.0", newVersion: "2.0.0" }]);
+  file(root, "package-lock.json", lock("1.0.1"));
+  git(root, "add", "."); git(root, "commit", "-qm", "patch");
+  const patchRoot = mkdtempSync(join(tmpdir(), "npm-review-churn-"));
+  git(patchRoot, "init", "-q");
+  for (const [name, version] of [["base", "1.0.0"], ["head", "1.0.1"]] as const) {
+    file(patchRoot, "package.json", manifestText);
+    file(patchRoot, "package-lock.json", lock(version));
+    git(patchRoot, "add", "."); git(patchRoot, "commit", "-qm", name);
+  }
+  const patch = await npmReviewInventory({ workspace: patchRoot, baseSha: git(patchRoot, "rev-parse", "HEAD~1"), headSha: git(patchRoot, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(patch && patch.scope.available && !patch.primaryUpdate);
+  assert.deepEqual(patch.scope.entries, [{ slug: "left-pad", versions: ["1.0.0", "1.0.1"], raw_versions: ["1.0.0", "1.0.1"] }]);
+  assert.deepEqual(patch.comparisons, [{ slug: "left-pad", oldVersion: "1.0.0", newVersion: "1.0.1" }]);
+});
+
+// ── #1636 review fixes: closed-scope propagation, conflicts, bounds ──
+
+const pkg = (name: string, version: string) => ({ name, version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz` });
+
+test("a refused diff parse fails the combined scope closed even with healthy snapshots", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-refused-"));
+  const lock = (version: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": { name: "app", version, resolved: `https://registry.npmjs.org/app/-/app-${version}.tgz` } } });
+  git(root, "init", "-q");
+  for (const [name, version] of [["base", "1.0.0"], ["head", "2.0.0"]] as const) {
+    file(root, "package.json", JSON.stringify({ dependencies: { app: "*" } }));
+    file(root, "package-lock.json", lock(version));
+    git(root, "add", "."); git(root, "commit", "-qm", name);
+  }
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json"), changed("kustomization.yaml")], total: 2, diffScope: { available: false } });
+  assert.ok(result && !result.scope.available && result.primaryUpdate);
+});
+
+test("a direct update keeps an ordinary transitive refresh as churn context", async () => {
+  // left-pad: declared, hoisted, material direct update (primary). app:
+  // undeclared transitive copy, same-major refresh (churn context).
+  const root = mkdtempSync(join(tmpdir(), "npm-review-mixed-"));
+  const lock = (leftPad: string, app: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { "left-pad": "^1.0.0" } }, "node_modules/left-pad": pkg("left-pad", leftPad), "node_modules/app": pkg("app", app) } });
+  git(root, "init", "-q");
+  for (const which of ["base", "head"] as const) {
+    file(root, "package.json", JSON.stringify({ dependencies: { "left-pad": "^1.0.0" } }));
+    file(root, "package-lock.json", lock(which === "base" ? "1.0.0" : "2.0.0", which === "base" ? "1.0.0" : "1.0.1"));
+    git(root, "add", "."); git(root, "commit", "-qm", which);
+  }
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && result.primaryUpdate);
+  assert.deepEqual(result.scope.entries, [{ slug: "left-pad", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] }]);
+  assert.deepEqual(result.comparisons, [
+    { slug: "left-pad", oldVersion: "1.0.0", newVersion: "2.0.0" },
+    { slug: "app", oldVersion: "1.0.0", newVersion: "1.0.1" },
+  ]);
+});
+
+test("a snapshot churn verdict keeps the #1595 scoped lane even when the hunk triage would call it material", async () => {
+  // app declared and unchanged; the undeclared transitive left-pad refresh
+  // is ordinary churn — the producer's verdict must own the lane decision,
+  // not the retired hunk pairing over this diff.
+  const root = mkdtempSync(join(tmpdir(), "npm-review-churnlane-"));
+  const lock = (leftPad: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": pkg("app", "1.0.0"), "node_modules/left-pad": pkg("left-pad", leftPad) } });
+  git(root, "init", "-q");
+  for (const which of ["base", "head"] as const) {
+    file(root, "package.json", JSON.stringify({ dependencies: { app: "*" } }));
+    file(root, "package-lock.json", lock(which === "base" ? "1.0.0" : "1.0.1"));
+    git(root, "add", "."); git(root, "commit", "-qm", which);
+  }
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && !result.primaryUpdate);
+  // The hunk shows a version replacement the retired pairing cannot
+  // attribute; the producer's churn verdict must own the lane decision.
+  const materialHunk = "diff --git a/package-lock.json b/package-lock.json\n@@ -20,4 +20,4 @@\n   \"node_modules/left-pad\": {\n-    \"version\": \"1.0.0\",\n+    \"version\": \"2.0.0\",\n   }\n";
+  const classification = classifyPr({ prFiles: [changed("package-lock.json")], authoritativeChangedFiles: 1, diffText: materialHunk, dependencyScope: result.scope, npmPrimaryUpdate: false });
+  const tags = checkEvidenceTagsFromArtifact(mustCheckEvidenceTagsToArtifact(classification.mustCheckEvidence));
+  const dependencyTags = tags.filter((tag) => tag.gate === "dependency-evidence");
+  assert.equal(dependencyTags.length, 1, "only the #1595 scoped advisory row rides an all-churn inventory");
+  assert.deepEqual(dependencyTags[0]!.obligations, ["security_advisory"]);
+  assert.deepEqual(dependencyTags[0]!.dependencyScope, [{ slug: "left-pad", versions: ["1.0.0", "1.0.1"], raw_versions: ["1.0.0", "1.0.1"] }]);
+});
+
+test("a direct addition carries the addition marker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-addition-"));
+  git(root, "init", "-q");
+  file(root, "package.json", JSON.stringify({ dependencies: { app: "*" } }));
+  file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": pkg("app", "1.0.0") } }));
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+  file(root, "package.json", JSON.stringify({ dependencies: { app: "*", "new-dep": "^1.0.0" } }));
+  file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*", "new-dep": "^1.0.0" } }, "node_modules/app": pkg("app", "1.0.0"), "node_modules/new-dep": pkg("new-dep", "1.0.0") } }));
+  git(root, "add", "."); git(root, "commit", "-qm", "head");
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package.json"), changed("package-lock.json")], total: 2, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && result.primaryUpdate);
+  assert.deepEqual(result.scope.entries, [{ slug: "new-dep", versions: ["1.0.0"], raw_versions: ["1.0.0"], addition: true }]);
+  assert.equal(result.comparisons, null);
+});
+
+test("a merged inventory overflowing the entry cap fails closed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-cap-"));
+  git(root, "init", "-q");
+  for (const [name, version] of [["base", "1.0.0"], ["head", "2.0.0"]] as const) {
+    file(root, "package.json", JSON.stringify({ dependencies: { app: "*" } }));
+    file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": { name: "app", version, resolved: `https://registry.npmjs.org/app/-/app-${version}.tgz` } } }));
+    git(root, "add", "."); git(root, "commit", "-qm", name);
+  }
+  const surfaceEntries = Array.from({ length: 21 }, (_, index) => ({ slug: `ghcr.io/org/chart-${index}`, versions: ["1.0.0"], kind: "chart" as const }));
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: surfaceEntries } });
+  assert.ok(result && !result.scope.available && result.primaryUpdate);
+});

@@ -4898,18 +4898,9 @@ const UNPARSED_DEPENDENCY_SURFACE_RES: readonly RegExp[] = [
   /(^|\/)(go\.mod|Cargo\.toml|composer\.json|Pipfile|pyproject\.toml|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?)$/,
   /(^|\/)requirements[^/]*\.txt$/,
 ];
-const LOCKFILE_BLOCK_KEY_CAPTURE_RE = /"(node_modules\/[^"]+)"\s*:\s*\{/;
 const NPM_SECTION_OPEN_RE = /^\s*"(dependencies|devDependencies|peerDependencies|optionalDependencies)"\s*:\s*\{/;
 const NPM_SECTION_PAIR_RE = /^\s*"([^"]+)"\s*:\s*"([^"]*)"\s*,?\s*$/;
-const NPM_BLOCK_VERSION_LINE_RE = /^\s*"version"\s*:\s*"([^"]*)"/;
 const NPM_SECTION_CLOSE_RE = /^\s*\}\s*,?\s*$/;
-const NPM_STRUCTURAL_LINE_RE = /^[{}[\],]+$/;
-/** The npm lockfile root object's OWN keys — changed inside the attributed
- * root (brace depth exactly 1), these are provably not package-entry
- * content and stay non-scope metadata. Package-entry content comes in every
- * JSON value shape (string, boolean, number, null, object, array), so
- * string-valued pairs alone never bound what could belong to a package. */
-const NPM_ROOT_METADATA_KEYS: ReadonlySet<string> = new Set(["name", "version", "lockfileVersion", "requires", "packages"]);
 const CHART_NAME_LINE_RE = /^name:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$/;
 const CHART_IDENTITY_VERSION_LINE_RE = /^(?:version|appVersion):\s*([A-Za-z0-9][A-Za-z0-9._+-]*)\s*$/;
 /** #1763: container-image and OCI-Helm-chart surfaces — Kustomize files,
@@ -5064,33 +5055,6 @@ function canonicalImageSlug(repo: string): string | null {
   return DEPENDENCY_SCOPE_SLUG_RE.test(slug) ? slug : null;
 }
 
-/** #1821 (review round 2): optional per-side version provenance for the
- * clean-bump consumer (`npmPackageChangesFromDiff` in `src/run/stages.ts`).
- * `minus`/`plus` collect the exact version tokens recorded from removed /
- * added diff lines for the slug; `multiToken` records that one recorded
- * value carried TWO OR MORE version tokens — a dependency RANGE such as
- * `">=1.0.0 <2.0.0"` — so that slug's tokens do not describe an old→new
- * install transition. `minusSpellings`/`plusSpellings` (#1826) map each sided
- * token to the RAW block identities it was recorded under (quotes and
- * `node_modules/` stripped, scope marker kept): a clean bump requires the old
- * and new tokens to share exactly one identity, so a case-folded slug
- * (`@Foo/Bar` removed vs `@foo/bar` added) or a scoped/unscoped merge never
- * proves an install transition anyone made — it re-spells one.
- * `noncanonicalVersion` (review of #1825) records that a sided version token
- * was RAW-spelled with uppercase (a prerelease or build like `1.0.0-RC1`):
- * version case IS published identity, and the recorded token is already
- * case-folded, so a comparison could match a different lowercase release the
- * registry also publishes. The capture is observation-only: it never changes
- * the parse, the fail-closed decisions, or the returned scope. */
-export interface DependencyScopeSideProvenance {
-  minus: Set<string>;
-  plus: Set<string>;
-  multiToken: boolean;
-  minusSpellings: Map<string, Set<string>>;
-  plusSpellings: Map<string, Set<string>>;
-  noncanonicalVersion: boolean;
-}
-
 /**
  * #1657 (review rounds 3+8): the TRUSTED dependency update identity scope —
  * the COMPLETE set of dependency updates this diff actually changes,
@@ -5102,41 +5066,43 @@ export interface DependencyScopeSideProvenance {
  * release, not the kind) YAML files whose own diff carries the root-column
  * `apiVersion: source.toolkit.fluxcd.io/…` + `kind: OCIRepository`
  * document-marker pair). Each entry names the dependency exactly (lowercased,
- * `scope/pkg` normalized) and carries the exact version tokens from the
- * CHANGED lines that introduced it — the trustworthy old→new identity
- * where the diff shape carries one. A package enters scope only when THIS
- * diff changes a line attributable to that package (its own block header,
- * a version line inside its block, or its manifest dependency pair);
- * unchanged hunk-context neighbors never enter scope. Identity is NEVER
- * derived from checklist or reviewer prose.
+/**
+ * #1657 (review rounds 3+8): the TRUSTED dependency update identity scope —
+ * the COMPLETE set of dependency updates this diff actually changes,
+ * parsed only from producer-recognized dependency surfaces (npm manifest
+ * dependency sections, Helm chart manifests, and — #1763 — container-image
+ * / OCI-chart surfaces: Kustomize files, Flux HelmReleases, Kubernetes
+ * workloads, compose files, Helm values files, Dockerfiles, and (Flux
+ * names OCIRepository manifests after the release, not the kind) YAML
+ * files whose own diff carries the root-column
+ * `apiVersion: source.toolkit.fluxcd.io/…` + `kind: OCIRepository`
+ * document-marker pair). npm LOCKFILE identity is NOT derived here: the
+ * exact merge-base/head snapshot comparison (`npm-review-inventory.ts`,
+ * #1636) replaces the retired hunk package-block parser, which could not
+ * attribute workspace importers or removal-heavy refreshes and invented
+ * old→new pairings the lockfile never states. Each entry names the
+ * dependency exactly (lowercased, `scope/pkg` normalized) and carries the
+ * exact version tokens from the CHANGED lines that introduced it — the
+ * trustworthy old→new identity where the diff shape carries one. A package
+ * enters scope only when THIS diff changes a line attributable to that
+ * package (its manifest dependency pair, a chart version line, or an image
+ * reference); unchanged hunk-context neighbors never enter scope. Identity
+ * is NEVER derived from checklist or reviewer prose.
  *
  * #1657 (review round 8): attribution is HUNK-LOCAL. Every `@@` hunk header
- * resets the lockfile brace/package state, the manifest dependency-section
- * state, and the chart identity: context lines INSIDE the hunk may
- * re-establish attribution, but a previous hunk's block header, section,
- * or chart identity never carries into this one. A changed
- * dependency-shaped line this hunk cannot confidently attribute fails the
- * scope CLOSED — never a silent omission from an otherwise-available scope.
- * Version identity is EXACT: a lockfile version comes only from the
- * package block's actual `"version"` field (validated as one exact version
- * token — never from relation values, ranges, resolved URLs, engines or
- * integrity hashes); a manifest version comes from the dependency pair's
- * own value; a chart version from the `version`/`appVersion` field value.
- *
- * #1657 (review round 9): a changed field line in an npm lockfile with NO
- * package identity established in this hunk fails the WHOLE scope closed —
- * package-entry content comes in EVERY JSON value shape (boolean, number,
- * null, object, array), not only string pairs, so one unattributable
- * mid-package line can never yield a partial scope beside another hunk's
- * attributable update. The only changed lines that stay non-scope metadata
- * while unattributed are structural punctuation and the lockfile ROOT
- * object's own keys (lockfileVersion, name, version, requires, packages)
- * changed inside the attributed root at brace depth exactly 1.
+ * resets the manifest dependency-section state and the chart/image
+ * identity: context lines INSIDE the hunk may re-establish attribution,
+ * but a previous hunk's section or chart identity never carries into this
+ * one. A changed dependency-shaped line this hunk cannot confidently
+ * attribute fails the scope CLOSED — never a silent omission from an
+ * otherwise-available scope. Version identity is EXACT: a manifest version
+ * comes from the dependency pair's own value; a chart version from the
+ * `version`/`appVersion` field value.
  *
  * #1763: image/chart entries carry `kind` and (when pinned) `digests`;
  * npm-era entries keep exactly `{slug, versions}` so every pre-#1763
  * consumer stays byte-compatible. Attribution in the image surface is
- * HUNK-LOCAL like npm (image-surface lines are settled and replayed when
+ * HUNK-LOCAL like the manifest (image-surface lines are settled and replayed when
  * their hunk ends): a full image reference (`image:`/`FROM`, or a
  * `repository:` key) or an `oci://` chart `url:` — from CONTEXT or changed
  * lines — anchors this hunk, qualified by the hunk's split-key `registry:`
@@ -5164,7 +5130,6 @@ export interface DependencyScopeSideProvenance {
  */
 export function parseDependencyScope(
   fullDiffText: string,
-  npmSides?: Map<string, DependencyScopeSideProvenance>,
 ): DependencyScopeResult {
   const diffLines = fullDiffText.split("\n");
   const regions = diffFileRegions(fullDiffText, []);
@@ -5199,13 +5164,6 @@ export function parseDependencyScope(
   // Context lines KEEP the attribution state (they anchor changed lines to
   // their package within this hunk) but NEVER create scope entries
   // themselves.
-  let braceDepth = 0;
-  // #1826: block identity is SIDE-SPECIFIC. A changed block header on one
-  // side must never establish the other side's identity, or a case-changing
-  // header would launder both version tokens into one spelling.
-  type BlockAttribution = { slug: string | null; rawName: string };
-  let minusBlock: BlockAttribution = { slug: null, rawName: "" };
-  let plusBlock: BlockAttribution = { slug: null, rawName: "" };
   let npmSectionDepth = 0;
   let chartSlug: string | null = null;
   let imageAnchor: { slug: string; kind: "image" | "chart" } | null = null;
@@ -5224,9 +5182,6 @@ export function parseDependencyScope(
   // needs the whole hunk before any line can be attributed).
   const imageHunkBuffer: Array<{ raw: string; changed: boolean }> = [];
   const resetAttribution = (): void => {
-    braceDepth = 0;
-    minusBlock = { slug: null, rawName: "" };
-    plusBlock = { slug: null, rawName: "" };
     npmSectionDepth = 0;
     chartSlug = null;
     imageAnchor = null;
@@ -5237,92 +5192,37 @@ export function parseDependencyScope(
   const usableSlug = (name: string): boolean =>
     name !== "" && name.length <= 214 && !name.includes("..") && !name.startsWith(".") && !name.startsWith("-")
     && DEPENDENCY_SCOPE_SLUG_RE.test(name);
-  // #1821 (review round 2): the optional side-provenance capture, keyed by
-  // slug and created on first recorded token. Observation-only.
-  const sideProvenance = (slug: string): DependencyScopeSideProvenance | undefined => {
-    if (npmSides === undefined) return undefined;
-    let sides = npmSides.get(slug);
-    if (sides === undefined) {
-      sides = {
-        minus: new Set<string>(),
-        plus: new Set<string>(),
-        multiToken: false,
-        minusSpellings: new Map<string, Set<string>>(),
-        plusSpellings: new Map<string, Set<string>>(),
-        noncanonicalVersion: false,
-      };
-      npmSides.set(slug, sides);
-    }
-    return sides;
-  };
-  // #1826: the RAW block identity each SIDED token was recorded under (quotes
-  // and `node_modules/` stripped, scope marker kept — `@foo/bar` and
-  // `foo/bar` are different identities). The clean-bump consumer requires the
-  // old and new tokens to share exactly one identity.
-  const noteRecordedSpelling = (slug: string, rawName: string, sign: "+" | "-", version: string): void => {
-    if (npmSides === undefined) return;
-    const spelling = rawName.trim().replace(/^["']|["']$/g, "").replace(/^node_modules\//, "");
-    if (spelling === "" || spelling.replace(/^@/, "").toLowerCase() !== slug) return;
-    const sides = sideProvenance(slug);
-    if (sides === undefined) return;
-    const byVersion = sign === "-" ? sides.minusSpellings : sides.plusSpellings;
-    let spellings = byVersion.get(version);
-    if (spellings === undefined) {
-      spellings = new Set<string>();
-      byVersion.set(version, spellings);
-    }
-    spellings.add(spelling);
-  };
-  const recordVersion = (slug: string, version: string, sign?: "+" | "-", spelling?: string, rawVersion?: string): void => {
+  const recordVersion = (slug: string, version: string, rawVersion?: string): void => {
     const entry = entries.get(slug);
     if (entry === undefined) return;
     if (!entry.versions.has(version)) {
       if (entry.versions.size >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) { scopeComplete = false; return; }
       entry.versions.add(version);
     }
-    if (rawVersion !== undefined) {
-      let spellings = entry.rawVersions.get(version);
-      if (spellings === undefined) { spellings = new Set<string>(); entry.rawVersions.set(version, spellings); }
-      if (!spellings.has(rawVersion) && [...entry.rawVersions.values()].reduce((count, values) => count + values.size, 0) >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) {
-        scopeComplete = false;
-        return;
-      }
-      spellings.add(rawVersion);
+    if (rawVersion === undefined) return;
+    let spellings = entry.rawVersions.get(version);
+    if (spellings === undefined) { spellings = new Set<string>(); entry.rawVersions.set(version, spellings); }
+    if (!spellings.has(rawVersion) && [...entry.rawVersions.values()].reduce((count, values) => count + values.size, 0) >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) {
+      scopeComplete = false;
+      return;
     }
-    if (sign === undefined) return;
-    const sides = sideProvenance(slug);
-    if (sides !== undefined) (sign === "-" ? sides.minus : sides.plus).add(version);
-    if (spelling !== undefined) noteRecordedSpelling(slug, spelling, sign, version);
+    spellings.add(rawVersion);
   };
   // Version tokens are extracted ONLY from an exact field VALUE this parser
   // chose deliberately (a manifest dependency pair value, a chart version
-  // field value) — never from arbitrary line content.
-  const recordVersions = (slug: string, value: string, sign?: "+" | "-", spelling?: string): void => {
+  // field value) — never from arbitrary line content. The RAW spelling is
+  // preserved beside the case-folded token so receipt matching can demand
+  // the exact published case (#1748).
+  const recordVersions = (slug: string, value: string): void => {
     if (!entries.has(slug)) return;
-    const matches = [...value.matchAll(DEPENDENCY_SCOPE_VERSION_TOKEN_RE)];
-    // A value carrying several version tokens is a dependency RANGE
-    // (`">=1.0.0 <2.0.0"`) or an equally range-shaped string: whatever this
-    // slug's tokens are, they no longer describe a single old→new install
-    // transition. Mark the slug permanently ambiguous for the clean-bump
-    // consumer (it never mutates the parse itself).
-    if (matches.length >= 2 && (sign === "+" || sign === "-")) {
-      const sides = sideProvenance(slug);
-      if (sides !== undefined) sides.multiToken = true;
-    }
     let taken = 0;
-    for (const match of matches) {
+    for (const match of [...value.matchAll(DEPENDENCY_SCOPE_VERSION_TOKEN_RE)]) {
       if (++taken > DEPENDENCY_SCOPE_MAX_LINE_VERSIONS
         || entries.get(slug)!.versions.size >= DEPENDENCY_SCOPE_MAX_ENTRY_VERSIONS) {
         scopeComplete = false;
         return;
       }
-      // Observation only: the raw spelling loses case HERE, so a sided token
-      // with uppercase marks the slug non-comparable (see the interface doc).
-      if (sign !== undefined && match[0] !== match[0].toLowerCase()) {
-        const sides = sideProvenance(slug);
-        if (sides !== undefined) sides.noncanonicalVersion = true;
-      }
-      recordVersion(slug, match[0].toLowerCase(), sign, spelling, match[0]);
+      recordVersion(slug, match[0].toLowerCase(), match[0]);
     }
   };
   // #1763: a changed image reference's manifest digest (bare lowercase hex,
@@ -5346,48 +5246,21 @@ export function parseDependencyScope(
       scopeComplete = false;
       return;
     }
-    recordVersion(slug, token, undefined, undefined, /^[vV]/.test(rawValue) ? rawValue.slice(1) : rawValue);
+    recordVersion(slug, token, /^[vV]/.test(rawValue) ? rawValue.slice(1) : rawValue);
   };
-  // A lockfile package block's `"version"` field: the exact version token,
-  // or a fail-closed malformed version. Any other changed line inside the
-  // block proves the package's entry changed without a version identity.
-  const lockfileVersionFieldValue = (content: string): string | null => {
-    const field = NPM_BLOCK_VERSION_LINE_RE.exec(content);
-    if (field === null) return null;
-    // Raw spelling reaches `recordVersions` on purpose: it owns the one
-    // lowercasing, so the noncanonical-version observation sees the case.
-    const value = (field[1] ?? "").trim();
-    if (!DEPENDENCY_SCOPE_EXACT_VERSION_RE.test(value)) { scopeComplete = false; return null; }
-    return value;
-  };
-  const recordChangedEntry = (rawName: string, versionSource: string | null, kind?: "image" | "chart", sign?: "+" | "-"): void => {
+  const recordChangedEntry = (rawName: string, versionSource: string | null, kind?: "image" | "chart"): void => {
     const name = normalizeSlug(rawName);
     if (!usableSlug(name)) { scopeComplete = false; return; }
     if (!entries.has(name)) {
       if (entries.size >= DEPENDENCY_SCOPE_MAX_ENTRIES) { scopeComplete = false; return; }
       entries.set(name, { versions: new Set<string>(), rawVersions: new Map<string, Set<string>>(), digests: new Set<string>(), ...(kind !== undefined ? { kind } : {}) });
     }
-    if (versionSource !== null) recordVersions(name, versionSource, sign, rawName);
+    if (versionSource !== null) recordVersions(name, versionSource);
   };
   // A changed pair-shaped manifest line outside any dependency section THIS
   // hunk established carries dependency identity this parser cannot
   // attribute, and fails the scope closed instead of being omitted.
   const npmDependencyShapedPair = (content: string): boolean => NPM_SECTION_PAIR_RE.test(content);
-  // #1657 (review round 9): a changed line in an npm lockfile this hunk
-  // cannot attribute to a package block. Package-block content is any field
-  // line (every JSON value shape) or array element; the only content
-  // confidently NOT package identity is structural punctuation and the
-  // root object's own metadata keys changed inside the attributed root at
-  // depth exactly 1 (at any deeper point the enclosing object is unknown —
-  // an unattributed package block is equally possible). Conservative: a
-  // shape this rule cannot place fails the WHOLE scope closed, never a
-  // silent omission from an otherwise-available scope.
-  const lockfileContentUnattributable = (content: string, depthBeforeLine: number): boolean => {
-    if (NPM_STRUCTURAL_LINE_RE.test(content)) return false;
-    const field = /^\s*"([^"]+)"\s*:/.exec(content);
-    if (field === null) return content.includes('"');
-    return !(depthBeforeLine === 1 && NPM_ROOT_METADATA_KEYS.has(field[1] ?? ""));
-  };
   // #1763: an image/chart identity in the image surface becomes trusted
   // scope only through its canonical slug; an unusable identity (a port, a
   // hostile path, anything outside the slug grammar) fails the scope closed.
@@ -5557,14 +5430,13 @@ export function parseDependencyScope(
       continue;
     }
     // Trusted scope comes ONLY from recognized dependency surfaces.
-    const inLockfile = NPM_LOCKFILE_SHAPE_RE.test(currentFile);
     const inManifest = NPM_MANIFEST_SHAPE_RE.test(currentFile);
     const inChartYaml = CHART_MANIFEST_SHAPE_RE.test(currentFile);
     // #1763: container-image / OCI-chart surfaces (file name OR, for Flux
     // OCIRepository manifests, the file's own `kind:` content marker).
     const inImageSurface = IMAGE_SURFACE_SHAPE_RES.some((pattern) => pattern.test(currentFile))
       || fluxOciSurfaceFiles.has(currentFile);
-    if (!inLockfile && !inManifest && !inChartYaml && !inImageSurface) continue;
+    if (!inManifest && !inChartYaml && !inImageSurface) continue;
     if (line.startsWith("index ")) continue;
     if (line.startsWith("@@")) {
       metadataLicenseLines = new Set<number>();
@@ -5594,28 +5466,7 @@ export function parseDependencyScope(
     if (sign === "") {
       // Context anchors the attribution state; it is never itself a
       // change, so it never creates or extends a scope entry.
-      if (inLockfile) {
-        for (const ch of content) {
-          if (ch === "{") braceDepth += 1;
-          else if (ch === "}") braceDepth -= 1;
-        }
-        if (braceDepth <= 0) {
-          braceDepth = 0;
-          minusBlock = { slug: null, rawName: "" };
-          plusBlock = { slug: null, rawName: "" };
-        } else {
-          const block = LOCKFILE_BLOCK_KEY_CAPTURE_RE.exec(content);
-          if (block !== null) {
-            const name = normalizeSlug(block[1] ?? "");
-            const slug = usableSlug(name) ? name : null;
-            const rawName = block[1] ?? "";
-            // A context header is unchanged: it identifies the block on BOTH
-            // sides of the diff.
-            minusBlock = { slug, rawName };
-            plusBlock = { slug, rawName };
-          }
-        }
-      } else if (inManifest) {
+      if (inManifest) {
         // The dependency section's structural lines anchor the pair state
         // (context or changed); only the pairs themselves must change.
         if (NPM_SECTION_OPEN_RE.test(content)) npmSectionDepth = 1;
@@ -5636,64 +5487,13 @@ export function parseDependencyScope(
       }
       continue;
     }
-    if (inLockfile) {
-      // The package's own block header changed: the dependency enters
-      // scope (an added or removed block) and anchors the lines after it.
-      const block = LOCKFILE_BLOCK_KEY_CAPTURE_RE.exec(content);
-      if (block !== null) {
-        recordChangedEntry(block[1] ?? "", null);
-        const name = normalizeSlug(block[1] ?? "");
-        const slug = usableSlug(name) ? name : null;
-        const rawName = block[1] ?? "";
-        // A changed header identifies only its own side; the opposite side
-        // keeps whatever identity its own header (or a context header) set.
-        if (sign === "-") minusBlock = { slug, rawName };
-        else plusBlock = { slug, rawName };
-        for (const ch of content) { if (ch === "{") braceDepth += 1; }
-        continue;
-      }
-      const blockState = sign === "-" ? minusBlock : plusBlock;
-      if (braceDepth > 0 && blockState.slug !== null) {
-        // A changed line inside the package's own attributed block proves
-        // the package's entry changed (a version edit or a re-resolution).
-        // Its version identity comes ONLY from the actual `"version"`
-        // field value — never from relation values, resolved URLs, engines
-        // or integrity hashes that merely contain version-shaped text.
-        if (!NPM_STRUCTURAL_LINE_RE.test(content)) {
-          // #1826: record under the block's RAW spelling too — the side
-          // capture needs the spelling the version was recorded under.
-          recordChangedEntry(blockState.rawName === "" ? blockState.slug : blockState.rawName, lockfileVersionFieldValue(content), undefined, sign === "-" || sign === "+" ? sign : undefined);
-        }
-      } else if (lockfileContentUnattributable(content, braceDepth)) {
-        // #1657 (review round 9): a changed field line this hunk cannot
-        // attribute to a package block (hunk opens mid-package without its
-        // header, or a hostile/unrecognized block key) COULD be package
-        // entry content in any value shape. The changed-dependency set is
-        // not provably complete — fail the WHOLE scope closed, never a
-        // partial scope beside another hunk's attributable update.
-        scopeComplete = false;
-      }
-      // The only changed lines outside package attribution that stay
-      // non-scope metadata: structural punctuation and root object's own
-      // keys inside the attributed root (see lockfileContentUnattributable).
-      for (const ch of content) {
-        if (ch === "{") braceDepth += 1;
-        else if (ch === "}") braceDepth -= 1;
-      }
-      if (braceDepth <= 0) {
-        braceDepth = 0;
-        minusBlock = { slug: null, rawName: "" };
-        plusBlock = { slug: null, rawName: "" };
-      }
-      continue;
-    }
     if (inManifest) {
       if (/^"license"\s*:/.test(content) && !NPM_SECTION_PAIR_RE.test(content)) { scopeComplete = false; continue; }
       if (NPM_SECTION_OPEN_RE.test(content)) { npmSectionDepth = 1; continue; }
       if (npmSectionDepth > 0) {
         if (NPM_SECTION_CLOSE_RE.test(content)) { npmSectionDepth = 0; continue; }
         const pair = NPM_SECTION_PAIR_RE.exec(content);
-        if (pair !== null) recordChangedEntry(pair[1] ?? "", pair[2] ?? "", undefined, sign === "-" || sign === "+" ? sign : undefined);
+        if (pair !== null) recordChangedEntry(pair[1] ?? "", pair[2] ?? "");
         else scopeComplete = false;
       } else if (npmDependencyShapedPair(content)) {
         // A changed dependency pair outside any dependency section THIS hunk
@@ -6045,6 +5845,8 @@ export interface ClassifyInput {
   headBranch?: string | undefined;
   maxSummaryFiles?: number | undefined;
   metadataStatus?: unknown;
+  dependencyScope?: DependencyScopeResult;
+  npmPrimaryUpdate?: boolean;
 }
 
 /** Run deterministic classification on a PR. Pure and synchronous — no model
@@ -6102,19 +5904,32 @@ export function classifyPr(input: ClassifyInput): PRClassification {
   // read is a single capped page, and a zero-material verdict computed over a
   // truncated list would open the #1595 scoped review (and the #1629
   // low-risk envelope) over changes the list never showed.
+  // #1636: when the snapshot inventory produced the scope, IT owns npm
+  // materiality — an all-churn inventory keeps the #1595 scoped path
+  // without consulting this hunk pairing (which mis-pairs removal-heavy
+  // refreshes), and a primary inventory forces the full rows below. A
+  // merged chart/image entry keeps the legacy triage so non-npm surfaces
+  // stay on the full kind rows.
+  const producerScopeHasSurfaceEntries = input.dependencyScope?.available === true
+    && input.dependencyScope.entries.some((entry) => entry.kind !== undefined);
+  const producerChurn = input.npmPrimaryUpdate === false && !producerScopeHasSurfaceEntries;
   const lockfileOnlyRefresh =
-    prKind === "dependency_upgrade" &&
+    producerChurn ? { material: 0, lowRisk: 0, parseable: true }
+    : prKind === "dependency_upgrade" && !input.npmPrimaryUpdate &&
     fileListComplete(prFiles, authoritativeChangedFiles) &&
     allFilesAreLockfiles(prFiles.map((file) => file.filename))
       ? evaluateLockfileOnlyRefresh(fullDiffText ?? diffText)
       : null;
   const { flags, flagsWithFiles } = detectRiskFlags(prFiles, diffText, fullDiffText ?? diffText, linkedIssues, prKind, metadata);
-  const mustCheck = buildMustCheck(prKind, flags, flagsWithFiles, lockfileOnlyRefresh);
+  const mustCheck = buildMustCheck(prKind, flags, flagsWithFiles, input.npmPrimaryUpdate ? null : lockfileOnlyRefresh);
+  if (input.npmPrimaryUpdate) {
+    for (const check of DEPENDENCY_EVIDENCE_CHECKS) if (!mustCheck.includes(check)) mustCheck.push(check);
+  }
   // #1657 (review round 2): the trusted dependency identity scope for the
   // npm-dependency evidence rows — the producer's parse of the PR's own
   // changed dependency surfaces. Empty (or a family without a reliable
   // parse) fails closed at the receipt seam.
-  const dependencyScope = parseDependencyScope(fullDiffText ?? diffText);
+  const dependencyScope = input.dependencyScope ?? parseDependencyScope(fullDiffText ?? diffText);
   const mustCheckEvidence = mustCheckEvidenceTags(mustCheck, dependencyScope);
 
   // Build changed files summary (just filenames, truncated).

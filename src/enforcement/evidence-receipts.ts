@@ -430,6 +430,11 @@ export interface DependencyScopeEntry {
   /** Case-preserving version tokens from changed diff values. Presence marks
    * scope produced by a parser that preserves raw version authority. */
   raw_versions?: string[];
+  /** #1636: set ONLY by the exact snapshot inventory for a primary direct
+   * addition — no old version exists, so `release_delta` is inapplicable.
+   * A one-version npm entry WITHOUT this marker is a diff-parsed manifest
+   * identity and keeps the strict no-delta rule. */
+  addition?: true;
 }
 
 /** The producer's dependency-scope parse result: either the COMPLETE
@@ -471,7 +476,7 @@ function dependencyScopeEntryFromArtifact(value: unknown): DependencyScopeEntry 
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== "slug" && key !== "versions" && key !== "kind" && key !== "digests" && key !== "raw_versions") return null;
+    if (key !== "slug" && key !== "versions" && key !== "kind" && key !== "digests" && key !== "raw_versions" && key !== "addition") return null;
   }
   const slug = record.slug;
   if (typeof slug !== "string" || !DEPENDENCY_SCOPE_SLUG_RE.test(slug)
@@ -512,12 +517,18 @@ function dependencyScopeEntryFromArtifact(value: unknown): DependencyScopeEntry 
       digests.push(digest);
     }
   }
+  let addition: true | undefined;
+  if (record.addition !== undefined) {
+    if (record.addition !== true || versions.length !== 1) return null;
+    addition = true;
+  }
   return {
     slug,
     versions,
     ...(kind !== undefined ? { kind } : {}),
     ...(digests !== undefined ? { digests } : {}),
     ...(raw_versions !== undefined ? { raw_versions } : {}),
+    ...(addition !== undefined ? { addition } : {}),
   };
 }
 
@@ -1400,7 +1411,11 @@ function rawVersionCarries(identity: string, token: string): boolean {
  *   model prose.
  * - `release_delta` asserts the old→new pair — the candidates must JOINTLY
  *   carry EVERY captured changed version, so one side alone (e.g. the old
- *   end of a wrong-range compare link) never covers;
+ *   end of a wrong-range compare link) never covers. #1636: an npm entry
+ *   with exactly one version is a snapshot-proven primary ADDITION — no
+ *   old→new delta exists, so the delta cell does not apply to it
+ *   (provenance and the advisory range still bind); image/chart one-sided
+ *   entries keep the strict no-delta rule;
  * - `security_advisory` binds the version RANGE the changed update actually
  *   covers — the candidates must JOINTLY carry EVERY captured changed
  *   version too: an advisory check naming only the old version proves
@@ -1422,6 +1437,13 @@ function dependencyCellCovered(
   entry: DependencyScopeEntry,
   sourceMapping: string | null,
 ): boolean {
+  // #1636: an npm entry carrying the snapshot inventory's `addition`
+  // marker is a proven primary addition — no old version exists, so no
+  // old→new delta can be demanded and none is needed: the cell is
+  // inapplicable before any receipt is consulted (provenance and the
+  // advisory range still bind their own cells). One-version entries
+  // WITHOUT the marker never reach this inapplicability.
+  if (kind === "release_delta" && entry.kind === undefined && entry.addition === true && entry.versions.length === 1) return true;
   const candidates = receipts.filter((receipt) => (receipt.subject.obligations ?? []).includes(kind)
     && receiptCarriesDependencyIdentity(receipt, entry, sourceMapping));
   if (candidates.length === 0) return false;
@@ -1447,15 +1469,15 @@ function dependencyCellCovered(
   }
   // #1657 (round 9): a version-asserting kind needs captured version
   // identity to assert at all. A versionless entry (re-resolution-only
-  // change) can certify NEITHER kind; a one-sided entry certifies no
-  // exact old→new `release_delta` (a delta needs both endpoints — one
-  // side alone, e.g. an added block, is not a delta), while an advisory
-  // range can legitimately be one-endpoint (an added package's updated
-  // version IS the captured range). Slug identity alone never stands in
-  // for any of this: the row stays material-unresolved through the
-  // existing disposition path — never a manufactured blocker, never
-  // versions inferred from prose, URLs, or receipt text.
-  if (kind === "release_delta" ? entry.versions.length < 2 : entry.versions.length === 0) return false;
+  // change) can certify NEITHER kind, and EVERY one-sided entry —
+  // image/chart, or a diff-parsed manifest addition the snapshots never
+  // proved — certifies no release delta (the snapshot-proven addition case
+  // is handled before the candidate gate above). A two-version npm entry
+  // is always a real transition whose delta must be proven — never
+  // inferred from the absence of an old version.
+  if (kind === "release_delta") {
+    if (entry.versions.length < 2) return false;
+  } else if (entry.versions.length === 0) return false;
   // `release_delta` and `security_advisory` both bind the COMPLETE captured
   // changed-version identity: the candidate set covers a versioned entry
   // only when every captured version appears in it (one receipt may carry
