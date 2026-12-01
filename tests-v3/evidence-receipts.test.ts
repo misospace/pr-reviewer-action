@@ -1334,11 +1334,21 @@ test("#1821: a no-trace run with verified comparisons is a valid code-owned ledg
   }
 });
 
-// Review of #1825 (round 11, #1836): the code-owned receipts ACTIVATE the
-// objective-row gate for the WHOLE ledger, so the no-trace branch must derive
-// the same certified corpus-diff and CI receipts the trace-present path does —
-// otherwise a no-tool mixed run newly rejects rows its own records cover.
-// Each derived receipt class independently activates the gate.
+test("CI receipt ids distinguish colliding prefixes and reserved suffixes", () => {
+  const prefix = "x".repeat(100);
+  const names = ["unit", "unit", "unit:2", `${prefix}a`, `${prefix}b`];
+  const ciEvidence = { headSha: HEAD, finalState: "success" as const, checks: names.map((name) => ({ name, state: "success" as const, conclusion: "success" as const })) };
+  for (const trace of [{}, { toolCalls: [{ tool: "read_file", args: { path: "README.md" }, status: "ok" }], toolResults: [{ status: "ok", result: { content: "readme", truncated: false } }] }]) {
+    const ledger = buildEvidenceLedger({ ciEvidence, reviewedHeadSha: HEAD, ...trace });
+    const ci = ledger.receipts.filter((receipt) => receipt.kind === "ci-check");
+    assert.equal(new Set(ci.map((receipt) => receipt.id)).size, names.length);
+    assert.deepEqual(ci.map((receipt) => receipt.subject.checkName), names);
+    assert.equal(ci[2]?.id, "ci:unit:2");
+    assert.deepEqual(evidenceLedgerFromArtifact(evidenceLedgerToArtifact(ledger)), ledger);
+  }
+});
+
+// The no-trace branch derives the same certified corpus-diff and CI receipts.
 test("#1821/#1836: a no-trace code-owned ledger carries the same corpus-diff and CI derivations; nothing derived stays unavailable", () => {
   const rawDiff = "diff --git a/src/config.yaml b/src/config.yaml\n--- a/src/config.yaml\n+++ b/src/config.yaml\n@@ -1 +1 @@\n-x\n+y\n";
   const ciEvidence = { headSha: HEAD, finalState: "success" as const, checks: [{ name: "Unit Tests", state: "success" as const, conclusion: "success" as const }] };
