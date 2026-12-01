@@ -24,6 +24,8 @@ test("OIDC configuration parses defaults and refuses invalid settings", () => {
     ["PR_REVIEWER_ADMIN_AUTH_MODE", "other"], ["PR_REVIEWER_ADMIN_OIDC_ISSUER", "http://not-loopback.test"],
     ["PR_REVIEWER_ADMIN_OIDC_CLIENT_ID", ""], ["PR_REVIEWER_ADMIN_OIDC_CLIENT_SECRET", ""],
     ["PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE", "file:///tmp"], ["PR_REVIEWER_ADMIN_OIDC_ALLOWED_EMAILS", ""],
+    // #1806: a network-path base would produce a scheme-relative return target.
+    ["PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE", "https://admin.example.test//other.example.test"],
     ["PR_REVIEWER_ADMIN_OIDC_SESSION_TTL_MS", "1"],
   ] as const) {
     const altered = { ...env, [key]: value };
@@ -432,4 +434,48 @@ test("OIDC browser-return targets keep a path prefix configured in the redirect 
   const failedCallback = await fetch(`${base}/auth/callback?code=one&state=forged-state`, { headers: { cookie: failedTx }, redirect: "manual" });
   assert.equal(failedCallback.status, 302);
   assert.equal(failedCallback.headers.get("location"), "/pr-admin/?login=failed");
+  // The pending-transaction-cap refusal on /auth/login is the third redirect
+  // site and returns to the same prefixed target.
+  let refused = false;
+  let providerRedirects = 0;
+  for (let i = 0; i < 300 && !refused; i++) {
+    const attempt = await fetch(`${base}/auth/login`, { redirect: "manual" });
+    assert.equal(attempt.status, 302);
+    if (attempt.headers.get("location") === "/pr-admin/?login=failed") refused = true;
+    else providerRedirects++;
+  }
+  assert.ok(refused, "login transaction cap never refused under a prefix");
+  assert.ok(providerRedirects >= 256, `expected >=256 provider redirects before refusal, got ${providerRedirects}`);
+});
+
+test("OIDC browser-return Locations stay origin-relative for a directly constructed network-path base (#1806)", async (t) => {
+  // parseOidcAdminAuth refuses a "//" base, but the emission sites share one
+  // returnPath constant: even a config built without the parser must never
+  // emit a scheme-relative Location that leaves the admin origin.
+  const auth = {
+    mode: "oidc" as const,
+    config: { mode: "oidc" as const, issuer: "https://issuer.example.test", clientId: "client", clientSecret: "secret", redirectBase: "https://admin.example.test//other.example.test", allowedSubjects: ["allowed-sub"], allowedEmails: [], allowedGroups: [], sessionTtlMs: 28_800_000 },
+  };
+  const providerFetch: typeof fetch = async (input) => {
+    if (String(input).endsWith("/.well-known/openid-configuration")) return Response.json({ issuer: "https://issuer.example.test", authorization_endpoint: "https://issuer.example.test/authorize", token_endpoint: "https://issuer.example.test/token", jwks_uri: "https://issuer.example.test/jwks" });
+    throw new Error("unexpected provider request");
+  };
+  const deps: ControllerAdminDeps = {
+    readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
+    adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+  };
+  const host = createAdminHost({ deps, auth, token: "break-glass", oidcFetch: providerFetch });
+  const server = createServer(host.handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const login = await fetch(`${base}/auth/login`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  const txCookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  const failedCallback = await fetch(`${base}/auth/callback?code=one&state=forged-state`, { headers: { cookie: txCookie }, redirect: "manual" });
+  assert.equal(failedCallback.status, 302);
+  const location = failedCallback.headers.get("location")!;
+  assert.equal(location, "/other.example.test/?login=failed");
+  assert.ok(!/^(\/\/|\\\\)/.test(location), `return target must be origin-relative, got ${location}`);
 });

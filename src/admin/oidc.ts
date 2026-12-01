@@ -32,6 +32,9 @@ export function parseOidcAdminAuth(env: NodeJS.ProcessEnv): AdminAuthConfig {
   if (mode !== "oidc") return refusal("PR_REVIEWER_ADMIN_AUTH_MODE must be token or oidc");
   const issuer = checkedUrl(env.PR_REVIEWER_ADMIN_OIDC_ISSUER, "PR_REVIEWER_ADMIN_OIDC_ISSUER", true).toString().replace(/\/$/, "");
   const redirect = checkedUrl(env.PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE, "PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE");
+  // #1806: a network-path pathname ("//host/...") would make the browser-return
+  // Location resolve against a foreign origin, so the config is refused.
+  if (redirect.pathname.startsWith("//")) refusal("PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE must not have a path starting with //");
   const clientId = env.PR_REVIEWER_ADMIN_OIDC_CLIENT_ID ?? "";
   const clientSecret = env.PR_REVIEWER_ADMIN_OIDC_CLIENT_SECRET ?? "";
   if (!clientId.trim()) refusal("PR_REVIEWER_ADMIN_OIDC_CLIENT_ID is required");

@@ -68,10 +68,13 @@ function readBody(request: IncomingMessage, cap: number): Promise<{ readonly bod
 
 // #1806: the browser-return path inherits the redirect base's path prefix — a
 // prefix-routed ingress strips it on the way in, so a bare "/" would drop the
-// browser outside the app. A base without a path keeps the bare origin.
+// browser outside the app. A base without a path keeps the bare origin. Leading
+// slashes are collapsed so the emitted Location is always origin-relative even
+// for a directly constructed config; parseOidcAdminAuth already refuses "//".
 function returnPathFor(redirectBase: string): string {
   const path = new URL(redirectBase).pathname;
-  return path.endsWith("/") ? path : `${path}/`;
+  const canonical = path.endsWith("/") ? path : `${path}/`;
+  return canonical.replace(/^\/+/, "/");
 }
 
 export function createAdminHost(options: AdminHostOptions): AdminHost {
