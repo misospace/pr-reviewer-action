@@ -4857,16 +4857,14 @@ test("#872: a title-only (#N) reference that actually names a pull request never
   }
 });
 
-test("#812: unresolved bot threads re-emit with their original severity and Minor/Info alone approves", async () => {
-  // The #814 shape: 10 unresolved bot-managed threads, 9 Minor/Info + 1 Major
-  // the model resolved with code-citing evidence. The re-emitted findings must
-  // carry the severity parsed from each managed finding comment, and the strict
-  // verdict over the still-open set (Minor/Info only) must stay an approve.
+test("#812: only reaffirmed bot findings re-emit; unanswered threads remain disclosed", async () => {
   const server = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody(baseVerdict({
       thread_dispositions: [
         { thread_id: "PRRT_major", disposition: "fixed", evidence: "added tests/fixtures/parity/corpus/v1.json:1" },
+        { thread_id: "PRRT_t1", disposition: "open", evidence: "The current head still has this test gap." },
+        { thread_id: "PRRT_t5", disposition: "open", evidence: "The current head still has this security note." },
       ],
     })));
   });
@@ -4921,17 +4919,20 @@ test("#812: unresolved bot threads re-emit with their original severity and Mino
     assert.match(result.marker, /review_result.{0,4}findings/);
     const out = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as Record<string, unknown>;
     const reemitted = (out.findings as Array<Record<string, unknown>>).filter((f) => f.thread_id);
-    assert.equal(reemitted.length, 9, "every unresolved thread re-emits exactly once");
+    assert.equal(reemitted.length, 2, "only explicitly reaffirmed threads re-emit");
     assert.deepEqual(
-      reemitted.map((f) => f.severity).sort(),
-      ["info", "info", "info", "info", "info", "minor", "minor", "minor", "minor"],
-      "each re-emitted finding carries its thread's original severity",
+      reemitted.map((f) => [f.thread_id, f.severity]).sort(),
+      [["PRRT_t1", "minor"], ["PRRT_t5", "info"]],
+      "reaffirmed findings retain their original severities",
     );
     const rows = out.thread_dispositions as Array<Record<string, unknown>>;
     assert.equal(rows.length, 10);
     assert.equal(rows.filter((r) => r.disposition === "fixed").length, 1, "the evidenced major resolution is honored");
-    assert.equal(rows.filter((r) => r.enforced === "no disposition given").length, 9);
+    assert.equal(rows.filter((r) => r.enforced === "no disposition given" && r.disposition === "open").length, 7);
     assert.match(String(out.review_markdown), /## Unresolved Review Threads/);
+    for (const n of [2, 3, 4, 6, 7, 8, 9]) {
+      assert.match(String(out.review_markdown), new RegExp(`PRRT_t${n}.*open.*no disposition given`));
+    }
   } finally {
     await server.close();
     cleanup();
