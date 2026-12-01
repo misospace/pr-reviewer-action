@@ -168,6 +168,16 @@ def test_dogfood_workflow_exists() -> None:
     assert WORKFLOW.is_file(), f"{WORKFLOW} must exist (the dogfood self-review workflow)"
 
 
+def test_dogfood_uses_default_claim_falsification() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+    review = next(step for step in steps if step.get("name") == REVIEW_STEP)
+    assert "claim-falsification" not in review.get("with", {})
+    contract = yaml.safe_load(CONTRACTS.read_text())
+    option = next(item for item in contract["inputs"] if item["id"] == "claim-falsification")
+    assert str(option["default"]).lower() == "false"
+
+
 # The dogfood workflow runs the recommended setup (#706): the action defaults,
 # plus only the overrides that are genuinely this repository's choice. The
 # reasoning-effort knobs (#998) are operator-only model controls, so they are
@@ -176,7 +186,6 @@ def test_dogfood_workflow_exists() -> None:
 DOGFOOD_OVERRIDES = {
     "github-token",
     "tool-allowed-gh-api-repos",
-    "claim-falsification",
     "equivalent-paths",
     "requirement-trace",
     "repository-skills",
