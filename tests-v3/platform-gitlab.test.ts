@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GitLabAdapter,
+  gitlabAuthenticatedIdentity,
+  gitlabMemberPermission,
+  gitlabMergeRequestNoteBody,
   gitlabPermissionFromAccessLevel,
   gitlabStatusState,
   prToGitlabPrShape,
@@ -94,12 +97,19 @@ test("gitlabTokenFromEnv trims GITLAB_TOKEN and stays silent for other families"
 test("gitlabTokenFromEnv refuses cross-family auth with the specific reason", () => {
   for (const env of [
     { PLATFORM: "GitLab", FORGEJO_AUTH_METHOD: "authorized_integration" },
+    { PLATFORM: "gitlab", FORGEJO_AUTH_METHOD: "authorized_integration", GITLAB_TOKEN: "tok" },
     { PLATFORM: "gitlab", FORGEJO_AUTHORIZED_INTEGRATION_AUDIENCE: "u:1:abc" },
-    { PLATFORM: "gitlab", GITLAB_TOKEN: "tok", FORGEJO_AUTH_METHOD: "token" },
   ]) {
     assert.throws(() => gitlabTokenFromEnv(env), (error: unknown) =>
       error instanceof Error && error.message === GITLAB_CROSS_FAMILY_AUTH_REFUSAL);
   }
+});
+
+test("gitlabTokenFromEnv tolerates the contract's default token auth method (#1677)", () => {
+  // The stage env projects the contract's default `forgejo-auth-method`
+  // ("token") into EVERY run, so refusing it would refuse every GitLab run.
+  assert.equal(gitlabTokenFromEnv({ PLATFORM: "gitlab", GITLAB_TOKEN: "tok", FORGEJO_AUTH_METHOD: "token" }), "tok");
+  assert.equal(gitlabTokenFromEnv({ PLATFORM: "gitlab", GITLAB_TOKEN: "tok", FORGEJO_AUTH_METHOD: "TOKEN" }), "tok");
 });
 
 test("the constructor refuses an empty base URL and an invalid project path", () => {
@@ -346,6 +356,152 @@ test("ghApi refuses every endpoint rather than guessing a translation", async ()
   const result = await adapter(fetchImpl).ghApi("/repos/grp/sub/proj/pulls/7");
   assert.ok(result.error?.includes("not supported"));
   assert.equal(seen.length, 0);
+});
+
+// ── The repo-less and repo-scoped seam reads (#1677) ─────────────────────
+//
+// The controller daemon composes these; it never speaks the GitLab wire
+// itself. Each read binds the credential to the PRIVATE-TOKEN header, the
+// target to the validated origin, and its failure to an honest, bounded
+// outcome.
+
+test("gitlabAuthenticatedIdentity resolves the token's username without a project", async () => {
+  const { fetchImpl, seen } = recorder([[`GET ${BASE}/api/v4/user`, 200, { id: 3, username: "carol" }]]);
+  assert.equal(await gitlabAuthenticatedIdentity({ baseUrl: BASE, token: TOKEN, fetchImpl }), "carol");
+  assert.equal(seen[0]!.url, `${BASE}/api/v4/user`);
+  assert.equal(seen[0]!.privateToken, TOKEN, "the credential rides the PRIVATE-TOKEN header");
+  assert.equal(seen[0]!.authorization, null, "GitLab never uses the Authorization header here");
+  // Any failure is null: the caller fails closed on an unproven identity.
+  const failed = recorder([[`GET ${BASE}/api/v4/user`, 500, { message: "boom" }]]);
+  assert.equal(await gitlabAuthenticatedIdentity({ baseUrl: BASE, token: TOKEN, fetchImpl: failed.fetchImpl }), null);
+});
+
+test("gitlabMemberPermission resolves the user id, then reads the project membership", async () => {
+  const { fetchImpl, seen } = recorder([
+    [`GET ${BASE}/api/v4/users?username=carol`, 200, [{ id: 3, username: "carol" }]],
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/members/all/3`, 200, { id: 3, username: "carol", access_level: 40 }],
+  ]);
+  const result = await gitlabMemberPermission({
+    baseUrl: BASE, token: TOKEN, fetchImpl, repo: "grp/sub/proj", login: "carol",
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.permission, "write", "a maintainer (40) maps to the shared 'write'");
+    assert.equal(result.subjectLogin, "carol", "the subject is the payload's own account");
+  }
+  assert.equal(seen[0]!.url, `${BASE}/api/v4/users?username=carol`, "the membership read is keyed by user id");
+  assert.equal(seen[1]!.url, `${BASE}/api/v4/projects/grp%2Fsub%2Fproj/members/all/3`);
+});
+
+test("gitlabMemberPermission keeps a 404 UNPROVEN — never a 'no permission' reading (#1677)", async () => {
+  const { fetchImpl } = recorder([
+    [`GET ${BASE}/api/v4/users?username=carol`, 200, [{ id: 3, username: "carol" }]],
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/members/all/3`, 404, { message: "not found" }],
+  ]);
+  const result = await gitlabMemberPermission({
+    baseUrl: BASE, token: TOKEN, fetchImpl, repo: "grp/sub/proj", login: "carol",
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "not-visible", "GitLab hides an invisible member behind the same 404");
+    assert.equal(result.status, 404);
+  }
+});
+
+test("gitlabMemberPermission separates an unknown account from an unreadable read (#1677)", async () => {
+  const unknown = recorder([[`GET ${BASE}/api/v4/users?username=nobody`, 200, []]]);
+  const noAccount = await gitlabMemberPermission({
+    baseUrl: BASE, token: TOKEN, fetchImpl: unknown.fetchImpl, repo: "grp/sub/proj", login: "nobody",
+  });
+  assert.equal(noAccount.ok, false);
+  if (!noAccount.ok) assert.equal(noAccount.reason, "unknown-account");
+
+  const broken = recorder([[`GET ${BASE}/api/v4/users?username=carol`, 500, { message: "boom" }]]);
+  const unreadable = await gitlabMemberPermission({
+    baseUrl: BASE, token: TOKEN, fetchImpl: broken.fetchImpl, repo: "grp/sub/proj", login: "carol",
+  });
+  assert.equal(unreadable.ok, false);
+  if (!unreadable.ok) {
+    assert.equal(unreadable.reason, "unreadable");
+    assert.equal(unreadable.status, 500);
+  }
+
+  // An unusable username names no account: it never reaches the wire.
+  const { fetchImpl: strict, seen } = recorder([]);
+  const malformed = await gitlabMemberPermission({
+    baseUrl: BASE, token: TOKEN, fetchImpl: strict, repo: "grp/sub/proj", login: "not a login!",
+  });
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.equal(malformed.reason, "unknown-account");
+  assert.equal(seen.length, 0, "no request leaves the process");
+});
+
+test("gitlabMemberPermission refuses an unusable project path before any request (#1677)", async () => {
+  const { fetchImpl, seen } = recorder([]);
+  await assert.rejects(
+    () => gitlabMemberPermission({
+      baseUrl: BASE, token: TOKEN, fetchImpl, repo: "solo", login: "carol",
+    }),
+    /Invalid GitLab project path/,
+  );
+  assert.equal(seen.length, 0);
+});
+
+test("gitlabMergeRequestNoteBody finds the note through its merge request (#1677)", async () => {
+  const { fetchImpl, seen } = recorder([
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests?state=all`, 200, [{ iid: 7, id: 300 }]],
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests/7/notes`, 200, [{ id: 55, body: "the question" }]],
+  ]);
+  const body = await gitlabMergeRequestNoteBody({
+    baseUrl: BASE, token: TOKEN, fetchImpl, repo: "grp/sub/proj", commentId: "55",
+  });
+  assert.equal(body, "the question");
+  assert.ok(
+    seen[0]!.url.includes("order_by=updated_at&sort=desc"),
+    "the most recently updated merge requests come first",
+  );
+  assert.equal(seen[1]!.privateToken, TOKEN);
+});
+
+test("gitlabMergeRequestNoteBody fails closed on an unknown note and an unusable id (#1677)", async () => {
+  const { fetchImpl } = recorder([
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests?state=all`, 200, [{ iid: 7, id: 300 }]],
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests/7/notes`, 200, [{ id: 56, body: "another" }]],
+  ]);
+  assert.equal(
+    await gitlabMergeRequestNoteBody({
+      baseUrl: BASE, token: TOKEN, fetchImpl, repo: "grp/sub/proj", commentId: "55",
+    }),
+    null,
+    "a note that is not there is never another note's body",
+  );
+  const { fetchImpl: strict, seen } = recorder([]);
+  assert.equal(
+    await gitlabMergeRequestNoteBody({
+      baseUrl: BASE, token: TOKEN, fetchImpl: strict, repo: "grp/sub/proj", commentId: "0",
+    }),
+    null,
+  );
+  assert.equal(seen.length, 0, "an unusable id never reaches the wire");
+});
+
+test("listOpenMergeRequests projects the open merge requests onto the GitHub-PR shape (#1677)", async () => {
+  const { fetchImpl, seen } = recorder([
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests?state=opened`, 200, [MR_INTERNAL]],
+  ]);
+  const result = await adapter(fetchImpl).listOpenMergeRequests();
+  assert.ok(result.ok);
+  const rows = result.data as Array<Record<string, unknown>>;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!["number"], 7, "the merge-request iid is the pull-request number");
+  assert.ok(seen[0]!.url.includes("state=opened"), "only OPEN merge requests are listed");
+  // A failed page FAILS the whole listing: a partial listing would present
+  // the project as having fewer open merge requests than it has.
+  const broken = recorder([
+    [`GET ${BASE}/api/v4/projects/grp%2Fsub%2Fproj/merge_requests?state=opened`, 500, { message: "boom" }],
+  ]);
+  const failed = await adapter(broken.fetchImpl).listOpenMergeRequests();
+  assert.equal(failed.ok, false);
 });
 
 // ── Credential placement (the AGENTS invariant, pinned adversarially) ───

@@ -231,6 +231,25 @@ function shouldPublish(stage: Env): boolean {
   return publishStepRuns(stage.PUBLISH_MODE);
 }
 
+/** #1677: the refusal a GitLab run gets on the shipped GitHub Actions host.
+ * GitLab reviews run on the controller daemon (the durable lane); this host
+ * has no GitLab credential channel, so the run must fail closed here rather
+ * than fall back to a GitHub read or a credential the family never uses. A
+ * fixed message — no untrusted content reaches it. */
+export const GITLAB_REFUSAL_ON_ACTION_HOST =
+  "GitLab review runs do not execute on this GitHub Actions host: run GitLab reviews on the controller daemon";
+
+/** Refuse a GitLab run at this host's platform-resolution boundary (#1677).
+ *
+ * `resolvePlatform` selects GitLab ONLY for an explicit `gitlab`
+ * declaration (`auto` never does), so the declared platform is the whole
+ * test — and reading it cannot throw the way a full resolution would for an
+ * unsupported value. */
+function refuseGitLabRun(stage: Env): void {
+  if ((stage.PLATFORM ?? "").trim().toLowerCase() !== "gitlab") return;
+  throw new Error(GITLAB_REFUSAL_ON_ACTION_HOST);
+}
+
 export async function actionMain(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   // #1425: one review ID per process run, paired with the reviewed head SHA
   // inside the machine-readable bundle to name THIS run's review across
@@ -271,6 +290,11 @@ async function runActionPipeline(
   runDirRef: { dir: string },
 ): Promise<number> {
   const stage = actionStageEnv(env);
+  // #1677: this host does not execute GitLab reviews — the refusal is the
+  // host's own, at its platform-resolution boundary, before any forge read
+  // (the follow-up consumer and the engine's admission would both read the
+  // GitLab instance otherwise).
+  refuseGitLabRun(stage);
   const { event, headSha: eventHeadSha } = readEvent(env);
   stage.EVENT_HEAD_SHA = eventHeadSha ?? "";
 
@@ -707,8 +731,9 @@ async function clearRereviewLabel(stage: Env): Promise<void> {
   if (label === "" || !/^\d+$/.test(pr)) return;
   // #740: the GitLab label API has no equivalent DELETE here, and the
   // GitHub fallback below would target the WRONG forge with the wrong
-  // token. Ancillary GitLab writes are daemon-composition work (#1677);
-  // skip explicitly — silence here is chosen, never a misrouted GitHub call.
+  // token. The GitLab ancillary writes are not implemented on the Action
+  // host (GitLab reviews run on the controller daemon); skip explicitly —
+  // silence here is chosen, never a misrouted GitHub call.
   if (platform === "gitlab") return;
   const base = platform === "forgejo"
     ? forgejoApiBase(stage)
@@ -769,7 +794,8 @@ function isUsableCommentId(id: number | string | undefined): id is number | stri
 async function postCommentAckReaction(stage: Env, commentId: number | string): Promise<void> {
   const platform = resolvePlatform(stage.PLATFORM, stage.FORGEJO_API_URL ?? "", stage.GITHUB_SERVER_URL ?? "", stage.TANGLED_REPO_DID ?? "");
   requireImplementedBackend(platform);
-  // #740: no GitLab award-emoji ancillary yet (#1677); skipping is chosen —
+  // #740: the GitLab ancillary writes are not implemented on the Action host
+  // (GitLab reviews run on the controller daemon); skipping is chosen —
   // the GitHub branch below must never run against a GitLab run.
   if (platform === "gitlab") return;
   const base = platform === "forgejo"
@@ -799,7 +825,8 @@ async function postForkPrCommentReply(stage: Env): Promise<void> {
   requireImplementedBackend(platform);
   const pr = stage.PR_NUMBER ?? "";
   if (!/^\d+$/.test(pr)) return;
-  // #740: no GitLab note ancillary yet (#1677); skipping is chosen —
+  // #740: the GitLab ancillary writes are not implemented on the Action host
+  // (GitLab reviews run on the controller daemon); skipping is chosen —
   // the GitHub branch below must never run against a GitLab run.
   if (platform === "gitlab") return;
   const base = platform === "forgejo"

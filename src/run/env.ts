@@ -113,16 +113,36 @@ export function buildStageEnv(
     const value = ambient[key];
     if (value !== undefined) env[key] = value;
   }
-  // v2 binding: GH_TOKEN := GH_TOKEN || GITHUB_TOKEN (config.sh) — the
-  // ambient binding wins. The token input lands under its contract name and
-  // feeds GH_TOKEN only when the ambient has neither.
-  if (env.GH_TOKEN === undefined || env.GH_TOKEN === "") {
-    const ambientToken = ambient.GH_TOKEN || ambient.GITHUB_TOKEN || "";
-    if (ambientToken !== "") {
-      env.GH_TOKEN = ambientToken;
-    } else {
-      const token = config.githubToken;
-      env.GH_TOKEN = typeof token === "object" && token !== null && "reveal" in token ? token.reveal() : "";
+  // The RESOLVED platform of this run (`stageEnvFromContext` projects the
+  // context's platform, which the engine resolved at admission). It — never
+  // a hard-coded family test — decides which credential family the stage
+  // env binds: #1677 a GitLab run is its own family, and a GitHub token must
+  // never reach it (nor satisfy its demand).
+  if ((env.PLATFORM ?? "").trim().toLowerCase() === "gitlab") {
+    // #1677: the GitLab channel is projected EXPLICITLY and platform-scoped
+    // (it is not part of the general `AMBIENT_KEYS` passthrough): the token
+    // and the instance web base come from the request ambient, and the
+    // GitHub token binding below is NOT applied — a GitLab run never
+    // receives a GitHub token, and the GitHub binding must not mask a
+    // missing GitLab credential.
+    const gitlabToken = ambient.GITLAB_TOKEN ?? "";
+    const gitlabApiUrl = ambient.GITLAB_API_URL ?? "";
+    if (gitlabToken !== "") env.GITLAB_TOKEN = gitlabToken;
+    if (gitlabApiUrl !== "") env.GITLAB_API_URL = gitlabApiUrl;
+    delete env.GH_TOKEN;
+    delete env.GITHUB_TOKEN;
+  } else {
+    // v2 binding: GH_TOKEN := GH_TOKEN || GITHUB_TOKEN (config.sh) — the
+    // ambient binding wins. The token input lands under its contract name and
+    // feeds GH_TOKEN only when the ambient has neither.
+    if (env.GH_TOKEN === undefined || env.GH_TOKEN === "") {
+      const ambientToken = ambient.GH_TOKEN || ambient.GITHUB_TOKEN || "";
+      if (ambientToken !== "") {
+        env.GH_TOKEN = ambientToken;
+      } else {
+        const token = config.githubToken;
+        env.GH_TOKEN = typeof token === "object" && token !== null && "reveal" in token ? token.reveal() : "";
+      }
     }
   }
   // v2: empty means "unset" everywhere down the stages.
@@ -158,16 +178,18 @@ export function validateStageEnv(env: StageEnv): string | null {
   // gated on a credential it never uses. GitHub/Forgejo resolution is
   // unchanged (the guard was always satisfied by their token).
   const resolved = resolvePlatform(env.PLATFORM, env.FORGEJO_API_URL ?? "", env.GITHUB_SERVER_URL ?? "", env.TANGLED_REPO_DID ?? "");
-  // #740: a resolved GitLab run is refused here, not token-gated. The
-  // GitLab credential family (`GITLAB_TOKEN`, header-injected) must never
-  // be satisfied by a GitHub token, and the durable lanes that would
-  // deliver GITLAB_API_URL/GITLAB_TOKEN to a stage are exactly the
-  // composition that #1677 still owes. The refusal names the missing piece
-  // instead of masking it behind a credential the run must never touch.
+  // #1677: a GitLab run has its OWN credential family — the `GITLAB_TOKEN`
+  // the `PRIVATE-TOKEN` header carries and the instance web base (there is
+  // no default endpoint, so `GITLAB_API_URL` is required too). A GitHub
+  // token never satisfies this demand: the two families' credentials are
+  // disjoint, and a missing GitLab credential must fail closed here
+  // instead of being masked by one.
   if (resolved === "gitlab") {
-    return "GitLab review runs are not composed on this host yet (#1677): the daemon startup guard refuses gitlab instances until controller composition lands";
+    if (!env.GITLAB_TOKEN) return "Missing GitLab token in GITLAB_TOKEN";
+    if (!env.GITLAB_API_URL) return "Missing GitLab API URL in GITLAB_API_URL";
+  } else if (resolved !== "tangled" && !env.GH_TOKEN) {
+    return "Missing GitHub token in GH_TOKEN or GITHUB_TOKEN";
   }
-  if (resolved !== "tangled" && !env.GH_TOKEN) return "Missing GitHub token in GH_TOKEN or GITHUB_TOKEN";
   if (env.REPOSITORY_SKILLS_PATHS !== undefined) {
     try {
       const paths: unknown = JSON.parse(env.REPOSITORY_SKILLS_PATHS);

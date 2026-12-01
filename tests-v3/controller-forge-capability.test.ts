@@ -19,7 +19,10 @@ import { join } from "node:path";
 import {
   composeForgeCapability,
   CONTROLLER_STICKY_MARKER,
+  type ForgeCompositionInput,
 } from "../src/controller/forge-capability.js";
+import { buildGitLabCloneCredential } from "../src/ingress/clone-credentials.js";
+import { mirrorDirName } from "../src/acquisition/mirror.js";
 import { createDurablePublisher } from "../src/controller/publication.js";
 import {
   executionResultPath,
@@ -405,5 +408,342 @@ test("the durable publisher publishes a private repository's head through the co
     (JSON.parse(mints[0]!.body!) as { repositories?: unknown }).repositories,
     ["private-thing"],
     "the shared token is repository-scoped, never the full installation grant",
+  );
+});
+
+// ── GitLab composition (#1677) ────────────────────────────────────────────
+//
+// GitLab is a wire family of its own: the REST base is `/api/v4`, the
+// credential rides the `PRIVATE-TOKEN` header, a repository identity is a
+// NESTED project path, and a durable result is a merge-request note. The
+// pins below drive the composition over a FAKE fetch (no network call) and
+// assert the wire shape, the credential's channel, and the nested identity.
+
+const GITLAB_WEB_BASE = "https://gitlab.example.com";
+const GITLAB_TOKEN = "glpat-test-token-value";
+const GITLAB_PROJECT = "group/subgroup/project";
+const GITLAB_ENCODED_PROJECT = "group%2Fsubgroup%2Fproject";
+const GITLAB_HEAD_SHA = "1234567890abcdef1234567890abcdef12345678";
+const GITLAB_BASE_SHA = "abcdef1234567890abcdef1234567890abcdef12";
+
+/** A GitLab merge request, in the REST v4 shape the seam reads. */
+const gitLabMergeRequest = {
+  id: 991,
+  iid: 7,
+  project_id: 42,
+  source_project_id: 42,
+  target_project_id: 42,
+  title: "a merge request",
+  description: "the description",
+  state: "opened",
+  draft: false,
+  source_branch: "feature",
+  target_branch: "main",
+  diff_refs: {
+    head_sha: GITLAB_HEAD_SHA,
+    base_sha: GITLAB_BASE_SHA,
+    start_sha: GITLAB_BASE_SHA,
+  },
+  author: { id: 5, username: "contributor" },
+  web_url: "https://gitlab.example.com/group/subgroup/project/-/merge_requests/7",
+};
+
+interface GitLabCall {
+  readonly url: string;
+  readonly method: string;
+  readonly privateToken: string | null;
+  readonly authorization: string | null;
+  readonly body: string | null;
+}
+
+function makeGitLabFetch(
+  routes: (url: string, method: string) => { status: number; body: unknown },
+): { fetchImpl: FetchLike; calls: GitLabCall[] } {
+  const calls: GitLabCall[] = [];
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const method = init?.method ?? "GET";
+    calls.push({
+      url: url.toString(),
+      method,
+      privateToken: headers.get("private-token"),
+      authorization: headers.get("authorization"),
+      body: typeof init?.body === "string" ? init.body : null,
+    });
+    const served = routes(url.toString(), method);
+    return new Response(JSON.stringify(served.body), { status: served.status });
+  };
+  return { fetchImpl, calls };
+}
+
+function gitlabCompose(
+  fetchImpl: FetchLike,
+  overrides: Partial<ForgeCompositionInput> = {},
+) {
+  return composeForgeCapability({
+    platform: "gitlab",
+    endpoint: GITLAB_WEB_BASE,
+    workspaceCacheRoot: "/tmp/unused-cache",
+    gitlabToken: GITLAB_TOKEN,
+    fetchImpl,
+    ...overrides,
+  });
+}
+
+function gitlabJob(overrides: Record<string, unknown> = {}): ReviewJob {
+  return {
+    repoFullName: GITLAB_PROJECT,
+    prNumber: 7,
+    installationId: "",
+    ...overrides,
+  } as unknown as ReviewJob;
+}
+
+test("a gitlab composition serves the GitLab adapters under the gitlab identity (#1677)", () => {
+  const composed = gitlabCompose(makeGitLabFetch(() => ({ status: 200, body: {} })).fetchImpl);
+  assert.equal(composed.platform, "gitlab", "GitLab is a wire family of its own");
+  assert.equal(composed.identity, "gitlab");
+  assert.match(composed.describe(), /^gitlab via /);
+  for (const name of ["mirrorFor", "currentHeadSha", "readPrIdentity", "publish"] as const) {
+    assert.equal(typeof composed.capability[name], "function", `capability.${name}`);
+  }
+  for (const name of [
+    "readPermission",
+    "readComment",
+    "fetchThreadComments",
+    "readPrState",
+    "postComment",
+    "resolveHeadSha",
+    "resolvePrIdentity",
+  ] as const) {
+    assert.equal(typeof composed.followUp[name], "function", `followUp.${name}`);
+  }
+  assert.equal(composed.pollInstallationId, "", "GitLab has no App installation poll");
+});
+
+test("a gitlab composition without a token fails closed naming GITLAB_TOKEN (#1677)", () => {
+  assert.throws(
+    () =>
+      composeForgeCapability({
+        platform: "gitlab",
+        endpoint: GITLAB_WEB_BASE,
+        workspaceCacheRoot: "/tmp/unused-cache",
+      }),
+    /serves gitlab but no GitLab token is configured \(GITLAB_TOKEN\)/,
+  );
+});
+
+test("a GitLab endpoint that already carries the API path is refused at startup (#1677)", () => {
+  assert.throws(
+    () =>
+      composeForgeCapability({
+        platform: "gitlab",
+        endpoint: `${GITLAB_WEB_BASE}/api/v4`,
+        workspaceCacheRoot: "/tmp/unused-cache",
+        gitlabToken: GITLAB_TOKEN,
+      }),
+    /already carries the GitLab API path/,
+  );
+});
+
+test("the GitLab capability reads the merge-request head over the PRIVATE-TOKEN channel (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch(() => ({ status: 200, body: gitLabMergeRequest }));
+  const composed = gitlabCompose(fetchImpl);
+
+  const head = await composed.capability.currentHeadSha(gitlabJob());
+
+  assert.equal(head, GITLAB_HEAD_SHA);
+  const read = calls[0]!;
+  assert.equal(
+    read.url,
+    `${GITLAB_WEB_BASE}/api/v4/projects/${GITLAB_ENCODED_PROJECT}/merge_requests/7`,
+    "the nested project path is percent-encoded into the /projects/:id slot",
+  );
+  assert.equal(read.privateToken, GITLAB_TOKEN, "the credential rides the PRIVATE-TOKEN header");
+  assert.equal(read.authorization, null, "the token is never an Authorization header");
+  for (const call of calls) {
+    assert.ok(!call.url.includes(GITLAB_TOKEN), "the token never travels in a URL");
+  }
+});
+
+test("the GitLab capability reads the merge-request identity from the MR payload (#1677)", async () => {
+  const { fetchImpl } = makeGitLabFetch(() => ({ status: 200, body: gitLabMergeRequest }));
+  const composed = gitlabCompose(fetchImpl);
+
+  const identity = await composed.capability.readPrIdentity({
+    repoFullName: GITLAB_PROJECT,
+    prNumber: 7,
+    installationId: "",
+  });
+
+  assert.equal(identity?.headSha, GITLAB_HEAD_SHA);
+  assert.equal(identity?.prId, 991);
+  assert.equal(identity?.baseSha, GITLAB_BASE_SHA);
+  assert.equal(identity?.fork, false, "a same-project merge request is not a fork");
+});
+
+test("the GitLab durable result is published as one sticky merge-request note (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch((url, method) => {
+    if (url.includes("/notes?")) return { status: 200, body: [] };
+    if (method === "POST") return { status: 201, body: { id: 4242 } };
+    return { status: 200, body: {} };
+  });
+  const composed = gitlabCompose(fetchImpl);
+
+  const published = await composed.capability.publish({
+    job: gitlabJob(),
+    resultPayload: JSON.stringify({ verdict: "issues" }),
+  });
+
+  assert.equal(published.publicationId, "gitlab-comment:4242");
+  const write = calls.find((call) => call.method === "POST")!;
+  assert.equal(
+    write.url,
+    `${GITLAB_WEB_BASE}/api/v4/projects/${GITLAB_ENCODED_PROJECT}/merge_requests/7/notes`,
+  );
+  assert.equal(write.privateToken, GITLAB_TOKEN);
+  const body = JSON.parse(write.body!) as { body: string };
+  assert.ok(body.body.includes(CONTROLLER_STICKY_MARKER), "the note carries the managed marker");
+  assert.ok(body.body.includes("issues"), "the note carries the durable payload");
+});
+
+test("the GitLab follow-up reads the note thread and the merge-request state (#1677)", async () => {
+  const { fetchImpl } = makeGitLabFetch((url) => {
+    if (url.includes("/notes?")) {
+      return { status: 200, body: [{ id: 5, body: "a question", author: { username: "contributor" } }] };
+    }
+    return { status: 200, body: gitLabMergeRequest };
+  });
+  const composed = gitlabCompose(fetchImpl);
+
+  const thread = await composed.followUp.fetchThreadComments(GITLAB_PROJECT, 7);
+  assert.equal(thread.length, 1);
+
+  const state = await composed.followUp.readPrState(GITLAB_PROJECT, 7);
+  assert.equal(state.state, "open", "GitLab's 'opened' state reads as the shared 'open'");
+  assert.equal(state.draft, "not-draft");
+});
+
+test("the GitLab follow-up reads a collaborator's project permission honestly (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch((url) => {
+    if (url.includes("/users?")) return { status: 200, body: [{ id: 77, username: "maintainer" }] };
+    if (url.includes("/members/all/")) {
+      return { status: 200, body: { id: 77, username: "maintainer", access_level: 40 } };
+    }
+    return { status: 404, body: {} };
+  });
+  const composed = gitlabCompose(fetchImpl);
+
+  const reading = await composed.followUp.readPermission(GITLAB_PROJECT, "maintainer");
+
+  assert.equal(reading?.permission, "write", "a GitLab maintainer (40) maps to the shared 'write'");
+  assert.equal(reading?.subject, "named");
+  assert.equal(reading?.subjectLogin, "maintainer");
+  const membership = calls.find((call) => call.url.includes("/members/all/"))!;
+  assert.equal(
+    membership.url,
+    `${GITLAB_WEB_BASE}/api/v4/projects/${GITLAB_ENCODED_PROJECT}/members/all/77`,
+    "the membership read is keyed by the resolved user id",
+  );
+});
+
+test("the GitLab follow-up proves a non-member instead of guessing (#1677)", async () => {
+  const { fetchImpl } = makeGitLabFetch((url) => {
+    if (url.includes("/users?")) return { status: 200, body: [{ id: 77, username: "stranger" }] };
+    return { status: 404, body: {} };
+  });
+  const composed = gitlabCompose(fetchImpl);
+
+  // A 404 is NOT the forge's "not a member" answer — GitLab hides a member
+  // the caller may not see behind the same status — so the membership stays
+  // unproven and the lane fails closed instead of reading "no permission".
+  await assert.rejects(
+    () => composed.followUp.readPermission(GITLAB_PROJECT, "stranger"),
+    /the GitLab permission read failed with status 404/,
+  );
+
+  const unknown = await composed.followUp.readPermission(GITLAB_PROJECT, "nobody");
+  assert.equal(unknown, null, "an account that does not exist proves nothing");
+});
+
+test("the GitLab clone credential carries the token in an HTTP Basic header only (#1677)", () => {
+  const credential = buildGitLabCloneCredential(GITLAB_WEB_BASE, GITLAB_PROJECT, GITLAB_TOKEN);
+  assert.equal(credential?.cloneUrl, `${GITLAB_WEB_BASE}/${GITLAB_PROJECT}.git`);
+  assert.equal(credential?.headerName, "Authorization");
+  assert.equal(
+    credential?.headerValue,
+    `Basic ${Buffer.from(`oauth2:${GITLAB_TOKEN}`).toString("base64")}`,
+    "the git credential is the token as the password of the fixed oauth2 user",
+  );
+  assert.ok(
+    !(credential?.cloneUrl ?? "").includes(GITLAB_TOKEN),
+    "the token never travels in the clone URL",
+  );
+  assert.equal(
+    buildGitLabCloneCredential(GITLAB_WEB_BASE, "single-segment", GITLAB_TOKEN),
+    null,
+    "a one-segment project path is not a GitLab identity",
+  );
+});
+
+test("the GitLab mirror is keyed by the declared platform and the nested project path (#1677)", async () => {
+  const { fetchImpl } = makeGitLabFetch(() => ({ status: 200, body: {} }));
+  const composed = gitlabCompose(fetchImpl);
+
+  const mirror = await composed.capability.mirrorFor(gitlabJob());
+
+  assert.equal(mirror.platform, "gitlab");
+  assert.equal(mirror.repoFullName, GITLAB_PROJECT);
+  assert.match(mirror.path, /[0-9a-f]{64}\.git$/);
+  assert.notEqual(
+    mirror.path,
+    mirrorDirName("github", "group/project"),
+    "the GitLab mirror never shares a two-segment project's directory",
+  );
+});
+
+test("the GitLab reconcile lister reads the project's open merge requests (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch(() => ({ status: 200, body: [gitLabMergeRequest] }));
+  const composed = gitlabCompose(fetchImpl);
+
+  const listed = await composed.listOpenPullRequests(GITLAB_PROJECT);
+
+  assert.equal(listed.ok, true);
+  assert.equal(listed.ok ? listed.data.length : 0, 1);
+  const entry = listed.ok ? (listed.data[0] as Record<string, unknown>) : {};
+  assert.equal(entry.number, 7, "the merge-request iid is the pull-request number");
+  const read = calls[0]!;
+  assert.ok(
+    read.url.startsWith(`${GITLAB_WEB_BASE}/api/v4/projects/${GITLAB_ENCODED_PROJECT}/merge_requests?`),
+    `the listing is project-scoped and open-only (${read.url})`,
+  );
+  assert.ok(read.url.includes("state=opened"), "only OPEN merge requests are listed");
+});
+
+test("the GitLab reconcile lister refuses an unusable project path instead of listing nothing (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch(() => ({ status: 200, body: [] }));
+  const composed = gitlabCompose(fetchImpl);
+
+  const listed = await composed.listOpenPullRequests("not-a-path");
+
+  assert.equal(listed.ok, false, "an empty listing would read as 'no open merge requests'");
+  assert.equal(calls.length, 0, "no request leaves the process");
+});
+
+test("the GitLab follow-up reads one note's body (#1677)", async () => {
+  const { fetchImpl, calls } = makeGitLabFetch((url) => {
+    if (url.includes("/merge_requests?")) return { status: 200, body: [{ iid: 7, id: 991 }] };
+    if (url.includes("/notes?")) return { status: 200, body: [{ id: 55, body: "the question" }] };
+    return { status: 200, body: {} };
+  });
+  const composed = gitlabCompose(fetchImpl);
+
+  const body = await composed.followUp.readComment(GITLAB_PROJECT, "55");
+
+  assert.equal(body, "the question");
+  assert.ok(
+    calls.some((call) => call.url.includes("/merge_requests/7/notes")),
+    "the note is read through its merge request",
   );
 });

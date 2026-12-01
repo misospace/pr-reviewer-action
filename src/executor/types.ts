@@ -768,10 +768,11 @@ function validateWorkspaceShape(value: unknown, path: string): WorkspaceInfo {
     path,
   );
 const platform = value["platform"];
-if (platform !== "github" && platform !== "forgejo") {
-  // #740: 'gitlab' is in the widened type but stays refused here — the
-  // daemon rejects gitlab instances until #1677 composition lands.
-  throw new ExecutionRequestError(`${path}.platform must be 'github' or 'forgejo' ('gitlab' is refused until #1677)`);
+if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
+  // #740/#1677: GitLab is its own wire family and a first-class platform
+  // here — the daemon composes a GitLab execution envelope and the worker
+  // lane runs it.
+  throw new ExecutionRequestError(`${path}.platform must be 'github', 'forgejo', or 'gitlab'`);
 }
   const workspace: WorkspaceInfo = Object.freeze({
     rootPath: requireString(value, "rootPath", path, { nonEmpty: true }),
@@ -908,9 +909,10 @@ export function validateExecutionRequest(value: unknown): ExecutionRequest {
     throw new ExecutionRequestError("execution request.kind must be 'review' or 'follow_up'");
   }
 const platform = value["platform"];
-if (platform !== "github" && platform !== "forgejo") {
-  // #740: 'gitlab' stays refused at submission until #1677 composition.
-  throw new ExecutionRequestError("execution request.platform must be 'github' or 'forgejo' ('gitlab' is refused until #1677)");
+if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
+  // #740/#1677: a GitLab review is an ordinary execution here — the
+  // envelope carries the instance web base as its `forgeApiUrl`.
+  throw new ExecutionRequestError("execution request.platform must be 'github', 'forgejo', or 'gitlab'");
 }
   const credentialsRaw = value["credentials"];
   if (!Array.isArray(credentialsRaw)) {

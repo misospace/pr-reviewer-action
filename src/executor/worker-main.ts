@@ -457,14 +457,27 @@ export async function workerMain(
   // is placed only into the engine request object, never a log line,
   // stderr, diagnostics, or the result file. The keys are exactly the ones
   // the engine's admission resolves (`admissionStageEnv` reads
-  // `GITHUB_TOKEN || GH_TOKEN` for github and `FORGEJO_TOKEN` for forgejo;
-  // `forgejoTokenFromEnv` agrees), and the worker still never publishes —
-  // publication stays controller-side. Absent material leaves the ambient
-  // object empty (never an empty-string token).
+  // `GITHUB_TOKEN || GH_TOKEN` for github, `FORGEJO_TOKEN` for forgejo and
+  // `GITLAB_TOKEN` for gitlab; `forgejoTokenFromEnv` agrees), and the worker
+  // still never publishes — publication stays controller-side. Absent
+  // material leaves the ambient object without a token (never an empty-string
+  // one).
   const ambient: Record<string, string | undefined> = {};
+  if (request.platform === "gitlab") {
+    // #1677: the GitLab endpoint is a non-secret coordinate, so it rides
+    // the ambient whether or not a credential was projected. It is the
+    // instance WEB BASE — the platform seam appends `/api/v4` itself.
+    ambient.GITLAB_API_URL = request.forgeApiUrl;
+  }
   const forgePublishMaterial = env[executionCredentialEnvName("forge-publish")] ?? "";
   if (forgePublishMaterial !== "") {
-    if (request.platform === "forgejo") {
+    if (request.platform === "gitlab") {
+      // #1677: GitLab is its own credential family — the RAW token (the
+      // platform seam attaches it as the `PRIVATE-TOKEN` header) and the
+      // instance web base. `GH_TOKEN`/`GITHUB_TOKEN` stay absent: a GitLab
+      // token must never satisfy a GitHub-shaped guard.
+      ambient.GITLAB_TOKEN = forgePublishMaterial;
+    } else if (request.platform === "forgejo") {
       // The engine's token ABI is GH_TOKEN (the unified forge-read token,
       // `validateStageEnv` requires it for every non-tangled platform); the
       // forgejo admission additionally resolves FORGEJO_TOKEN
@@ -490,6 +503,9 @@ export async function workerMain(
     // The envelope carries the non-secret forge API base (#1433/#1348): "" is
     // the GitHub default and the engine's admission applies `||`, so the
     // value passes through verbatim (never `??`, which never fires on "").
+    // #1677: for a GitLab run this coordinate is the instance WEB BASE,
+    // which the engine's admission projects as `GITLAB_API_URL` (the seam
+    // appends `/api/v4` itself).
     forgejoApiUrl: request.forgeApiUrl,
     ciChecksFile: join(request.runDir, CI_CHECKS_ARTIFACT_NAME),
     // #1496: the envelope carries the operator's model selection — unlike

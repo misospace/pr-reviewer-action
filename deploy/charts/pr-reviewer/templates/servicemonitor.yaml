@@ -18,10 +18,22 @@ needed. The listener's ingress is still bounded by the NetworkPolicy.
 {{- if not (or $stdAdmin.enabled .Values.controller.admin.enabled) }}
 {{- fail "monitoring.serviceMonitor.enabled or serviceMonitor.enabled requires dashboard.enabled or controller.admin.enabled (metrics are served on the admin listener)" }}
 {{- end }}
+{{- /* #1808: the enabled path reads the advanced section; a `serviceMonitor:
+   null` override while either enable is true refuses the render with a clear
+   guard instead of a nil-pointer template error (the disabled path above
+   still reads null as "off"). An explicit non-map check — `and` evaluates
+   left-to-right, so `and <non-map test> <nil>` short-circuits on the nil.
+   Non-map non-null values are already refused by values.schema.json; the
+   kind test is the template-local backstop for any future override surface. */ -}}
+{{- $vSm := .Values.serviceMonitor -}}
+{{- if or (eq (kindOf $vSm) "invalid") (ne (kindOf $vSm) "map") }}
+{{- fail "serviceMonitor must be a mapping while the monitor is enabled (serviceMonitor: null would drop the scrape endpoint)" }}
+{{- end }}
+{{- $sm := default dict $vSm -}}
 {{- /* #1768 review: an override that disagrees with the admin listener
        would render a ServiceMonitor Prometheus silently never scrapes
        (the metrics are served on the admin port). */ -}}
-{{- if and .Values.serviceMonitor.port (ne (.Values.serviceMonitor.port | int) ($stdAdmin.port | int)) }}
+{{- if and $sm.port (ne ($sm.port | int) ($stdAdmin.port | int)) }}
 {{- fail (printf "serviceMonitor.port must equal the admin listener port (%v); metrics are served only there" $stdAdmin.port) }}
 {{- end }}
 {{- $fullname := include "pr-reviewer.resource-fullname" (dict
@@ -39,7 +51,7 @@ metadata:
     app.kubernetes.io/name: {{ .Chart.Name }}
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-    {{- with .Values.serviceMonitor.labels }}
+    {{- with $sm.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
@@ -51,7 +63,7 @@ spec:
     matchNames:
       - {{ .Release.Namespace }}
   endpoints:
-    - targetPort: {{ .Values.serviceMonitor.port | default $stdAdmin.port }}
-      path: {{ .Values.serviceMonitor.path }}
-      interval: {{ .Values.serviceMonitor.interval }}
+    - targetPort: {{ $sm.port | default $stdAdmin.port }}
+      path: {{ $sm.path }}
+      interval: {{ $sm.interval }}
 {{- end }}

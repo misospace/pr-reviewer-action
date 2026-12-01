@@ -34,7 +34,7 @@ import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { parseRepoRef } from "../platform/repo-ref.js";
+import { parseGitLabProjectPath, parseRepoRef } from "../platform/repo-ref.js";
 import { pullHeadRefspec, type AcquisitionPlatform } from "../platform/head-ref.js";
 import { isForgeId } from "../platform/resolve.js";
 import { runProcess } from "../runtime/subprocess.js";
@@ -127,13 +127,30 @@ export function withMirrorLock<T>(mirrorPath: string, fn: () => Promise<T>): Pro
  * controller can host a `forgejo` AND a `gitea` integration (they share the
  * wire protocol, so they share this cache root), and both may carry the same
  * `owner/repo` name. Keying the family would hand one product the other
- * product's mirror — a repository's content fetched from the wrong forge. */
+ * product's mirror — a repository's content fetched from the wrong forge.
+ *
+ * The repository identity is the PLATFORM's own grammar: a GitLab project
+ * is a NESTED path (`group/subgroup/project`, #740), so it is validated by
+ * the platform seam's project-path validator and hashed WHOLE — the digest
+ * stays keyed by (platform, full project path), and a GitLab mirror never
+ * shares a directory with a two-segment project of another platform. */
+/** The repository identity the mirror digest is keyed by: the platform's OWN
+ * grammar — a NESTED GitLab project path, the two-segment `owner/name` of
+ * every other platform. `null` when the identity is unusable. */
+function mirrorIdentity(platform: string, repoFullName: string): string | null {
+  if (platform === "gitlab") return parseGitLabProjectPath(repoFullName);
+  return parseRepoRef(repoFullName) === null ? null : repoFullName;
+}
+
 export function mirrorDirName(platform: string, repoFullName: string): string {
-  const ref = parseRepoRef(repoFullName);
-  if (ref === null || !isForgeId(platform)) {
+  if (!isForgeId(platform)) {
     throw new AcquisitionError("invalid_config", "invalid platform or repoFullName");
   }
-  const digest = createHash("sha256").update(`${platform}\n${ref.owner}/${ref.name}\n`).digest("hex");
+  const identity = mirrorIdentity(platform, repoFullName);
+  if (identity === null) {
+    throw new AcquisitionError("invalid_config", "invalid platform or repoFullName");
+  }
+  const digest = createHash("sha256").update(`${platform}\n${identity}\n`).digest("hex");
   return `${digest}.git`;
 }
 

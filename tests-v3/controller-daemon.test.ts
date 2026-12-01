@@ -62,6 +62,9 @@ import { buildReviewJob } from "../src/jobs/generation.js";
 const HEAD = "aa11bb22cc33dd44ee55ff667788990001122334";
 const BASE = "dd44ee55ff66aa77bb88cc99001122334455667788";
 const GITHUB_WEBHOOK_SECRET = "github-app-webhook-secret";
+/** The GitLab intake's SECRET mode: a non-`whsec_` secret is matched
+ * verbatim against the delivery's `X-Gitlab-Token` header (#740). */
+const GITLAB_WEBHOOK_SECRET = "gitlab-webhook-secret";
 
 /** The PR-identity read the daemon's forge capability seam takes (#1772):
  * the repository, the pull request, and the installation the read
@@ -3452,6 +3455,112 @@ test("the daemon serves the Gitea intake on the canonical Gitea route (#1682)", 
   assert.equal(minted[0]!.platform, "forgejo", "the generation identity stays the forgejo family");
 });
 
+test("the daemon serves the GitLab intake on the canonical GitLab route (#1677)", async (t) => {
+  // GitLab is a wire family of its own (#740): the daemon serves its intake
+  // on the route the ingress seam names for it, enforces that route (a
+  // delivery addressed anywhere else is a fixed 404 before a byte is read),
+  // and mints GITLAB-family generations for a NESTED project path.
+  const port = await freePort();
+  const h = await start({
+    options: {
+      queueStore: { load: () => emptyQueueSnapshot(), save: () => undefined },
+      instance: {
+        ...instanceConfig(),
+        forges: [
+          { name: "gl-primary", kind: "gitlab", endpoint: "https://gitlab.example.com", credential: "gl-cred" },
+        ],
+      } as InstanceConfig,
+      webhook: {
+        platform: "gitlab",
+        port,
+        secret: GITLAB_WEBHOOK_SECRET,
+        followUp: {
+          adapter: followUpAdapter(),
+          botLogin: async () => "reviewer-bot",
+          clock: () => 1_000_000,
+          rereviewCommand: "/ai-review",
+          mentionHandles: ["reviewer-bot"],
+          answer: async () => "an answer",
+        },
+      },
+    },
+  });
+  t.after(async () => {
+    await h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+
+  assert.equal(h.daemon.intakeRoute, "/webhooks/gitlab");
+
+  // A REAL GitLab merge-request delivery (SECRET mode: the shared secret is
+  // matched verbatim against `X-Gitlab-Token`).
+  const body = JSON.stringify({
+    object_kind: "merge_request",
+    project: { id: 42, path_with_namespace: "group/subgroup/project" },
+    object_attributes: {
+      iid: 7,
+      id: 991,
+      action: "update",
+      oldrev: HEAD,
+      last_commit: { id: HEAD },
+      source_project_id: 42,
+      target_project_id: 42,
+    },
+    user: { username: "contributor" },
+  });
+  const res = await fetch(`http://127.0.0.1:${port}/webhooks/gitlab`, {
+    method: "POST",
+    headers: {
+      "x-gitlab-event": "Merge Request Hook",
+      "x-gitlab-token": GITLAB_WEBHOOK_SECRET,
+    },
+    body,
+  });
+  assert.equal(res.status, 202);
+  assert.deepEqual(JSON.parse(await res.text()), { status: "accepted", kind: "synchronize" });
+
+  // The route is ENFORCED: a delivery addressed anywhere else never reaches
+  // the intake.
+  const off = await fetch(`http://127.0.0.1:${port}/webhooks/forgejo`, {
+    method: "POST",
+    headers: {
+      "x-gitlab-event": "Merge Request Hook",
+      "x-gitlab-token": GITLAB_WEBHOOK_SECRET,
+    },
+    body,
+  });
+  assert.equal(off.status, 404, "the GitLab intake answers only on its own route");
+
+  // The delivery reached the daemon's INTAKE and minted a GITLAB-family
+  // generation for the NESTED project path. The WORKER lane refuses a
+  // `gitlab` execution envelope (the worker side of #1677 belongs to the
+  // executor phase), so the mint is observed through the daemon's own
+  // generation ledger — the identity path, not the worker's.
+  const gitlabEvent: CanonicalForgeEvent = {
+    platform: "gitlab",
+    source: "webhook",
+    kind: "synchronize",
+    installationId: "",
+    repoFullName: "group/subgroup/project",
+    prNumber: 7,
+    prId: 991,
+    headSha: HEAD,
+    baseSha: "",
+    draft: false,
+    fork: false,
+    labelName: "",
+    actor: "contributor",
+    eventReference: "",
+  };
+  const expected = buildReviewJob(gitlabEvent, { adoptionEpoch: "1" });
+  assert.notEqual(expected, null, "the gitlab event mints a job");
+  const deadline = Date.now() + 10_000;
+  while (!(await h.daemon.ledger.has(expected!.jobId))) {
+    if (Date.now() > deadline) assert.fail("the gitlab delivery minted no generation");
+    await settleFor(20);
+  }
+});
+
 test("the canonical intake route follows the configured identity, and GitHub has none (#1682)", async (t) => {
   // The route names the PRODUCT the operator declared: a Forgejo instance's
   // canonical route is `/webhooks/forgejo`. The GitHub App intake is
@@ -3772,7 +3881,7 @@ test("a gitea-kind integration refuses foreign-family bindings and accepts its o
           },
         },
       }),
-    /reconcile\.platform must be 'github', 'forgejo', or 'gitea'/,
+    /reconcile\.platform must be 'github', 'forgejo', 'gitea', or 'gitlab'/,
   );
   await assert.rejects(
     () =>
@@ -3786,7 +3895,7 @@ test("a gitea-kind integration refuses foreign-family bindings and accepts its o
           },
         },
       }),
-    /webhook\.platform must be 'github', 'forgejo', or 'gitea'/,
+    /webhook\.platform must be 'github', 'forgejo', 'gitea', or 'gitlab'/,
   );
   // The closed-set check runs BEFORE the family comparisons: an unknown
   // intake label bound to a same-family integration must surface as the
@@ -3805,7 +3914,7 @@ test("a gitea-kind integration refuses foreign-family bindings and accepts its o
           forgeIntegration: "git-1",
         },
       }),
-    /webhook\.platform must be 'github', 'forgejo', or 'gitea'/,
+    /webhook\.platform must be 'github', 'forgejo', 'gitea', or 'gitlab'/,
   );
   // `gitea` intake + `forgejo` poll (and either label bound to a `gitea`
   // integration) is ONE family — both mint the canonical `forgejo`-family

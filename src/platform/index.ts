@@ -32,6 +32,7 @@ export {
   type GiteaFamilyForge,
   type ResolvedPlatform,
 } from "./resolve.js";
+export { bindDeclaredFamilyStageEnv } from "./stage-env.js";
 export {
   TANGLED_NOT_IMPLEMENTED,
   TangledCapabilityError,

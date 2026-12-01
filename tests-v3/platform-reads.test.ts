@@ -1539,6 +1539,9 @@ test("semantic fixture adapter serves .semantic-fixture files and empty stubs, a
     assert.equal(await adapter.getPrDiff(), "diff --git a/x b/x\n");
     assert.deepEqual(await adapter.listPrFiles(), { ok: true, data: [{ filename: "x" }] });
     assert.deepEqual(await adapter.getIssue("o/r", "12"), { ok: true, data: { number: 12, title: "", state: "open", html_url: "", labels: [], body: "" } });
+    writeFileSync(join(dir, ".semantic-fixture", "issues.json"), JSON.stringify({ "o/r#12": { number: 12, body: "fixture issue" } }));
+    assert.deepEqual(await adapter.getIssue("o/r", "12"), { ok: true, data: { number: 12, body: "fixture issue" } });
+    assert.deepEqual(await adapter.getIssue("other/r", "12"), { ok: true, data: { number: 12, title: "", state: "open", html_url: "", labels: [], body: "" } });
     assert.deepEqual(await adapter.listPrConversationComments(), { ok: true, data: [] });
     assert.deepEqual(await adapter.listReviewThreads(), { ok: true, data: [] });
     assert.deepEqual(await adapter.listPrReviewsPaginated(), { ok: true, data: [] });
