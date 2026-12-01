@@ -1,7 +1,7 @@
 // #1678 hardening: the closing-verdict requirement-decision contract inside
 // `produceNativeVerdict`. A response that SUCCEEDS on wire and parses, but
 // whose `requirement_coverage` does not carry each expected requirement ID
-// EXACTLY once (valid status, no extras, no malformed rows), is an invalid
+// EXACTLY once (valid status, no malformed rows), is an invalid
 // closing SERIALIZATION — the model gets ONE bounded no-tools correction turn
 // inside the same completed conversation, and a still-invalid (or failed, or
 // refused) correction fails closed with reason "contract". The contract
@@ -78,6 +78,19 @@ const assertCorrectionTurn = (
   assert.equal(userTurn.role, "user");
   return userTurn.content;
 };
+
+test("a complete verdict with extra requirement rows is accepted without regeneration", async () => {
+  const ids = requirementIds(2);
+  const extra = "req-ffffffffffff";
+  let calls = 0;
+  const outcome = await produceNativeVerdict(verdictInput(async () => {
+    calls++;
+    return coverageVerdict([...ids.map((id) => coverageRow(id)), coverageRow(extra, "violated")]);
+  }, { requirementContractIds: ids }));
+  assert.equal(calls, 1);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.contractCorrection, undefined);
+});
 
 test("#1678: 7-of-9 missing rows get exactly ONE correction turn, replay accepted", async () => {
   const ids = requirementIds(9);

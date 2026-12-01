@@ -3100,7 +3100,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     traceProofShapeOmission: requirementTraceResult !== null && requirementTraceResult.applied
       && requirementTraceResult.trace.rows.some((row) => row.notes.includes(SATISFIED_NO_ENFORCEMENT_CITATION_NOTE)),
     // #1678 hardening: an authoritative closing verdict whose
-    // requirement_coverage is not EXACTLY the run's in-scope requirement set
+    // requirement_coverage does not cover the run's in-scope requirements
     // (after that lane's single bounded correction, if one ran) is an invalid
     // SERIALIZATION, not seven semantic unknowns. Withheld as its own
     // machine-readable material code so the INCOMPLETE reason names the
@@ -4336,7 +4336,7 @@ function diagnosticArtifactName(requestArtifact: string): string {
 /** #1678 round 3: the fixed notice a contract-failed corpus lane emits —
  * deliberately NOT the availability notice. The endpoint WORKED and
  * produced a parseable verdict whose closing requirement table failed the
- * exact-set contract even after its one allowed correction; an "endpoint
+ * requirement contract even after its one allowed correction; an "endpoint
  * unreachable, re-run later" body would misattribute a deterministic
  * quality stop to infrastructure. The notice-surface guarantees are the
  * same: `request_changes` step verdict on a COMMENT event, the
@@ -4368,7 +4368,7 @@ async function callTier(
   responseArtifact: string,
 ): Promise<{ ok: boolean; artifact: Record<string, unknown> | null; rawResponse: unknown; terminal?: TerminalProviderReason;
   /** #1678 hardening: the lane produced a parseable verdict whose closing
-   * requirement-decision serialization failed the exact-set contract even
+   * requirement-decision serialization failed the contract even
    * after its ONE bounded correction. This is NOT an availability failure:
    * the caller must not spend another model lane on it — the run settles
    * deterministically through the disposition feed
@@ -4552,8 +4552,8 @@ async function callTier(
     let acceptedRaw = outcome.rawResponse;
     // #1678 hardening — PRE-ACCEPTANCE verdict-contract validation on the
     // corpus lane (the sibling of `produceNativeVerdict`'s gate on the
-    // native lane). A closing verdict whose `requirement_coverage` is not
-    // EXACTLY the run's in-scope requirement IDs is an invalid
+    // native lane). A closing verdict missing a valid decision for any
+    // in-scope requirement ID is an invalid
     // serialization, never a semantic answer, and must not become the
     // authoritative artifact unseen: the first verdict is discarded from
     // authority, ONE no-tools, no-new-evidence correction request reuses
@@ -4598,7 +4598,7 @@ async function callTier(
         anthropicEffortSupported: profile.anthropicEffortSupported,
         anthropicStructuredOutputSupported: profile.anthropicStructuredOutputSupported,
         anthropicCacheCheckpoint: true,
-        // #1678: the correction asks for the SAME exact-set shape — the one
+        // #1678: the correction asks for the SAME schema — the one
         // run-specific schema, never the base wrapper.
         verdictRequirementIds: contractIds,
       }).body));
@@ -4830,7 +4830,7 @@ async function producePrimaryReview(input: ReviewCallInput & {
   /** #1598: the fallback tier's evidence harness ran (its outcome — verdict
    * or recorded failure — lives in tool-harness.fallback.json). */
   fallbackNativeLoopRan: boolean;
-  /** #1678 hardening: a corpus lane ended CLOSED on the exact-set
+  /** #1678 hardening: a corpus lane ended CLOSED on the
    * requirement-decision contract (parseable verdict, invalid
    * serialization, one correction spent or refused) and the run produced no
    * authoritative artifact. NOT availability failure: the caller keeps the
@@ -4926,7 +4926,7 @@ async function producePrimaryReview(input: ReviewCallInput & {
     };
   }
   // #1678 hardening: the lane produced a parseable verdict whose closing
-  // serialization failed the exact-set contract even after its ONE bounded
+  // serialization failed the contract even after its ONE bounded
   // correction. Fail CLOSED without spending another model lane: a fixed
   // request_changes notice carries no semantic verdict, so the rejected
   // serialization cannot drive anything downstream; the disposition feed

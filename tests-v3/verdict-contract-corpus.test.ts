@@ -122,6 +122,37 @@ test("#1678 corpus: a twice-invalid serialization cannot drive verdict/findings/
   }
 });
 
+test("corpus verdict with a complete required set and extra rows needs no correction", async () => {
+  const server = await startMockServer((_req, body, res) => {
+    const ids = ledgerRequirementIds(body);
+    res.setHeader("Content-Type", "application/json");
+    res.end(openAiBody(baseVerdict({
+      review_markdown: "## Review\nORIGINAL-VERDICT",
+      requirement_coverage: [...coverageRows(ids), ...coverageRows(["req-ffffffffffff"])],
+    })));
+  });
+  const { runDir, cleanup } = withRunDir();
+  try {
+    const result = await runReview({
+      env: {},
+      inputs: {
+        "github-token": "tok", repo: "o/r", "pr-number": "7",
+        "ai-base-url": server.url, "ai-model": "m", "ai-stream": "false", "ai-api-key": "k",
+        "ci-status-check": "false", "requirement-trace": "true",
+        "deep-review": "false", "repo-map-context": "false", "related-code-context": "false",
+      },
+      runDir, workspace: runDir, platformAdapter: mockRunPlatform(), persistArtifacts: true, quiet: true,
+    });
+    assert.ok(reqRowsFrom(runDir).length >= 2);
+    assert.equal(server.requests.length, 1);
+    assert.match(result.outputs.reviewMarkdown, /ORIGINAL-VERDICT/);
+    assert.equal(existsSync(join(runDir, "ai-request.primary.contract-discarded.json")), false);
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});
+
 // --- 2. one successful correction is authoritative ------------------------
 
 test("#1678 corpus: the single successful correction is the authoritative verdict", async () => {

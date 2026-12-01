@@ -101,13 +101,16 @@ test("duplicate ID substituting for an expected one fails the contract", () => {
   assert.match(renderVerdictContractCorrectionMessage(diags), new RegExp(`Duplicate:\\n- ${expected[1]!.replace("-", "\\-")}`));
 });
 
-test("outsider ID fails as unexpected and never counts toward the set", () => {
+test("extra requirement IDs do not invalidate a complete required set", () => {
   const expected = ids(3);
   const withOutsider = [...expected.map((id) => row(id)), row(reqId(254))];
   const diags = validateVerdictRequirementContract(withOutsider, expected);
-  assert.equal(diags.ok, false);
+  assert.equal(diags.ok, true);
   assert.deepEqual(diags.unexpected, [reqId(254)]);
   assert.equal(diags.missingTotal, 0);
+  const missing = validateVerdictRequirementContract([row(expected[0]!), row(reqId(254))], expected);
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missing, expected.slice(1));
 });
 
 test("malformed statuses and non-object rows are serialization failures", () => {
@@ -326,6 +329,15 @@ test("correction message omits sections that did not fail", () => {
   assert.match(message, /Missing:/);
   assert.ok(!message.includes("Duplicate:"), "no Duplicate section when nothing duplicated");
   assert.ok(!message.includes("Unexpected:"), "no Unexpected section when nothing was unexpected");
+});
+
+test("correction asks for missing rows without treating extra IDs as errors", () => {
+  const expected = ids(2);
+  const diags = validateVerdictRequirementContract([row(expected[0]!), row(reqId(254))], expected);
+  const message = renderVerdictContractCorrectionMessage(diags);
+  assert.match(message, /Missing:/);
+  assert.ok(!message.includes("Unexpected:"));
+  assert.ok(!message.includes("no others"));
 });
 
 test("the contract artifact file name is exported for lane wiring", () => {

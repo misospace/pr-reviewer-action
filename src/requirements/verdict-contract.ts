@@ -17,7 +17,7 @@
  *    schema (coverage non-null, exactly N items, enum-pinned IDs) where the
  *    provider's schema subset supports it.
  *  - {@link validateVerdictRequirementContract} — the deterministic
- *    exact-set validator that gates EVERY authoritative closing verdict.
+ *    validator that requires one valid decision for each expected ID.
  *    Provider/schema capability varies; this validator does not.
  *
  * The distinction the whole module is built on:
@@ -255,8 +255,8 @@ const capList = (values: readonly string[]): { list: string[]; truncated: boolea
 
 /**
  * The deterministic pre-acceptance validator: for N expected requirement
- * IDs, a valid closing `requirement_coverage` is an array carrying EXACTLY
- * those N IDs — each once, each with a valid status, and nothing else.
+ * IDs, a valid closing `requirement_coverage` carries each expected ID once
+ * with a valid status. Other well-formed IDs remain available for disclosure.
  * N === 0 is always valid (the existing `null` behavior is preserved and
  * the contract stays inert). This never synthesizes missing rows and never
  * judges semantics: a well-formed `unknown` row passes; a missing row does
@@ -326,7 +326,6 @@ export function validateVerdictRequirementContract(
     || malformedRows > MAX_DIAGNOSTIC_IDS;
   const ok = missing.length === 0
     && duplicated.length === 0
-    && unexpected.length === 0
     && invalidStatus.length === 0
     && malformedRows === 0;
   return {
@@ -368,7 +367,7 @@ const diagnosticSection = (heading: string, ids: readonly string[], truncated: b
 /**
  * The deterministic correction message for the single bounded
  * serialization-correction turn. Structural only: it names the expected,
- * missing, duplicate and unexpected IDs and demands a re-emit from evidence
+ * missing, duplicate and invalid IDs and demands a re-emit from evidence
  * ALREADY in the conversation — no new investigation, no tools, no semantic
  * tutoring.
  */
@@ -386,11 +385,10 @@ export function renderVerdictContractCorrectionMessage(diagnostics: VerdictContr
     );
   } else {
     lines.push(
-      `requirement_coverage must contain exactly ${diagnostics.expectedCount} row(s) — one per expected ID and no others.`,
+      `requirement_coverage must contain one valid row for each of the ${diagnostics.expectedCount} expected ID(s).`,
       "",
       ...diagnosticSection("Missing", diagnostics.missing, diagnostics.truncated),
       ...diagnosticSection("Duplicate", diagnostics.duplicated, diagnostics.truncated),
-      ...diagnosticSection("Unexpected", diagnostics.unexpected, diagnostics.truncated),
       ...diagnosticSection("Invalid status (must be satisfied, violated, unknown, or not_applicable)", diagnostics.invalidStatus, diagnostics.truncated),
     );
     if (diagnostics.malformedRows > 0) {

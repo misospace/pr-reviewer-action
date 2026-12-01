@@ -104,8 +104,8 @@ export interface DispositionEvidenceParts {
    * signal. */
   traceProofShapeOmission?: boolean;
   /** #1678 hardening: the authoritative closing verdict's
-   * `requirement_coverage` failed the exact-set requirement-decision contract
-   * (rows missing, duplicated, unexpected, malformed, or absent while
+   * `requirement_coverage` failed the requirement-decision contract
+   * (rows missing, duplicated, malformed, or absent while
    * in-scope requirements exist) even after that lane's single bounded
    * correction. An invalid serialization withholds approval as its own
    * material code — distinct from the trace's per-row
@@ -378,7 +378,7 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
   if (parts.traceProofShapeOmission === true) {
     evidence.push(dispositionEvidence("proof_shape_mismatch", "deterministic", "advisory", "requirement-trace:satisfied-no-enforcement-citation"));
   }
-  // #1678 hardening: the exact-set verdict-contract failure is its OWN
+  // #1678 hardening: the verdict-contract failure is its OWN
   // material reason — the serialization broke, the semantics were never
   // claimed. Deterministic validator over the authoritative artifact; never
   // synthesized, never advisory: a closing verdict that did not decide every
