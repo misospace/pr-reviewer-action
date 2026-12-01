@@ -1712,8 +1712,8 @@ export async function driveToolLoop(
     }
 
     // #1729: the model answered the completion-confirmation request with
-    // more work — it is still investigating. The gate disarms; the next
-    // clean covered round re-arms with a fresh note.
+    // more work — it is still investigating. The next clean covered round
+    // re-arms the gate without duplicating the retained note.
     completionConfirmationPending = false;
 
     if (text) {
