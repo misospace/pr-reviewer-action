@@ -80,6 +80,8 @@ independent of admin authentication configuration.
 
 `GET /auth/config` exposes only the selected mode. OIDC mode additionally serves `GET /auth/login`, `GET /auth/callback`, `GET /auth/session`, and `POST /auth/logout`. Login uses Authorization Code + PKCE; sessions are opaque, in-memory, fixed-expiry, and cookie-backed. Cookie attributes are HttpOnly, Path=/, SameSite=Lax, and Secure for an HTTPS redirect base. `/auth/session` returns identity plus a CSRF token only for a valid session; logout clears both cookies and destroys the session. Missing or invalid provider metadata, signatures, claims, or allowlist matches fail closed.
 
+Browser return targets (#1806): a successful login redirects to the path of `PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE` (trailing-slash canonical; `/` when the base has no path), and a refused or failed login redirects to that same path with `?login=failed`. A base carrying a path prefix is only meaningful behind a path-stripping proxy — the same assumption that already makes `<base>/auth/callback` reach the listener's `/auth/callback` — and the return target now inherits that prefix instead of escaping it. A base whose path starts with `//` is refused at startup: its return target would be a network-path reference the browser resolves against another origin. Note the dashboard shell's own data fetches stay root-absolute, so a prefixed deployment currently loads the shell but not its data.
+
 Authorization policy facts an operator relies on:
 
 - The subject, email, and group lists combine as OR: a claim that satisfies any configured list authorizes the session. Keep each list as tight as the policy needs.
