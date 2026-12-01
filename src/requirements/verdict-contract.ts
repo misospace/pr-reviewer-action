@@ -17,7 +17,7 @@
  *    schema (coverage non-null, exactly N items, enum-pinned IDs) where the
  *    provider's schema subset supports it.
  *  - {@link validateVerdictRequirementContract} — the deterministic
- *    exact-set validator that gates EVERY authoritative closing verdict.
+ *    validator that requires one valid decision for each expected ID.
  *    Provider/schema capability varies; this validator does not.
  *
  * The distinction the whole module is built on:
@@ -326,7 +326,6 @@ export function validateVerdictRequirementContract(
     || malformedRows > MAX_DIAGNOSTIC_IDS;
   const ok = missing.length === 0
     && duplicated.length === 0
-    && unexpected.length === 0
     && invalidStatus.length === 0
     && malformedRows === 0;
   return {
