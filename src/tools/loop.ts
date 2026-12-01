@@ -1390,6 +1390,7 @@ export async function driveToolLoop(
   // here so a first-round no-tool-calls reply keeps its
   // model-stopped/no-tool-calls meaning.
   let completionConfirmationPending = false;
+  let completionConfirmationDelivered = false;
   loop: while (outcome.rounds < roundCeiling) {
     let carriedConfirmationNote = false;
     if (
@@ -1602,8 +1603,11 @@ export async function driveToolLoop(
     // The note rides beside (never replaces) the regular budget note; it is
     // a different note class with its own prefix.
     if (completionConfirmationPending) {
-      conversation.addTurnNote(INVESTIGATION_COMPLETION_CONFIRMATION_TURN_NOTE);
       carriedConfirmationNote = true;
+      if (!completionConfirmationDelivered) {
+        conversation.addTurnNote(INVESTIGATION_COMPLETION_CONFIRMATION_TURN_NOTE);
+        completionConfirmationDelivered = true;
+      }
     }
 
     const payload = conversation.toRequestPayload(options.apiFormat, options.model, {
@@ -1708,8 +1712,8 @@ export async function driveToolLoop(
     }
 
     // #1729: the model answered the completion-confirmation request with
-    // more work — it is still investigating. The gate disarms; the next
-    // clean covered round re-arms with a fresh note.
+    // more work — it is still investigating. The next clean covered round
+    // re-arms the gate without duplicating the retained note.
     completionConfirmationPending = false;
 
     if (text) {

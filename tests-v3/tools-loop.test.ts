@@ -3752,6 +3752,7 @@ test("#1729: coverage completion with unused budget arms a confirmation round in
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const payloads: string[] = [];
+  const confirmations: boolean[] = [];
   let turn = 0;
   const responses = [
     openAiCall("c1", "read_file", '{"path":"src/a.ts"}'),
@@ -3768,17 +3769,17 @@ test("#1729: coverage completion with unused budget arms a confirmation round in
     },
     async (name) => ({ tool: name, status: "ok", result: {} }),
     { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 40, 120), timeFn: () => 0,
-      coverageComplete: () => true },
+      coverageComplete: () => true, onRound: (round) => confirmations.push(round.completion_confirmation_requested) },
   );
   assert.equal(outcome.stopReason, STOP_INVESTIGATION_COMPLETE);
   assert.equal(outcome.rounds, 3, "coverage round + verification round + confirmation round");
   assert.equal(outcome.executed.length, 2, "the model spent unused budget on the verification read");
   assert.equal(outcome.requestsRemaining, 38);
-  // The confirmation note rode BOTH armed rounds: the first asking, and the
-  // re-arm after the model answered it with more work.
+  // The append-only transcript retains the original note without duplicating it.
   assert.match(payloads[1]!, /\[loop coverage\]/);
   assert.match(payloads[1]!, /please confirm/);
-  assert.match(payloads[2]!, /\[loop coverage\]/);
+  assert.equal((payloads[2]!.match(/\[loop coverage\]/g) ?? []).length, 1);
+  assert.deepEqual(confirmations, [false, true, true]);
 });
 
 test("#1729: a model with nothing cheaply checkable left confirms on the first armed round", async () => {
@@ -3863,4 +3864,3 @@ test("#1729: a no-tool-calls reply on an ordinary round keeps model-stopped", as
     "without a satisfied coverage gate there is no confirmation to give");
   assert.equal(outcome.rounds, 2);
 });
-
