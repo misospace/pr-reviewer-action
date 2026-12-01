@@ -480,7 +480,7 @@ test("thread settlement handles no rows, missing/fixed evidence, and retained va
   assert.equal(rows[3].enforced, "disputed without an explanation");
   assert.ok(a.review_markdown.includes("## Unresolved Review Threads"));
   assert.ok(a.review_markdown.includes("- `bad`: open — fixed without evidence citing current code"));
-  assert.equal((a.findings as any[]).filter((f) => f.thread_id).length, 3);
+  assert.deepEqual((a.findings as any[]).filter((f) => f.thread_id).map((f) => f.thread_id), ["bad", "disputed"]);
 });
 
 test("threads reemit severity once and findings policy escalates blocker threads", () => {
@@ -497,7 +497,7 @@ test("threads reemit severity once and findings policy escalates blocker threads
   assert.equal(existing.findings.length, 1);
   const defaultSeverity = artifact({ thread_dispositions: [] });
   applyReviewThreadEnforcement(defaultSeverity, [{ ...thread, thread_id: "default", severity: "" }], "model");
-  assert.equal(defaultSeverity.findings[0]!.severity, "minor");
+  assert.equal(defaultSeverity.findings.length, 0);
 });
 
 test("code-citing evidence recognizes paths and line locations only", () => {
@@ -800,21 +800,16 @@ test("#812: the #814 shape — nine Minor/Info threads plus one Major resolved w
   });
   const settlement = applyReviewThreadEnforcement(a, view, "strict");
   assert.equal(settlement.applied, true);
-  assert.equal(settlement.reason, "review threads: 9 disposition(s) downgraded, 9 finding(s) re-emitted");
-  assert.deepEqual(
-    (a.findings as Array<{ severity: string }>).map((f) => f.severity).sort(),
-    ["info", "info", "info", "info", "info", "minor", "minor", "minor", "minor"],
-    "each re-emitted finding carries its thread's original severity",
-  );
+  assert.equal(a.findings.length, 0, "unanswered historical bot threads are not current findings");
   // Strict mapping over the final still-open set: Minor/Info alone approves.
   const outcome = applyStrictVerdictPolicy(a, { modelVerdict: "approve", forced: false });
   assert.equal(a.verdict, "approve");
-  assert.equal(outcome.reviewResult, "findings");
+  assert.equal(outcome.reviewResult, "clean");
   assert.equal(outcome.overridden, false);
 });
 
 test("#812: an undeterminable re-emission severity defaults to minor and never blocks", () => {
-  const a = artifact({ thread_dispositions: [] });
+  const a = artifact({ thread_dispositions: ["g1", "g2", "g3"].map((thread_id) => ({ thread_id, disposition: "open", evidence: "current concern remains" })) });
   applyReviewThreadEnforcement(a, [
     { thread_id: "g1", path: "a.py", line: 1, severity: "critical", message: "x", own_finding: true, replies: 0 },
     { thread_id: "g2", path: "a.py", line: 2, severity: "", message: "y", own_finding: true, replies: 0 },
@@ -1176,6 +1171,29 @@ function finalKind(a: ReviewArtifact): string {
     evidence: build.evidence,
   }).kind;
 }
+
+test("unreassessed bot verification threads stay disclosed without re-emitting findings", () => {
+  const threads = ["t1", "t2"].map((id) => botMajor(id, {
+    severity: "info", category: "verification", message: `historical question ${id}`,
+  }));
+  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [
+    { thread_id: "t2", disposition: "open", evidence: "" },
+  ] });
+  applyReviewThreadEnforcement(a, threads, "strict", liveListing("t1", "t2"));
+  assert.equal(a.findings.length, 0);
+  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
+  assert.deepEqual((a.thread_dispositions as Array<Record<string, unknown>>).map((row) => row.disposition), ["open", "open"]);
+  assert.equal(finalKind(a), "approve");
+});
+
+test("a supported live bot verification concern can still be carried", () => {
+  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [
+    { thread_id: "t", disposition: "open", evidence: "The current head still leaves the external deployment value unobservable." },
+  ] });
+  applyReviewThreadEnforcement(a, [botMajor("t", { severity: "info", category: "verification" })], "strict", liveListing("t"));
+  assert.equal(a.findings[0]?.category, "verification");
+  assert.equal(finalKind(a), "approve");
+});
 
 test("#1663: live bot major with no current-head disposition => INCOMPLETE/COMMENT", () => {
   const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [] });
