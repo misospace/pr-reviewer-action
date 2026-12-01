@@ -17,8 +17,8 @@
  * `dependencyEvidenceObligationsForCall` attributed ONLY `web_fetch` /
  * `web_search`, so every successful upstream `gh_api` acquisition (a) never
  * discharged the loop's tracked dependency-evidence rows (the reserve window
- * never released, the obligations-settled early stop never fired, the budget
- * burned to zero), and (b) produced evidence receipts carrying NO obligation
+ * never released, every tracked row stayed open, the budget burned to zero),
+ * and (b) produced evidence receipts carrying NO obligation
  * attribution — invisible to `dependencyReceiptCoverage`. The second missing
  * link: even a receipt-backed row had NO settlement path — the receipt gate
  * only ever REJECTED unproven `satisfied` answers; a closing verdict whose
@@ -55,7 +55,7 @@ import { reconcileRequiredCheckRows } from "../src/enforcement/required-check-ci
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence } from "../src/enforcement/evidence-receipts.js";
 import { canonicalRegistryCatalogImageIdentity, isCanonicalSourceRepoIdentity, registryDocumentSourceRepo, registryRedirectSourceMapping, sourceRepoSurfaceIdentity } from "../src/tools/dependency-evidence.js";
 import type { NormalizedRequiredCheckDisposition } from "../src/model/types.js";
-import { adaptiveLoopBudgets, DEPENDENCY_EVIDENCE_OBLIGATIONS, driveToolLoop, isDependencyEvidenceChannelCall, STOP_BUDGET, STOP_OBLIGATIONS_SETTLED, type DependencyEvidenceObligation } from "../src/tools/loop.js";
+import { adaptiveLoopBudgets, DEPENDENCY_EVIDENCE_OBLIGATIONS, driveToolLoop, isDependencyEvidenceChannelCall, STOP_BUDGET, STOP_MODEL_DONE, type DependencyEvidenceObligation } from "../src/tools/loop.js";
 import { Conversation } from "../src/model/conversation.js";
 
 // #1726 (review 5979360208): the loop's no-lockout admission predicate
@@ -731,8 +731,8 @@ test("#1726: the replay's CI evidence shape is the gate's own parse output", () 
 //
 // The organic run's first missing link was channel-level: its successful
 // upstream evidence rode a channel the attribution grammar did not
-// recognize, so the tracked rows never discharged, the settled stop never
-// fired, and the loop spent every one of its 40 requests (23 rounds, stop
+// recognize, so the tracked rows never discharged and the loop spent every
+// one of its 40 requests (23 rounds, stop
 // `tool-call-budget-exhausted`). This fixture replays that loop with the
 // same budget/reserve/row configuration and an upstream channel that never
 // attributes (workspace reads plus FORGE-READ calls — the organic gh_api
@@ -740,8 +740,8 @@ test("#1726: the replay's CI evidence shape is the gate's own parse output", () 
 // obligation) — the burn is deterministic and still reachable
 // post-fix whenever the evidence channel yields nothing attributable, and
 // the fail-closed fold over the burned run reads exactly the #1721 shape.
-// The channel-fixed counterpart (attributed upstream evidence settling the
-// rows and stopping the loop early) is pinned in tools-loop.test.ts.
+// The channel-fixed counterpart (attributed upstream evidence discharging
+// the rows with nearly the whole budget unspent) is pinned right below.
 // ---------------------------------------------------------------------------
 
 test("#1721 loop replay: 40/40 calls burn to tool-call-budget-exhausted and the fold reads 5/5 no-disposition when no executed call attributes", async () => {
@@ -849,11 +849,13 @@ test("#1721 loop replay: 40/40 calls burn to tool-call-budget-exhausted and the 
   assert.ok(annotated.filter((obligation) => obligation.source === "must_check" && obligation.status === "unresolved").every((obligation) => obligation.cause === "budget-exhausted"));
 });
 
-test("#1721 loop replay counterpart: attributed upstream evidence stops the same loop BEFORE the budget burns", async () => {
+test("#1721 loop replay counterpart: attributed upstream evidence discharges the rows long BEFORE the budget burns", async () => {
   // The fixed channel: the same 40-request budget, the same reserve, the
   // same three tracked rows — but the upstream evidence attributes, so the
-  // rows discharge in round 1, the settled stop fires with 37 requests
-  // unspent, and the reserve is recorded as used (acquired), never declined.
+  // rows discharge in round 1, the reserve is recorded as used (acquired)
+  // and never declined, and the run closes on the model's own round-2 text
+  // with 37 requests unspent — #1893 selects the stop by the model's hand,
+  // not by the acquisition.
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const evidenceCalls = [
@@ -877,8 +879,8 @@ test("#1721 loop replay counterpart: attributed upstream evidence stops the same
     reserveForRequiredEvidence: 4,
     requiredEvidence: DEPENDENCY_EVIDENCE_OBLIGATIONS.map((obligation) => ({ id: obligation, tokens: [], obligation: obligation as DependencyEvidenceObligation })),
   });
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "legacy telemetry only; acquisition is not a stop (#1893)");
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(outcome.requestsRemaining, 37);
 });

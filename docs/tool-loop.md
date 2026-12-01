@@ -167,10 +167,11 @@ MATERIAL
 question unsettled is recorded — through #1659's canonical settlement state,
 not any parallel completion notion — as a named material unknown
 (`investigation_unavailable`), which the authoritative `FinalDisposition`
-publishes as INCOMPLETE/COMMENT, never as a clean attestation. The generic
-`obligations-settled` early stop (#1627) is the completion-aware
-counterpart: once every mandatory row has settled with budget left, the
-loop stops exploring instead of spending the envelope on optional work.
+publishes as INCOMPLETE/COMMENT, never as a clean attestation. Evidence
+acquisition alone does not end investigation: the model may continue within
+the existing budget and stop when it is done. The legacy
+`required_evidence_settled_stop` telemetry field remains present and is always
+false for current loops.
 
 ### Round cap
 
@@ -330,7 +331,7 @@ spends nothing extra.
 | `wall-clock-verdict-reserve` | Exploration stopped at the verdict reserve (#1464): the remaining wall clock fell to the slice reserved for the closing verdict, so no further exploratory round starts. The round that started before the threshold is clamped to the exploration boundary — its model wait (including the transport's retry and repair hops) and its tool execution cannot spend the reserved slice. |
 | `request-error` | A transport error ended the loop mid-exchange. |
 | `investigation-complete` | Successful completion, **confirmed by the model (#1729)**: after a round with no refused or failed calls, all changed files and file-bound specialist leads covered by successful reads or certified complete corpus diffs, and no outstanding material evidence acquisition, the loop does not stop on the coverage gate alone while budget and a round slot remain — the next round carries the completion-confirmation turn note (`[loop coverage]`: resolve every open verification/"please confirm" question an ordinary repository read or search can answer first, then confirm), and only the model's own no-tool-calls reply on that round selects this stop. The confirmation round's telemetry record carries `completion_confirmation_requested: true`. The gate re-arms after every round the model answers with more work, so a review never ends `investigation-complete` while it is still investigating. A covered round with no confirmation turn left — the round's last call also spent the request budget, or the round ceiling is reached — is **not** a completion and reports the ordinary exhaustion stop instead (`tool-call-budget-exhausted` or `max-rounds`), so this stop only ever means the model confirmed it and an exhausted covered run keeps the partial-coverage honesty machinery. It precedes same-round budget exhaustion and proceeds to the in-conversation verdict; it is not a budget stop and does not produce partial coverage. No-file specialist leads remain advisory reviewer context. |
-| `obligations-settled` | The deterministic early stop (#1627): the run carried an active required-evidence obligation surface and every tracked row settled — discharged by an admitted call or cap-released as unprovable — with budget still unspent, so further rounds could only be optional exploration. A normal, verdict-producing completion: never a harness error, never a fallback trigger, and deliberately not a budget stop (no Partial Coverage Notice, no `coverage_stop_reason`). |
+| `obligations-settled` | Legacy stop reason from older runs; current loops do not stop solely on evidence acquisition. |
 
 `max-rounds`, `tool-call-budget-exhausted`, `wall-clock-exceeded`, and
 `wall-clock-verdict-reserve` are budget stops — the investigation was cut

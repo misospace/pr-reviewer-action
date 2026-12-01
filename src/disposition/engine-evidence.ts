@@ -400,8 +400,7 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
 
   // #1659: the canonical post-verdict settlement rows. A cap/budget release, a
   // question the loop left `open`, or an acquisition that FAILED is not a
-  // semantic settlement — the loop's `obligations-settled` stop only means the
-  // evidence window is ready — and the folds cannot see those loop states, so a
+  // semantic settlement, and the folds cannot see those loop states, so a
   // MATERIAL question in that state becomes a named material unknown
   // (`investigation_unavailable`) here, never a clean settlement that certifies
   // a native APPROVE. A NON-material question in the same state becomes the
