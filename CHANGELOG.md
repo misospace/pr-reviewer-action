@@ -1,5 +1,100 @@
 # Changelog
 
+## [3.11.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.10.0...source-v3.11.0) (2026-12-01)
+
+
+### Features
+
+* **#1677:** compose the GitLab lane into the controller daemon ([#1875](https://github.com/misospace/pr-reviewer-action/issues/1875)) ([d29d833](https://github.com/misospace/pr-reviewer-action/commit/d29d8330c7afaf0204ba24d91b1a6930c08b85b4))
+* **#1761:** make Kubernetes worker execution inherit chart deployment defaults ([#1795](https://github.com/misospace/pr-reviewer-action/issues/1795)) ([4272b8d](https://github.com/misospace/pr-reviewer-action/commit/4272b8da290efee5f036a122d18b5baa8573af4d))
+* **#1762:** default the controller image to the chart's own release coordinate ([#1809](https://github.com/misospace/pr-reviewer-action/issues/1809)) ([5d58741](https://github.com/misospace/pr-reviewer-action/commit/5d58741d5adb0b1956c1a2efd9311a9df8dfd413))
+* **#1765:** synthesize the instance config from chart-native forge, model, and repository values ([#1861](https://github.com/misospace/pr-reviewer-action/issues/1861)) ([13d3a71](https://github.com/misospace/pr-reviewer-action/commit/13d3a71f34f87bf8a6a0721428f13574d34a5366))
+* **#1766:** synthesize the default Kubernetes executor profile from workerExecutor ([#1864](https://github.com/misospace/pr-reviewer-action/issues/1864)) ([52ed289](https://github.com/misospace/pr-reviewer-action/commit/52ed2891b81747dbfbcfc6937521ff537b681725))
+* **#1767:** define shared worker/controller storage once in Helm values and derive the rest ([#1796](https://github.com/misospace/pr-reviewer-action/issues/1796)) ([e65abcc](https://github.com/misospace/pr-reviewer-action/commit/e65abccba2c870baaa9781e6b5963824e44be27a))
+* **#1768:** Helm standard mode (webhook, admin, Service, HTTPRoute plumbing) and native root dashboard ([#1805](https://github.com/misospace/pr-reviewer-action/issues/1805)) ([0c83f98](https://github.com/misospace/pr-reviewer-action/commit/0c83f98b1d49e571e65ef7074ab497ee990e056e))
+* **#1769:** pin a canonical minimal standard install as the Helm UX regression contract ([#1869](https://github.com/misospace/pr-reviewer-action/issues/1869)) ([4d59338](https://github.com/misospace/pr-reviewer-action/commit/4d5933820abed295e22e451228fa80160f6c9c60))
+* **#1771:** render an explicit dashboard login state instead of unauthenticated data panels ([#1847](https://github.com/misospace/pr-reviewer-action/issues/1847)) ([9f27e98](https://github.com/misospace/pr-reviewer-action/commit/9f27e980bed753585e35854d4f2647a2a2ab7f61))
+* **#1800:** reconcile discovered counterexamples against the merge contract before downgrading ([#1804](https://github.com/misospace/pr-reviewer-action/issues/1804)) ([78dc4f5](https://github.com/misospace/pr-reviewer-action/commit/78dc4f5989100e82e256e8d2ebf598c3266a5caf))
+* **#1800:** settle change requests and unverified allegations against current-head evidence ([#1842](https://github.com/misospace/pr-reviewer-action/issues/1842)) ([e63681a](https://github.com/misospace/pr-reviewer-action/commit/e63681aabcda5fcdb346b4d25a02df1852e7aea7))
+* **#1821:** default-enable npm registry evidence and compare exact published versions ([#1825](https://github.com/misospace/pr-reviewer-action/issues/1825)) ([e364df0](https://github.com/misospace/pr-reviewer-action/commit/e364df031fc6eb219eb1e2e9795b7a9f56c170e5))
+* **#1854:** exact-head review checkpoint codec and fenced operator store ([#1863](https://github.com/misospace/pr-reviewer-action/issues/1863)) ([67a8cfa](https://github.com/misospace/pr-reviewer-action/commit/67a8cfaad508c0713a1dcb1d2a38f59792ba26ba))
+* **admin:** make the rereview reason optional ([#1774](https://github.com/misospace/pr-reviewer-action/issues/1774)) ([#1897](https://github.com/misospace/pr-reviewer-action/issues/1897)) ([98d184c](https://github.com/misospace/pr-reviewer-action/commit/98d184c65cfb2388bcc41092a938db9c783a2cdc))
+* **admin:** OIDC browser sessions for the operations dashboard ([#1770](https://github.com/misospace/pr-reviewer-action/issues/1770)) ([#1785](https://github.com/misospace/pr-reviewer-action/issues/1785)) ([dc04355](https://github.com/misospace/pr-reviewer-action/commit/dc0435528aae2bb56d16e0135cfd5e7edbc7b486))
+* **admin:** wire force-rereview and cancel to the real controller seams ([#1781](https://github.com/misospace/pr-reviewer-action/issues/1781)) ([3cf2170](https://github.com/misospace/pr-reviewer-action/commit/3cf2170cd78ba83d97f37fd16f7edb41b5ddbbe7))
+* assess source comments by semantic maintainability impact ([#1828](https://github.com/misospace/pr-reviewer-action/issues/1828)) ([a1f5189](https://github.com/misospace/pr-reviewer-action/commit/a1f5189c1c992fc598fa52bc99a4397d5b235e88))
+* **deps:** update node.js (26.13.1 → v26.14.0) ([#1889](https://github.com/misospace/pr-reviewer-action/issues/1889)) ([54513fd](https://github.com/misospace/pr-reviewer-action/commit/54513fd06b371bc28ca64a2042b14e3d7db8c7a3))
+
+
+### Bug Fixes
+
+* **#1763:** parse image/OCI-chart identities into the trusted dependency scope and settle their evidence rows ([#1782](https://github.com/misospace/pr-reviewer-action/issues/1782)) ([4e672b8](https://github.com/misospace/pr-reviewer-action/commit/4e672b82178ed96402017ddecfd77bb3bd38c607))
+* **#1773:** derive the API TLS SNI so an IP-literal KUBERNETES_SERVICE_HOST verifies against kubernetes.default.svc ([#1778](https://github.com/misospace/pr-reviewer-action/issues/1778)) ([9f046f8](https://github.com/misospace/pr-reviewer-action/commit/9f046f8fc4fef26d0d454fe0b03b12889ae565d2))
+* **#1784:** recognize release-named Flux manifests in the remaining name-only surface patterns ([#1815](https://github.com/misospace/pr-reviewer-action/issues/1815)) ([934e16c](https://github.com/misospace/pr-reviewer-action/commit/934e16c0ddbc979bcbf97c9220fa5a487e1160ad))
+* **#1787:** keep a bounded failure reason off a split surrogate pair ([#1879](https://github.com/misospace/pr-reviewer-action/issues/1879)) ([ce031be](https://github.com/misospace/pr-reviewer-action/commit/ce031be152ed0996450eba2caa20a82b8adac431))
+* **#1790:** keep tools on the Anthropic verdict turn for prompt-cache prefix parity ([#1874](https://github.com/misospace/pr-reviewer-action/issues/1874)) ([a3365ba](https://github.com/misospace/pr-reviewer-action/commit/a3365bada58ed822b8e363268c2cc236c880dacb))
+* **#1792:** settle refused publications as failed in the queue record ([#1876](https://github.com/misospace/pr-reviewer-action/issues/1876)) ([fbaf24c](https://github.com/misospace/pr-reviewer-action/commit/fbaf24c2ad430ce11e04b1e415490838e47cd5f3))
+* **#1820:** settle test-run obligations from trusted explicit CI job identities ([#1823](https://github.com/misospace/pr-reviewer-action/issues/1823)) ([29f916e](https://github.com/misospace/pr-reviewer-action/commit/29f916e812353e5634872b0cbc5798e34b410294))
+* **#1822:** render per-obligation settlement rejection diagnostics ([#1848](https://github.com/misospace/pr-reviewer-action/issues/1848)) ([3d66dfa](https://github.com/misospace/pr-reviewer-action/commit/3d66dfa9f54debf153fb84b682832a2e5bab3503))
+* **#1826:** key npm side provenance by raw block identity ([#1860](https://github.com/misospace/pr-reviewer-action/issues/1860)) ([6135cb8](https://github.com/misospace/pr-reviewer-action/commit/6135cb8c8573b7d1ff6ac7b53161d7a18fb23b74))
+* **#1834:** do not classify project license metadata edits as dependency upgrades ([#1852](https://github.com/misospace/pr-reviewer-action/issues/1852)) ([cc9d477](https://github.com/misospace/pr-reviewer-action/commit/cc9d477ac6ca55ea83001389a98648473b0407a0))
+* **#1835:** withhold certification when the reviewer's own record contradicts a categorical blocker ([#1843](https://github.com/misospace/pr-reviewer-action/issues/1843)) ([5167b70](https://github.com/misospace/pr-reviewer-action/commit/5167b70c6993f40cad780c55e0fe329a2c89b506))
+* **#1837:** settle a deliberate zero-tool-call native-loop review as a complete corpus review ([#1846](https://github.com/misospace/pr-reviewer-action/issues/1846)) ([67cc09e](https://github.com/misospace/pr-reviewer-action/commit/67cc09e8092c7e79e09b803a76365d0180f37a02))
+* **#1845:** define the material-unknowns materiality bar in the declaration guidance ([#1849](https://github.com/misospace/pr-reviewer-action/issues/1849)) ([cff26d5](https://github.com/misospace/pr-reviewer-action/commit/cff26d5b36bb253c9692bd6e19fdc29adbd55fdd))
+* align verification and materiality guidance ([#1903](https://github.com/misospace/pr-reviewer-action/issues/1903)) ([f864501](https://github.com/misospace/pr-reviewer-action/commit/f864501faf0d1cad5bb9137c85ac54ecb7d5f63d))
+* allow nested GitLab project paths in adoption lists ([#1810](https://github.com/misospace/pr-reviewer-action/issues/1810)) ([#1905](https://github.com/misospace/pr-reviewer-action/issues/1905)) ([0dc1a84](https://github.com/misospace/pr-reviewer-action/commit/0dc1a84b2e5fe4273fabe39c3c561fdaab76514b))
+* authenticate GitHub follow-up reads ([#1901](https://github.com/misospace/pr-reviewer-action/issues/1901)) ([04d342c](https://github.com/misospace/pr-reviewer-action/commit/04d342cd20101e9bda16f719d37e2caadd63076c))
+* avoid CI evidence receipt ID collisions ([#1899](https://github.com/misospace/pr-reviewer-action/issues/1899)) ([d83ed42](https://github.com/misospace/pr-reviewer-action/commit/d83ed421cdf709cd6ef9a9a3601f30092069569c))
+* avoid re-emitting unreviewed bot findings ([#1907](https://github.com/misospace/pr-reviewer-action/issues/1907)) ([b319587](https://github.com/misospace/pr-reviewer-action/commit/b3195879bbdb9b848ae3fbde1e7a7cff76582932))
+* avoid repeating coverage completion prompt ([#1902](https://github.com/misospace/pr-reviewer-action/issues/1902)) ([1550808](https://github.com/misospace/pr-reviewer-action/commit/15508082d9fc8cc69ca694157ebb5f24f64cc260))
+* avoid verdict repair for extra requirement rows ([#1906](https://github.com/misospace/pr-reviewer-action/issues/1906)) ([aa0158a](https://github.com/misospace/pr-reviewer-action/commit/aa0158ab31e3bd776ef2f8795430904553912308))
+* **chart:** refuse a null serviceMonitor section while the monitor is enabled ([#1890](https://github.com/misospace/pr-reviewer-action/issues/1890)) ([cf40396](https://github.com/misospace/pr-reviewer-action/commit/cf40396502ebfb7eabaf5a96fa0e10e7d5d6a64d))
+* **ci:** restore scheduled eval on the local inference route ([#1884](https://github.com/misospace/pr-reviewer-action/issues/1884)) ([a201d94](https://github.com/misospace/pr-reviewer-action/commit/a201d94a8b5f56c132007b9eee28270b8856f2c4))
+* **claims:** focus review on counterexamples ([#1896](https://github.com/misospace/pr-reviewer-action/issues/1896)) ([4a5e9c5](https://github.com/misospace/pr-reviewer-action/commit/4a5e9c5502ddf1a4ebef4e0553b76b3780170566))
+* **config:** canonicalize adoption allowlist/denylist entry case ([#1783](https://github.com/misospace/pr-reviewer-action/issues/1783)) ([#1811](https://github.com/misospace/pr-reviewer-action/issues/1811)) ([d268465](https://github.com/misospace/pr-reviewer-action/commit/d268465edcec67e5e43d6e0dc10c464e57ad3813))
+* continue investigation after evidence acquisition ([#1898](https://github.com/misospace/pr-reviewer-action/issues/1898)) ([ad0b51b](https://github.com/misospace/pr-reviewer-action/commit/ad0b51b3bddae2d194ea7e2af7399e363af5c464))
+* **controller:** authenticate the GitHub publication-gate head read ([#1780](https://github.com/misospace/pr-reviewer-action/issues/1780)) ([#1813](https://github.com/misospace/pr-reviewer-action/issues/1813)) ([08a8199](https://github.com/misospace/pr-reviewer-action/commit/08a81999692a2226f4789a6b5b686a8fc80246e9))
+* **deps:** update dependency @types/node (26.6.10 → 26.6.11) ([#1824](https://github.com/misospace/pr-reviewer-action/issues/1824)) ([65616e5](https://github.com/misospace/pr-reviewer-action/commit/65616e52c872f877242ac6fc2dc153038c34e6ea))
+* **deps:** update dependency @types/node (26.6.6 → 26.6.7) ([#1818](https://github.com/misospace/pr-reviewer-action/issues/1818)) ([e8245a4](https://github.com/misospace/pr-reviewer-action/commit/e8245a407b42ecd11af92fb9e979f3503f6649f7))
+* **deps:** update dependency @types/node (26.6.7 → 26.6.10) ([#1819](https://github.com/misospace/pr-reviewer-action/issues/1819)) ([d13c53b](https://github.com/misospace/pr-reviewer-action/commit/d13c53b9f58e7150ae41c305b3984ab3335099cd))
+* derive receipts without tool traces ([#1885](https://github.com/misospace/pr-reviewer-action/issues/1885)) ([f8678aa](https://github.com/misospace/pr-reviewer-action/commit/f8678aa72d64b786edecb5dd41071d2d0cf96354))
+* detect dependency pin changes in scaffolds ([#1888](https://github.com/misospace/pr-reviewer-action/issues/1888)) ([70f1f89](https://github.com/misospace/pr-reviewer-action/commit/70f1f899a56c63944b6fc5c464d07d019c40dfce))
+* **evals:** replay the agentic corpus from pinned fixtures ([#1799](https://github.com/misospace/pr-reviewer-action/issues/1799)) ([#1803](https://github.com/misospace/pr-reviewer-action/issues/1803)) ([da3a509](https://github.com/misospace/pr-reviewer-action/commit/da3a50901fbf22a7c244939072936cccc4bfc83e))
+* **images:** ship ca-certificates and surface git stderr in acquisition failures ([#1775](https://github.com/misospace/pr-reviewer-action/issues/1775)) ([#1786](https://github.com/misospace/pr-reviewer-action/issues/1786)) ([b4245a5](https://github.com/misospace/pr-reviewer-action/commit/b4245a502e2c714c80ea36009504384c73c4e464))
+* keep redirect-base path prefix in OIDC browser return targets ([#1891](https://github.com/misospace/pr-reviewer-action/issues/1891)) ([c46a949](https://github.com/misospace/pr-reviewer-action/commit/c46a9496ae4ced3f496d7313bbf8540b834401a6))
+* **platform:** route GitHub ancillary forge writes through the platform seam ([#1798](https://github.com/misospace/pr-reviewer-action/issues/1798)) ([770b432](https://github.com/misospace/pr-reviewer-action/commit/770b432d38b2e1840d3071b271e5a46124c35e8e))
+* preserve reviewer-declared unknowns in incomplete reviews ([#1887](https://github.com/misospace/pr-reviewer-action/issues/1887)) ([089ac4e](https://github.com/misospace/pr-reviewer-action/commit/089ac4ea2ec48b64776a021fcca3025717e656f7))
+* preserve trusted dependency scope alongside license metadata ([#1881](https://github.com/misospace/pr-reviewer-action/issues/1881)) ([36e42d2](https://github.com/misospace/pr-reviewer-action/commit/36e42d224b9cb0a37ed133b075c641f664319437))
+* preserve Unicode in publication details ([#1900](https://github.com/misospace/pr-reviewer-action/issues/1900)) ([7ed5615](https://github.com/misospace/pr-reviewer-action/commit/7ed56155edf46c44e2c4039de5916b436d431a95))
+* preserve version case in dependency evidence ([#1865](https://github.com/misospace/pr-reviewer-action/issues/1865)) ([eeeff6e](https://github.com/misospace/pr-reviewer-action/commit/eeeff6eae586b532bd86549b6c5ba9136267d7a5))
+* project release and compare tool responses ([#1883](https://github.com/misospace/pr-reviewer-action/issues/1883)) ([bae2ab4](https://github.com/misospace/pr-reviewer-action/commit/bae2ab479dbc5dca3e967c9d1020635206d9480b))
+* **prompt:** clarify corpus authority ([#1886](https://github.com/misospace/pr-reviewer-action/issues/1886)) ([ae71bc0](https://github.com/misospace/pr-reviewer-action/commit/ae71bc048e4fc10a7ad012b1b13e2d9ea08c8637))
+* reconcile evidence-backed requirement applicability ([#1867](https://github.com/misospace/pr-reviewer-action/issues/1867)) ([c5641e2](https://github.com/misospace/pr-reviewer-action/commit/c5641e26b50e020515efc68764c19b1803e98d7f))
+* redact base64 bearer credentials ([#1857](https://github.com/misospace/pr-reviewer-action/issues/1857)) ([7184c48](https://github.com/misospace/pr-reviewer-action/commit/7184c489a63c8537961d15f7ed04f9cebb0607c2))
+* skip terminal native-loop provider retries ([#1882](https://github.com/misospace/pr-reviewer-action/issues/1882)) ([f856791](https://github.com/misospace/pr-reviewer-action/commit/f8567919f4f89cf00ad33fa7518ec82f69f391ed))
+
+
+### Chores
+
+* **#1788:** run the JS alert-suppression query so in-source codeql comments take effect ([#1816](https://github.com/misospace/pr-reviewer-action/issues/1816)) ([9610917](https://github.com/misospace/pr-reviewer-action/commit/9610917c291b95a7cd9b78ecaf817d7fc5573837))
+* adopt AGPL-3.0-only ([#1832](https://github.com/misospace/pr-reviewer-action/issues/1832)) ([62234e7](https://github.com/misospace/pr-reviewer-action/commit/62234e7c58cb1e9a9f114f730abe2fd12326171e))
+* **container:** update image node (0c6375b → abe7e5a) ([#1839](https://github.com/misospace/pr-reviewer-action/issues/1839)) ([86b02d4](https://github.com/misospace/pr-reviewer-action/commit/86b02d4f7432efb4be2ef44764d1d0dac8de842f))
+* **container:** update image node (e6bedef → 0c6375b) ([#1814](https://github.com/misospace/pr-reviewer-action/issues/1814)) ([a2217a8](https://github.com/misospace/pr-reviewer-action/commit/a2217a898c571b209ed20f41d0516f9cfab803a8))
+* **deps:** lock file maintenance ([#1794](https://github.com/misospace/pr-reviewer-action/issues/1794)) ([3379161](https://github.com/misospace/pr-reviewer-action/commit/3379161b402f52684343f82af848c4c381dd8e92))
+* **deps:** lock file maintenance ([#1870](https://github.com/misospace/pr-reviewer-action/issues/1870)) ([e980d2a](https://github.com/misospace/pr-reviewer-action/commit/e980d2a2219dd4bd137e512b7df92c8aa6b4ea14))
+* disable experimental claim pre-pass in dogfood ([#1904](https://github.com/misospace/pr-reviewer-action/issues/1904)) ([5773380](https://github.com/misospace/pr-reviewer-action/commit/57733802cae25b9a8062e1a9a93b158adb633c9f))
+
+
+### Documentation
+
+* require concise source comments ([#1827](https://github.com/misospace/pr-reviewer-action/issues/1827)) ([ed1a0a2](https://github.com/misospace/pr-reviewer-action/commit/ed1a0a20b5a37cd6b08b7d913e2df667c90aa53a))
+
+
+### Refactors
+
+* **chart:** drop the no-op default in the serviceMonitor copy ([#1895](https://github.com/misospace/pr-reviewer-action/issues/1895)) ([ce65c41](https://github.com/misospace/pr-reviewer-action/commit/ce65c41aad90c81529df626b96f5d886e3bb3e56))
+* dedupe CI-checks read and npm delta list rendering ([#1850](https://github.com/misospace/pr-reviewer-action/issues/1850)) ([c5a8842](https://github.com/misospace/pr-reviewer-action/commit/c5a88428e1c613c39dd93be72b81c60e43cd384e))
+* **model:** re-export the pinned verdict schema from its one definition ([#1817](https://github.com/misospace/pr-reviewer-action/issues/1817)) ([c9192dd](https://github.com/misospace/pr-reviewer-action/commit/c9192dde091451db91f4c35f805be57d539ebac7))
+
 ## [3.10.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.9.0...source-v3.10.0) (2026-11-21)
 
 
