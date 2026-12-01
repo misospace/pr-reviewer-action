@@ -27,6 +27,20 @@
 // superseded `X-Gitlab-Estimated-Payload-Signature` scheme is NOT supported —
 // no half-support: the header is simply not read.
 //
+// The delivery-identity replay refusal (#1677): the legacy secret token has no
+// timestamp, so an exact copy of an accepted delivery stays replayable. The
+// intake claims the identity of every delivery it dispatches in a BOUNDED,
+// PROCESS-LOCAL TTL set owned by the handler instance, and refuses a replay
+// inside the window the way it refuses a non-actionable delivery (a 2xx with no
+// dispatch and no model work). The key is the identity authentication vouches
+// for: the signed `webhook-id` in Signing mode — an `X-Gitlab-Event-UUID` swap
+// never re-keys one authenticated delivery — and GitLab's `X-Gitlab-Event-UUID`
+// header, else `webhook-id`, in SECRET mode. A delivery with NO identity is
+// never refused for lack of one. The claim is taken BEFORE the dispatch awaits
+// (so concurrent deliveries cannot both dispatch) and given back unless the
+// dispatch COMPLETED, so GitLab's retry of a FAILED delivery is processed; an
+// ignored delivery keeps nothing.
+//
 // Because both modes authenticate over the RAW BODY (Signing mode additionally
 // over the id/timestamp), `X-Gitlab-Event` ("Merge
 // Request Hook", "Note Hook", "Push Hook", "Ping", ...) is an UNAUTHENTICATED
@@ -96,6 +110,15 @@ const TIMESTAMP_TOLERANCE_SECONDS = 300;
 /** One `webhook-signature` entry: `v1,<base64>`. */
 const SIGNATURE_ENTRY = /^v1,([A-Za-z0-9+/]+={0,3})$/;
 
+/** The delivery-identity replay set's capacity: at most this many delivery
+ * identities are remembered; over the cap the OLDEST entry (insertion order)
+ * is evicted. */
+export const GITLAB_DELIVERY_REPLAY_CAPACITY = 4096;
+
+/** The delivery-identity replay window: a recorded identity stays a replay for
+ * this long after it was recorded (24 hours). */
+export const GITLAB_DELIVERY_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 /** The auth-relevant headers of one delivery, exactly as received (a
  * duplicate header arrives as an array and is refused before any comparison). */
 export interface GitLabWebhookAuthHeaders {
@@ -110,6 +133,22 @@ export interface GitLabWebhookVerifyOptions {
    * `Date.now()`. Tests pin it to exercise the tolerance window deterministically. */
   readonly nowMs?: number;
 }
+
+/** What authenticating one delivery decided, plus the ONE delivery identity the
+ * authentication itself vouches for. Only SIGNING mode has such an identity:
+ * its HMAC covers `webhook-id`, so that value cannot be swapped for another
+ * without breaking the signature. SECRET mode signs nothing, so it vouches for
+ * no identity. */
+interface GitLabWebhookAuthentication {
+  readonly authenticated: boolean;
+  /** The authenticated `webhook-id`, or `null` outside signing mode. */
+  readonly signedWebhookId: string | null;
+}
+
+const UNAUTHENTICATED: GitLabWebhookAuthentication = { authenticated: false, signedWebhookId: null };
+
+/** SECRET mode authenticated: nothing in that mode is signed, so no identity is vouched for. */
+const AUTHENTICATED_UNSIGNED: GitLabWebhookAuthentication = { authenticated: true, signedWebhookId: null };
 
 /** The signing key: the configured token WITHOUT the `whsec_` prefix, base64-
  * decoded. An empty decoded key (a bare `whsec_` token, or one whose suffix is
@@ -177,13 +216,13 @@ function verifySignedDelivery(
   headers: GitLabWebhookAuthHeaders,
   rawBody: Buffer | string,
   nowMs: number,
-): boolean {
+): GitLabWebhookAuthentication {
   const key = signingKey(secret);
-  if (key === null) return false;
+  if (key === null) return UNAUTHENTICATED;
   const { webhookIdHeader, webhookTimestampHeader, webhookSignatureHeader } = headers;
-  if (typeof webhookIdHeader !== "string" || !WEBHOOK_ID.test(webhookIdHeader)) return false;
-  if (!timestampWithinBound(webhookTimestampHeader, nowMs)) return false;
-  if (typeof webhookSignatureHeader !== "string" || webhookSignatureHeader === "") return false;
+  if (typeof webhookIdHeader !== "string" || !WEBHOOK_ID.test(webhookIdHeader)) return UNAUTHENTICATED;
+  if (!timestampWithinBound(webhookTimestampHeader, nowMs)) return UNAUTHENTICATED;
+  if (typeof webhookSignatureHeader !== "string" || webhookSignatureHeader === "") return UNAUTHENTICATED;
   const expected = Buffer.from(
     signingDigest(key, webhookIdHeader, webhookTimestampHeader as string, rawBody),
     "base64",
@@ -193,32 +232,45 @@ function verifySignedDelivery(
     if (match === null || match[1] === undefined) continue;
     const candidate = Buffer.from(match[1], "base64");
     if (candidate.length === expected.length && candidate.length > 0 && timingSafeEqual(candidate, expected)) {
-      return true;
+      // The signed `webhook-id` is the ONE delivery identity authentication vouches for.
+      return { authenticated: true, signedWebhookId: webhookIdHeader };
     }
   }
-  return false;
+  return UNAUTHENTICATED;
 }
 
-/** Authenticate one GitLab webhook delivery. The configured secret decides the
- * MODE: a `whsec_`-prefixed secret is SIGNING mode (only a valid Standard
- * Webhooks signature over `{id}.{timestamp}.{raw body}` authenticates, and the
+/** Authenticate one GitLab webhook delivery and report the identity the
+ * authentication vouches for. The configured secret decides the MODE: a
+ * `whsec_`-prefixed secret is SIGNING mode (only a valid Standard Webhooks
+ * signature over `{id}.{timestamp}.{raw body}` authenticates, and the
  * `X-Gitlab-Token` header is NOT consulted); any other non-empty secret is
  * SECRET mode (only a verbatim `X-Gitlab-Token` match authenticates, and a
  * `webhook-signature` header alone never does). An empty secret accepts
  * nothing. The modes are EXCLUSIVE by token shape — there is no either-factor
  * acceptance. Total over untrusted header state: every header is type- and
  * shape-guarded before any comparison. */
+export function authenticateGitLabWebhookDelivery(
+  secret: string,
+  headers: GitLabWebhookAuthHeaders,
+  rawBody: Buffer | string,
+  options: GitLabWebhookVerifyOptions = {},
+): GitLabWebhookAuthentication {
+  if (secret === "") return UNAUTHENTICATED;
+  if (secret.startsWith(SIGNING_TOKEN_PREFIX)) {
+    return verifySignedDelivery(secret, headers, rawBody, options.nowMs ?? Date.now());
+  }
+  return verifyTokenHeader(secret, headers.tokenHeader) ? AUTHENTICATED_UNSIGNED : UNAUTHENTICATED;
+}
+
+/** The boolean view of {@link authenticateGitLabWebhookDelivery}, for callers
+ * that only gate on the auth decision. */
 export function verifyGitLabWebhookDelivery(
   secret: string,
   headers: GitLabWebhookAuthHeaders,
   rawBody: Buffer | string,
   options: GitLabWebhookVerifyOptions = {},
 ): boolean {
-  if (secret === "") return false;
-  if (secret.startsWith(SIGNING_TOKEN_PREFIX)) {
-    return verifySignedDelivery(secret, headers, rawBody, options.nowMs ?? Date.now());
-  }
-  return verifyTokenHeader(secret, headers.tokenHeader);
+  return authenticateGitLabWebhookDelivery(secret, headers, rawBody, options).authenticated;
 }
 
 /** The closed `X-Gitlab-Event` shape guard. GitLab's event names are Title
@@ -533,8 +585,77 @@ export interface GitLabWebhookDelivery extends GitLabWebhookAuthHeaders {
   /** The `X-Gitlab-Event` header: shape-guarded by the HTTP layer, and still
    * only an unauthenticated corroborating hint. */
   readonly eventHeader: string;
+  /** The `X-Gitlab-Event-UUID` header: GitLab's per-delivery identity, UNSIGNED.
+   * It keys the replay refusal only in SECRET mode, which authenticates nothing
+   * the header could contradict; in SIGNING mode the replay key is the `webhook-id`
+   * the signature covers, so this header can never re-key a delivery. */
+  readonly eventUuidHeader?: string | string[] | undefined;
   /** The RAW request body — the auth input. Never a re-serialization. */
   readonly rawBody: Buffer | string;
+}
+
+/** The delivery-identity replay set: the record of the delivery identities this
+ * intake has claimed. One instance belongs to ONE handler (never a shared
+ * singleton), so two handlers never share state. */
+export interface GitLabDeliveryReplaySet {
+  /** True when `identity` holds a claim recorded within the replay window. */
+  has(identity: string): boolean;
+  /** Take the claim on `identity` in ONE uninterruptible step: false when a
+   * claim recorded inside the window already exists. Claiming BEFORE a dispatch
+   * awaits is what stops two deliveries of one identity, interleaved at an
+   * await, from both dispatching. */
+  claim(identity: string): boolean;
+  /** Drop the claim on `identity`, so the forge's retry of a delivery that did
+   * NOT complete dispatch is still processed. */
+  release(identity: string): void;
+}
+
+/** The replay key of a delivery authenticated in SECRET mode, which signs
+ * nothing: GitLab's `X-Gitlab-Event-UUID` header when it is present and
+ * non-empty, else the `webhook-id` header, else NONE. A duplicate-header array
+ * carries no single identity and contributes none. */
+function unsignedDeliveryIdentityOf(
+  eventUuidHeader: string | string[] | undefined,
+  webhookIdHeader: string | string[] | undefined,
+): string | null {
+  if (typeof eventUuidHeader === "string" && eventUuidHeader !== "") return eventUuidHeader;
+  if (typeof webhookIdHeader === "string" && webhookIdHeader !== "") return webhookIdHeader;
+  return null;
+}
+
+/** Create the delivery-identity replay set: a bounded TTL set over the
+ * identities of the deliveries this intake accepted. `now` is the injectable
+ * clock (ms); the window is measured from the instant an identity was
+ * recorded, and an expired entry is dropped when it is next looked up. */
+export function createGitLabDeliveryReplaySet(now: () => number = Date.now): GitLabDeliveryReplaySet {
+  const recorded = new Map<string, number>();
+  /** A claim is live until the window elapses; an expired one is dropped here. */
+  function live(identity: string): boolean {
+    const recordedAt = recorded.get(identity);
+    if (recordedAt === undefined) return false;
+    if (now() - recordedAt >= GITLAB_DELIVERY_REPLAY_WINDOW_MS) {
+      recorded.delete(identity);
+      return false;
+    }
+    return true;
+  }
+  return {
+    has: live,
+    claim(identity: string): boolean {
+      if (live(identity)) return false;
+      recorded.delete(identity);
+      recorded.set(identity, now());
+      while (recorded.size > GITLAB_DELIVERY_REPLAY_CAPACITY) {
+        const oldest = recorded.keys().next();
+        if (oldest.done) break;
+        recorded.delete(oldest.value);
+      }
+      return true;
+    },
+    release(identity: string): void {
+      recorded.delete(identity);
+    },
+  };
 }
 
 export interface GitLabWebhookDispatchOptions {
@@ -545,8 +666,11 @@ export interface GitLabWebhookDispatchOptions {
    * `onEvent` — the same routing seam `webhook-handler.ts` exposes. */
   readonly router?: OperatorEventRouter | undefined;
   /** Injectable clock (ms) for the signing-mode replay bound, threaded
-   * straight to {@link verifyGitLabWebhookDelivery}. */
+   * straight to {@link authenticateGitLabWebhookDelivery}. */
   readonly nowMs?: number | undefined;
+  /** The handler's delivery-identity replay set. Absent → the dispatch core is
+   * stateless and refuses no replay. */
+  readonly replaySet?: GitLabDeliveryReplaySet | undefined;
 }
 
 /** Verify, project, normalize, and route one GitLab webhook delivery: the
@@ -555,57 +679,79 @@ export interface GitLabWebhookDispatchOptions {
  *
  * The order is load-bearing and fail-closed: auth is verified over the RAW
  * body BEFORE any `JSON.parse`, so unauthenticated bytes never reach a parser;
- * `ping` is ignored BEFORE projection; a permanently unroutable delivery is
- * `ignored` (ack) rather than retried forever; a throwing sink is reported as
- * `error` and never rethrown. */
+ * the delivery's replay claim is taken BEFORE the first await, so two deliveries
+ * of one identity cannot both dispatch; `ping` is ignored BEFORE projection; a
+ * permanently unroutable delivery is `ignored` (ack) rather than retried
+ * forever; a throwing sink is reported as `error` and never rethrown. */
 export async function dispatchGitLabWebhookEvent(
   delivery: GitLabWebhookDelivery,
   options: GitLabWebhookDispatchOptions,
 ): Promise<GitLabWebhookDispatchOutcome> {
   try {
-    if (
-      !verifyGitLabWebhookDelivery(
-        options.secret,
-        {
-          tokenHeader: delivery.tokenHeader,
-          webhookIdHeader: delivery.webhookIdHeader,
-          webhookTimestampHeader: delivery.webhookTimestampHeader,
-          webhookSignatureHeader: delivery.webhookSignatureHeader,
-        },
-        delivery.rawBody,
-        options.nowMs === undefined ? {} : { nowMs: options.nowMs },
-      )
-    ) {
-      return { status: "invalid-auth" };
+    const auth = authenticateGitLabWebhookDelivery(
+      options.secret,
+      {
+        tokenHeader: delivery.tokenHeader,
+        webhookIdHeader: delivery.webhookIdHeader,
+        webhookTimestampHeader: delivery.webhookTimestampHeader,
+        webhookSignatureHeader: delivery.webhookSignatureHeader,
+      },
+      delivery.rawBody,
+      options.nowMs === undefined ? {} : { nowMs: options.nowMs },
+    );
+    if (!auth.authenticated) return { status: "invalid-auth" };
+
+    // The replay key: in SIGNING mode it is the `webhook-id` the signature
+    // covers, so no unsigned header can re-key an authenticated delivery;
+    // SECRET mode signs nothing and falls back to the unsigned per-delivery
+    // headers. An already-claimed delivery is refused like a non-actionable
+    // one — no dispatch, no model work, and no identity echoed. A delivery
+    // with NO identity is never refused here.
+    const identity = auth.signedWebhookId
+      ?? unsignedDeliveryIdentityOf(delivery.eventUuidHeader, delivery.webhookIdHeader);
+    const replaySet = options.replaySet;
+    let releaseClaim: (() => void) | null = null;
+    if (identity !== null && replaySet !== undefined) {
+      if (!replaySet.claim(identity)) return { status: "ignored" };
+      releaseClaim = () => replaySet.release(identity);
     }
 
-    let parsed: unknown;
+    let dispatched = false;
     try {
-      parsed = JSON.parse(
-        typeof delivery.rawBody === "string" ? delivery.rawBody : delivery.rawBody.toString("utf8"),
-      );
-    } catch {
-      return { status: "invalid-payload" };
-    }
-    if (!isPlainObject(parsed) || Array.isArray(parsed)) return { status: "invalid-payload" };
-
-    if (delivery.eventHeader === "Ping" || isPingPayload(parsed)) return { status: "ignored" };
-
-    const event = parseGitLabWebhookEvent(delivery.eventHeader, parsed, {
-      ...(options.rereviewLabel === undefined ? {} : { rereviewLabel: options.rereviewLabel }),
-    });
-    if (event === null) return { status: "ignored" };
-
-    try {
-      if (event.kind === "follow_up" && options.router !== undefined) {
-        await options.router.handleEvent(event);
-      } else {
-        await options.onEvent(event);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(
+          typeof delivery.rawBody === "string" ? delivery.rawBody : delivery.rawBody.toString("utf8"),
+        );
+      } catch {
+        return { status: "invalid-payload" };
       }
-    } catch {
-      return { status: "error" };
+      if (!isPlainObject(parsed) || Array.isArray(parsed)) return { status: "invalid-payload" };
+
+      if (delivery.eventHeader === "Ping" || isPingPayload(parsed)) return { status: "ignored" };
+
+      const event = parseGitLabWebhookEvent(delivery.eventHeader, parsed, {
+        ...(options.rereviewLabel === undefined ? {} : { rereviewLabel: options.rereviewLabel }),
+      });
+      if (event === null) return { status: "ignored" };
+
+      try {
+        if (event.kind === "follow_up" && options.router !== undefined) {
+          await options.router.handleEvent(event);
+        } else {
+          await options.onEvent(event);
+        }
+      } catch {
+        return { status: "error" };
+      }
+      dispatched = true;
+      return { status: "accepted", kind: event.kind };
+    } finally {
+      // A delivery that did not COMPLETE dispatch gives its claim back, so the
+      // forge's retry of the failed delivery is processed; an ignored delivery
+      // keeps nothing.
+      if (!dispatched) releaseClaim?.();
     }
-    return { status: "accepted", kind: event.kind };
   } catch {
     return { status: "error" };
   }
@@ -621,6 +767,9 @@ export interface GitLabWebhookHandlerOptions {
    * delivery, `follow_up` included, goes to `onEvent`. A throwing router is
    * handled exactly like a throwing `onEvent`: a fixed 500, no error text. */
   readonly router?: OperatorEventRouter | undefined;
+  /** Injectable clock (ms) for the delivery-replay window; defaults to
+   * `Date.now()`. Tests pin it to exercise the window deterministically. */
+  readonly replayClock?: (() => number) | undefined;
 }
 
 function send(res: ServerResponse, status: number, body: string): void {
@@ -651,6 +800,9 @@ function send(res: ServerResponse, status: number, body: string): void {
 export function createGitLabWebhookHandler(
   options: GitLabWebhookHandlerOptions,
 ): (req: IncomingMessage, res: ServerResponse) => void {
+  // The delivery-identity replay set belongs to THIS handler instance: it is
+  // process-local and bounded, and never shared between handlers.
+  const replaySet = createGitLabDeliveryReplaySet(options.replayClock ?? Date.now);
   return (req: IncomingMessage, res: ServerResponse): void => {
     let settled = false;
     const settle = (status: number, body: string): void => {
@@ -721,6 +873,7 @@ export function createGitLabWebhookHandler(
       const outcome = await dispatchGitLabWebhookEvent(
         {
           eventHeader,
+          eventUuidHeader: req.headers["x-gitlab-event-uuid"],
           tokenHeader: req.headers["x-gitlab-token"],
           webhookIdHeader: req.headers["webhook-id"],
           webhookTimestampHeader: req.headers["webhook-timestamp"],
@@ -732,6 +885,7 @@ export function createGitLabWebhookHandler(
           ...(options.rereviewLabel === undefined ? {} : { rereviewLabel: options.rereviewLabel }),
           onEvent: options.onEvent,
           router: options.router,
+          replaySet,
         },
       );
       switch (outcome.status) {

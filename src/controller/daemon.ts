@@ -34,11 +34,11 @@
  *   The intake is
  *   PLATFORM-AWARE: one daemon instance serves ONE forge platform, and
  *   `webhook.platform` selects the intake it binds — the GitHub App intake
- *   (`X-Hub-Signature-256`, bound here) or the native Forgejo intake
- *   (`X-Gitea-Signature`). When the operator binds `forgeIntegration`, the
- *   daemon additionally serves ONE named forge integration: every job its
- *   intake mints carries that stable identity and the envelope's endpoint
- *   is resolved by it (#1440).
+ *   (`X-Hub-Signature-256`, bound here), the native Forgejo intake
+ *   (`X-Gitea-Signature`) or the native GitLab intake (#740, #1677). When
+ *   the operator binds `forgeIntegration`, the daemon additionally serves ONE
+ *   named forge integration: every job its intake mints carries that stable
+ *   identity and the envelope's endpoint is resolved by it (#1440).
  * - **Scheduling and execution** — the daemon drives `tick()` on its own
  *   timer, renews worker leases while the executor reports liveness,
  *   prepares exact-head workspaces through #732, resolves ONLY the
@@ -140,12 +140,12 @@ import {
 
 /** The forge labels THIS daemon can serve at its intake/reconcile boundary.
  * The declared vocabulary is the platform seam's (`isForgeId`, #1682); this
- * is what the controller can COMPOSE today — GitHub plus the two Gitea-family
- * identities. `gitlab` (#740) is deliberately absent until the GitLab
- * capability composition lands (#1677), so it is refused by name rather than
- * mapped onto another family. */
-function isDaemonServedPlatform(value: unknown): value is "github" | "forgejo" | "gitea" {
-  return value === "github" || value === "forgejo" || value === "gitea";
+ * is what the controller can COMPOSE today — GitHub, the two Gitea-family
+ * identities, and GitLab (its own wire family, #1677). A label the daemon
+ * cannot compose is refused by name rather than mapped onto another
+ * family. */
+function isDaemonServedPlatform(value: unknown): value is "github" | "forgejo" | "gitea" | "gitlab" {
+  return value === "github" || value === "forgejo" || value === "gitea" || value === "gitlab";
 }
 
 /** The forge reads and writes the daemon performs, bound by the operator
@@ -366,7 +366,7 @@ export interface ControllerDaemonOptions {
      * Gitea-family intake fails construction (fail closed). REQUIRED for
      * `poll` when there is no intake platform to inherit: the daemon mints
      * the poll's generations and must name the forge it polled. */
-    readonly platform?: "github" | "forgejo" | "gitea";
+    readonly platform?: "github" | "forgejo" | "gitea" | "gitlab";
     /** The canonical reconciliation composition (#1446): the daemon runs
      * `reconcileRepositories` itself against its OWN context (ledger,
      * per-event identity resolver, queue handoff), so the identity the mint
@@ -408,12 +408,13 @@ export interface ControllerDaemonOptions {
    * on `port`. */
   readonly webhook?: {
     /** The forge platform this daemon instance serves: `github` (the GitHub
-     * App intake) or `forgejo`/`gitea` (the native Gitea-header intake —
-     * `gitea` is the identity selected by a `kind: gitea` instance #1682;
-     * the wire intake is the same verified `X-Gitea-Signature` one, and the
-     * canonical events/jobs it mints carry the `forgejo` family, so poll
-     * and webhook converge). */
-    readonly platform: "github" | "forgejo" | "gitea";
+      * App intake), `forgejo`/`gitea` (the native Gitea-header intake —
+      * `gitea` is the identity selected by a `kind: gitea` instance #1682;
+      * the wire intake is the same verified `X-Gitea-Signature` one, and the
+      * canonical events/jobs it mints carry the `forgejo` family, so poll
+      * and webhook converge) or `gitlab` (the native GitLab intake, #740 —
+      * its own verified pipeline, mounted on its own canonical route). */
+    readonly platform: "github" | "forgejo" | "gitea" | "gitlab";
     readonly port: number;
     readonly secret: string;
     /** The follow-up consumer configuration; the daemon injects its own
@@ -1223,11 +1224,10 @@ function canonicalIntakeRoute(options: ControllerDaemonOptions): string {
  *
  * `null` when the platform cannot be determined UNAMBIGUOUSLY: several
  * integrations of different families, no integration at all, or a family
- * this daemon cannot serve (`gitlab` — its capability composition has
- * not landed, #1677). An ambiguous platform is never guessed: a forced
- * rereview minted under the wrong family would schedule a generation
+ * this daemon cannot serve. An ambiguous platform is never guessed: a
+ * forced rereview minted under the wrong family would schedule a generation
  * that no intake of this daemon could ever converge with. */
-function servedPlatform(options: ControllerDaemonOptions): "github" | "forgejo" | null {
+function servedPlatform(options: ControllerDaemonOptions): "github" | "forgejo" | "gitlab" | null {
   let kind: ForgeIntegration["kind"] | null = null;
   if (options.forgeIntegration !== undefined) {
     const named = options.instance.forges.filter(
@@ -1245,6 +1245,9 @@ function servedPlatform(options: ControllerDaemonOptions): "github" | "forgejo" 
   const family = forgeFamily(kind);
   if (family === "github") return "github";
   if (family === "forgejo") return "forgejo";
+  // #1677: GitLab is a wire family of its own — it is served by the GitLab
+  // capability composition, never by another family's adapters.
+  if (family === "gitlab") return "gitlab";
   return null;
 }
 
@@ -1312,17 +1315,9 @@ export async function startControllerDaemon(
   // BEFORE the family comparisons below, so an unknown label surfaces as an
   // unknown label instead of a misleading family-mismatch message against a
   // correctly labelled integration.
-  // `gitlab` is in the declared vocabulary (#740) but NOT in what this daemon
-  // can serve: the controller composes GitHub and Gitea-family capabilities,
-  // and a GitLab capability composition has not landed (#1677). A label the
-  // seam knows but the daemon cannot serve is refused by name here — never
-  // silently mapped onto another family's adapters.
   if (options.webhook !== undefined && !isDaemonServedPlatform(options.webhook.platform)) {
     throw new TypeError(
-      "ControllerDaemonOptions.webhook.platform must be 'github', 'forgejo', or 'gitea'" +
-        ((options.webhook.platform as string) === "gitlab"
-          ? " (gitlab intake composition is not wired into the daemon yet, #1677)"
-          : ""),
+      "ControllerDaemonOptions.webhook.platform must be 'github', 'forgejo', 'gitea', or 'gitlab'",
     );
   }
   if (
@@ -1330,10 +1325,7 @@ export async function startControllerDaemon(
     !isDaemonServedPlatform(options.reconcile.platform)
   ) {
     throw new TypeError(
-      "ControllerDaemonOptions.reconcile.platform must be 'github', 'forgejo', or 'gitea'" +
-        ((options.reconcile.platform as string) === "gitlab"
-          ? " (gitlab reconciliation composition is not wired into the daemon yet, #1677)"
-          : ""),
+      "ControllerDaemonOptions.reconcile.platform must be 'github', 'forgejo', 'gitea', or 'gitlab'",
     );
   }
   // When the daemon binds an integration name, the name must name exactly

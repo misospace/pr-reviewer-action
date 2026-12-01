@@ -325,6 +325,34 @@ test("runCiWait: missing token/repo/PR is a soft skip on stderr", async () => {
   rmSync(h.dir, { recursive: true, force: true });
 });
 
+test("runCiWait: a gitlab lane reads statuses with GITLAB_TOKEN, never a GitHub token (#1677)", async () => {
+  const adapter = fakeAdapter([[{ name: "unit-tests", state: "success" }]]);
+  const h = harness(adapter, {
+    PLATFORM: "gitlab",
+    GH_TOKEN: "",
+    GITHUB_TOKEN: "",
+    GITLAB_TOKEN: "glpat-token",
+    GITLAB_API_URL: "https://gitlab.example",
+  });
+  assert.equal(await runCiWait(h.deps), 0);
+  assert.deepEqual(h.err, []);
+  assert.equal(adapter.calls.length > 0, true, "the gate read the statuses instead of skipping");
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("runCiWait: a gitlab lane without its token is a soft skip naming GITLAB_TOKEN (#1677)", async () => {
+  const h = harness(fakeAdapter([[]]), {
+    PLATFORM: "gitlab",
+    GH_TOKEN: "",
+    GITHUB_TOKEN: "",
+    GITLAB_TOKEN: "",
+  });
+  assert.equal(await runCiWait(h.deps), 0);
+  assert.deepEqual(h.err, ["Missing GITLAB_TOKEN, REPO, or PR_NUMBER for CI status check"]);
+  assert.equal(readFileSync(h.outputFile, "utf8"), "ci_status_skipped=true\n");
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
 test("runCiWait: own workflow identity reaches check-run normalization", async () => {
   const adapter = fakeAdapter([[{ name: "b", state: "success" }]]);
   const h = harness(adapter, { GITHUB_WORKFLOW: "Build workflow", GITHUB_JOB: "test" });

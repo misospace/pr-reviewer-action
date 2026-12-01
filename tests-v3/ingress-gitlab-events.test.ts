@@ -4,7 +4,10 @@ import { PassThrough } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
+  GITLAB_DELIVERY_REPLAY_CAPACITY,
+  GITLAB_DELIVERY_REPLAY_WINDOW_MS,
   computeGitLabWebhookSignatureHeader,
+  createGitLabDeliveryReplaySet,
   createGitLabWebhookHandler,
   dispatchGitLabWebhookEvent,
   parseGitLabWebhookEvent,
@@ -886,4 +889,289 @@ test("handler: a follow_up reaches the router, and a throwing sink gets the fixe
   });
   const res = await runHandler(throwing, { headers: MR_HEADERS, body: MR_OPEN });
   assert.deepEqual(res, { status: 500, body: '{"status":"internal error"}' });
+});
+
+// --- delivery replay refusal (#1677) -----------------------------------------
+
+test("handler: a replayed delivery (same event uuid) is refused without a dispatch (#1677)", async () => {
+  const events: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { events.push(e); } });
+  const headers = { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-uuid-1" };
+  const first = await runHandler(handler, { headers, body: MR_OPEN });
+  assert.equal(first.status, 202);
+  const replay = await runHandler(handler, { headers, body: MR_OPEN });
+  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}' });
+  assert.equal(events.length, 1, "the replay never reaches the sink");
+  assert.equal(replay.body.includes("delivery-uuid-1"), false, "the identity is never echoed");
+});
+
+test("handler: two different deliveries are both processed (#1677)", async () => {
+  const events: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { events.push(e); } });
+  const first = await runHandler(handler, {
+    headers: { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-a" },
+    body: MR_OPEN,
+  });
+  const second = await runHandler(handler, {
+    headers: { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-b" },
+    body: MR_OPEN,
+  });
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  assert.equal(events.length, 2);
+});
+
+test("handler: a delivery whose dispatch failed is not recorded, so its retry is processed (#1677)", async () => {
+  let attempts = 0;
+  const handler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("sink blew up");
+    },
+  });
+  const headers = { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-failed" };
+  const failed = await runHandler(handler, { headers, body: MR_OPEN });
+  assert.equal(failed.status, 500);
+  const retry = await runHandler(handler, { headers, body: MR_OPEN });
+  assert.equal(retry.status, 202, "the retry of a failed dispatch is processed");
+  assert.equal(attempts, 2);
+});
+
+test("handler: a delivery with no identity header is processed every time (#1677)", async () => {
+  const events: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { events.push(e); } });
+  const first = await runHandler(handler, { headers: MR_HEADERS, body: MR_OPEN });
+  const second = await runHandler(handler, { headers: MR_HEADERS, body: MR_OPEN });
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  assert.equal(events.length, 2, "no identity means no replay refusal");
+});
+
+test("handler: the identity is the event uuid, else the webhook id (#1677)", async () => {
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: () => undefined });
+  const withUuid = { ...MR_HEADERS, "x-gitlab-event-uuid": "uuid-1", "webhook-id": "hook-1" };
+  assert.equal((await runHandler(handler, { headers: withUuid, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(handler, { headers: withUuid, body: MR_OPEN })).status, 200, "the uuid is the identity");
+  const withHookId = { ...MR_HEADERS, "webhook-id": "hook-2" };
+  assert.equal((await runHandler(handler, { headers: withHookId, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(handler, { headers: withHookId, body: MR_OPEN })).status, 200, "the webhook id is the fallback");
+});
+
+test("handler: an unauthenticated delivery is refused before the replay check (#1677)", async () => {
+  const events: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { events.push(e); } });
+  const headers = { "x-gitlab-event": "Merge Request Hook", "x-gitlab-event-uuid": "delivery-unauth" };
+  assert.equal((await runHandler(handler, { headers, body: MR_OPEN })).status, 401);
+  assert.equal(events.length, 0);
+  // The refused delivery recorded nothing: the authenticated one is processed.
+  assert.equal((await runHandler(handler, { headers: { ...headers, "x-gitlab-token": TOKEN }, body: MR_OPEN })).status, 202);
+  assert.equal(events.length, 1);
+});
+
+test("handler: a replayed follow_up never reaches the router twice (#1677)", async () => {
+  const routed: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: () => assert.fail("follow_up must not reach onEvent"),
+    router: {
+      handleEvent: async (event) => {
+        routed.push(event);
+        return { kind: "ignored" as const };
+      },
+    },
+  });
+  const headers = { "x-gitlab-event": "Note Hook", "x-gitlab-token": TOKEN, "x-gitlab-event-uuid": "note-uuid" };
+  const body = JSON.stringify(notePayload());
+  assert.equal((await runHandler(handler, { headers, body })).status, 202);
+  const replay = await runHandler(handler, { headers, body });
+  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}' });
+  assert.equal(routed.length, 1);
+});
+
+test("handler: the replay set belongs to the handler, not to the module (#1677)", async () => {
+  const first: CanonicalForgeEvent[] = [];
+  const second: CanonicalForgeEvent[] = [];
+  const handlerA = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { first.push(e); } });
+  const handlerB = createGitLabWebhookHandler({ secret: TOKEN, onEvent: (e) => { second.push(e); } });
+  const headers = { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-shared" };
+  assert.equal((await runHandler(handlerA, { headers, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(handlerB, { headers, body: MR_OPEN })).status, 202, "the other handler has its own state");
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 1);
+});
+
+test("handler: the replay window expires, so an old identity is processed again (#1677)", async () => {
+  let clock = 1_000_000;
+  const events: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    replayClock: () => clock,
+    onEvent: (e) => { events.push(e); },
+  });
+  const headers = { ...MR_HEADERS, "x-gitlab-event-uuid": "delivery-expiring" };
+  assert.equal((await runHandler(handler, { headers, body: MR_OPEN })).status, 202);
+  clock += GITLAB_DELIVERY_REPLAY_WINDOW_MS - 1;
+  assert.equal((await runHandler(handler, { headers, body: MR_OPEN })).status, 200, "still inside the window");
+  clock += 1;
+  assert.equal((await runHandler(handler, { headers, body: MR_OPEN })).status, 202, "outside the window");
+  assert.equal(events.length, 2);
+});
+
+test("handler: an ignored delivery records nothing, so its repeat is ignored again (#1677)", async () => {
+  const handler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: () => assert.fail("must not be called"),
+  });
+  const headers = { "x-gitlab-event": "Ping", "x-gitlab-token": TOKEN, "x-gitlab-event-uuid": "ping-uuid" };
+  const first = await runHandler(handler, { headers, body: '{"object_kind":"ping"}' });
+  const second = await runHandler(handler, { headers, body: '{"object_kind":"ping"}' });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+});
+
+test("handler: in signing mode a duplicate or changed event UUID never re-keys the delivery (#1677)", async () => {
+  const seen: CanonicalForgeEvent[] = [];
+  const handler = createGitLabWebhookHandler({
+    secret: SIGNING_SECRET,
+    onEvent: (event) => { seen.push(event); },
+  });
+  // ONE byte-identical signed delivery, sent under three different unsigned headers.
+  const signed = signedHeaders(MR_OPEN);
+  const base = { "x-gitlab-event": "Merge Request Hook", ...signed };
+  assert.equal((await runHandler(handler, { headers: { ...base, "x-gitlab-event-uuid": ["uuid-a", "uuid-b"] }, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(handler, { headers: { ...base, "x-gitlab-event-uuid": "uuid-swapped" }, body: MR_OPEN })).status, 200, "the signed webhook-id keys the replay");
+  assert.equal((await runHandler(handler, { headers: base, body: MR_OPEN })).status, 200);
+  assert.equal(seen.length, 1);
+
+  const secretSeen: CanonicalForgeEvent[] = [];
+  const secretHandler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: (event) => { secretSeen.push(event); },
+  });
+  const ambiguous = { ...MR_HEADERS, "x-gitlab-event-uuid": ["uuid-a", "uuid-b"] };
+  assert.equal((await runHandler(secretHandler, { headers: ambiguous, body: MR_OPEN })).status, 202);
+  assert.equal((await runHandler(secretHandler, { headers: ambiguous, body: MR_OPEN })).status, 202, "an ambiguous header array contributes no identity to key");
+  assert.equal(secretSeen.length, 2);
+});
+
+test("dispatch: a replayed identity is refused without a dispatch (#1677)", async () => {
+  const replaySet = createGitLabDeliveryReplaySet(() => 0);
+  const seen: CanonicalForgeEvent[] = [];
+  const options = {
+    secret: TOKEN,
+    onEvent: (event: CanonicalForgeEvent) => { seen.push(event); },
+    replaySet,
+  };
+  const first = await dispatchGitLabWebhookEvent(delivery(MR_OPEN, { eventUuidHeader: "uuid-core" }), options);
+  assert.deepEqual(first, { status: "accepted", kind: "pr_opened" });
+  const replay = await dispatchGitLabWebhookEvent(delivery(MR_OPEN, { eventUuidHeader: "uuid-core" }), options);
+  assert.deepEqual(replay, { status: "ignored" });
+  assert.equal(seen.length, 1);
+});
+
+test("dispatch: SIGNING mode keys the replay by the signed webhook-id, never by the unsigned UUID (#1677)", async () => {
+  const replaySet = createGitLabDeliveryReplaySet();
+  const seen: CanonicalForgeEvent[] = [];
+  const options = {
+    secret: SIGNING_SECRET,
+    onEvent: (event: CanonicalForgeEvent) => { seen.push(event); },
+    replaySet,
+  };
+  // ONE authenticated delivery: body, webhook-id, timestamp and signature fixed.
+  const signed = signedDelivery(MR_OPEN);
+  assert.deepEqual(await dispatchGitLabWebhookEvent({ ...signed, eventUuidHeader: "uuid-original" }, options),
+    { status: "accepted", kind: "pr_opened" });
+
+  const swapped = await dispatchGitLabWebhookEvent({ ...signed, eventUuidHeader: "uuid-swapped" }, options);
+  assert.deepEqual(swapped, { status: "ignored" }, "a new unsigned UUID cannot re-key the authenticated delivery");
+  assert.deepEqual(await dispatchGitLabWebhookEvent({ ...signed }, options), { status: "ignored" }, "the UUID is not required to key it");
+  assert.equal(seen.length, 1, "no second dispatch, and no follow-up router work");
+
+  // A genuinely different authenticated delivery — re-signed under its own id — still dispatches.
+  const ts = String(nowSec());
+  const otherId = "whtest_01JGOTHERDELIVERY";
+  assert.deepEqual(await dispatchGitLabWebhookEvent({
+    ...signed,
+    webhookIdHeader: otherId,
+    webhookTimestampHeader: ts,
+    webhookSignatureHeader: sig(otherId, ts, MR_OPEN),
+  }, options), { status: "accepted", kind: "pr_opened" });
+  assert.equal(seen.length, 2);
+});
+
+test("dispatch: SECRET mode keys by the delivery UUID and falls back to webhook-id (#1677)", async () => {
+  const replaySet = createGitLabDeliveryReplaySet();
+  const seen: CanonicalForgeEvent[] = [];
+  const options = {
+    secret: TOKEN,
+    onEvent: (event: CanonicalForgeEvent) => { seen.push(event); },
+    replaySet,
+  };
+  const unsigned = { ...delivery(MR_OPEN), webhookIdHeader: "whtest_unsigned_001" };
+  assert.deepEqual(await dispatchGitLabWebhookEvent(unsigned, options), { status: "accepted", kind: "pr_opened" });
+  assert.deepEqual(await dispatchGitLabWebhookEvent(unsigned, options), { status: "ignored" }, "webhook-id alone keys it");
+  assert.equal(seen.length, 1);
+});
+
+test("dispatch: concurrent deliveries of one identity dispatch exactly once (#1677)", async () => {
+  const replaySet = createGitLabDeliveryReplaySet();
+  const seen: CanonicalForgeEvent[] = [];
+  let openGate: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { openGate = resolve; });
+  const options = {
+    secret: TOKEN,
+    onEvent: async (event: CanonicalForgeEvent) => {
+      await gate;
+      seen.push(event);
+    },
+    replaySet,
+  };
+  const first = dispatchGitLabWebhookEvent(delivery(MR_OPEN, { eventUuidHeader: "uuid-race" }), options);
+  const second = dispatchGitLabWebhookEvent(delivery(MR_OPEN, { eventUuidHeader: "uuid-race" }), options);
+  openGate();
+  assert.deepEqual(await first, { status: "accepted", kind: "pr_opened" });
+  assert.deepEqual(await second, { status: "ignored" }, "the second delivery cannot pass while the first holds the claim");
+  assert.equal(seen.length, 1);
+});
+
+test("dispatch: a failed dispatch gives its claim back, so the retry is processed (#1677)", async () => {
+  const replaySet = createGitLabDeliveryReplaySet();
+  let attempts = 0;
+  const options = {
+    secret: SIGNING_SECRET,
+    onEvent: () => {
+      attempts += 1;
+      throw new Error("lane unavailable");
+    },
+    replaySet,
+  };
+  const signed = { ...signedDelivery(MR_OPEN), eventUuidHeader: "uuid-retry" };
+  assert.deepEqual(await dispatchGitLabWebhookEvent(signed, options), { status: "error" });
+  assert.deepEqual(await dispatchGitLabWebhookEvent(signed, options), { status: "error" }, "the retry dispatches again, it is not swallowed as a replay");
+  assert.equal(attempts, 2);
+});
+
+test("a claim expires with the window, so the same identity becomes claimable again (#1677)", () => {
+  let clock = 0;
+  const set = createGitLabDeliveryReplaySet(() => clock);
+  assert.equal(set.claim("delivery-expiring"), true);
+  clock = GITLAB_DELIVERY_REPLAY_WINDOW_MS - 1;
+  assert.equal(set.claim("delivery-expiring"), false, "still inside the window");
+  clock = GITLAB_DELIVERY_REPLAY_WINDOW_MS;
+  assert.equal(set.has("delivery-expiring"), false);
+  assert.equal(set.claim("delivery-expiring"), true, "outside the window the identity is new again");
+});
+
+test("the replay set evicts the oldest identity over its capacity and releases claims (#1677)", () => {
+  const set = createGitLabDeliveryReplaySet(() => 0);
+  for (let i = 0; i < GITLAB_DELIVERY_REPLAY_CAPACITY; i += 1) set.claim(`delivery-${i}`);
+  assert.equal(set.has("delivery-0"), true);
+  assert.equal(set.claim("delivery-overflow"), true);
+  assert.equal(set.has("delivery-0"), false, "the oldest entry is evicted");
+  assert.equal(set.has("delivery-1"), true);
+  assert.equal(set.claim("delivery-1"), false, "a live claim is not claimable twice");
+  set.release("delivery-1");
+  assert.equal(set.has("delivery-1"), false);
+  assert.equal(set.claim("delivery-1"), true);
 });

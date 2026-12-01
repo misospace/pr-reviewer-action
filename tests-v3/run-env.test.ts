@@ -123,18 +123,22 @@ test("validateStageEnv fails closed with the v2 messages on missing bindings", (
   assert.equal(validateStageEnv({ ...empty, REPO: "o/r", PR_NUMBER: "1", AI_BASE_URL: "u", AI_MODEL: "m", GH_TOKEN: "t", REPOSITORY_SKILLS_PATHS: "[]" } as never), null);
 });
 
-test("validateStageEnv refuses a resolved gitlab run with the #1677 composition message, never a token demand", () => {
+test("validateStageEnv demands the GitLab credential family for a resolved gitlab run, never a GitHub token (#1677)", () => {
   const config = loadConfig(contract, { "github-token": "t", "ai-base-url": "u", "ai-model": "m" });
   const empty = stageEnvFromConfig(config);
   const base = { ...empty, REPO: "o/r", PR_NUMBER: "1", AI_BASE_URL: "u", AI_MODEL: "m" };
-  // A declared GitLab run must NOT be gated on a GitHub token it can never
-  // use; the refusal names the missing composition (#1677) in every token
-  // state, GH_TOKEN present or absent.
+  // A GitLab run is gated on the GitLab family — the token AND the instance
+  // endpoint (GitLab has no default instance) — and a GitHub token never
+  // satisfies that demand.
   const refusal = validateStageEnv({ ...base, PLATFORM: "gitlab" } as never) ?? "";
-  assert.match(refusal, /gitlab/i);
-  assert.match(refusal, /#1677/);
+  assert.match(refusal, /GitLab token/);
   assert.doesNotMatch(refusal, /GitHub token/);
   assert.equal(validateStageEnv({ ...base, PLATFORM: "gitlab", GH_TOKEN: "t" } as never) ?? "", refusal);
+  assert.match(validateStageEnv({ ...base, PLATFORM: "gitlab", GITLAB_TOKEN: "g" } as never) ?? "", /GITLAB_API_URL/);
+  assert.equal(
+    validateStageEnv({ ...base, PLATFORM: "gitlab", GITLAB_TOKEN: "g", GITLAB_API_URL: "https://gitlab.example" } as never),
+    null,
+  );
 });
 
 test("eval fixture keys survive the stage-env projection and yield the offline adapter", async () => {

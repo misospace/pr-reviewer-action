@@ -11,13 +11,14 @@
  *
  * ONE PLATFORM PER INSTANCE (the daemon's invariant): the instance config's
  * `forges` entries must describe exactly one platform, and this module
- * composes the capability for that platform only. `github` and the Gitea
- * family (`forgejo`, and `gitea` under its own identity — #1682) are the
- * served stacks; a Gitea-family composition is ONE adapter set, never a
- * fork of it per identity. A requested platform the composition cannot
- * serve (no GitHub App material, no Forgejo/Gitea token) fails
- * CLOSED at startup — the daemon never runs with a forge capability that
- * cannot act on its own intake.
+ * composes the capability for that platform only. `github`, the Gitea
+ * family (`forgejo`, and `gitea` under its own identity — #1682) and
+ * `gitlab` (its own wire family, #1677) are the served stacks; a
+ * Gitea-family composition is ONE adapter set, never a fork of it per
+ * identity. A requested platform the composition cannot serve (no GitHub
+ * App material, no Forgejo/Gitea token, no GitLab token) fails CLOSED at
+ * startup — the daemon never runs with a forge capability that cannot act
+ * on its own intake.
  *
  * Secret discipline: material enters through the environment, is bound to
  * the ONE validated origin inside the platform seams, and never appears in
@@ -30,19 +31,27 @@
 import type { FetchLike } from "../platform/http.js";
 import { requestJson } from "../platform/http.js";
 import { parsePlatformBaseUrl, GITHUB_API_BASE } from "../platform/urls.js";
-import { parseRepoRef, repoScopedUrl } from "../platform/repo-ref.js";
+import { parseGitLabProjectPath, parseRepoRef, repoScopedUrl } from "../platform/repo-ref.js";
 import { GitHubAdapter } from "../platform/github.js";
 import { ForgejoAdapter } from "../platform/forgejo.js";
+import {
+  GitLabAdapter,
+  gitlabAuthenticatedIdentity,
+  gitlabMemberPermission,
+  gitlabMergeRequestNoteBody,
+  gitlabPrStateWord,
+} from "../platform/gitlab.js";
 import { forgeProductLabel } from "../platform/forge-identity.js";
 import { declaredFamilyForge } from "../platform/resolve.js";
 import {
   GitHubPublishApi,
   ForgejoPublishApi,
+  GitLabPublishApi,
 } from "../platform/publish-api.js";
 import { GitHubAppAuthenticator, isValidInstallationId } from "../ingress/github-app-auth.js";
 import { GitHubAppCapabilityClient } from "../ingress/github-app-client.js";
 import { ForgejoIngressClient } from "../ingress/api-client.js";
-import { buildCloneCredential } from "../ingress/clone-credentials.js";
+import { buildCloneCredential, buildGitLabCloneCredential } from "../ingress/clone-credentials.js";
 import { toFetchCredentials } from "../acquisition/git-env.js";
 import { MirrorCache } from "../acquisition/mirror.js";
 import { deriveIsFork, derivePrStateReading, type PrStateReading } from "../platform/pr.js";
@@ -62,6 +71,7 @@ export const CONTROLLER_STICKY_MARKER = DEFAULT_MANAGED_MARKER;
  * forge-write references in the durable record — never credentials). */
 const GITHUB_PUBLICATION_PREFIX = "github-comment:";
 const FORGEJO_PUBLICATION_PREFIX = "forgejo-comment:";
+const GITLAB_PUBLICATION_PREFIX = "gitlab-comment:";
 
 /** GitHub's API base and its web origin: the clone URL lives on the WEB
  * host, never on the API host (`api.github.com` serves no git protocol). */
@@ -185,21 +195,22 @@ function repoRefOf(repoFullName: string): { readonly owner: string; readonly nam
 
 /** The composed forge surface for one platform. */
 export interface ComposedForge {
-  /** The CANONICAL forge platform this composition serves: `github` or
-   * `forgejo`. It is the value every canonical record carries (the
-   * generation id, the job, the durable state), so it never carries the
-   * `gitea` identity: a `gitea` composition (#1682) serves the same
+  /** The CANONICAL forge platform this composition serves: `github`,
+   * `forgejo` or `gitlab`. It is the value every canonical record carries
+   * (the generation id, the job, the durable state), so it never carries
+   * the `gitea` identity: a `gitea` composition (#1682) serves the same
    * Gitea-family adapters as `forgejo` — Forgejo is a Gitea fork, and the
    * REST `/api/v1`, webhook, and clone surfaces the adapters use are the
    * compatible ones — and reports the `forgejo` family here, exactly as
-   * before #1682. */
-  readonly platform: "github" | "forgejo";
+   * before #1682. GitLab is a wire family of its own (#740), so its
+   * canonical platform and its identity coincide. */
+  readonly platform: "github" | "forgejo" | "gitlab";
   /** The CONFIGURED identity (#1682): `gitea` for a Gitea instance, whose
    * composition serves the Forgejo-compatible adapters under its own
    * identity. Diagnostics, labels, and operator-facing descriptions read
    * this field. It is never a canonical platform, so a consumer of this
    * type cannot write it into a canonical record. */
-  readonly identity: "github" | "forgejo" | "gitea";
+  readonly identity: "github" | "forgejo" | "gitea" | "gitlab";
   readonly capability: ControllerForgeCapability;
   readonly followUp: FollowUpForgeAdapter;
   /** The reviewer's own authenticated identity probe (the follow-up
@@ -239,10 +250,12 @@ export interface ComposedForge {
 export interface ForgeCompositionInput {
   /** The configured identity platform. `gitea` composes the `forgejo`
    * adapters under the `gitea` identity (#1682): one Gitea-family stack,
-   * never a Gitea fork of the adapter code. */
-  readonly platform: "github" | "forgejo" | "gitea";
+   * never a Gitea fork of the adapter code. `gitlab` composes the GitLab
+   * adapters under the `gitlab` identity (#1677). */
+  readonly platform: "github" | "forgejo" | "gitea" | "gitlab";
   /** The forge integration endpoint from the instance config (validated:
-   * absolute http(s), no embedded credentials). */
+   * absolute http(s), no embedded credentials). For GitLab this is the
+   * instance WEB BASE — the REST adapters append `/api/v4` themselves. */
   readonly endpoint: string;
   /** The controller-owned workspace cache root (#732 mirrors). */
   readonly workspaceCacheRoot: string;
@@ -257,6 +270,12 @@ export interface ForgeCompositionInput {
    * (`forgejoTokenFromEnv`, whose `authorized_integration` rejection applies
    * to both #1682 — Gitea has no Forgejo "authorized integration"). */
   readonly forgejoToken?: string;
+  /** The RAW GitLab token (required when platform is `gitlab`); resolved by
+   * the caller from the environment (`gitlabTokenFromEnv`). It is the raw
+   * access token: the GitLab adapters attach it themselves as the
+   * `PRIVATE-TOKEN` header, so it is never wrapped in a `Bearer` scheme and
+   * never travels in a URL. */
+  readonly gitlabToken?: string;
   readonly fetchImpl?: FetchLike;
 }
 
@@ -271,6 +290,18 @@ export function composeForgeCapability(input: ForgeCompositionInput): ComposedFo
       );
     }
     return composeGitHub(input);
+  }
+  // #1677: GitLab is a wire family of its own (`/api/v4`, `PRIVATE-TOKEN`,
+  // nested project paths, MR notes) — it never composes on another family's
+  // adapters, and a missing token is a STARTUP refusal naming the variable
+  // the operator has to set.
+  if (input.platform === "gitlab") {
+    if (input.gitlabToken === undefined) {
+      throw new Error(
+        "the instance config serves gitlab but no GitLab token is configured (GITLAB_TOKEN)",
+      );
+    }
+    return composeGitLab(input);
   }
   if (input.forgejoToken === undefined) {
     throw new Error(
@@ -785,5 +816,220 @@ function composeForgejo(input: ForgeCompositionInput): ComposedForge {
     listOpenPullRequests: (repo) => ingress.listOpenPullRequests(repo),
     pollInstallationId: "",
     describe: () => `${identity} via ${ingress.endpoints.origin}`,
+  };
+}
+
+// ── GitLab (its own wire family, #740/#1677) ──────────────────────────────
+
+/** A plain object (never an array) — the shape the payload reads below
+ * require before a field is read. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function composeGitLab(input: ForgeCompositionInput): ComposedForge {
+  const endpoint = input.endpoint;
+  // The RAW access token: the platform seam's own adapters attach it as
+  // the `PRIVATE-TOKEN` header, so it is never wrapped in a `Bearer`
+  // scheme, never in a URL, and never in a diagnostic.
+  const token = input.gitlabToken!;
+  // The instance WEB BASE: the platform seam's adapters append `/api/v4`
+  // themselves, so a configured base that already carries the API path
+  // would address an endpoint that does not exist. Refused at startup (a
+  // misconfiguration is caught on the configuration, not on the first
+  // read).
+  const { base, origin } = parsePlatformBaseUrl(endpoint, "GitLab endpoint");
+  if (base.endsWith("/api/v4")) {
+    throw new Error(
+      "the instance config serves gitlab but its endpoint already carries the GitLab API path (/api/v4): the platform adapters append it themselves",
+    );
+  }
+  /** The seam options every GitLab read of this composition shares: the
+   * web base, the raw token, and the injected transport. */
+  const seam = {
+    baseUrl: endpoint,
+    token,
+    ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+  };
+
+  const adapterFor = (repo: string, prNumber: string): GitLabAdapter =>
+    new GitLabAdapter({
+      repo,
+      prNumber,
+      baseUrl: endpoint,
+      token,
+      ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+    });
+
+  const publishApiFor = (repo: string, prNumber: string): GitLabPublishApi =>
+    new GitLabPublishApi({
+      repo,
+      prNumber,
+      token,
+      baseUrl: endpoint,
+      ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+    });
+
+  /** The project's merge request, read through the platform adapter (the
+   * GitHub-PR shape the shared derivation consumes). A failed or unusable
+   * read is `null` — the same contract the GitHub composition's
+   * authenticated read has — never a fabricated pull request. */
+  const readPr = async (repo: string, prNumber: number): Promise<unknown | null> => {
+    try {
+      return await adapterFor(repo, String(prNumber)).getPr();
+    } catch {
+      return null;
+    }
+  };
+
+  const capability: ControllerForgeCapability = {
+    async mirrorFor(job: ReviewJob): Promise<MirrorCache> {
+      // A GitLab repository identity is a NESTED project path
+      // (`group/subgroup/project`), so the two-segment repository grammar
+      // cannot address it.
+      const path = parseGitLabProjectPath(job.repoFullName);
+      if (path === null) {
+        throw new Error("the GitLab project path is not a usable nested project identity");
+      }
+      const credential = buildGitLabCloneCredential(endpoint, path, token);
+      if (credential === null) {
+        throw new Error(`no clone endpoint could be resolved for the GitLab project ${path}`);
+      }
+      const credentials = toFetchCredentials(credential);
+      if (credentials === null) {
+        throw new Error(`no clone credential could be built for the GitLab project ${path}`);
+      }
+      return new MirrorCache({
+        rootDir: input.workspaceCacheRoot,
+        platform: "gitlab",
+        repoFullName: job.repoFullName,
+        cloneUrl: credentials.cloneUrl,
+        credentials,
+      });
+    },
+    async currentHeadSha(job: ReviewJob): Promise<string | null> {
+      const identity = prIdentityFromPayload(await readPr(job.repoFullName, job.prNumber));
+      return identity !== null && identity.headSha !== "" ? identity.headSha : null;
+    },
+    async readPrIdentity(target: {
+      readonly repoFullName: string;
+      readonly prNumber: number;
+      readonly installationId: string;
+    }): Promise<{
+      readonly headSha: string;
+      readonly prId: number;
+      readonly baseSha: string;
+      readonly fork: boolean;
+    } | null> {
+      // The GitLab family authenticates with its STATIC token, so the
+      // installation id is irrelevant here: the same adapter read the
+      // sibling methods use, one derivation.
+      return prIdentityFromPayload(await readPr(target.repoFullName, target.prNumber));
+    },
+    async publish(input_: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+      readonly publicationId: string;
+    }> {
+      const api = publishApiFor(input_.job.repoFullName, String(input_.job.prNumber));
+      const written = await api.upsertStickyComment(
+        CONTROLLER_STICKY_MARKER,
+        renderDurableResultBody(CONTROLLER_STICKY_MARKER, input_.resultPayload),
+      );
+      if (!written.ok) throw new Error(`the gitlab publication failed: ${written.error ?? "unknown error"}`);
+      return { publicationId: `${GITLAB_PUBLICATION_PREFIX}${written.commentId ?? "unknown"}` };
+    },
+  };
+
+  const followUp: FollowUpForgeAdapter = {
+    async readPermission(repoFullName: string, login: string): Promise<AuthorityReading | null> {
+      const path = parseGitLabProjectPath(repoFullName);
+      if (path === null) return null;
+      const membership = await gitlabMemberPermission({ ...seam, repo: path, login });
+      if (!membership.ok) {
+        // An account that resolves to nothing, and a membership payload
+        // that carries no usable access level, prove NOTHING (null); a
+        // membership the caller may not SEE is a failed read — never the
+        // forge's "not a member" answer.
+        if (membership.reason === "unknown-account" || membership.reason === "unusable-payload") {
+          return null;
+        }
+        throw new Error(
+          membership.status > 0
+            ? `the GitLab permission read failed with status ${membership.status}`
+            : "the GitLab permission read failed",
+        );
+      }
+      // The SUBJECT is the membership payload's own account, never the
+      // lookup's input: the shared authority classifier fails closed when
+      // the subject is not the actor.
+      return authorityReadingFromPayload({
+        permission: membership.permission,
+        role_name: "",
+        user: { login: membership.subjectLogin },
+      });
+    },
+    async readComment(repoFullName: string, commentId: string): Promise<string> {
+      const path = parseGitLabProjectPath(repoFullName);
+      if (path === null) throw new Error("invalid GitLab project path");
+      if (!/^[1-9][0-9]{0,18}$/.test(commentId)) {
+        throw new Error("invalid comment id");
+      }
+      const body = await gitlabMergeRequestNoteBody({ ...seam, repo: path, commentId });
+      if (body === null) throw new Error("the GitLab comment read found no such note");
+      if (body === "") throw new Error("the GitLab comment read returned no body");
+      return body;
+    },
+    async fetchThreadComments(repoFullName: string, prNumber: number): Promise<readonly unknown[]> {
+      const listed = await adapterFor(repoFullName, String(prNumber)).listPrConversationComments();
+      if (!listed.ok) throw new Error(`the thread read failed: ${listed.error}`);
+      return listed.data;
+    },
+    async readPrState(repoFullName: string, prNumber: number): Promise<PrStateReading> {
+      const pr = await readPr(repoFullName, prNumber);
+      if (!isRecord(pr)) return derivePrStateReading(pr);
+      return derivePrStateReading({ ...pr, state: gitlabPrStateWord(pr.state) });
+    },
+    async postComment(repoFullName: string, prNumber: number, body: string): Promise<boolean> {
+      const posted = await publishApiFor(repoFullName, String(prNumber)).postIssueComment(body);
+      return posted.ok === true && posted.created === true;
+    },
+    async resolveHeadSha(repoFullName: string, prNumber: number): Promise<string | null> {
+      const pr = await readPr(repoFullName, prNumber);
+      if (!isRecord(pr)) return null;
+      const head = pr.head;
+      const sha = isRecord(head) ? head.sha : undefined;
+      return typeof sha === "string" && sha !== "" ? sha : null;
+    },
+    async resolvePrIdentity(repoFullName: string, prNumber: number): Promise<{ prId: number; baseSha: string } | null> {
+      const pr = await readPr(repoFullName, prNumber);
+      if (!isRecord(pr)) return null;
+      const id = typeof pr.id === "number" && Number.isSafeInteger(pr.id) ? pr.id : 0;
+      const base = isRecord(pr.base) ? pr.base.sha : undefined;
+      return {
+        prId: id,
+        baseSha: typeof base === "string" ? base : "",
+      };
+    },
+  };
+
+  return {
+    // GitLab is a wire family of its own: the canonical platform and the
+    // configured identity coincide.
+    platform: "gitlab",
+    identity: "gitlab",
+    capability,
+    followUp,
+    botLogin: async () => await gitlabAuthenticatedIdentity(seam),
+    listOpenPullRequests: async (repo: string) => {
+      const path = parseGitLabProjectPath(repo);
+      if (path === null) {
+        return { ok: false as const, error: "invalid GitLab project path" };
+      }
+      const listed = await adapterFor(path, "0").listOpenMergeRequests();
+      return listed.ok
+        ? { ok: true as const, data: listed.data }
+        : { ok: false as const, error: listed.error };
+    },
+    pollInstallationId: "",
+    describe: () => `gitlab via ${origin}`,
   };
 }

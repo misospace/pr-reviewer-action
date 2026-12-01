@@ -54,6 +54,11 @@
  *   (#1682: one family, one token env; the declared product decides the
  *   refusal — a Gitea instance fails closed on the Forgejo-only
  *   `authorized_integration` mode).
+ * - `GITLAB_TOKEN` (the platform seam's own helper, `gitlabTokenFromEnv`):
+ *   the GitLab access token when the instance serves `gitlab` (#1677). The
+ *   token is the RAW access token — the GitLab adapters attach it as the
+ *   `PRIVATE-TOKEN` header themselves — and a GitLab instance fails closed
+ *   on the Forgejo/Gitea-family auth settings.
  * - `PR_REVIEWER_CREDENTIAL_<REF>`: the #735 credential material for each
  *   opaque reference the instance config names (model-profile credentials;
  *   the reference is uppercased with every non-alphanumeric character
@@ -87,6 +92,7 @@ import {
 } from "../config/instance-config.js";
 import type { ApiFormat } from "../config/types.js";
 import { forgeProductLabel, forgeTokenFromEnv } from "../platform/forge-identity.js";
+import { gitlabTokenFromEnv } from "../platform/gitlab-auth.js";
 import type { FetchLike } from "../platform/http.js";
 import { parseRepoRef } from "../platform/repo-ref.js";
 import {
@@ -315,7 +321,7 @@ interface StartupConfig {
   /** The configured identity platform (#1682: `gitea` is a Gitea-family
    * identity served by the Forgejo-compatible stack). Canonical jobs,
    * events, and credential scopes stay in the `forgeFamily` of this value. */
-  readonly platform: "github" | "forgejo" | "gitea";
+  readonly platform: "github" | "forgejo" | "gitea" | "gitlab";
   readonly forgeEndpoint: string;
   readonly controlPlaneDsn: string;
   readonly durableStateDir: string;
@@ -328,6 +334,9 @@ interface StartupConfig {
   readonly githubAppPrivateKeyPem: string;
   readonly githubInstallationId: string;
   readonly forgejoToken: string;
+  /** The RAW GitLab access token when the instance serves `gitlab`
+   * (#1677); "" on every other platform. */
+  readonly gitlabToken: string;
   readonly followUpModel: string;
   readonly followUpMentions: readonly string[];
   readonly modelCredentialMaterial: ReadonlyMap<string, string>;
@@ -438,23 +447,13 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
   }
   const platform = instance.forges[0]!.kind;
   const forgeEndpoint = instance.forges[0]!.endpoint;
-  if (platform === "gitlab") {
-    // #740: the GitLab adapter stack (ingress intake, read/publish
-    // adapters) exists at the platform seam, but the controller daemon's
-    // capability composition, credential wiring and reconciliation for
-    // GitLab are not landed yet. Refuse at startup — the daemon must
-    // never compose a GitLab instance on another family's adapters.
-    throw new StartupRefusal(
-      "the instance config declares a gitlab forge integration, but controller-daemon GitLab composition is not wired yet (#1677)",
-      2,
-    );
-  }
 
   // ── forge material (platform-specific, fail closed).
   let githubAppId = "";
   let githubAppPrivateKeyPem = "";
   let githubInstallationId = "";
   let forgejoToken = "";
+  let gitlabToken = "";
   if (platform === "github") {
     githubAppId = env.PR_REVIEWER_GITHUB_APP_ID ?? "";
     if (!/^[1-9][0-9]{0,18}$/.test(githubAppId)) {
@@ -488,6 +487,28 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
         2,
       );
     }
+  } else if (platform === "gitlab") {
+    // #1677: GitLab is a wire family of its own — the token is the RAW
+    // access token (the platform seam's adapters attach it as the
+    // `PRIVATE-TOKEN` header themselves), and the seam's own reader owns
+    // the cross-family refusal: a GitLab instance that carries the
+    // Forgejo/Gitea-family auth settings fails closed with THAT reason,
+    // not with a misleading "no token". The `PLATFORM` the reader sees is
+    // the DECLARED one, so the refusal applies in the daemon exactly as it
+    // does in the Action lane.
+    let token: string | undefined;
+    try {
+      token = gitlabTokenFromEnv({ ...env, PLATFORM: "gitlab" });
+    } catch (error) {
+      throw new StartupRefusal(errorMessage(error), 2);
+    }
+    if (token === undefined) {
+      throw new StartupRefusal(
+        "the instance config serves gitlab but no GitLab token is configured (GITLAB_TOKEN)",
+        2,
+      );
+    }
+    gitlabToken = token;
   } else {
     // #1682: `forgejo` and `gitea` are one family — the token env contract
     // is shared (FORGEJO_TOKEN) — but the DECLARED product decides what the
@@ -666,6 +687,7 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
     githubAppPrivateKeyPem,
     githubInstallationId,
     forgejoToken,
+    gitlabToken,
     followUpModel: env.PR_REVIEWER_FOLLOWUP_MODEL ?? "",
     followUpMentions: (env.PR_REVIEWER_FOLLOWUP_MENTIONS ?? "")
       .split(",")
@@ -723,7 +745,7 @@ function createAdminDeps(deps: {
   readonly instance: InstanceConfig;
   /** The configured identity platform (a diagnostics string — `gitea` is
    * reported as configured, #1682). */
-  readonly platform: "github" | "forgejo" | "gitea";
+  readonly platform: "github" | "forgejo" | "gitea" | "gitlab";
   readonly auditPath: string;
 }): ControllerAdminDeps {
   const audit = (line: string): void => {
@@ -1411,7 +1433,9 @@ export async function controllerMain(
                 ? { githubPollInstallationId: startup.githubInstallationId }
                 : {}),
             }
-          : { forgejoToken: startup.forgejoToken }),
+          : startup.platform === "gitlab"
+            ? { gitlabToken: startup.gitlabToken }
+            : { forgejoToken: startup.forgejoToken }),
         ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       });
       forge = composedForge.capability;
