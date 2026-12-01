@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { validateContract } from "../src/config/contract.js";
+import { decideAdoption } from "../src/config/adoption.js";
+import { normalizeGitLabProjectPath } from "../src/events/normalize.js";
 import {
   forgeFamily,
   MAX_INSTANCE_CONFIG_BYTES,
@@ -685,6 +687,46 @@ test("adoption list entries are case-canonicalized at validation (#1783)", () =>
   // Duplicate detection runs on the canonical forms, not the raw spellings.
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["MyOrg/repo", "myorg/Repo"] } }, "duplicate identities");
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", denylist: ["Owner/Repo", "owner/repo"] } }, "duplicate identities");
+});
+
+test("adoption lists accept nested GitLab project paths and still refuse malformed ones (#1810)", () => {
+  const ok = validate({
+    ...baseInstance(),
+    adoption: {
+      mode: "allowlist",
+      allowlist: ["Group/Project", "Ops/Platform/Svc", "a/b/c/d"],
+      denylist: ["Legacy/Old/Repo"],
+      "discovered-default": "adopt",
+    },
+  });
+  // A nested path is accepted and lowercased to the exact form a GitLab event
+  // identity carries, so decideAdoption's exact-equality match needs no change.
+  assert.deepEqual([...ok.adoption.allowlist], ["group/project", "ops/platform/svc", "a/b/c/d"]);
+  assert.deepEqual([...ok.adoption.denylist], ["legacy/old/repo"]);
+  // The stored canonical form IS normalizeGitLabProjectPath of the same input.
+  assert.deepEqual(
+    [...ok.adoption.allowlist],
+    ["Group/Project", "Ops/Platform/Svc", "a/b/c/d"].map(normalizeGitLabProjectPath),
+  );
+  // A stored nested entry matches the lowercased event identity end to end.
+  const repo = (identity: string) => ({ identity, operatorOptedIn: false, operatorOptedOut: false, repositoryConfigEnabled: null });
+  assert.equal(decideAdoption(ok.adoption, repo("ops/platform/svc")).state, "enabled");
+  assert.equal(decideAdoption(ok.adoption, repo("group/other")).state, "discovered");
+  assert.equal(decideAdoption({ ...ok.adoption, mode: "all_allowed" }, repo("legacy/old/repo")).state, "disabled");
+  // Duplicate detection runs on canonical nested forms, not raw spellings.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["Ops/Platform/Svc", "ops/PLATFORM/svc"] } }, "duplicate identities");
+  // Malformed nested candidates stay refused by the same grammar.
+  for (const bad of ["repo", "a//b", "a/b/", "/a/b", "a/../b", "a/./b", "a/b c"]) {
+    expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: [bad] } }, "repository identity");
+  }
+  // The rejection message describes the widened grammar, not owner/name only.
+  assert.throws(
+    () => validate({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["repo"] } }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return message.includes("nested") && !message.includes("must be an 'owner/name' repository identity");
+    },
+  );
 });
 
 test("queue and storage are bounded", () => {

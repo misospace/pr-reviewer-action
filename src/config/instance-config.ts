@@ -41,8 +41,8 @@
  */
 
 import { parse as parseYaml } from "yaml";
-import { normalizeRepoFullName } from "../platform/repo-identity.js";
-import { parseRepoRef } from "../platform/repo-ref.js";
+import { parseGitLabProjectPath } from "../platform/repo-ref.js";
+import { normalizeGitLabProjectPath } from "../events/normalize.js";
 import { forgeWireFamily, isForgeId, type ForgeId } from "../platform/resolve.js";
 import type { ActionContract } from "./contract.js";
 import type { AdoptionPolicy } from "./adoption.js";
@@ -740,16 +740,19 @@ function validateAdoption(value: unknown, path: string): AdoptionPolicy {
   }
   const validateList = (listValue: unknown, label: string): readonly string[] => {
     if (listValue === undefined) return Object.freeze([]) as readonly string[];
-    if (!Array.isArray(listValue)) fail(`${path}.${label}`, "must be a list of 'owner/name' strings");
+    if (!Array.isArray(listValue)) fail(`${path}.${label}`, "must be a list of repository identity strings");
     if (listValue.length > MAX_ADOPTION_LIST_ENTRIES) fail(`${path}.${label}`, `must have at most ${MAX_ADOPTION_LIST_ENTRIES} entries`);
     const entries = listValue.map((entry, index) => {
       const text = stringAt(entry, `${path}.${label}[${index}]`);
-      if (parseRepoRef(text) === null) fail(`${path}.${label}[${index}]`, "must be an 'owner/name' repository identity");
-      // Canonicalize case at the validation boundary (#1783): forge event
-      // identities are lowercased by `normalizeRepoFullName`, so a mixed-case
-      // entry must be stored in the same form to compare equal — and the
-      // duplicate check runs on the canonical forms, not the raw spellings.
-      return normalizeRepoFullName(text);
+      // Grammar and identity are separate (#1810). `parseGitLabProjectPath`
+      // accepts the nested `group/subgroup/project` form a GitLab adoption
+      // needs while still rejecting traversal/empty segments; `normalizeGitLabProjectPath`
+      // is the exact canonicalizer GitLab event identities use (and equals
+      // `normalizeRepoFullName` for a valid two-segment GitHub/Forgejo entry),
+      // so a stored entry compares equal to `decideAdoption`'s event identity
+      // and the duplicate check runs on canonical forms, not raw spellings (#1783).
+      if (parseGitLabProjectPath(text) === null) fail(`${path}.${label}[${index}]`, "must be a repository identity (owner/name, or a nested GitLab group/subgroup/project path)");
+      return normalizeGitLabProjectPath(text);
     });
     if (new Set(entries).size !== entries.length) fail(`${path}.${label}`, "contains duplicate identities");
     return Object.freeze(entries) as readonly string[];
