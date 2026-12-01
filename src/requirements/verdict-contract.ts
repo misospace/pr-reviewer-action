@@ -367,7 +367,7 @@ const diagnosticSection = (heading: string, ids: readonly string[], truncated: b
 /**
  * The deterministic correction message for the single bounded
  * serialization-correction turn. Structural only: it names the expected,
- * missing, duplicate and unexpected IDs and demands a re-emit from evidence
+ * missing, duplicate and invalid IDs and demands a re-emit from evidence
  * ALREADY in the conversation — no new investigation, no tools, no semantic
  * tutoring.
  */
@@ -385,11 +385,10 @@ export function renderVerdictContractCorrectionMessage(diagnostics: VerdictContr
     );
   } else {
     lines.push(
-      `requirement_coverage must contain exactly ${diagnostics.expectedCount} row(s) — one per expected ID and no others.`,
+      `requirement_coverage must contain one valid row for each of the ${diagnostics.expectedCount} expected ID(s).`,
       "",
       ...diagnosticSection("Missing", diagnostics.missing, diagnostics.truncated),
       ...diagnosticSection("Duplicate", diagnostics.duplicated, diagnostics.truncated),
-      ...diagnosticSection("Unexpected", diagnostics.unexpected, diagnostics.truncated),
       ...diagnosticSection("Invalid status (must be satisfied, violated, unknown, or not_applicable)", diagnostics.invalidStatus, diagnostics.truncated),
     );
     if (diagnostics.malformedRows > 0) {

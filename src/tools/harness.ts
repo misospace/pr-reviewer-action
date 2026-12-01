@@ -1434,7 +1434,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
               response = correction.response;
               contractCorrection.recovered = true;
             } else {
-              correctionDetail = `still ${correctionDiags.missing.length}/${firstDiags.expectedCount} rows short${correctionDiags.duplicated.length > 0 ? ", duplicated IDs" : ""}${correctionDiags.unexpected.length > 0 ? ", unexpected IDs" : ""}`;
+              correctionDetail = `still ${correctionDiags.missing.length}/${firstDiags.expectedCount} rows short${correctionDiags.duplicated.length > 0 ? ", duplicated IDs" : ""}`;
             }
           } else {
             correctionDetail = `correction turn ${evaluation.reason}: ${evaluation.detail}`;
@@ -5432,6 +5432,5 @@ turnTimeout,
   }
   return { result, exitCode: 0 };
 }
-
 
 

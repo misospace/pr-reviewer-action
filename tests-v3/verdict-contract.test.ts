@@ -331,6 +331,15 @@ test("correction message omits sections that did not fail", () => {
   assert.ok(!message.includes("Unexpected:"), "no Unexpected section when nothing was unexpected");
 });
 
+test("correction asks for missing rows without treating extra IDs as errors", () => {
+  const expected = ids(2);
+  const diags = validateVerdictRequirementContract([row(expected[0]!), row(reqId(254))], expected);
+  const message = renderVerdictContractCorrectionMessage(diags);
+  assert.match(message, /Missing:/);
+  assert.ok(!message.includes("Unexpected:"));
+  assert.ok(!message.includes("no others"));
+});
+
 test("the contract artifact file name is exported for lane wiring", () => {
   assert.equal(VERDICT_CONTRACT_ARTIFACT, "verdict-contract.json");
   assert.equal(VERDICT_CONTRACT_ARTIFACT_VERSION, 1);
