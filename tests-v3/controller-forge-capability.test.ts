@@ -178,13 +178,14 @@ function makeGitHubFetch(
   };
 }
 
-function githubCompose(fetchImpl: FetchLike) {
+function githubCompose(fetchImpl: FetchLike, githubPollInstallationId?: string) {
   return composeForgeCapability({
     platform: "github",
     endpoint: GITHUB_API_BASE,
     workspaceCacheRoot: "/tmp/unused-cache",
     githubAppId: GITHUB_APP_ID,
     githubAppPrivateKeyPem: GITHUB_TEST_KEY_PEM,
+    ...(githubPollInstallationId !== undefined ? { githubPollInstallationId } : {}),
     fetchImpl,
   });
 }
@@ -286,6 +287,57 @@ test("head and identity reads reuse one minted installation token instead of re-
     ["private-thing"],
     "the one cached mint carries the repository scope, never the full installation grant",
   );
+});
+
+test("GitHub follow-up reads authenticate private-repository state, head, identity, and permission", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.endsWith("/collaborators/alice/permission")) {
+      return { status: 200, body: { permission: "write" } };
+    }
+    if (call.url.includes("/pulls/")) {
+      return { status: 200, body: { ...prBody, number: 7, state: "open", draft: false } };
+    }
+    return { status: 404, body: { message: "Not Found" } };
+  });
+  const composed = githubCompose(fetchImpl, GITHUB_INSTALLATION);
+  const repo = "acme/private-thing";
+
+  assert.deepEqual(await composed.followUp.readPrState(repo, 7), { state: "open", draft: "not-draft" });
+  assert.equal(await composed.followUp.resolveHeadSha(repo, 7), GITHUB_HEAD_SHA);
+  assert.deepEqual(await composed.followUp.resolvePrIdentity!(repo, 7), {
+    prId: 991,
+    baseSha: "ffff0000ffff0000ffff0000ffff0000ffff0000",
+  });
+  assert.deepEqual(await composed.followUp.readPermission(repo, "alice"), {
+    permission: "write",
+    roleName: "",
+    subject: "absent",
+  });
+
+  const reads = calls.filter((call) => call.method === "GET");
+  assert.equal(reads.length, 4);
+  for (const call of reads) {
+    assert.equal(call.auth, `Bearer ${GITHUB_INSTALLATION_TOKEN}`, `${call.url} is authenticated`);
+    assert.ok(call.url.startsWith(`${GITHUB_API_BASE}/repos/acme/private-thing/`), "read stays repository-scoped");
+  }
+  const mints = calls.filter((call) => call.url.includes("/app/installations/"));
+  assert.equal(mints.length, 1, "the fixed installation token is reused");
+  assert.deepEqual((JSON.parse(mints[0]!.body!) as { repositories?: unknown }).repositories, ["private-thing"]);
+});
+
+test("GitHub follow-up reads fail closed without a valid fixed installation", async () => {
+  for (const installationId of [undefined, "", "0", "not-a-number", "12345678901234567890"]) {
+    const { fetchImpl, calls } = makeGitHubFetch(() => ({ status: 200, body: prBody }));
+    const composed = githubCompose(fetchImpl, installationId);
+    assert.deepEqual(await composed.followUp.readPrState("acme/private-thing", 7), {
+      state: "unknown",
+      draft: "unknown",
+    });
+    assert.equal(await composed.followUp.resolveHeadSha("acme/private-thing", 7), null);
+    assert.equal(await composed.followUp.resolvePrIdentity!("acme/private-thing", 7), null);
+    assert.equal(await composed.followUp.readPermission("acme/private-thing", "alice"), null);
+    assert.equal(calls.length, 0, "no auth means no read or token mint");
+  }
 });
 
 // ── #1780 review: the criterion the capability layer alone cannot prove ─────

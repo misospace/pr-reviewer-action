@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { validateContract } from "../src/config/contract.js";
+import { decideAdoption } from "../src/config/adoption.js";
+import { normalizeGitLabProjectPath } from "../src/platform/repo-identity.js";
 import {
   forgeFamily,
   MAX_INSTANCE_CONFIG_BYTES,
@@ -685,6 +687,99 @@ test("adoption list entries are case-canonicalized at validation (#1783)", () =>
   // Duplicate detection runs on the canonical forms, not the raw spellings.
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["MyOrg/repo", "myorg/Repo"] } }, "duplicate identities");
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", denylist: ["Owner/Repo", "owner/repo"] } }, "duplicate identities");
+});
+
+function forge(kind: "github" | "forgejo" | "gitea" | "gitlab"): Record<string, unknown>[] {
+  return [{ name: "primary", kind, endpoint: "https://forge.internal", credential: "forge-ref" }];
+}
+
+test("adoption lists accept nested GitLab project paths and still refuse malformed ones (#1810)", () => {
+  const ok = validate({
+    ...baseInstance(),
+    // Nested identities are only adoptable on an instance whose declared forge
+    // can produce them; the controller serves exactly one platform per
+    // instance, so the grammar is checked against the declared family.
+    forges: forge("gitlab"),
+    adoption: {
+      mode: "allowlist",
+      allowlist: ["Group/Project", "Ops/Platform/Svc", "a/b/c/d"],
+      denylist: ["Legacy/Old/Repo"],
+      "discovered-default": "adopt",
+    },
+  });
+  // A nested path is accepted and lowercased to the exact form a GitLab event
+  // identity carries, so decideAdoption's exact-equality match needs no change.
+  assert.deepEqual([...ok.adoption.allowlist], ["group/project", "ops/platform/svc", "a/b/c/d"]);
+  assert.deepEqual([...ok.adoption.denylist], ["legacy/old/repo"]);
+  // The stored canonical form IS normalizeGitLabProjectPath of the same input.
+  assert.deepEqual(
+    [...ok.adoption.allowlist],
+    ["Group/Project", "Ops/Platform/Svc", "a/b/c/d"].map(normalizeGitLabProjectPath),
+  );
+  // A stored nested entry matches the lowercased event identity end to end.
+  const repo = (identity: string) => ({ identity, operatorOptedIn: false, operatorOptedOut: false, repositoryConfigEnabled: null });
+  assert.equal(decideAdoption(ok.adoption, repo("ops/platform/svc")).state, "enabled");
+  assert.equal(decideAdoption(ok.adoption, repo("group/other")).state, "discovered");
+  assert.equal(decideAdoption({ ...ok.adoption, mode: "all_allowed" }, repo("legacy/old/repo")).state, "disabled");
+  // Duplicate detection runs on canonical nested forms, not raw spellings.
+  expectError({ ...baseInstance(), forges: forge("gitlab"), adoption: { mode: "allowlist", allowlist: ["Ops/Platform/Svc", "ops/PLATFORM/svc"] } }, "duplicate identities");
+  // Surrounding whitespace canonicalizes to the trimmed identity instead of
+  // erroring (#1810 review): the normalizer trims like every identity normalizer
+  // does, and the entry still compares equal to the event identity.
+  const padded = validate({
+    ...baseInstance(),
+    adoption: { mode: "allowlist", allowlist: ["  a/b  ", " Group/Project ", "\u00a0c/d\u00a0"] },
+  });
+  assert.deepEqual([...padded.adoption.allowlist], ["a/b", "group/project", "c/d"]);
+  // Trimming feeds duplicate detection: the padded spelling IS the identity.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: [" a/b ", "a/b"] } }, "duplicate identities");
+  // Control-character whitespace never reaches the trim: the string boundary
+  // that every config string passes refuses it first.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["\ta/b"] } }, "control characters");
+  // Malformed nested candidates stay refused by the same grammar.
+  for (const bad of ["repo", "a//b", "a/b/", "/a/b", "a/../b", "a/./b", "a/b c"]) {
+    expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: [bad] } }, "repository identity");
+  }
+  // The rejection message describes the widened grammar, not owner/name only.
+  assert.throws(
+    () => validate({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["repo"] } }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return message.includes("nested") && !message.includes("must be an 'owner/name' repository identity");
+    },
+  );
+});
+
+test("nested adoption entries are refused unless a GitLab-family forge is declared (#1810 review)", () => {
+  // A nested path can equal only a GitLab event identity, and the controller
+  // serves exactly one platform per instance, so elsewhere it is dead
+  // configuration the pre-#1810 grammar refused and this one must keep refusing.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  expectError({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  expectError({ ...baseInstance(), forges: forge("forgejo"), adoption: { mode: "allowlist", denylist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  // Gitea is served by the Forgejo family (flat owner/name), so it refuses too.
+  expectError({ ...baseInstance(), forges: forge("gitea"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  // It is a policy refusal on the entry index, not a grammar rejection.
+  assert.throws(
+    () => validate({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return message.includes("match only GitLab events") && message.includes("instance config.adoption.allowlist[0]");
+    },
+  );
+  // Two-segment entries are unaffected on every platform.
+  const ok = validate({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["owner/repo"], denylist: ["other/repo"] } });
+  assert.deepEqual([...ok.adoption.allowlist], ["owner/repo"]);
+  assert.deepEqual([...ok.adoption.denylist], ["other/repo"]);
+});
+
+test("the config layer never depends on the event layer (#1810)", () => {
+  // `src/platform/repo-identity.ts` records that the identity canonicalizers
+  // live in the platform seam precisely so this direction stays one-way.
+  const offenders = readdirSync("src/config")
+    .filter((name) => name.endsWith(".ts"))
+    .filter((name) => readFileSync(`src/config/${name}`, "utf8").includes('from "../events/'));
+  assert.deepEqual(offenders, []);
 });
 
 test("queue and storage are bounded", () => {

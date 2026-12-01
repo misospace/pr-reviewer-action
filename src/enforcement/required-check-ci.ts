@@ -78,6 +78,21 @@ const HEAD_SHA_RE = /^[0-9a-f]{7,64}$/i;
  * an artifact this parser refuses (#1594 review). Lengths are UTF-16 code
  * units, which is what `String#length` and this parser measure. */
 export const MAX_EVIDENCE_CHECKS = 50;
+export function ciReceiptIds(checks: readonly CiEvidenceCheck[]): string[] {
+  const bounded = checks.slice(0, MAX_EVIDENCE_CHECKS);
+  const reserved = new Set(bounded.map((check) => `ci:${check.name.slice(0, 100)}`));
+  const used = new Set<string>();
+  return bounded.map((check) => {
+    const base = `ci:${check.name.slice(0, 100)}`;
+    let id = base;
+    if (used.has(id)) {
+      let suffix = 2;
+      do { id = `${base}:${suffix++}`; } while (reserved.has(id) || used.has(id));
+    }
+    used.add(id);
+    return id;
+  });
+}
 export const MAX_EVIDENCE_FIELD_LENGTH = 200;
 export const MAX_EVIDENCE_RAW_JSON_CHARS = 16384;
 const EVIDENCE_STATES: ReadonlySet<string> = new Set(["pending", "success", "failure"]);
@@ -541,6 +556,7 @@ export function reconcileObligationsWithCiEvidence(
   reviewedHeadSha: string,
   trustedJobs?: TrustedCiJobs | null,
 ): ReviewObligation[] {
+  const receiptIds = evidence === null ? [] : ciReceiptIds(evidence.checks);
   return obligations.map((obligation) => {
     if (obligation.source !== "must_check" && obligation.source !== "trusted_base_guidance") return obligation;
     const discharge = ciDischargeForCheckText(obligation.text, evidence, reviewedHeadSha, trustedJobs);
@@ -549,11 +565,12 @@ export function reconcileObligationsWithCiEvidence(
       // the row's evidence state so the obligation artifact and the ledger's
       // CI receipts tell one story (the id scheme matches the ledger's
       // `ci:<check name>` receipts).
-      const ciEvidenceState: RowEvidenceState = {
+      const receiptId = receiptIds[evidence.checks.indexOf(discharge.check)];
+      const ciEvidenceState: RowEvidenceState | undefined = receiptId === undefined ? undefined : {
         rowClass: obligation.rowClass ?? "objective",
         gate: "ci-evidence",
         state: "receipt-backed",
-        receipts: [`ci:${discharge.check.name.slice(0, 100)}`],
+        receipts: [receiptId],
         uncoveredCells: [],
       };
       return {
@@ -561,7 +578,7 @@ export function reconcileObligationsWithCiEvidence(
         status: "satisfied" as const,
         cause: null,
         resolvedBy: { kind: "ci-evidence" as const, check: discharge.check.name, headSha: evidence.headSha },
-        ...(obligation.source === "must_check" ? { evidence: ciEvidenceState } : {}),
+        ...(obligation.source === "must_check" && ciEvidenceState !== undefined ? { evidence: ciEvidenceState } : {}),
       };
     }
     // #1726: the obligation side now carries the SAME exact CI-evidence

@@ -19,6 +19,7 @@ import { CI_TEST_SCOPES } from "../src/config/ci-test-jobs.js";
 import type { TrustedCiJobs, TrustedCiTestScope } from "../src/config/ci-test-jobs.js";
 import { normalizeExternalChecks } from "../src/platform/normalize.js";
 import { renderCiEvidenceOutput } from "../src/gates/ci-wait.js";
+import { buildEvidenceLedger } from "../src/enforcement/evidence-receipts.js";
 
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const STALE = "aabbccddeeff00112233445566778899aabbccdd";
@@ -514,6 +515,21 @@ test("#1594 reconcile obligations: discharge with provenance, contradiction down
   // evidence null changes nothing for obligations
   const same = reconcileObligationsWithCiEvidence(obligations, null, HEAD);
   assert.deepEqual(same, obligations);
+});
+
+test("CI-reconciled obligation cites the selected check when receipt prefixes collide", () => {
+  const prefix = "x".repeat(100);
+  const names = [`${prefix}-other`, `${prefix}-tests`];
+  const ci = actionsEvidence("success", names.map((name) => ({ name, state: "success", conclusion: "success" })));
+  const jobs = configuredJobs([[names[1]!, "full-suite"]]);
+  const row: ReviewObligation = { id: "obligation-1", source: "must_check", text: "run full test suite after upgrade", status: "unresolved", cause: null };
+  const reconciled = reconcileObligationsWithCiEvidence([row], ci, HEAD, jobs)[0]!;
+  const ledger = buildEvidenceLedger({ ciEvidence: ci, reviewedHeadSha: HEAD });
+  assert.equal(reconciled.status, "satisfied");
+  assert.equal(reconciled.resolvedBy?.check, names[1]);
+  const receipt = ledger.receipts.find((item) => item.id === reconciled.evidence?.receipts[0]);
+  assert.equal(receipt?.subject.checkName, names[1]);
+  assert.notEqual(receipt?.id, ledger.receipts[0]?.id);
 });
 
 test("#1594 artifact round-trip: resolved_by survives serialization; malformed resolved_by refuses the whole artifact", () => {

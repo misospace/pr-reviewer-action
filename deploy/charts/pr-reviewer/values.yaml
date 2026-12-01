@@ -31,11 +31,14 @@
 # so a Kubernetes-worker install needs no operator-authored executor
 # configuration at all.
 config:
-  # The adopted repository set (`owner/name`): the single source for
+  # The adopted repository set (GitHub `owner/name`): the single source for
   # BOTH the instance config's adoption allowlist AND the reconciliation
   # poll's repository targets. Required non-empty in standard mode. The
   # chart adopts them (discovered-default: adopt), so a listed repository
   # is enabled; its own `enabled: false` config still turns review off.
+  # Standard mode generates a GitHub forge, so entries stay two-segment; a
+  # nested GitLab `group/subgroup/project` is adopted through the raw
+  # `controller.instanceConfig` surface (that grammar accepts it, #1810).
   repos: []
   github:
     # The GitHub App identity. `appId` and `installationId` are required;
