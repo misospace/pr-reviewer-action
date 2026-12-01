@@ -4614,7 +4614,8 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
 
 // Restrict content recognition to structured scaffold files, not prose or source.
 function hasScaffoldPinDelta(filename: string, region: string): boolean {
-  if (!/(?:^|\/)(?:templates?|scaffolds?)\/|\.(?:tpl|tmpl|template|j2)$/i.test(filename)) return false;
+  if (!/(?:^|\/)(?:templates?|scaffolds?)\//i.test(filename)
+    && !/\.(?:tpl|tmpl|template|j2)$/i.test(filename)) return false;
   const pin = /^([+-])\s*["']?([@\w./-]+)["']?\s*[:=]\s*["']([~^<>=*\d][\w.+*<>=~^|-]*\d[\w.+*<>=~^|-]*)["']\s*[,;]?\s*$/;
   const removed = new Map<string, Set<string>>();
   const added = new Map<string, Set<string>>();
