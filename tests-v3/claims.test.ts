@@ -22,6 +22,8 @@ import {
   type Claim,
 } from "../src/claims/index.js";
 import { buildReviewCorpus, type CorpusWorkspace } from "../src/corpus/index.js";
+import { buildPlanningContext } from "../src/tools/harness.js";
+import { buildModelRequest } from "../src/model/request.js";
 import type { SpecialistRequestFn, SpecialistTransportOutcome } from "../src/specialists/runner.js";
 
 const enc = (text: string): Uint8Array => Buffer.from(text, "utf8");
@@ -783,6 +785,16 @@ test("render is fence-safe against hostile claim content", () => {
   assert.ok(!section.includes("\x00") && !section.includes("\r"));
 });
 
+test("claim framing prioritizes observable counterexamples over coverage counts", () => {
+  const section = renderClaimsSection(normalizeClaimsPayload({ claims: [claim(), claim({ items: [] })] }));
+  assert.match(section, /investigation leads, not mandatory coverage rows/);
+  assert.match(section, /concrete accepted input through the actual consumer's interpretation to its observable outcome/);
+  assert.match(section, /Report proven violations as findings/);
+  assert.match(section, /Preserve applicable acceptance requirements/);
+  assert.match(section, /do not treat an unchecked claim as verified/);
+  assert.doesNotMatch(section, /Check EVERY|held: \d|enumerate them yourself|look for more/);
+});
+
 test("render drops whole claims under a byte cap with a visible footer", () => {
   const artifact = normalizeClaimsPayload({
     claims: Array.from({ length: 4 }, (_, i) => ({ claim: `claim ${i} ` + "e".repeat(300) })),
@@ -1492,6 +1504,31 @@ test("corpus reserves the claims section between the ledger and specialist leads
   const claimsAt = text.indexOf(`# ${CLAIMS_TITLE}`);
   const leadsAt = text.indexOf("# Specialist Review Leads");
   assert.ok(ledgerAt >= 0 && claimsAt > ledgerAt && leadsAt > claimsAt);
+});
+
+test("claim investigation guidance survives primary and fallback corpus assembly", () => {
+  const section = renderClaimsSection(normalizeClaimsPayload({ claims: [claim()] }));
+  const ws = { ...baseWorkspace(), claimFalsificationMd: enc(section) };
+  for (const slot of ["primary", "fallback"] as const) {
+    const result = buildReviewCorpus(ws, {
+      tier: slot, slot, maxCorpus: 100000, diffBudget: 20000, filesBudget: 5000,
+      repoMapMaxBytes: 12000, standardsFile: "AGENTS.md", ciChecksFile: "", budgetGuard: false,
+    });
+    const text = Buffer.from(result.artifacts.get(result.outputName)!).toString("utf8");
+    assert.ok(text.includes(section), slot);
+    const request = buildModelRequest({
+      apiFormat: "openai", model: "test", system: "system", user: "review", corpus: text,
+      stream: false, shape: "default", maxTokens: 4096, temperature: "",
+      responseFormat: "off", tokensParam: "max_tokens", reasoningEffort: "",
+      anthropicEffortSupported: false, anthropicStructuredOutputSupported: false,
+      anthropicCacheCheckpoint: false,
+    });
+    assert.ok(JSON.stringify(request.body).includes("investigation leads, not mandatory coverage rows"), `standard ${slot}`);
+    const planning = buildPlanningContext(100000, {
+      env: {}, readText: (name) => name === "corpus.md" ? text : null, renderSpecialistLeads: () => "",
+    }, "corpus.md");
+    assert.ok(planning.text.includes(section.trim()), `native ${slot}`);
+  }
 });
 
 test("an oversized claims section is dropped rather than truncated", () => {

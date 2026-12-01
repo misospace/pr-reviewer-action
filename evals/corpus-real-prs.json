@@ -784,6 +784,36 @@
         "confidence": "medium",
         "evidence": "`git log -S'@app.route(\"/view/<path:filename>\")' -- app.py` traces the route to commit f05b3d2, resolved via commits/pulls API to PR #21 (\"fix(security): auth cleanup + CSRF + hashed local password\", which explicitly notes it \"Preserved public direct image access for /view/* and /thumb/*\"). F's body fixes both /images/ and /view/ with the identical is_media_file()/is_excluded_gallery_path() check, confirming both routes shared the defect; confidence is medium rather than high because #21 bundled many unrelated auth changes and the /view/ route's exact original introduction (vs. an even earlier pre-#21 ancestor) was not independently re-verified beyond the single git log -S match.",
         "source_file_lines": "app.py, `@app.route(\"/view/<path:filename>\")` handler, introduced/preserved-as-public by #21 (~line 1298)"
+      },
+      {
+        "id": "pr-reviewer-action-1891-oidc-return-origin",
+        "repo_full_name": "misospace/pr-reviewer-action",
+        "number": 1891,
+        "head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
+        "size": {
+          "changedFiles": 3,
+          "additions": 84,
+          "deletions": 10
+        },
+        "expected_clean": false,
+        "fixture": {
+          "path": "real-pr-fixtures/pr-1891-908adf0.json",
+          "sha256": "0094b8e0f7a90bd8188a9e6c2863c3fea21939dbadb12ad778aa6e9ea585f8d6"
+        },
+        "defect": {
+          "description": "The browser return path can be a network-path reference when the configured redirect-base pathname starts with //, causing a cross-origin redirect despite the same-origin return invariant.",
+          "file": "src/admin/server.ts",
+          "severity": "major"
+        },
+        "evidence": "Reviewed exact head at https://github.com/misospace/pr-reviewer-action/pull/1891#pullrequestreview-6124010670. A Node WHATWG URL check resolves Location //other.example.test/ against https://admin.example.test//other.example.test to https://other.example.test/. The operator controls the configuration; this is not asserted as an arbitrary remote exploit.",
+        "provenance": {
+          "reviewed_head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
+          "review_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+          "reconstruction_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+          "note": "The head commit parent matches the base recorded in the original AI review.",
+          "review_base_source": "AI review 6123984250 records the reviewed head and base SHA.",
+          "reconstruction_base_note": "Head commit parent matches the recorded review base."
+        }
       }
     ],
     "clean": [

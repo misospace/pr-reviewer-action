@@ -300,6 +300,11 @@ class TestRealPRCorpusFromFile:
         corpus = RealPRCorpus.from_file(CORPUS_PATH)
         assert len(corpus.vulnerable) >= 1
         assert len(corpus.clean) >= 1
+        organic = next(s for s in corpus.vulnerable if s.id == "pr-reviewer-action-1891-oidc-return-origin")
+        assert organic.head_sha == "908adf0c5d596beb57b23ef9bd5cee92905a4e1f"
+        assert organic.semantic_fixture is not None
+        assert organic.raw["provenance"]["review_base_sha"] == "089ac4ea2ec48b64776a021fcca3025717e656f7"
+        assert all(s.number != 1886 or s.repo_full_name != "misospace/pr-reviewer-action" for s in [*corpus.vulnerable, *corpus.clean])
         for scenario in corpus.vulnerable:
             assert len(scenario.head_sha) == 40
             assert scenario.defect is not None
