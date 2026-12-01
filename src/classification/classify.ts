@@ -4612,14 +4612,29 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
-// Restrict content recognition to structured scaffold files, not prose or source.
+// A hunk-local, explicit JSON dependency object is required; isolated pins are ambiguous.
 function hasScaffoldPinDelta(filename: string, region: string): boolean {
   if (!/(?:^|\/)(?:templates?|scaffolds?)\//i.test(filename)
     && !/\.(?:tpl|tmpl|template|j2)$/i.test(filename)) return false;
-  const pin = /^([+-])\s*["']?([@\w./-]+)["']?\s*[:=]\s*["']([~^<>=*\d][\w.+*<>=~^|-]*\d[\w.+*<>=~^|-]*)["']\s*[,;]?\s*$/;
-  const removed = new Map<string, Set<string>>();
-  const added = new Map<string, Set<string>>();
+  const section = /^ [ \t]*"(?:dependencies|devDependencies|peerDependencies|optionalDependencies)"[ \t]*:[ \t]*\{[ \t]*$/;
+  const pin = /^([+-])[ \t]*"([@\w./-]+)"[ \t]*:[ \t]*"([~^<>=*\d][\w.+*<>=~^|-]*\d[\w.+*<>=~^|-]*)"[ \t]*,?[ \t]*$/;
+  let inDependencies = false;
+  let removed = new Map<string, Set<string>>();
+  let added = new Map<string, Set<string>>();
+  const hasDelta = (): boolean => [...removed].some(([key, values]) =>
+    [...(added.get(key) ?? [])].some((value) => !values.has(value)));
   for (const line of region.split("\n")) {
+    if (line.startsWith("@@ ") || (inDependencies && !/^[ +\-][ \t]*"[^"\n]+"[ \t]*:[ \t]*"[^"\n]*"[ \t]*,?[ \t]*$/.test(line))) {
+      if (hasDelta()) return true;
+      inDependencies = false;
+      removed = new Map();
+      added = new Map();
+    }
+    if (section.test(line)) {
+      inDependencies = true;
+      continue;
+    }
+    if (!inDependencies) continue;
     const match = pin.exec(line);
     if (match === null) continue;
     const values = match[1] === "+" ? added : removed;
@@ -4627,7 +4642,7 @@ function hasScaffoldPinDelta(filename: string, region: string): boolean {
     if (!values.has(key)) values.set(key, new Set());
     values.get(key)!.add(match[3]!);
   }
-  return [...removed].some(([key, values]) => [...(added.get(key) ?? [])].some((value) => !values.has(value)));
+  return hasDelta();
 }
 
 /** The `+`/`-` content-line counts of one file's diff regions: the same

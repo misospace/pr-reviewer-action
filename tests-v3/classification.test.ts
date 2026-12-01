@@ -97,12 +97,45 @@ test("manifest-advertised names enter the dependency lane", () => {
 
 test("project-invented scaffold pin deltas enter the dependency lane", () => {
   for (const name of ["templates/service-manifest.json", "chart/config/app-dependencies.tpl", "pkg/deps.json.template"]) {
-    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1,3 +1,3 @@\n  "dependencies": {\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n  }\n`;
     const result = classifyPr({ prFiles: [digestFile(name, 1, 1)], authoritativeChangedFiles: 1, diffText: diff });
     assert.equal(result.prKind, "dependency_upgrade", name);
     assert.ok(result.mustCheck.some((check) => check.includes("upstream")), name);
     assert.equal(parseDependencyScope(diff).available, false, name);
   }
+});
+
+test("ordinary scaffold configuration and ambiguous pins do not require upstream evidence", () => {
+  const name = "templates/service-manifest.json";
+  for (const [key, before, after] of [["port", "8080", "9090"], ["timeout", "1.0.0", "2.0.0"], ["widget", "1.0.0", "1.1.0"]]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-"${key}": "${before}"\n+"${key}": "${after}"\n`;
+    const result = classifyPr({ prFiles: [digestFile(name, 1, 1)], authoritativeChangedFiles: 1, diffText: diff });
+    assert.notEqual(result.prKind, "dependency_upgrade", key);
+    assert.equal(parseDependencyScope(diff).available, true, key);
+  }
+});
+
+test("scaffold dependency context cannot cross a hunk or nested object", () => {
+  const name = "templates/service-manifest.json";
+  for (const body of [
+    ' "dependencies": {\n@@ -5 +5 @@\n-"port": "8080"\n+"port": "9090"',
+    ' "dependencies": {\n  "config": {\n-"port": "8080"\n+"port": "9090"',
+    ' "dependencies": {\n  }\n-"port": "8080"\n+"port": "9090"',
+  ]) {
+    const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1,3 +1,3 @@\n${body}\n`;
+    assert.notEqual(classifyPr({ prFiles: files(name), diffText: diff }).prKind, "dependency_upgrade");
+    assert.equal(parseDependencyScope(diff).available, true);
+  }
+});
+
+test("ordinary scaffold config does not defeat license-only metadata exemption", () => {
+  const manifest = "package.json";
+  const scaffold = "templates/service-manifest.json";
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-"license": "MIT"\n+"license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"port": "8080"\n+"port": "9090"\n`;
+  const result = classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff });
+  assert.notEqual(result.prKind, "dependency_upgrade");
+  assert.notEqual(result.firstPartyMetadataEdits, null);
+  assert.equal(parseDependencyScope(diff).available, true);
 });
 
 test("prose mentioning a version does not enter the dependency lane", () => {
@@ -114,7 +147,7 @@ test("prose mentioning a version does not enter the dependency lane", () => {
 test("scaffold pin delta defeats a license-only metadata exemption", () => {
   const manifest = "package.json";
   const scaffold = "templates/service-manifest.json";
-  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-"license": "MIT"\n+"license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n`;
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-"license": "MIT"\n+"license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1,3 +1,3 @@\n  "dependencies": {\n-"widget": "1.0.0"\n+"widget": "1.1.0"\n  }\n`;
   assert.equal(classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff }).prKind, "dependency_upgrade");
   assert.equal(parseDependencyScope(diff).available, false);
 });
