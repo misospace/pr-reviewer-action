@@ -76,6 +76,16 @@ deterministic — the report carries no run-generated timestamps (the only
 times in it are the replayed records' own `created_at` values) — which is
 what makes the pipeline testable without any forge.
 
+## Organic qualification observation
+
+PR #1858 at head `00e34aa9612d2723046b28654088fd9d661b9454` is an
+apparent post-#1845 semantic materiality failure: the review withheld approval
+for questions not shown to affect the merge contract despite an independent
+exact-head approval and green CI. The serialized declaration was not retained,
+so neither its exact text nor deterministic misclassification is established.
+Retain this case for organic qualification; do not treat it as a synthetic
+fixture or use it to relax material-unknown handling.
+
 ## Row semantics
 
 One normalized row per eligible (head, review attempt): every native
