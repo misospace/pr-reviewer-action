@@ -438,21 +438,31 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
     },
   };
 
-  /** One collaborator-permission read for the follow-up planner's
-   * authority gate, through the adapter's validated read-only seam. */
-  const permissionAdapter = (repo: string): GitHubAdapter =>
-    new GitHubAdapter({
+  /** Authenticate every follow-up REST read as the fixed installation used
+   * by this single-capability lane; never fall back to public-only reads. */
+  const followUpAdapter = async (repo: string, prNumber: string): Promise<GitHubAdapter | null> => {
+    if (!isValidInstallationId(fixedInstallationId)) return null;
+    const minted = await authenticator.installationToken(fixedInstallationId, {
+      repositories: [repo],
+    });
+    if (!minted.ok) throw new Error(`GitHub App authentication failed: ${minted.reason}`);
+    const token = minted.data.token;
+    return new GitHubAdapter({
       repo,
-      prNumber: "0",
+      prNumber,
+      token: bearer(token),
       baseUrl: apiBaseUrl,
       ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
     });
+  };
 
   const followUp: FollowUpForgeAdapter = {
     async readPermission(repoFullName: string, login: string): Promise<AuthorityReading | null> {
       const ref = repoRefOf(repoFullName);
       if (!/^[A-Za-z0-9-]{1,64}$/.test(login)) return null;
-      const result = await permissionAdapter(repoFullName).ghApi(
+      const adapter = await followUpAdapter(repoFullName, "0");
+      if (adapter === null) return null;
+      const result = await adapter.ghApi(
         `/repos/${ref.owner}/${ref.name}/collaborators/${encodeURIComponent(login)}/permission`,
       );
       if ("error" in result) return null;
@@ -485,23 +495,15 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
       return body;
     },
     async fetchThreadComments(repoFullName: string, prNumber: number): Promise<readonly unknown[]> {
-      const adapter = new GitHubAdapter({
-        repo: repoFullName,
-        prNumber: String(prNumber),
-        baseUrl: apiBaseUrl,
-        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
-      });
+      const adapter = await followUpAdapter(repoFullName, String(prNumber));
+      if (adapter === null) throw new Error("no valid GitHub App installation is configured");
       const listed = await adapter.listPrConversationComments();
       if (!listed.ok) throw new Error(`the thread read failed: ${listed.error}`);
       return listed.data;
     },
     async readPrState(repoFullName: string, prNumber: number): Promise<PrStateReading> {
-      const adapter = new GitHubAdapter({
-        repo: repoFullName,
-        prNumber: String(prNumber),
-        baseUrl: apiBaseUrl,
-        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
-      });
+      const adapter = await followUpAdapter(repoFullName, String(prNumber));
+      if (adapter === null) return derivePrStateReading(null);
       return derivePrStateReading(await adapter.getPr());
     },
     async postComment(repoFullName: string, prNumber: number, body: string): Promise<boolean> {
@@ -517,12 +519,8 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
       return posted.ok === true && posted.created === true;
     },
     async resolveHeadSha(repoFullName: string, prNumber: number): Promise<string | null> {
-      const adapter = new GitHubAdapter({
-        repo: repoFullName,
-        prNumber: String(prNumber),
-        baseUrl: apiBaseUrl,
-        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
-      });
+      const adapter = await followUpAdapter(repoFullName, String(prNumber));
+      if (adapter === null) return null;
       const pr = await adapter.getPr();
       if (typeof pr !== "object" || pr === null) return null;
       const head = (pr as Record<string, unknown>).head;
@@ -532,12 +530,8 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
       return typeof sha === "string" && sha !== "" ? sha : null;
     },
     async resolvePrIdentity(repoFullName: string, prNumber: number): Promise<{ prId: number; baseSha: string } | null> {
-      const adapter = new GitHubAdapter({
-        repo: repoFullName,
-        prNumber: String(prNumber),
-        baseUrl: apiBaseUrl,
-        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
-      });
+      const adapter = await followUpAdapter(repoFullName, String(prNumber));
+      if (adapter === null) return null;
       const pr = await adapter.getPr();
       if (typeof pr !== "object" || pr === null) return null;
       const record = pr as Record<string, unknown>;
@@ -552,9 +546,9 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
     },
   };
 
-  const lister = fixedInstallationId === ""
-    ? null
-    : clientFor(fixedInstallationId);
+  const lister = isValidInstallationId(fixedInstallationId)
+    ? clientFor(fixedInstallationId)
+    : null;
 
   return {
     platform: "github",
