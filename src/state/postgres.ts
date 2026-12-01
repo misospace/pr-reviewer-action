@@ -39,7 +39,7 @@ import {
   parseQueueSnapshot,
   type QueueSnapshot,
 } from "../queue/store.js";
-import { canTransition } from "../queue/types.js";
+import { canTransition, isTerminalState } from "../queue/types.js";
 import type { QueueSnapshotStore } from "./queue-snapshot.js";
 import { pendingMigrations, type ControlPlaneMigration } from "./migrations.js";
 import {
@@ -47,6 +47,7 @@ import {
   StateRecordValidationError,
   checkpointContentEqual,
   checkpointWriteFence,
+  usageRecordsEqual,
   type ControlPlaneStore,
   type StateExport,
   type StateMutation,
@@ -474,8 +475,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           throw new Error("transition-run: malformed patch field");
         }
         // A terminal transition clears the lease (the #731 scheduler
-        // does the same): a finished run holds no worker.
-        const terminal = to === "completed" || to === "failed" || to === "cancelled" || to === "superseded";
+        // does the same): a finished run holds no worker. The same
+        // `isTerminalState` the in-memory backend applies.
+        const terminal = isTerminalState(to);
         const updated = await client.query(
           `UPDATE cp_runs SET
              state = $3,
@@ -775,7 +777,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           [entry.usageId],
         );
         const stored = mapUsage(existing.rows[0]!);
-        if (usageContentEqual(stored, entry)) return;
+        if (usageRecordsEqual(stored, entry)) return;
         throw new StateConflictError(
           "record-usage: usage id reused with different content",
         );
@@ -1088,25 +1090,6 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     };
     return Object.freeze(exported);
   }
-}
-
-/** Field-by-field usage equality (the same content rule the in-memory
- * backend enforces; one definition of an identical replay). */
-function usageContentEqual(a: UsageRecord, b: UsageRecord): boolean {
-  return (
-    a.usageId === b.usageId &&
-    a.runId === b.runId &&
-    a.route === b.route &&
-    a.role === b.role &&
-    a.requestCount === b.requestCount &&
-    a.inputTokens === b.inputTokens &&
-    a.cacheReadTokens === b.cacheReadTokens &&
-    a.cacheWriteTokens === b.cacheWriteTokens &&
-    a.outputTokens === b.outputTokens &&
-    a.costMicros === b.costMicros &&
-    a.costProvenance === b.costProvenance &&
-    a.recordedAtMs === b.recordedAtMs
-  );
 }
 
 /** PostgreSQL-backed queue snapshot store: the #731 whole-snapshot
