@@ -1089,10 +1089,11 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
   }
 }
 
-/** Field-by-field content equality for usage idempotency: the same
- * usageId with identical content replays as a no-op; ANY difference is
- * a conflict (a divergent replay must never be silently absorbed). */
-function usageRecordsEqual(a: UsageRecord, b: UsageRecord): boolean {
+/** Field-by-field content equality for usage idempotency — ONE
+ * definition shared by both backends' write paths: the same usageId
+ * with identical content replays as a no-op; ANY difference is a
+ * conflict (a divergent replay must never be silently absorbed). */
+export function usageRecordsEqual(a: UsageRecord, b: UsageRecord): boolean {
   return (
     a.usageId === b.usageId &&
     a.runId === b.runId &&
