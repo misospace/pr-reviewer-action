@@ -3028,12 +3028,9 @@ function isDependencyUpgrade(
   firstPartyMetadataEdits: FirstPartyMetadataEdits | null,
 ): boolean {
   const filenames = files.map((file) => file.filename);
-  // #1853: the lane trigger is the #1834 advertisement superset, so a bumped
-  // lockfile/manifest this repo's exact-name list misses (uv.lock,
-  // pnpm-workspace.yaml, a package.json.tmpl scaffold) still gets the #1379
-  // obligations. Identity stays name-established; file content never enters
-  // the lane — ambiguous scaffold content is the semantic reviewer's call.
-  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name));
+  const regions = diffFileRegions(fullDiffText, files);
+  const hasDepFile = filenames.some((name) => matchesAny(name, DEPENDENCY_PATTERNS) || isDependencyAdvertisementSurface(name)
+    || hasScaffoldPinDelta(name, regions.get(name) ?? ""));
   if (hasDepFile) {
     // #1784: a lockfile plus a release-named Flux manifest stays in the k8s lane.
     const hasK8s = isK8sManifest(files, _diffText, fullDiffText);
@@ -3050,7 +3047,6 @@ function isDependencyUpgrade(
   // The module/provider marker must be attributed per file through its own
   // diff region (same discipline as the chart rule): a marker in one file's
   // region says nothing about a sibling file.
-  const regions = diffFileRegions(fullDiffText, files);
   const terraformDependency = files.every((file) => {
     const region = regions.get(file.filename) ?? "";
     return TERRAFORM_MODULE_MARKER_RE.test(region);
@@ -4616,6 +4612,39 @@ function isDependencyAdvertisementSurface(filename: string): boolean {
   return DEPENDENCY_ADVERTISEMENT_SHAPE_RE.test(filename);
 }
 
+// A hunk-local, explicit JSON dependency object is required; isolated pins are ambiguous.
+function hasScaffoldPinDelta(filename: string, region: string): boolean {
+  if (!/(?:^|\/)(?:templates?|scaffolds?)\//i.test(filename)
+    && !/\.(?:tpl|tmpl|template|j2)$/i.test(filename)) return false;
+  const section = /^ [ \t]*"(?:dependencies|devDependencies|peerDependencies|optionalDependencies)"[ \t]*:[ \t]*\{[ \t]*$/;
+  const pin = /^([+-])[ \t]*"([@\w./-]+)"[ \t]*:[ \t]*"([~^<>=*\d][\w.+*<>=~^|-]*\d[\w.+*<>=~^|-]*)"[ \t]*,?[ \t]*$/;
+  let inDependencies = false;
+  let removed = new Map<string, Set<string>>();
+  let added = new Map<string, Set<string>>();
+  const hasDelta = (): boolean => [...removed].some(([key, values]) =>
+    [...(added.get(key) ?? [])].some((value) => !values.has(value)));
+  for (const line of region.split("\n")) {
+    if (line.startsWith("@@ ") || (inDependencies && !/^[ +\-][ \t]*"[^"\n]+"[ \t]*:[ \t]*"[^"\n]*"[ \t]*,?[ \t]*$/.test(line))) {
+      if (hasDelta()) return true;
+      inDependencies = false;
+      removed = new Map();
+      added = new Map();
+    }
+    if (section.test(line)) {
+      inDependencies = true;
+      continue;
+    }
+    if (!inDependencies) continue;
+    const match = pin.exec(line);
+    if (match === null) continue;
+    const values = match[1] === "+" ? added : removed;
+    const key = match[2]!;
+    if (!values.has(key)) values.set(key, new Set());
+    values.get(key)!.add(match[3]!);
+  }
+  return hasDelta();
+}
+
 /** The `+`/`-` content-line counts of one file's diff regions: the same
  * counts the platform's file listing reports. Hunk/file headers, `index`
  * lines and `\ No newline` markers are not edits. A content line starting
@@ -4644,10 +4673,12 @@ export function evaluateFirstPartyMetadataEdits(
   fullDiffText: string,
   authoritativeChangedFiles: number | undefined,
 ): FirstPartyMetadataEdits | null {
+  const regions = diffFileRegions(fullDiffText, files);
   const touched = files.filter((file) =>
     isProjectMetadataSurface(file.filename)
     || matchesAny(file.filename, DEPENDENCY_PATTERNS)
-    || isDependencyAdvertisementSurface(file.filename));
+    || isDependencyAdvertisementSurface(file.filename)
+    || hasScaffoldPinDelta(file.filename, regions.get(file.filename) ?? ""));
   if (touched.length === 0) return null;
   // "No dependency delta anywhere" is an only-claim: it needs the proven-
   // complete listing and the untruncated diff, exactly like the #909 rules.
@@ -4668,7 +4699,6 @@ export function evaluateFirstPartyMetadataEdits(
       if (path !== "/dev/null" && !listed.has(path)) return null;
     }
   }
-  const regions = diffFileRegions(fullDiffText, files);
   let surfaces = 0;
   let metadataLines = 0;
   for (const file of touched) {
@@ -5138,6 +5168,10 @@ export function parseDependencyScope(
 ): DependencyScopeResult {
   const diffLines = fullDiffText.split("\n");
   const regions = diffFileRegions(fullDiffText, []);
+  const unparsedScaffoldPins = new Set([...regions].filter(([path, region]) =>
+    hasScaffoldPinDelta(path, region)
+    && !NPM_LOCKFILE_SHAPE_RE.test(path) && !NPM_MANIFEST_SHAPE_RE.test(path)
+    && !CHART_MANIFEST_SHAPE_RE.test(path)).map(([path]) => path));
   const metadataOnlyToml = new Set<string>();
   for (const [path, region] of regions) {
     if (!PROJECT_METADATA_TOML_RE.test(path)) continue;
@@ -5500,7 +5534,7 @@ export function parseDependencyScope(
       // A changed dependency surface this parser does not read breaks the
       // completeness of the identity set — fail closed, never an npm-only
       // approximation of a mixed-ecosystem update.
-      if ((UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
+      if (unparsedScaffoldPins.has(currentFile) || (UNPARSED_DEPENDENCY_SURFACE_RES.some((pattern) => pattern.test(currentFile))
           && !metadataOnlyToml.has(currentFile))
         || (isDependencyAdvertisementSurface(currentFile)
           && !metadataOnlyToml.has(currentFile)
