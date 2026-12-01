@@ -42,8 +42,8 @@ def test_organic_case_heads_and_provenance_are_pinned() -> None:
         assert case["commit_parent_sha"] == COMMIT_PARENTS[case_id]
         assert case["review_base_sha"] is None or re.fullmatch(r"[0-9a-f]{40}", case["review_base_sha"])
         if case_id == "pr-1891-redirect-origin":
-            assert case["review_base_sha"] == "70f1f899a56c63944b6fc5c464d07d019c40dfce"
-            assert "run 46558121292" in case["review_base_provenance"]
+            assert case["review_base_sha"] == "089ac4ea2ec48b64776a021fcca3025717e656f7"
+            assert "review 6123984250" in case["review_base_provenance"]
         assert re.fullmatch(r"[0-9a-f]{40}", case["head_sha"])
         assert case["repo"] == "misospace/pr-reviewer-action"
         assert case["review_url"].startswith("https://github.com/misospace/pr-reviewer-action/")
@@ -97,15 +97,16 @@ def test_1886_fixture_claim_is_behavioral_not_a_count_claim() -> None:
     assert "execute" in case["verification"].lower()
 
 
-def test_1886_reviewed_and_corrected_fixtures_are_integrated_and_honest() -> None:
-    import hashlib
-    corpus = json.loads((ROOT / "evals" / "corpus-real-prs.json").read_text(encoding="utf-8"))["real_pr_corpus"]
+def test_1886_partial_fixtures_remain_provider_free_controls() -> None:
+    from pr_reviewer.semantic_eval import validate_semantic_fixture_integrity
     reviewed_ref = "real-pr-fixtures/pr-1886-a732d17.json"
     corrected_ref = "real-pr-fixtures/pr-1886-corrected-5cfba22.json"
     reviewed_path = ROOT / "evals" / reviewed_ref
     corrected_path = ROOT / "evals" / corrected_ref
     reviewed_fixture = json.loads(reviewed_path.read_text(encoding="utf-8"))
     corrected = json.loads(corrected_path.read_text(encoding="utf-8"))
+    validate_semantic_fixture_integrity(reviewed_fixture)
+    validate_semantic_fixture_integrity(corrected)
     assert reviewed_fixture["provenance"]["review_base_sha"] is None
 
     assert corrected["provenance"]["corrected_head_sha"] == "5cfba22cd4b73d93fa044a385c36ac32a2456745"

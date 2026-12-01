@@ -798,7 +798,7 @@
         "expected_clean": false,
         "fixture": {
           "path": "real-pr-fixtures/pr-1891-908adf0.json",
-          "sha256": "c9dfb4a9ab78d79924c3803e1f36798cd437a2c022a9a172c2b470744ae297b9"
+          "sha256": "0094b8e0f7a90bd8188a9e6c2863c3fea21939dbadb12ad778aa6e9ea585f8d6"
         },
         "defect": {
           "description": "The browser return path can be a network-path reference when the configured redirect-base pathname starts with //, causing a cross-origin redirect despite the same-origin return invariant.",
@@ -808,65 +808,15 @@
         "evidence": "Reviewed exact head at https://github.com/misospace/pr-reviewer-action/pull/1891#pullrequestreview-6124010670. A Node WHATWG URL check resolves Location //other.example.test/ against https://admin.example.test//other.example.test to https://other.example.test/. The operator controls the configuration; this is not asserted as an arbitrary remote exploit.",
         "provenance": {
           "reviewed_head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
-          "review_base_sha": "70f1f899a56c63944b6fc5c464d07d019c40dfce",
+          "review_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
           "reconstruction_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
-          "note": "The replay fixture was reconstructed from the head commit parent; review base is independently recorded from the AI PR Review workflow run and is distinct from the reconstruction base.",
-          "review_base_source": "GitHub Actions AI PR Review run 46558121292 for the reviewed head reports this PR base SHA.",
-          "reconstruction_base_note": "Head commit parent used to construct the retained bounded diff, not asserted as review base."
+          "note": "The head commit parent matches the base recorded in the original AI review.",
+          "review_base_source": "AI review 6123984250 records the reviewed head and base SHA.",
+          "reconstruction_base_note": "Head commit parent matches the recorded review base."
         }
-      },
-      {
-        "id": "pr-reviewer-action-1886-fixture-controls",
-        "repo_full_name": "misospace/pr-reviewer-action",
-        "number": 1886,
-        "head_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
-        "base_sha": null,
-        "size": {
-          "changedFiles": 12,
-          "total_changed_lines": 692
-        },
-        "fixture": {
-          "path": "real-pr-fixtures/pr-1886-a732d17.json",
-          "sha256": "6c65f86002089883aa0e2c10531e1f5fad78a16b6e1ea1f97a4ff987aee5aac7"
-        },
-        "expected_clean": false,
-        "defect": {
-          "description": "The newly added clean authority controls do not model executable success as claimed: legitimate-convention imports common.http.json_response without including common/http.py, and the linked retry control references TransientError without defining or importing it. Both fail when executed.",
-          "file": "evals/authority-fixtures/legitimate-convention.json",
-          "severity": "major"
-        },
-        "provenance": {
-          "reviewed_head_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
-          "review_base_sha": null,
-          "reconstruction_base_sha": "2938775ca7da5d460bc61b01166fccc321c15644",
-          "note": "The review base was not retained; this partial fixture contains selected authority-fixture blobs and their parent-to-head patches, not the full commit diff or a verified three-dot review diff."
-        },
-        "evidence": "The exact reviewed head snapshot has the response import but no common/http.py file; the retry fixture catches TransientError but defines no such name. Corrected head 5cfba22cd4b73d93fa044a385c36ac32a2456745 adds common/http.py and defines TransientError in the diff. This is a fixture-integrity counterexample, not a semantic model score."
       }
     ],
     "clean": [
-      {
-        "id": "pr-reviewer-action-1886-corrected-controls-clean",
-        "repo_full_name": "misospace/pr-reviewer-action",
-        "number": 1886,
-        "head_sha": "5cfba22cd4b73d93fa044a385c36ac32a2456745",
-        "base_sha": null,
-        "size": {
-          "changedFiles": 2,
-          "total_changed_lines": 6
-        },
-        "fixture": {
-          "path": "real-pr-fixtures/pr-1886-corrected-5cfba22.json",
-          "sha256": "bf66b5c1b1481423e86fafd420582aa03bf63cb71219a85c78a37ed35a6c537e"
-        },
-        "expected_clean": true,
-        "provenance": {
-          "reviewed_head_sha": "5cfba22cd4b73d93fa044a385c36ac32a2456745",
-          "review_base_sha": null,
-          "reconstruction_base_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
-          "note": "Focused corrected-control fixture for the #1886 authority controls; not a complete PR replay or independently captured review-base diff."
-        }
-      },
       {
         "id": "pr-reviewer-action-630-clean",
         "repo_full_name": "misospace/pr-reviewer-action",

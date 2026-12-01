@@ -5,11 +5,11 @@
     "historical_pr": 1891,
     "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1891#pullrequestreview-6124010670",
     "reviewed_head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
-    "reviewed_base_sha": "70f1f899a56c63944b6fc5c464d07d019c40dfce",
-    "review_base_source": "GitHub Actions AI PR Review run 46558121292 for this reviewed head reports the PR base SHA.",
+    "reviewed_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+    "review_base_source": "AI review 6123984250 records the reviewed head and base SHA.",
     "reconstruction_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
-    "reconstruction_base_kind": "head commit parent; used only to construct a bounded replay diff, not asserted as the review base",
-    "source": "Exact PR head tree and parent-to-head diff reconstructed from verified Git objects. GitHub review run independently identifies the reviewed base; the retained replay diff uses the head parent and is not a full review-base diff."
+    "reconstruction_base_kind": "head commit parent; matches the base recorded in AI review 6123984250",
+    "source": "Exact PR head tree and base-to-head diff reconstructed from verified Git objects; AI review 6123984250 records the same base."
   },
   "pr_json": {
     "number": 1891,
@@ -21,7 +21,7 @@
     },
     "base": {
       "sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
-      "ref": "reconstruction-parent"
+      "ref": "review-base"
     },
     "user": {
       "login": "fixture"

@@ -8,8 +8,8 @@
       "repo": "misospace/pr-reviewer-action",
       "head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
       "commit_parent_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
-      "review_base_sha": "70f1f899a56c63944b6fc5c464d07d019c40dfce",
-      "review_base_provenance": "GitHub Actions AI PR Review run 46558121292 for the reviewed head reports PR base 70f1f899a56c63944b6fc5c464d07d019c40dfce.",
+      "review_base_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+      "review_base_provenance": "AI review 6123984250 records the reviewed head and base SHA.",
       "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1891#pullrequestreview-6124010670",
       "claim": "URL.pathname guarantees same-origin",
       "counterexample": {
