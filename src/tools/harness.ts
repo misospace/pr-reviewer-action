@@ -1601,7 +1601,7 @@ export const REQUIRED_EVIDENCE_MAX_BYTES = 4000;
 const REQUIRED_EVIDENCE_PREAMBLE =
   "# Required Review Evidence\n"
   + "These are review-owned required checks. Resolve them with tools before optional exploration "
-  + "(local-diff confirmation, history searches, claim falsification). The final verdict must "
+  + "(redundant local-diff confirmation, optional history searches), not material claim falsification. The final verdict must "
   + "disposition each one in required_check_dispositions — must_check rows by echoing the exact "
   + "check text, trusted_base_guidance rows by echoing obligation-<n> or the exact text — with "
   + "status satisfied, not_applicable, unresolved, or unmet (unmet: you performed the check and "
@@ -2926,8 +2926,7 @@ export function buildToolLoopTelemetry(result: HarnessResult): Record<string, un
         ...(meta.required_evidence_attempts !== undefined ? { required_evidence_attempts: meta.required_evidence_attempts } : {}),
         ...(meta.required_evidence_credits !== undefined ? { required_evidence_credits: meta.required_evidence_credits } : {}),
         ...(meta.required_evidence_released !== undefined ? { required_evidence_released: meta.required_evidence_released } : {}),
-        // #1627: the deterministic obligations-settled early stop, mirrored
-        // from the raw meta when it carries it.
+        // Legacy telemetry field, mirrored when present.
         ...(meta.required_evidence_settled_stop !== undefined ? { required_evidence_settled_stop: meta.required_evidence_settled_stop } : {}),
         // #1659: the canonical per-row evidence-settlement record, mirrored
         // from the raw meta when it carries it. This is the surface the
@@ -4311,9 +4310,7 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     required_evidence_attempts: outcome.requiredEvidenceAttempts,
     required_evidence_credits: outcome.requiredEvidenceCredits,
     required_evidence_released: outcome.requiredEvidenceReleased,
-    // #1627: whether the deterministic obligations-settled early stop fired —
-    // the loop stopped exploring because every tracked row had settled with
-    // budget still unspent.
+    // Retained for telemetry compatibility; acquisition no longer stops the loop.
     required_evidence_settled_stop: outcome.requiredEvidenceSettledStop,
     // #1659: the canonical per-row EVIDENCE record — the loop's own
     // acquisition state per tracked question, persisted next to the run-wide

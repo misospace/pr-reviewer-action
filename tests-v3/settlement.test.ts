@@ -4,7 +4,6 @@ import { Conversation } from "../src/model/conversation.js";
 import {
   STOP_MAX_ROUNDS,
   STOP_MODEL_DONE,
-  STOP_OBLIGATIONS_SETTLED,
   adaptiveLoopBudgets,
   driveToolLoop,
   type DependencyEvidenceObligation,
@@ -32,8 +31,8 @@ import { buildToolLoopTelemetry } from "../src/tools/harness.js";
 //
 // The record has two deliberately distinct dimensions:
 // - EVIDENCE state (`acquired` / `cap-released` / `open`) is the loop's
-//   acquisition bookkeeping. The `obligations-settled` stop is evidence-ready,
-//   never proof of a clean settlement.
+//   acquisition bookkeeping. Acquisition never stops the investigation
+//   (#1893); it is never proof of a clean semantic settlement.
 // - SEMANTIC state (`resolved` / `finding` / `unknown` / `not-tracked`) is
 //   reconciled AFTER the verdict from the same folds the final disposition
 //   consumes, so the record and the disposition cannot disagree.
@@ -313,17 +312,19 @@ test("#1659: a dependency shape row joins ONLY the classifier-owned must_check r
 // the loop side: the evidence record is written on every exit path.
 // ---------------------------------------------------------------------------
 
-test("#1659: a settled stop records acquired rows with their admitting call receipts", async () => {
+test("#1659: the settlement record carries acquired rows with their admitting call receipts", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   // Both dependency rows are admitted by successful calls (the provenance
   // fetch credits provenance, the releases fetch release_delta) — the
-  // evidence-ready stop fires and the record carries each row's receipt.
+  // record carries each row's receipt. #1893: that settlement is evidence
+  // bookkeeping, not a stop; the model's own text-only turn closes the run.
   // `acquired` is acquisition bookkeeping: the semantic outcome is joined
   // after the verdict.
   const { postFn, executeFn } = recordingLoop([
     openAiCall("c1", "web_fetch", '{"url":"https://github.com/owner/repo"}'),
     openAiCall("c2", "web_fetch", '{"url":"https://upstream.test/releases"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -333,7 +334,7 @@ test("#1659: a settled stop records acquired rows with their admitting call rece
     requiredEvidence: depRows(2),
     timeFn: recordingTime(),
   });
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.deepEqual(outcome.requiredEvidenceSettlements, [
     { id: "provenance", kind: "dependency", materiality: "material", evidenceState: "acquired", successfulAttempt: true, admittedBy: ["call-1"], successfulBy: ["call-1"], acquisition: "available" },
     { id: "release_delta", kind: "dependency", materiality: "material", evidenceState: "acquired", successfulAttempt: true, admittedBy: ["call-2"], successfulBy: ["call-2"], acquisition: "available" },

@@ -8,7 +8,6 @@ import {
   STOP_MODEL_DONE,
   STOP_INVESTIGATION_COMPLETE,
   STOP_NO_TOOL_CALLS,
-  STOP_OBLIGATIONS_SETTLED,
   STOP_REQUEST_ERROR,
   STOP_WALL_CLOCK,
   STOP_WALL_CLOCK_RESERVE,
@@ -136,7 +135,7 @@ test("#1702: trace acquisition cannot short-circuit missing changed-file coverag
     timeFn,
   });
   assert.equal(outcome.stopReason, STOP_MODEL_DONE,
-    "acquired trace evidence alone must not signal obligations-settled if the change is still unread");
+    "acquired trace evidence alone must not terminate the investigation while the change is still unread");
   assert.deepEqual(outcome.requiredEvidenceCredits, ["trace:test-read-1"]);
 });
 
@@ -1632,9 +1631,8 @@ test("reserved window refuses optional calls and admits the obligation call with
   conversation.addUser("corpus");
   // Budget 6, reserve 3: turns 1-3 (optional) run while 4+ requests remain;
   // the window then refuses two optional calls WITHOUT consuming budget and
-  // admits the matrix fetch, which discharges the gating. #1627: with the
-  // obligation settled the loop stops deterministically instead of running
-  // the would-be optional round — no request is wasted after settlement.
+  // admits the matrix fetch, which discharges the gating. #1893: settlement
+  // never stops the loop — the model gets its own next turn and closes it.
   const responses = [
     openAiCall("c1", "read_file", '{"path":"README.md"}'),
     openAiCall("c2", "read_file", '{"path":"docs/arch.md"}'),
@@ -1642,6 +1640,7 @@ test("reserved window refuses optional calls and admits the obligation call with
     openAiCall("c4", "read_file", '{"path":"docs/nope.md"}'),
     openAiCall("c5", "read_file", '{"path":"docs/other.md"}'),
     openAiCall("c6", "web_fetch", '{"url":"https://talos.dev/docs/v1.14/support-matrix"}'),
+    openAiText("done"),
   ];
   const exec = responses.map((_, i) => ({ tool: i === 5 ? "web_fetch" : "read_file", status: "ok", result: { content: String(i) } }));
   const { postFn, executeFn, timeFn } = scriptedLoop(responses, exec);
@@ -1660,11 +1659,10 @@ test("reserved window refuses optional calls and admits the obligation call with
     ["web_fetch", "https://talos.dev/docs/v1.14/support-matrix"],
   ]);
   assert.equal(outcome.requiredEvidenceRefusals, 2);
-  // Two refusals consumed nothing: 6 budget − 4 executed = 2 left — the
-  // requests the settled obligations no longer need (#1627 early stop).
+  // Two refusals consumed nothing: 6 budget − 4 executed = 2 left.
   assert.equal(outcome.requestsRemaining, 2);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "#1893: acquisition is not a stop");
   const toolMessages = conversation.renderOpenAiMessages() as Array<{ role: string; content: string }>;
   assert.ok(toolMessages.filter((m) => m.role === "tool" && m.content.includes("Reserved required-evidence budget")).length === 2);
 });
@@ -1728,10 +1726,11 @@ test("obligation evidence gathered BEFORE the window keeps the window open after
   conversation.addUser("corpus");
   // The recommended path: the model resolves the obligation EARLY (turn 1).
   // The window never re-demands evidence already attempted (nothing is ever
-  // refused) — and #1627: once the row discharges, the loop stops
-  // deterministically instead of running the optional rounds after it.
+  // refused) — and #1893: after the row discharges the loop keeps its
+  // model-owned stops; the model's own text hand ends the run.
   const responses = [
     openAiCall("c1", "web_fetch", '{"url":"https://talos.dev/docs/v1.14/support-matrix"}'),
+    openAiText("done"),
   ];
   const exec = responses.map(() => ({ tool: "web_fetch", status: "ok", result: { content: "x" } }));
   const { postFn, executeFn, timeFn } = scriptedLoop(responses, exec);
@@ -1745,8 +1744,8 @@ test("obligation evidence gathered BEFORE the window keeps the window open after
   });
   assert.equal(outcome.requiredEvidenceRefusals, 0);
   assert.equal(outcome.executed.length, 1);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "#1893: acquisition is not a stop");
 });
 
 test("catalog commands get no reserved-window exemption: optional run_command is refused without consuming budget", async () => {
@@ -1795,10 +1794,11 @@ test("a catalog command whose name is the obligation evidence stays admissible a
   // Budget 5, reserve 3: the window is open from the first call, but the
   // catalog command's name overlaps the obligation's vocabulary, so it is
   // admitted, consumes budget, and counts as the obligation's attempt.
-  // #1627: the discharge then settles the surface and the loop stops early.
+  // #1893: the discharge never stops the loop — the model closes it.
   const { postFn, executeFn, timeFn } = scriptedLoop(
     [
       openAiCall("c1", "run_command", '{"command":"git_diff_stat"}'),
+      openAiText("done"),
     ],
     [
       { tool: "run_command", status: "ok", result: { stdout: "M x" } },
@@ -1815,7 +1815,7 @@ test("a catalog command whose name is the obligation evidence stays admissible a
   assert.deepEqual(outcome.executed.map((item) => item.tool), ["run_command"]);
   assert.equal(outcome.requiredEvidenceRefusals, 0);
   assert.equal(outcome.requestsRemaining, 4);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
 });
 
 // #1388: the reservation pairs reserved REQUESTS with reserved ROUNDS.
@@ -1855,11 +1855,11 @@ test("a complying model stuck on the round ceiling gets extension rounds and spe
     timeFn,
   });
   // Without the extension the loop stops on max-rounds at 4 with the
-  // lockfile request still reserved; with it, round 5 runs. #1627: the
-  // round-5 discharge settles the surface, so the loop reports the early
-  // settled stop instead of the round-ceiling exhaustion.
+  // lockfile request still reserved; with it, round 5 runs. #1893: the
+  // round-5 discharge settles the surface but never stops the loop — with no
+  // extension round left, the run reports the round-ceiling exhaustion.
   assert.equal(outcome.rounds, 5);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MAX_ROUNDS);
   assert.deepEqual(outcome.executed.map((item) => (item.args as { path?: string; url?: string }).path ?? (item.args as { url?: string }).url), [
     "misc/a.md",
     "misc/b.md",
@@ -1933,9 +1933,10 @@ test("round-ceiling extension is hard-bounded at the reservation hint", async ()
     ],
     timeFn,
   });
-  // #1627: the final extension round's discharge settles the surface, so
-  // the loop reports the settled early stop — the bound below still holds.
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  // #1893: the final extension round's discharge settles the surface without
+  // stopping the loop — with the hard-bounded extension spent, the run
+  // reports max-rounds at exactly the bound.
+  assert.equal(outcome.stopReason, STOP_MAX_ROUNDS);
   assert.equal(outcome.rounds, 7);
   assert.ok(outcome.rounds <= 4 + 3, "extension never exceeds the hint");
   assert.deepEqual(outcome.executed.map((item) => (item.args as { path?: string; url?: string }).path ?? (item.args as { url?: string }).url), [
@@ -2195,6 +2196,7 @@ test("#1379: an evidence call covering every tracked obligation releases the win
   conversation.addUser("corpus");
   const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
     openAiCall("c1", "web_fetch", '{"url":"https://pypi.org/security/changelog"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -2204,9 +2206,9 @@ test("#1379: an evidence call covering every tracked obligation releases the win
     reserveForRequiredEvidence: 4,
     requiredEvidence: depRows(4),
   });
-  // #1627: the settling fetch also ENDS the loop — the rounds the released
-  // window used to leave open for optional work are not spent anymore.
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  // #1893: the settling fetch releases the window but never ENDS the loop —
+  // the run closes on the model's own next, text-only turn.
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.deepEqual(executedCalls.map((c) => c.tool), ["web_fetch"]);
   assert.ok(outcome.requiredEvidenceAttempts >= 1);
   assert.equal(outcome.requiredEvidenceRefusals, 0);
@@ -2241,7 +2243,7 @@ test("#1379: an evidence call covering every tracked obligation releases the win
   assert.equal(outcome2.requiredEvidenceReleased, false);
 });
 
-test("#1379: a failed evidence call still credits its obligation (no lockout) — and #1627 M1: it must NOT fire the settled early stop", async () => {
+test("#1379: a failed evidence call still credits its obligation (no lockout) — and never stops the loop", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   // The executor refuses every fetch (e.g. host allowlist). Crediting is
@@ -2253,11 +2255,11 @@ test("#1379: a failed evidence call still credits its obligation (no lockout) �
     openAiCall("c1", "web_fetch", '{"url":"https://blocked.test/security/changelog"}'),
     openAiCall("c2", "read_file", '{"path":"a.ts"}'),
     openAiCall("c3", "web_fetch", '{"url":"https://blocked.test/homepage"}'),
-    // #1627 M1: every row here was settled by ERROR-status calls only — the
-    // fold's citation gate needs a cited SUCCESSFUL call, so stopping settled
-    // now would strand the model with an unavoidable `uncited-satisfaction`.
-    // The settled early stop must NOT fire: the loop runs on under the
-    // pre-existing stops and ends on the model's own text-only hand.
+    // #1893: every row here was settled by ERROR-status calls only — the
+    // fold's citation gate needs a cited SUCCESSFUL call, so any stop on
+    // this shape would strand the model with an unavoidable
+    // `uncited-satisfaction`. The loop runs on under the pre-existing stops
+    // and ends on the model's own text-only hand.
     openAiText("done — the evidence fetches all failed"),
   ];
   const executedStatuses: string[] = [];
@@ -2282,10 +2284,9 @@ test("#1379: a failed evidence call still credits its obligation (no lockout) �
   assert.equal(outcome.requiredEvidenceRefusals, 0);
   assert.equal(outcome.executed.length, 3);
   // c1 credited security_advisory + release_delta and c3 credited
-  // provenance — all from ERROR-status calls — so the window released. But
-  // #1627 M1: rows settled with only FAILED executions never fire the
-  // settled early stop (the citation gate would strand the verdict); the
-  // loop continues and ends on the model's text-only hand instead.
+  // provenance — all from ERROR-status calls — so the window released, but
+  // a settlement is bookkeeping, not a stop (#1893): the loop continues and
+  // ends on the model's text-only hand.
   assert.equal(outcome.requiredEvidenceAttempts, 2);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(outcome.requiredEvidenceReleased, true);
@@ -2294,16 +2295,16 @@ test("#1379: a failed evidence call still credits its obligation (no lockout) �
   assert.deepEqual(executedStatuses, ["web_fetch", "read_file", "web_fetch"]);
 });
 
-// #1627 M1 paired pin: the SAME shape with a SUCCESSFUL settling call keeps
-// the settled early stop — the suppression is exactly the stranding case.
-test("#1627 M1: a settled row with a successful attempt among its calls still fires the settled early stop", async () => {
+// #1627 M1's suppression pair is gone with the stop itself: after #1893
+// NEITHER settlement shape stops the loop — successful acquisition included.
+test("#1893: a settled row with successful attempts no longer stops the loop — the model's own text hand ends it", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const { postFn, executeFn, timeFn } = recordingLoop([
     openAiCall("c1", "web_fetch", '{"url":"https://blocked.test/security/changelog"}'),
     openAiCall("c2", "read_file", '{"path":"a.ts"}'),
     openAiCall("c3", "web_fetch", '{"url":"https://blocked.test/homepage"}'),
-    openAiText("never reached — the loop stopped settled first"),
+    openAiText("done — every row is settled, nothing further to attempt"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -2316,8 +2317,8 @@ test("#1627 M1: a settled row with a successful attempt among its calls still fi
   assert.equal(outcome.requiredEvidenceAttempts, 2);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(outcome.requiredEvidenceReleased, true);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "acquisition is not a stop (#1893)");
 });
 
 test("#1595: the scoped lockfile-only advisory row is claimed by one executed fetch; optional calls stay refused until then", async () => {
@@ -2399,14 +2400,15 @@ test("#1595 (review): lead claim — the scoped plan's obligation window opens f
   // optional requests consume the budget; only 2 of the 6 requests are spent
   // when the row discharges). The spare provenance-shaped fetch executes
   // without crediting; the advisory-shaped fetch credits and discharges.
-  // #1627: the discharge also settles the surface and ends the loop — the
-  // released window no longer keeps running optional rounds afterward.
+  // #1893: the discharge never ends the loop — the model closes on its own
+  // next turn.
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const responses = [
     openAiCall("c1", "read_file", '{"path":"a.md"}'),
     openAiCall("c2", "web_fetch", '{"url":"https://blocked.test/provenance"}'),
     openAiCall("c3", "web_fetch", '{"url":"https://blocked.test/security"}'),
+    openAiText("done"),
   ];
   const exec = [
     { tool: "web_fetch", status: "ok", result: { content: "provenance" } },
@@ -2422,8 +2424,8 @@ test("#1595 (review): lead claim — the scoped plan's obligation window opens f
     requiredEvidence: [{ id: "security_advisory", tokens: [], obligation: "security_advisory" }],
     requiredEvidenceLeadClaim: true,
   });
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "#1893: acquisition is not a stop");
   assert.deepEqual(outcome.executed.map((item) => (item.args as { path?: string; url?: string }).path ?? (item.args as { url?: string }).url), [
     "https://blocked.test/provenance",
     "https://blocked.test/security",
@@ -2544,6 +2546,7 @@ test("#1379: a reserve-refused call retried after an evidence attempt executes (
     openAiCall("c3", "read_file", '{"path":"a.ts"}'),
     openAiCall("c4", "web_fetch", '{"url":"https://pypi.org/security/changelog"}'),
     openAiCall("c5", "read_file", '{"path":"a.ts"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -2553,10 +2556,11 @@ test("#1379: a reserve-refused call retried after an evidence attempt executes (
     reserveForRequiredEvidence: 4,
     requiredEvidence: depRows(4),
   });
-  // The settling fetch covers every tracked obligation; #1627: the loop then
-  // stops settled instead of running the released-window optional round.
-  assert.deepEqual(executedCalls.map((c) => c.tool), ["git_status_short", "git_diff_stat", "web_fetch"]);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  // The settling fetch covers every tracked obligation; #1893: the loop runs
+  // on and the released-window retry executes for real — the refusal bought
+  // the later call nothing in the dedup set.
+  assert.deepEqual(executedCalls.map((c) => c.tool), ["git_status_short", "git_diff_stat", "web_fetch", "read_file"]);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.equal(outcome.requiredEvidenceRefusals, 1);
   const transcript = JSON.stringify(conversation.toRequestPayload("openai", "m", {}));
   assert.ok(!transcript.includes("Duplicate request"));
@@ -2600,9 +2604,9 @@ test("#1379: the reviewer's counterexample — one release-notes fetch no longer
     openAiCall("c5", "git_grep", "{}"),
     openAiCall("c6", "web_fetch", '{"url":"https://osv.dev/vulnerabilities/GHSA-42xa-7z9q"}'),
     openAiCall("c7", "web_fetch", '{"url":"https://github.com/owner/repo"}'),
-    // #1627 M1: the advisories fetch that settled security_advisory FAILED —
-    // the settled early stop must not fire on that stranding shape, so the
-    // loop runs one more round and ends on the model's text-only hand.
+    // The advisories fetch that settled security_advisory FAILED — settlement
+    // never stops the loop (#1893): the model keeps its retry opportunity and
+    // the run ends on the model's text-only hand.
     openAiText("done — advisories fetch kept failing"),
   ];
   // The advisories fetch FAILS (host unreachable): a failing fetch is still
@@ -2633,8 +2637,9 @@ test("#1379: the reviewer's counterexample — one release-notes fetch no longer
   // Two optional calls outside the window, then the release-notes fetch
   // (credits ONLY release_delta), then the two refused local-archaeology
   // calls, then the failing advisories fetch (credits security_advisory),
-  // then the bare repository root (credits provenance → settled; #1627 ends
-  // the loop there instead of running the released optional call).
+  // then the bare repository root (credits provenance → every row settles;
+  // #1893: settlement is not a stop — the released optional calls never come
+  // because the model's own next turn is text-only).
   assert.deepEqual(
     executedCalls.map((c) => `${c.tool}${typeof c.args.path === "string" ? `:${c.args.path}` : ""}`),
     ["read_file:a.ts", "git_log", "web_fetch", "web_fetch", "web_fetch"],
@@ -2648,9 +2653,9 @@ test("#1379: the reviewer's counterexample — one release-notes fetch no longer
   // Exhaustion while obligations were open is exactly what the enforcement
   // makes unreachable: the loop ends on the obligations' own terms.
   assert.notEqual(outcome.stopReason, STOP_BUDGET);
-  // #1627 M1: security_advisory was settled by the FAILED osv.dev fetch, so
-  // the settled early stop does not fire — the model keeps the retry
-  // opportunity, and the loop ends on its text-only hand (no further calls).
+  // #1893: settlement — by a failed call or a successful one — never stops
+  // the loop: the model keeps its retry opportunity, and the run ends on its
+  // text-only hand (no further calls).
   assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.equal(outcome.requiredEvidenceSettledStop, false);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
@@ -2819,7 +2824,7 @@ test("#1726: a gh_api call attributes from its ENDPOINT — the upstream evidenc
   assert.deepEqual(dependencyEvidenceObligationsForCall("gh_api", { endpoint: 42 }), []);
 });
 
-test("#1726: an upstream gh_api acquisition discharges its dependency-evidence rows and settles the loop before the budget burns", async () => {
+test("#1726: an upstream gh_api acquisition discharges its dependency-evidence rows long before the budget burns", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
@@ -2827,6 +2832,7 @@ test("#1726: an upstream gh_api acquisition discharges its dependency-evidence r
     openAiCall("c2", "gh_api", '{"endpoint":"repos/owner/repo/compare/v1.2.3...v1.2.4"}'),
     openAiCall("c3", "gh_api", '{"endpoint":"repos/owner/repo/security-advisories"}'),
     openAiCall("c4", "read_file", '{"path":"a.ts"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -2840,13 +2846,13 @@ test("#1726: an upstream gh_api acquisition discharges its dependency-evidence r
   // discharges it — the evidence was gathered through the channel the
   // source-host allowlist left available (the exact #1721 routing).
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
-  // The settled stop fires BEFORE the budget burns: three executed calls of
-  // eight, and the optional read (c4) never runs — the reviewer got its
-  // evidence settled without 23 rounds of archaeology.
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
-  assert.equal(outcome.requestsRemaining, 5);
-  assert.deepEqual(executedCalls.map((c) => c.tool), ["gh_api", "gh_api", "gh_api"]);
+  // #1893: acquisition never stops the loop — the run closes on the model's
+  // own next turn, with the optional read (c4) now permitted and executed
+  // beside the three evidence calls of eight.
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false);
+  assert.equal(outcome.requestsRemaining, 4);
+  assert.deepEqual(executedCalls.map((c) => c.tool), ["gh_api", "gh_api", "gh_api", "read_file"]);
   // #1726 acceptance: the reserved dependency-evidence budget is provably
   // USED — the canonical per-row settlement record (#1659) shows every
   // tracked row `acquired` through a successful admitted call, with the
@@ -2917,8 +2923,8 @@ test("#1726 (review 5979360208): an unattributed forge-read call inside the rese
   conversation.addUser("corpus");
   // maxRounds 4 with a 12-call budget and reserve 3: round 2 opens the
   // window through the ROUNDS rule (4 - 1 = 3 <= reserve) while most of the
-  // budget is unspent, so the cap's firing round reaches the settled stop
-  // instead of being masked by the budget check (which runs first).
+  // budget is unspent, so the cap's firing round is observed directly, not
+  // masked by the budget check (which runs first).
   const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
     // Round 1 (pre-window): admitted free (no refusal outside the window),
     // no cap count for the forge read.
@@ -2961,11 +2967,10 @@ test("#1726 (review 5979360208): an unattributed forge-read call inside the rese
   assert.equal(outcome.requiredEvidenceRefusals, 1);
   assert.equal(outcome.requestsRemaining, 7);
   // (c) execRowTargets.windowEvidence is true for the admitted forge-read
-  // attempts: the cap-release settled stop is NOT stranded by a
-  // window-evidence record of false — it fires with budget left, the exact
-  // treatment an unattributed web_fetch hatch attempt already got.
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  // attempts: the cap-release bookkeeping is unchanged by #1893 — the loop
+  // runs on and the run ends on the model's own text hand with budget left.
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false);
   assert.equal(outcome.requiredEvidenceReleased, true);
   // (d) admission is not attribution: the unattributed forge reads credit
   // nothing — no row discharged, no row acquired by the settlement record.
@@ -2977,12 +2982,14 @@ test("#1726 (review 5979360208): an unattributed forge-read call inside the rese
 test("#1379: the reserve commits only the obligations its tail can pay for", async () => {
   // Reserve 2: tracked = [provenance, release_delta] — a security_advisory
   // is never required at this reserve, and covering the two tracked
-  // obligations releases the window (and #1627 stops the loop settled).
+  // obligations releases the window; the run then closes on the model's own
+  // text hand (#1893).
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
     openAiCall("c1", "web_fetch", '{"url":"https://github.com/owner/repo"}'),
     openAiCall("c2", "web_fetch", '{"url":"https://upstream.test/releases"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -2995,11 +3002,12 @@ test("#1379: the reserve commits only the obligations its tail can pay for", asy
   assert.equal(outcome.requiredEvidenceRequired, 2);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta"]);
   // c3 would land inside the window (requestsLeft 2) with every tracked
-  // obligation credited — the #1627 settled stop ends the loop instead.
+  // obligation credited — the window stays released and the model closes the
+  // run on its own text hand (#1893).
   assert.equal(outcome.requiredEvidenceRefusals, 0);
   assert.equal(outcome.requiredEvidenceReleased, true);
   assert.equal(executedCalls.length, 2);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
 
   // Reserve 1: required 1, and ANY single IN-WINDOW evidence call releases —
   // the historical one-call release is preserved through the attempts cap.
@@ -3094,8 +3102,8 @@ test("#1379: requiredEvidenceCredits seeding carries obligations across loops; p
   assert.equal(outcome.requiredEvidenceReleased, true);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(executedCalls.length, 3);
-  // #1627: a surface whose every row was seeded discharged was never ACTIVE
-  // this run — the settled early stop never fires for it.
+  // #1893: a fully seeded surface changes nothing about the stops — the run
+  // ends on the model's own text hand, legacy settled telemetry false.
   assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.equal(outcome.requiredEvidenceSettledStop, false);
 
@@ -3110,6 +3118,7 @@ test("#1379: requiredEvidenceCredits seeding carries obligations across loops; p
     openAiCall("c3", "read_file", '{"path":"c.ts"}'),
     openAiCall("c4", "web_fetch", '{"url":"https://osv.dev/list"}'),
     openAiCall("c5", "web_fetch", '{"url":"https://upstream.test/releases"}'),
+    openAiText("done"),
   ]);
   const outcome2 = await driveToolLoop(conversation2, loop2.postFn, loop2.executeFn, {
     apiFormat: "openai",
@@ -3132,15 +3141,15 @@ test("#1379: requiredEvidenceCredits seeding carries obligations across loops; p
   );
   assert.ok(!transcript.includes("owes upstream publisher/source provenance"));
   // After the advisories + release-delta fetches every tracked obligation is
-  // discharged; #1627: the loop stops settled instead of running the
-  // released-window optional read.
+  // discharged; #1893: the loop runs on and the model closes it with its own
+  // text-only turn.
   assert.deepEqual(
     loop2.executedCalls.map((c) => `${c.tool}${typeof c.args.path === "string" ? `:${c.args.path}` : ""}`),
     ["read_file:a.ts", "read_file:b.ts", "web_fetch", "web_fetch"],
   );
   assert.deepEqual(outcome2.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(outcome2.requiredEvidenceReleased, true);
-  assert.equal(outcome2.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome2.stopReason, STOP_MODEL_DONE);
 });
 
 test("#1396: the repair seam's attempts cap is run-wide — a continuation never re-gates from a reset zero count", async () => {
@@ -3177,17 +3186,17 @@ test("#1396: the repair seam's attempts cap is run-wide — a continuation never
   });
   // c1 (optional, in-window) is refused while the run-wide cap has attempts
   // left; c2 spends that one gated attempt; the cap then fires (4 >= 4),
-  // releasing every shape row — and #1627 stops the settled continuation
-  // instead of running the released optional round.
+  // releasing every shape row — and #1893 lets the continuation run the
+  // released optional round before its own text-only close.
   assert.equal(outcome.requiredEvidenceRefusals, 1);
   assert.deepEqual(
     executedCalls.map((c) => c.tool),
-    ["web_fetch"],
+    ["web_fetch", "read_file"],
   );
   assert.equal(outcome.requiredEvidenceAttempts, 4);
   assert.equal(outcome.requiredEvidenceWindowAttempts, 4);
   assert.equal(outcome.requiredEvidenceReleased, true);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
   assert.deepEqual(outcome.requiredEvidenceCredits, []);
   // And the reverse guard: the same continuation WITHOUT the seam threading
   // (the pre-fix shape — reset count, clamped cap) keeps its own
@@ -3241,6 +3250,7 @@ test("#1396 review blocker: pre-window evidence spend cannot deactivate the rese
     openAiCall("c5", "read_file", '{"path":"a.ts"}'),
     openAiCall("c6", "web_fetch", '{"url":"https://github.com/owner/repo"}'),
     openAiCall("c7", "web_fetch", '{"url":"https://example.test/security/advisories"}'),
+    openAiText("done"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -3257,9 +3267,10 @@ test("#1396 review blocker: pre-window evidence spend cannot deactivate the rese
   // c5 (optional, first in-window call) is REFUSED: provenance and
   // security_advisory are outstanding and the gated patience is untouched.
   assert.equal(outcome.requiredEvidenceRefusals, 1);
-  // The tail then pays for the outstanding evidence; once every row is
-  // discharged the loop is settled (#1627) — the released optional read
-  // never runs.
+  // The tail then pays for the outstanding evidence; #1893: with every row
+  // discharged the window releases, and the run closes on the model's own
+  // text hand — the refused optional read is never re-attempted because the
+  // model asked for nothing more.
   assert.deepEqual(
     executedCalls.map((c) => `${c.tool}${typeof c.args.path === "string" ? `:${c.args.path}` : ""}`),
     ["web_fetch", "web_fetch", "web_fetch", "web_fetch", "web_fetch", "web_fetch"],
@@ -3267,21 +3278,22 @@ test("#1396 review blocker: pre-window evidence spend cannot deactivate the rese
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
   assert.equal(outcome.requiredEvidenceReleased, true);
   assert.equal(outcome.requestsRemaining, 2);
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
 });
 
-test("#1379: the window note names the outstanding obligations; the settling fetch ends the loop", async () => {
+test("#1379: the window note names the outstanding obligations; the settling fetch does not end the loop", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
-  // #1627: a full-coverage fetch settles the surface, so the loop stops at
-  // that round — the released window never carries another (optional) turn,
-  // and the note-reversion the pre-#1627 loop showed is unreachable by
-  // design. The reserve note is the last note the loop ever adds.
+  // #1893: a full-coverage fetch discharges every row, but acquisition is
+  // not a stop — the loop carries one more turn, and the model's own
+  // text-only reply closes the run. The reserve note is no longer the last
+  // note the loop ever adds.
   const { postFn, executeFn, timeFn, payloads } = noteCapturingLoop(
     [
       openAiCall("c1", "read_file", '{"path":"a.ts"}'),
       openAiCall("c2", "read_file", '{"path":"b.ts"}'),
       openAiCall("c3", "web_fetch", '{"url":"https://pypi.org/security/changelog"}'),
+      openAiText("done"),
     ],
     Array.from({ length: 3 }, () => ({ tool: "t", status: "ok", result: {} })),
   );
@@ -3293,8 +3305,8 @@ test("#1379: the window note names the outstanding obligations; the settling fet
     reserveForRequiredEvidence: 4,
     requiredEvidence: depRows(4),
   });
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "#1893: acquisition is not a stop");
   const newestNote = (payload: Record<string, unknown>): string =>
     (payload.messages as Array<{ content: string }>)
       .map((m) => m.content)
@@ -3307,8 +3319,9 @@ test("#1379: the window note names the outstanding obligations; the settling fet
   assert.ok(windowNote.includes("upstream publisher/source provenance"));
   assert.ok(windowNote.includes("the exact old-to-new upstream release delta"));
   assert.ok(windowNote.includes("upstream security advisories"));
-  // The settling round was the last: no round-4 payload ever exists.
-  assert.equal(payloads.length, 3);
+  // The settling round was NOT the last: acquisition left the model its own
+  // round 4, and that text-only turn — not the acquisition — ended the run.
+  assert.equal(payloads.length, 4);
 });
 
 // ── #1396: ONE unified obligation window (review-owned rows + dependency shape rows) ──
@@ -3517,20 +3530,23 @@ test("#1635: sustained overflow is stable across rounds — no repeated mutation
   assert.equal(outcome.compactionOverflowProtected, true);
 });
 
-// ── #1627: the deterministic obligations-settled early stop ───────────────
+// ── #1893: evidence acquisition never terminates the investigation ────────
 
-test("#1627: the loop stops settled the round the last obligation row settles — no optional rounds after it", async () => {
+test("#1893: acquiring the required-evidence receipt never forces the verdict — the model's next investigative read still runs", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   // Budget 12, reserve 2, ONE tracked obligation (provenance). Round 1 runs
-  // outside the window; round 2's fetch discharges the row — the loop stops
-  // THERE with 10 of 12 requests unspent instead of exploring on until the
-  // ceiling.
+  // outside the window; round 2's fetch settles the row with a successful
+  // receipt — and the loop must NOT stop there. Round 3 is the model's own
+  // next specific investigative read, and it executes with 9 of 12 requests
+  // still unspent; only the model's text-only reply selects the stop. (The
+  // removed #1627 acquisition-only stop ended this run at round 2 and pushed
+  // the verdict onto evidence the model had not yet finished interrogating.)
   const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
     openAiCall("c1", "read_file", '{"path":"a.ts"}'),
     openAiCall("c2", "web_fetch", '{"url":"https://github.com/owner/repo"}'),
     openAiCall("c3", "git_log", "{}"),
-    openAiText("never reached"),
+    openAiText("done — assumption checked against the acquired evidence"),
   ]);
   const outcome = await driveToolLoop(conversation, postFn, executeFn, {
     apiFormat: "openai",
@@ -3540,23 +3556,50 @@ test("#1627: the loop stops settled the round the last obligation row settles �
     reserveForRequiredEvidence: 2,
     requiredEvidence: depRows(1),
   });
-  assert.equal(outcome.stopReason, STOP_OBLIGATIONS_SETTLED);
-  assert.equal(outcome.requiredEvidenceSettledStop, true);
-  assert.equal(outcome.rounds, 2);
-  assert.equal(outcome.toolCallsIssued, 2);
-  assert.deepEqual(executedCalls.map((c) => c.tool), ["read_file", "web_fetch"]);
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false, "legacy telemetry only; acquisition is not a stop");
+  assert.equal(outcome.rounds, 4);
+  assert.equal(outcome.toolCallsIssued, 3);
+  assert.deepEqual(executedCalls.map((c) => c.tool), ["read_file", "web_fetch", "git_log"]);
   assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance"]);
   assert.equal(outcome.requiredEvidenceReleased, true);
-  assert.equal(outcome.requestsRemaining, 10);
+  assert.equal(outcome.requestsRemaining, 9);
   assert.equal(outcome.degraded, false);
+  // The exact-head settlement bookkeeping is untouched: the acquired row
+  // still carries its admitting successful call as objective provenance.
+  assert.deepEqual(
+    outcome.requiredEvidenceSettlements.map((row) => [row.id, row.evidenceState, row.acquisition, row.successfulBy]),
+    [["provenance", "acquired", "available", ["call-2"]]],
+  );
 });
 
-test("#1627: an active row remaining keeps the loop running — the early stop never fires mid-obligation", async () => {
+test("#1893: a must_check receipt leaves room for the next investigative read", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const { postFn, executeFn, timeFn, executedCalls } = recordingLoop([
+    openAiCall("c1", "read_file", '{"path":"src/project-path.ts"}'),
+    openAiCall("c2", "read_file", '{"path":"src/mirror-storage.ts"}'),
+    openAiText("done"),
+  ]);
+  const outcome = await driveToolLoop(conversation, postFn, executeFn, {
+    apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 6, 120),
+    reserveForRequiredEvidence: 1,
+    requiredEvidence: [{ id: "obligation-1", tokens: ["project-path"], source: "must_check" }],
+    timeFn,
+  });
+  assert.deepEqual(executedCalls.map((call) => call.args.path), ["src/project-path.ts", "src/mirror-storage.ts"]);
+  assert.deepEqual(outcome.requiredEvidenceCredits, ["obligation-1"]);
+  assert.equal(outcome.requiredEvidenceSettlements[0]?.acquisition, "available");
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.requiredEvidenceSettledStop, false);
+});
+
+test("#1893: an active row remaining keeps the loop running — the legacy settled-stop telemetry stays false mid-obligation", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   // Two tracked rows; the run credits only release_delta and then stops on
-  // the model's own hand — provenance and security stay active, so the loop
-  // must NOT report the settled stop.
+  // the model's own hand — provenance and security stay active, and the
+  // legacy settled-stop telemetry stays false either way.
   const { postFn, executeFn, timeFn } = recordingLoop([
     openAiCall("c1", "web_fetch", '{"url":"https://upstream.test/releases"}'),
     openAiText("done — evidence still unverified"),
@@ -3575,7 +3618,7 @@ test("#1627: an active row remaining keeps the loop running — the early stop n
   assert.equal(outcome.requiredEvidenceReleased, false);
 });
 
-test("#1627: a run with no obligation surface never fires the settled stop", async () => {
+test("#1893: a run with no obligation surface never reports the legacy settled-stop telemetry", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const { postFn, executeFn, timeFn } = recordingLoop([

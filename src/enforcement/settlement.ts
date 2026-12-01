@@ -9,9 +9,7 @@
  *    investigating: `acquired` (admitted executed calls covered its evidence
  *    demand), `cap-released` (the shape-row attempts cap / budget released
  *    it), or `open` (the loop stopped before it settled). This is
- *    ACQUISITION bookkeeping, never a semantic conclusion. An
- *    `obligations-settled` early stop means the evidence window is ready for
- *    the verdict; it does not mean the question was answered cleanly.
+ *    ACQUISITION bookkeeping, never a semantic conclusion.
  *
  * 2. SEMANTIC state — what the review actually concluded, reconciled AFTER
  *    the existing verdict from the run's own folded outcomes

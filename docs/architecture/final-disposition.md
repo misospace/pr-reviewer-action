@@ -159,8 +159,7 @@ settle a state:
   eligibility, never the call count);
 - #1659's canonical per-question settlement record feeds the seam. Its two
   dimensions are deliberately separate: the loop writes EVIDENCE state
-  (`acquired` / `cap-released` / `open` — the `obligations-settled` stop is
-  only evidence-ready, never proof of a clean settlement), and after the
+  (`acquired` / `cap-released` / `open` — acquisition is never proof of a clean settlement), and after the
   verdict the engine reconciles each tracked question with the fold's
   SEMANTIC outcome (`resolved` / `finding` / `unknown` / `not-tracked`) over
   the SAME obligation rows this disposition consumes — dependency shape rows
