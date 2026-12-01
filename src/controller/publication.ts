@@ -158,9 +158,11 @@ function isSafeNonNegativeInteger(value: unknown): value is number {
  * and newlines collapsed, length capped, so a hostile forge/worker string
  * can neither bloat nor forge structure in durable state. */
 function boundedDetail(value: string, cap: number): string {
-  const singleLine = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const singleLine = value.replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "\uFFFD")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   if (singleLine.length <= cap) return singleLine;
-  return `${singleLine.slice(0, Math.max(0, cap - 1))}…`;
+  const prefix = singleLine.slice(0, Math.max(0, cap - 1));
+  return `${prefix.replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
 /** Outcome of reading the worker's review artifact for publication.
