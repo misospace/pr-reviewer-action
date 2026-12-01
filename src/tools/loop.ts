@@ -1602,10 +1602,12 @@ export async function driveToolLoop(
     // stale confirmation request in the transcript the verdict turn reads.
     // The note rides beside (never replaces) the regular budget note; it is
     // a different note class with its own prefix.
-    if (completionConfirmationPending && !completionConfirmationDelivered) {
-      conversation.addTurnNote(INVESTIGATION_COMPLETION_CONFIRMATION_TURN_NOTE);
+    if (completionConfirmationPending) {
       carriedConfirmationNote = true;
-      completionConfirmationDelivered = true;
+      if (!completionConfirmationDelivered) {
+        conversation.addTurnNote(INVESTIGATION_COMPLETION_CONFIRMATION_TURN_NOTE);
+        completionConfirmationDelivered = true;
+      }
     }
 
     const payload = conversation.toRequestPayload(options.apiFormat, options.model, {
