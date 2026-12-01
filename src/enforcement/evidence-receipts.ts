@@ -1003,9 +1003,19 @@ export function buildEvidenceLedger(input: EvidenceLedgerInput): EvidenceLedger 
   // state machine-readable for the #1656 disposition surface.
   const ci = input.ciEvidence ?? null;
   if (ci !== null) {
-    for (const check of ci.checks.slice(0, MAX_CI_RECEIPTS)) {
+    const checks = ci.checks.slice(0, MAX_CI_RECEIPTS);
+    const reserved = new Set(checks.map((check) => `ci:${check.name.slice(0, 100)}`));
+    const used = new Set<string>();
+    for (const check of checks) {
+      const base = `ci:${check.name.slice(0, 100)}`;
+      let id = base;
+      if (used.has(id)) {
+        let suffix = 2;
+        do { id = `${base}:${suffix++}`; } while (reserved.has(id) || used.has(id));
+      }
+      used.add(id);
       receipts.push({
-        id: `ci:${check.name.slice(0, 100)}`, kind: "ci-check", capability: "acquisition",
+        id, kind: "ci-check", capability: "acquisition",
         acquired: check.state === "success" && (check.conclusion === null || check.conclusion === "success"),
         complete: true,
         freshness: reviewedHeadSha !== "" && ci.headSha.toLowerCase() === reviewedHeadSha ? "head-bound" : "unbound",
