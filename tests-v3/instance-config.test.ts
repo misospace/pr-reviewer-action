@@ -715,6 +715,19 @@ test("adoption lists accept nested GitLab project paths and still refuse malform
   assert.equal(decideAdoption({ ...ok.adoption, mode: "all_allowed" }, repo("legacy/old/repo")).state, "disabled");
   // Duplicate detection runs on canonical nested forms, not raw spellings.
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["Ops/Platform/Svc", "ops/PLATFORM/svc"] } }, "duplicate identities");
+  // Surrounding whitespace canonicalizes to the trimmed identity instead of
+  // erroring (#1810 review): the normalizer trims like every identity normalizer
+  // does, and the entry still compares equal to the event identity.
+  const padded = validate({
+    ...baseInstance(),
+    adoption: { mode: "allowlist", allowlist: ["  a/b  ", " Group/Project ", "\u00a0c/d\u00a0"] },
+  });
+  assert.deepEqual([...padded.adoption.allowlist], ["a/b", "group/project", "c/d"]);
+  // Trimming feeds duplicate detection: the padded spelling IS the identity.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: [" a/b ", "a/b"] } }, "duplicate identities");
+  // Control-character whitespace never reaches the trim: the string boundary
+  // that every config string passes refuses it first.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["\ta/b"] } }, "control characters");
   // Malformed nested candidates stay refused by the same grammar.
   for (const bad of ["repo", "a//b", "a/b/", "/a/b", "a/../b", "a/./b", "a/b c"]) {
     expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: [bad] } }, "repository identity");
