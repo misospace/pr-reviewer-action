@@ -727,7 +727,12 @@ function validateEvidenceProfile(value: unknown, path: string): EvidenceProfile 
   });
 }
 
-function validateAdoption(value: unknown, path: string): AdoptionPolicy {
+/** `allowNestedIdentities` is true only when the instance declares a
+ * GitLab-family forge: a nested identity can match only a GitLab event
+ * identity, and the controller serves exactly one platform per instance
+ * (`src/controller/main.ts`), so on any other instance such an entry is
+ * provably dead configuration (#1810 review). */
+function validateAdoption(value: unknown, path: string, allowNestedIdentities: boolean): AdoptionPolicy {
   const item = objectAt(value, path);
   rejectUnknown(item, ["mode", "allowlist", "denylist", "discovered-default"], path);
   const mode = item.mode;
@@ -752,7 +757,14 @@ function validateAdoption(value: unknown, path: string): AdoptionPolicy {
       // so a stored entry compares equal to `decideAdoption`'s event identity
       // and the duplicate check runs on canonical forms, not raw spellings (#1783).
       if (parseGitLabProjectPath(text) === null) fail(`${path}.${label}[${index}]`, "must be a repository identity (owner/name, or a nested GitLab group/subgroup/project path)");
-      return normalizeGitLabProjectPath(text);
+      const identity = normalizeGitLabProjectPath(text);
+      // GitHub/Forgejo/Gitea identities always carry exactly one "/", so a
+      // nested entry can never equal an event identity on a non-GitLab
+      // instance — refuse it instead of accepting a silent never-match (#1810 review).
+      if (!allowNestedIdentities && identity.split("/").length > 2) {
+        fail(`${path}.${label}[${index}]`, "nested group/subgroup/project identities match only GitLab events; declare a 'gitlab' forge integration to adopt one");
+      }
+      return identity;
     });
     if (new Set(entries).size !== entries.length) fail(`${path}.${label}`, "contains duplicate identities");
     return Object.freeze(entries) as readonly string[];
@@ -879,7 +891,7 @@ export function validateInstanceConfig(value: unknown, contract: ActionContract)
     namespacePolicies: validateNamespacePolicies(root["namespace-policies"], contract),
     adoption: root.adoption === undefined
       ? Object.freeze({ mode: "allowlist" as const, allowlist: Object.freeze([]) as readonly string[], denylist: Object.freeze([]) as readonly string[], discoveredDefault: "skip" as const })
-      : validateAdoption(root.adoption, "instance config.adoption"),
+      : validateAdoption(root.adoption, "instance config.adoption", forges.some(({ kind }) => forgeFamily(kind) === "gitlab")),
     reviewerDefaults: validateReviewerDefaults(root["reviewer-defaults"], contract, "instance config.reviewer-defaults"),
     allowRepoPolicyOverrides: root["allow-repo-policy-overrides"] === undefined ? false : booleanAt(root["allow-repo-policy-overrides"], "instance config.allow-repo-policy-overrides"),
     queue,

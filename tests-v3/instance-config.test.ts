@@ -689,9 +689,17 @@ test("adoption list entries are case-canonicalized at validation (#1783)", () =>
   expectError({ ...baseInstance(), adoption: { mode: "allowlist", denylist: ["Owner/Repo", "owner/repo"] } }, "duplicate identities");
 });
 
+function forge(kind: "github" | "forgejo" | "gitea" | "gitlab"): Record<string, unknown>[] {
+  return [{ name: "primary", kind, endpoint: "https://forge.internal", credential: "forge-ref" }];
+}
+
 test("adoption lists accept nested GitLab project paths and still refuse malformed ones (#1810)", () => {
   const ok = validate({
     ...baseInstance(),
+    // Nested identities are only adoptable on an instance whose declared forge
+    // can produce them; the controller serves exactly one platform per
+    // instance, so the grammar is checked against the declared family.
+    forges: forge("gitlab"),
     adoption: {
       mode: "allowlist",
       allowlist: ["Group/Project", "Ops/Platform/Svc", "a/b/c/d"],
@@ -714,7 +722,7 @@ test("adoption lists accept nested GitLab project paths and still refuse malform
   assert.equal(decideAdoption(ok.adoption, repo("group/other")).state, "discovered");
   assert.equal(decideAdoption({ ...ok.adoption, mode: "all_allowed" }, repo("legacy/old/repo")).state, "disabled");
   // Duplicate detection runs on canonical nested forms, not raw spellings.
-  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["Ops/Platform/Svc", "ops/PLATFORM/svc"] } }, "duplicate identities");
+  expectError({ ...baseInstance(), forges: forge("gitlab"), adoption: { mode: "allowlist", allowlist: ["Ops/Platform/Svc", "ops/PLATFORM/svc"] } }, "duplicate identities");
   // Surrounding whitespace canonicalizes to the trimmed identity instead of
   // erroring (#1810 review): the normalizer trims like every identity normalizer
   // does, and the entry still compares equal to the event identity.
@@ -740,6 +748,29 @@ test("adoption lists accept nested GitLab project paths and still refuse malform
       return message.includes("nested") && !message.includes("must be an 'owner/name' repository identity");
     },
   );
+});
+
+test("nested adoption entries are refused unless a GitLab-family forge is declared (#1810 review)", () => {
+  // A nested path can equal only a GitLab event identity, and the controller
+  // serves exactly one platform per instance, so elsewhere it is dead
+  // configuration the pre-#1810 grammar refused and this one must keep refusing.
+  expectError({ ...baseInstance(), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  expectError({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  expectError({ ...baseInstance(), forges: forge("forgejo"), adoption: { mode: "allowlist", denylist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  // Gitea is served by the Forgejo family (flat owner/name), so it refuses too.
+  expectError({ ...baseInstance(), forges: forge("gitea"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }, "declare a 'gitlab' forge");
+  // It is a policy refusal on the entry index, not a grammar rejection.
+  assert.throws(
+    () => validate({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["ops/platform/svc"] } }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return message.includes("match only GitLab events") && message.includes("instance config.adoption.allowlist[0]");
+    },
+  );
+  // Two-segment entries are unaffected on every platform.
+  const ok = validate({ ...baseInstance(), forges: forge("github"), adoption: { mode: "allowlist", allowlist: ["owner/repo"], denylist: ["other/repo"] } });
+  assert.deepEqual([...ok.adoption.allowlist], ["owner/repo"]);
+  assert.deepEqual([...ok.adoption.denylist], ["other/repo"]);
 });
 
 test("the config layer never depends on the event layer (#1810)", () => {

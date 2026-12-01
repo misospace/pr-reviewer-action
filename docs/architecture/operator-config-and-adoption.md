@@ -352,6 +352,14 @@ the chart refuses it instead of accepting dead configuration. A GitLab
 instance keeps the raw surface, where both the allow/denylist entries and
 `PR_REVIEWER_RECONCILE_REPOS` carry the nested path.
 
+On that raw surface the nested shape is itself forge-aware: an entry with
+more than one `/` is accepted only when the instance declares a
+GitLab-family forge integration. Every other family's event identity carries
+exactly one `/`, and the controller serves exactly one platform per instance
+(`src/controller/main.ts`), so on a GitHub/Forgejo/Gitea instance a nested
+entry could match no event — the same refuse-instead-of-accepting-dead-
+configuration rule the chart applies, enforced per entry at validation.
+
 Forge installation visibility is deliberately not an input: discovery is the
 controller reconciler's concern — it feeds every repository an approved
 installation can *see* into the ladder. Visibility is not adoption.
