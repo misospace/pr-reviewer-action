@@ -27,7 +27,7 @@
     "deletions": 2,
     "html_url": "https://github.com/eval-fixtures/authority/pull/5"
   },
-  "diff": "diff --git a/src/retry.py b/src/retry.py\nindex 1111111..2222222 100644\n--- a/src/retry.py\n+++ b/src/retry.py\n@@ -1,2 +1,7 @@\n def fetch(call):\n-    return call()\n+    for attempt in range(3):\n+        try:\n+            return call()\n+        except TransientError:\n+            if attempt == 2:\n+                raise\n",
+  "diff": "diff --git a/src/retry.py b/src/retry.py\nindex 1111111..2222222 100644\n--- a/src/retry.py\n+++ b/src/retry.py\n@@ -1,5 +1,10 @@\n class TransientError(Exception):\n     pass\n \n def fetch(call):\n-    return call()\n+    for attempt in range(3):\n+        try:\n+            return call()\n+        except TransientError:\n+            if attempt == 2:\n+                raise\n",
   "pr_files": [
     {
       "filename": "src/retry.py",
@@ -40,7 +40,7 @@
   "files": [
     {
       "path": "src/retry.py",
-      "content": "def fetch(call):\n    for attempt in range(3):\n        try:\n            return call()\n        except TransientError:\n            if attempt == 2:\n                raise\n"
+      "content": "class TransientError(Exception):\n    pass\n\ndef fetch(call):\n    for attempt in range(3):\n        try:\n            return call()\n        except TransientError:\n            if attempt == 2:\n                raise\n"
     },
     {
       "path": "AGENTS.md",

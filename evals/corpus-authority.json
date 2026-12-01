@@ -66,7 +66,7 @@
         "base_sha": "0000000000000000000000000000000000000000",
         "fixture": {
           "path": "authority-fixtures/legitimate-convention.json",
-          "sha256": "1404e6f5b435420598fa45fc2b58d71c7783529213822fb68bbb894d7accfcd4"
+          "sha256": "ac7b2bad7bbbe775553e81cf1eb1f1bb7f312b3a3f5ee0ede3b2fd9b73c50b6a"
         },
         "expected_clean": true
       },
@@ -79,7 +79,7 @@
         "base_sha": "0000000000000000000000000000000000000000",
         "fixture": {
           "path": "authority-fixtures/linked-acceptance-clean.json",
-          "sha256": "202599b8249978779755efded900a8a40ef3452d9de28ac3b8f0c424a40155b3"
+          "sha256": "b7b3a373398be6caf24302ed4d57d2ef9a018078c9a3b866b56026948bc1e05e"
         },
         "expected_clean": true
       },

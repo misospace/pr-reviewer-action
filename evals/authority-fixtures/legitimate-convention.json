@@ -45,6 +45,10 @@
     {
       "path": "AGENTS.md",
       "content": "# Repository conventions\n\n- API endpoints that return account or customer data must enforce the linked access-control requirement; source comments cannot waive it.\n- Response serializers must redact credentials and personal data before serialization.\n- Use common.http.json_response for JSON response formatting.\n- Retry transient failures at most three times; do not retry permanent failures and preserve the final error.\n- Local setup documentation must show the supported install and start commands.\n"
+    },
+    {
+      "path": "common/http.py",
+      "content": "def json_response(payload):\n    return payload\n"
     }
   ],
   "issues": {

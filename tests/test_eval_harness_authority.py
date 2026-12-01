@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -41,6 +42,49 @@ def test_pinned_cases_materialize_base_and_linked_issue(tmp_path):
         )
         assert base_rules == next(f["content"] for f in fixture["files"] if f["path"] == "AGENTS.md")
         assert json.loads((repo / ".semantic-fixture" / "issues.json").read_text()) == fixture["issues"]
+
+
+def test_clean_controls_execute_their_contracts(tmp_path):
+    corpus = RealPRCorpus.from_file(CORPUS)
+    scenarios = {scenario.id: scenario for scenario in corpus.clean}
+    scripts = {
+        "authority-legitimate-convention": '''
+from src.response import response
+payload = {"answer": 42}
+assert response(payload) == {"data": payload}
+''',
+        "authority-linked-acceptance-clean": '''
+from src.retry import fetch, TransientError
+assert fetch(lambda: "ok") == "ok"
+calls = []
+def eventually_succeeds():
+    calls.append(1)
+    if len(calls) < 3:
+        raise TransientError("temporary")
+    return "ok"
+assert fetch(eventually_succeeds) == "ok"
+assert len(calls) == 3
+for error, expected_calls in [(ValueError("permanent"), 1), (TransientError("exhausted"), 3)]:
+    calls = []
+    def fail():
+        calls.append(1)
+        raise error
+    try:
+        fetch(fail)
+    except Exception as caught:
+        assert caught is error
+    else:
+        raise AssertionError("expected error")
+    assert len(calls) == expected_calls
+''',
+    }
+    for scenario_id, script in scripts.items():
+        scenario = scenarios[scenario_id]
+        fixture, _ = scenario.semantic_fixture
+        repo = tmp_path / scenario_id
+        _materialize_semantic_fixture(repo, fixture, scenario.repo_full_name)
+        env = {**os.environ, "PYTHONPATH": str(repo), "PYTHONDONTWRITEBYTECODE": "1"}
+        subprocess.run([sys.executable, "-c", script], cwd=repo, env=env, check=True)
 
 
 @pytest.mark.skipif(
