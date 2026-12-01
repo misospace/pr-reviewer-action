@@ -312,6 +312,16 @@ test("#1765: the standard config section owns instance-config generation with st
   );
   // The single repository list also drives reconciliation.
   assert.match(helpers, /\$_ := set \$v\.reconcile "repos" \$stdConfig\.repos/);
+  // Standard mode hard-wires the GitHub forge, so the deepest identity its
+  // list can express is `owner/name`; the refusal names that boundary and
+  // sends a nested GitLab project to the raw surface instead of accepting an
+  // entry that could never match an event identity (#1810).
+  assert.match(helpers, /\$_ := set \$v\.forgeAuth "platform" "github"/);
+  assert.ok(
+    helpers.includes("must be GitHub owner/name") &&
+      helpers.includes("nested GitLab group/subgroup/project path is adopted through the raw controller.instanceConfig surface"),
+    "config.repos refusal must state the GitHub-only grammar and the raw-surface pointer",
+  );
   // Raw mode and advanced residue cannot co-own the generated facts.
   for (const fragment of [
     "are the advanced raw-mode owners and conflict with it",
@@ -386,6 +396,13 @@ test("#1765: standard config values, schema, and example agree on the structured
   for (const rejected of ["../x", "x/..", "./x", "a/.", "..", "org/repo/../x"]) {
     assert.ok(!reposPattern.test(rejected), `schema must reject ${rejected}`);
   }
+  // The schema keeps the GitHub-only two-segment grammar (#1810): a nested
+  // GitLab project has no GitHub event identity, so standard mode refuses it
+  // rather than adopting an entry nothing can ever match.
+  assert.ok(!reposPattern.test("group/sub/project"), "standard config.repos stays GitHub owner/name");
+  const reposDescription = String(schema.properties.config.properties.repos.description);
+  assert.match(reposDescription, /GitHub owner\/name/);
+  assert.match(reposDescription, /controller\.instanceConfig/, "the schema must point nested GitLab paths at the raw surface");
   for (const [scope, key] of [
     ["github", "private-key.pem"],
     ["model", "api-key"],

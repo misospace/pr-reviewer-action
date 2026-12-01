@@ -1151,14 +1151,11 @@ publication boundary. Historical confidence reports below remain retained as
 research evidence; no new manual canary, operator smoke test, or incremental
 confidence dataset is required for the trusted-approval contract.
 
-Requirement trace remains **enabled** in PRA dogfood because it is part of
-the trusted-approval contract exercised here. Recent self-review markers
-exposed a concrete starvation bug: primary runs repeatedly consumed the old
-24-call ceiling, then the #1145 evidence-repair continuation had no request
-capacity left to close a repairable trace gap. #1447 raises PRA's primary
-ceiling to 40 and gives the same authoritative reviewer a bounded four-request
-post-verdict trace-closure allowance. No second reviewer or confidence call is
-added.
+Requirement trace remains **enabled** in PRA dogfood. The former trace-only
+repair continuation was removed by #1658; a separate bounded correction for
+invalid requirement-decision serialization may still run. The experimental
+claim-falsification pre-pass is not enabled in dogfood; the core reviewer
+still investigates relevant claims without that additional extraction call.
 
 ## Verifier dogfood evidence collector (#1452)
 

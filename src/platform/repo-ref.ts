@@ -47,8 +47,9 @@ export function parseRepoRef(repo: string): RepoRef | null {
  *
  * The trimmed path is returned UNCHANGED: case is preserved because the URL
  * builder percent-encodes it into the `/projects/:id` slot the GitLab REST v4
- * API requires for nested paths; lowercasing to an identity key is the event
- * layer's job (`normalizeGitLabProjectPath`), not the transport's. */
+ * API requires for nested paths; lowercasing to an identity key is the
+ * identity canonicalizer's job (`normalizeGitLabProjectPath` in
+ * `repo-identity.ts`), not the transport's. */
 export function parseGitLabProjectPath(repo: string): string | null {
   const trimmed = repo.trim();
   if (trimmed === "") return null;

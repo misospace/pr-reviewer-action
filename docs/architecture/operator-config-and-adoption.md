@@ -332,10 +332,33 @@ same inputs, same decision — with fixed precedence:
 4. **Repository config** may only disable (`enabled: false` → `disabled`);
    it can never force-enable an adoption the operator policy did not grant.
 
-Allowlist and denylist entries are lowercase-canonicalized during instance
-validation (`normalizeRepoFullName`, the same grammar forge events use), so a
-mixed-case entry matches the lowercased event identity, and the duplicate
-check runs on the canonical forms (#1783).
+Allowlist and denylist entries are validated against the nested project-path
+grammar (`parseGitLabProjectPath`, so a GitLab `group/subgroup/project` is
+admissible while traversal and empty segments are refused) and
+lowercase-canonicalized during instance validation
+(`normalizeGitLabProjectPath`, the platform-seam identity canonicalizer forge
+events also use — identical to `normalizeRepoFullName` for a valid
+two-segment GitHub/Forgejo entry), so a mixed-case entry matches the
+lowercased event identity and the duplicate check runs on the canonical forms
+(#1783/#1810). Both canonicalizers live in `src/platform/repo-identity.ts`, so
+the config layer never depends on the event layer for identity.
+
+The nested grammar is reachable only through the raw instance config. The
+Helm chart's standard `config.repos` section stays GitHub `owner/name`
+(`deploy/charts/pr-reviewer/templates/_helpers.tpl`, `values.schema.json`),
+because one list also drives the poll targets of the GitHub App identity that
+section synthesizes — a nested entry there could match no event identity, so
+the chart refuses it instead of accepting dead configuration. A GitLab
+instance keeps the raw surface, where both the allow/denylist entries and
+`PR_REVIEWER_RECONCILE_REPOS` carry the nested path.
+
+On that raw surface the nested shape is itself forge-aware: an entry with
+more than one `/` is accepted only when the instance declares a
+GitLab-family forge integration. Every other family's event identity carries
+exactly one `/`, and the controller serves exactly one platform per instance
+(`src/controller/main.ts`), so on a GitHub/Forgejo/Gitea instance a nested
+entry could match no event — the same refuse-instead-of-accepting-dead-
+configuration rule the chart applies, enforced per entry at validation.
 
 Forge installation visibility is deliberately not an input: discovery is the
 controller reconciler's concern — it feeds every repository an approved

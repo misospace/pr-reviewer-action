@@ -79,7 +79,7 @@
  */
 
 import { isPlainObject } from "../platform/jq.js";
-import { normalizeRepoFullName } from "../platform/repo-identity.js";
+import { normalizeGitLabProjectPath, normalizeRepoFullName } from "../platform/repo-identity.js";
 import type {
   CanonicalForgeEvent,
   ForgeEventKind,
@@ -144,22 +144,6 @@ function isPrNumber(value: unknown): value is number {
 /** A PR/installation id: a positive safe integer, else the sentinel 0. */
 function asId(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
-
-/** GitLab project identity is a NESTED namespace path (#740):
- * `group/subgroup/project` — two or more non-empty segments, one or more
- * slashes. Trim + lowercase, then every segment must be non-empty (a leading,
- * trailing or doubled slash is rejected, not collapsed). Deliberately NOT the
- * GitHub/Forgejo grammar: `normalizeRepoFullName` stays exactly one slash for
- * those platforms, and this wider form is applied ONLY to events whose
- * platform is `gitlab`, so a hostile GitHub/Forgejo-shaped payload can never
- * smuggle a nested name past the boundary. */
-export function normalizeGitLabProjectPath(fullPath: string): string {
-  const trimmed = fullPath.trim().toLowerCase();
-  if (trimmed === "") return "";
-  const segments = trimmed.split("/");
-  if (segments.length < 2) return "";
-  return segments.every((segment) => segment !== "") ? trimmed : "";
 }
 
 /** The repository-identity grammar a platform's events use. */
@@ -564,8 +548,9 @@ export function normalizeForgejoEvent(
  * when it cannot be resolved. The ONLY difference from the other platform
  * entries is the repository-name grammar: GitLab project identity is the
  * nested `group/subgroup/project` namespace path
- * ({@link normalizeGitLabProjectPath}), validated here so no other consumer
- * re-implements it. Never throws. */
+ * ({@link normalizeGitLabProjectPath}), the same canonicalizer the adoption
+ * boundary and the reconciliation poller use, so every side of an identity
+ * comparison applies one definition. Never throws. */
 export function normalizeGitLabEvent(
   raw: unknown,
   source: ForgeEventSource = "webhook",
