@@ -5355,11 +5355,7 @@ test("#1702: visible trace-plan test demand is wired through the real harness re
   assert.equal(result.native_loop_verdict_produced, true);
 });
 
-test("#1629: a capped low-risk run whose mandatory row settles stops on obligations, not the envelope", async () => {
-  // The completion-aware half of the envelope: once the enforced obligation
-  // surface is discharged with a successful in-window-capable attempt, the
-  // #1627 `obligations-settled` stop preempts the remaining envelope — the
-  // cap bounds optional archaeology, it never forces it to be spent.
+test("#1629: a capped low-risk run can finish after acquiring its mandatory evidence", async () => {
   const { root, deps } = workspace();
   fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
   fs.writeFileSync(path.join(root, "classification.json"), JSON.stringify({
@@ -5389,8 +5385,8 @@ test("#1629: a capped low-risk run whose mandatory row settles stops on obligati
   }));
   assert.equal(result.tool_request_budget, 6);
   assert.equal(result.tool_budget_source, "low-risk-cap");
-  assert.equal(result.stop_reason, "obligations-settled");
-  assert.equal(result.executed_request_count, 1, "the settled stop must preempt the remaining envelope");
+  assert.equal(result.stop_reason, "model-stopped");
+  assert.equal(result.executed_request_count, 1);
   assert.equal(result.native_loop_verdict_produced, true);
   const budget = (result.tool_loop_telemetry as Record<string, unknown>).budget as Record<string, unknown>;
   const rows = budget.required_evidence_settlements as Array<Record<string, unknown>>;

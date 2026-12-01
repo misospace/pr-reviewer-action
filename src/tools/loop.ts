@@ -67,15 +67,7 @@ export const STOP_WALL_CLOCK_RESERVE = "wall-clock-verdict-reserve";
 export const STOP_REQUEST_ERROR = "request-error";
 /** Successful coverage-based completion after a round. */
 export const STOP_INVESTIGATION_COMPLETE = "investigation-complete";
-/**
- * #1627: the deterministic early stop. When the run carried an obligation
- * surface that was ACTIVE at some point and every tracked row has since
- * settled (discharged by an admitted call, or cap-released as unprovable),
- * further rounds can only be optional exploration — the loop stops here and
- * the caller proceeds to the verdict from the warm conversation. A normal,
- * verdict-producing stop by design: never a harness error, never a fallback
- * trigger, and deliberately NOT a budget stop (no rounds were exhausted —
- * the mandatory work is done). */
+/** Historical stop reason retained for consumers of older loop results. */
 export const STOP_OBLIGATIONS_SETTLED = "obligations-settled";
 
 // Synthetic result bodies. These are model-facing: they must explain the
@@ -205,8 +197,8 @@ export const DEPENDENCY_EVIDENCE_PRIORITY_TURN_NOTE =
   "[loop budget] Required dependency evidence comes first: establish upstream " +
   "provenance, inspect the exact old-to-new upstream release delta, and check " +
   "security advisories (or record the check as not performed) BEFORE spending " +
-  "tool calls on optional archaeology, claim falsification, history greps, or " +
-  "redundant local-diff confirmation.";
+  "tool calls on optional archaeology, history greps, or " +
+  "redundant local-diff confirmation, not material claim falsification.";
 
 /** #1595: the priority note names exactly the obligations the classification
  * still tracks. When that set is the FULL canonical trio the emitted text is
@@ -229,8 +221,8 @@ export function dependencyEvidencePriorityTurnNote(tracked: readonly DependencyE
     "[loop budget] Required dependency evidence comes first: check " +
     formatOutstandingObligations(distinct) +
     " (or record the check as not performed) BEFORE spending tool calls on " +
-    "optional archaeology, claim falsification, history greps, or redundant " +
-    "local-diff confirmation."
+    "optional archaeology, history greps, or redundant " +
+    "local-diff confirmation, not material claim falsification."
   );
 }
 // #1379 review blocker 5728634290: the window note names the obligations
@@ -895,14 +887,7 @@ export interface LoopOutcome {
    * released at loop end — reserve 0 (always open), or every tracked row
    * discharged or cap-released. */
   requiredEvidenceReleased: boolean;
-  /** #1627: whether the deterministic `obligations-settled` early stop
-   * fired — the obligation surface was active at some point this run and
-   * every tracked row settled its EVIDENCE window (acquired or cap-released)
-   * with budget still unspent. This is an evidence-ready stop, never a claim
-   * that the questions were answered cleanly; the semantic outcome is
-   * reconciled after the verdict. False for a run with no obligation
-   * surface, a run whose rows never all settled, and every other stop
-   * reason. */
+  /** Legacy telemetry field, always false; evidence acquisition does not stop investigation. */
   requiredEvidenceSettledStop: boolean;
   /**
    * #1659: the canonical per-row evidence-settlement record — ONE
@@ -1291,27 +1276,6 @@ export async function driveToolLoop(
   const started = timeFn();
   const telemetryStart = nowFn();
   let callsExecuted = 0;
-  // #1627: whether the obligation surface was ever ACTIVE this run — at
-  // least one tracked row still owed its evidence at the top of some round.
-  // Only a run with such a surface may stop early on settlement: a
-  // continuation whose every row was seeded discharged (#1145) never had an
-  // active obligation to settle, and a run with no reservation never had
-  // rows at all.
-  let obligationsSeenActive = false;
-  // #1627 (M1), carried into #1657's receipts semantics: settlement-success
-  // bookkeeping. A row settled (discharged by an admitted call, or
-  // cap-released by the attempts cap) whose attempts never saw a SUCCESSFUL
-  // execution has no acquired evidence — under the #1657 objective-evidence
-  // gate its receipt would read unverified and an objective satisfaction
-  // stays unresolved, so early-stopping on such a settlement would strand
-  // the model: no retry opportunity → receipt-unverified → partial. Per
-  // row, track whether any admitted executed call returned ok; for the
-  // cap-release path (a row released by the window's attempt cap rather
-  // than a discharge), track whether ANY in-window evidence execution
-  // succeeded. When a would-be settled stop finds any settled row lacking
-  // that success, it does NOT fire: the loop continues under the
-  // pre-existing budget/round/no-calls stops (pre-#1627 exploration freedom
-  // in exactly the stranding case).
   const rowSuccessfulAttempt = new Set<string>();
   // #1659: the per-row admitting executed-call ids (the shared `call-<n>`
   // scheme) — the objective provenance receipts the settlement record
@@ -1320,7 +1284,6 @@ export async function driveToolLoop(
   // they never certify a semantic resolution.
   const rowAdmittingCalls = new Map<string, string[]>();
   const rowSuccessfulCalls = new Map<string, string[]>();
-  let anySuccessfulWindowEvidence = false;
   const seenKeys = new Set<string>();
 
   // #1199: emit one bounded telemetry record per model turn. Called from both
@@ -1428,17 +1391,7 @@ export async function driveToolLoop(
   // model-stopped/no-tool-calls meaning.
   let completionConfirmationPending = false;
   loop: while (outcome.rounds < roundCeiling) {
-    // #1729: whether THIS round's request carried the completion-confirmation
-    // note — the per-round fact the round telemetry record persists (the
-    // pending flag is cleared mid-round the moment the model answers with
-    // calls, so the flag alone cannot describe the record). Also whether the
-    // coverage gate was SATISFIED this round (armed or not): a satisfied round
-    // suppresses the #1627 obligations-settled check below for the round (the
-    // #1702 precedence — coverage completion beats the settled stop — survives
-    // the gate, and an exhausted covered round must report the exhaustion
-    // stop, not the settled one).
     let carriedConfirmationNote = false;
-    let coverageGateSatisfiedThisRound = false;
     if (
       wallClockDeadline !== null
         ? timeFn() >= wallClockDeadline
@@ -1469,11 +1422,6 @@ export async function driveToolLoop(
         break;
       }
     }
-
-    // #1627: remember that the obligation surface was ACTIVE this run. Read
-    // BEFORE this round's dispositions can settle rows, so a row discharged
-    // later in this very round still counts as having been active.
-    if (!obligationsSeenActive && hasActiveRow()) obligationsSeenActive = true;
 
     // Keep the next request within the advisory context budget by compacting
     // the oldest tool results. #1635: the newest `summarizeKeepNewest` results
@@ -1649,8 +1597,7 @@ export async function driveToolLoop(
 
     // #1729: deliver the completion-confirmation note on the round the gate
     // armed. Delivered HERE — after the wall-clock checks and beside the
-    // budget-note selection — so a wall-clock stop or a #1627
-    // obligations-settled stop that breaks before this round never leaves a
+    // budget-note selection — so a wall-clock stop never leaves a
     // stale confirmation request in the transcript the verdict turn reads.
     // The note rides beside (never replaces) the regular budget note; it is
     // a different note class with its own prefix.
@@ -1783,12 +1730,7 @@ export async function driveToolLoop(
     type Disposition = { callId: string; kind: "error" | "dup" | "budget" | "reserve"; data: Record<string, unknown> } | { callId: string; kind: "exec"; data: number };
     const plan: Disposition[] = [];
     const toExecute = new Map<number, { name: string; args: Record<string, unknown> }>();
-    // #1627 (M1): per EXECUTED call this round — the rows its admission
-    // targeted (discharged or partially credited; an attempt is an attempt),
-    // and whether it counts as an in-window evidence attempt (the cap's
-    // attempt pool). Filled in the disposition pass, consumed once this
-    // round's results settle, for the settled-success bookkeeping.
-    const execRowTargets = new Map<number, { rows: string[]; windowEvidence: boolean }>();
+    const execRowTargets = new Map<number, string[]>();
     // #1199: per-round disposition counts (a tri-partition of `calls.length`:
     // executed + refused + deduplicated === requested). Refusals cover the
     // invalid-argument error, the over-budget note, and the #1379
@@ -1921,14 +1863,7 @@ export async function driveToolLoop(
           discharged.add(row.id);
           rowsDischargedThisRound++;
         }
-        // #1627 (M1): remember which rows this call targeted (discharged or
-        // partially credited — an attempt is an attempt) and whether it is an
-        // in-window evidence attempt, so the settled-success bookkeeping can
-        // consume the call's executor status once results settle below.
-        execRowTargets.set(idx, {
-          rows: targets.map((target) => target.id),
-          windowEvidence: countsTowardAttemptsCap && isDependencyEvidenceChannelCall(call.name, args as Record<string, unknown>),
-        });
+        execRowTargets.set(idx, targets.map((target) => target.id));
       }
       seenKeys.add(key);
       callsExecuted++;
@@ -1971,15 +1906,9 @@ export async function driveToolLoop(
       );
       for (const [idx, result] of settled) {
         resultsByIdx.set(idx, result);
-        // #1627 (M1): the settlement-success bookkeeping. A SUCCESSFUL
-        // execution credits every row the call targeted, and (for in-window
-        // evidence attempts) the cap-release path's success pool. A failed or
-        // errored execution credits nothing — a row settled only by such
-        // calls stays stranded for the settled-stop suppression below.
         const targets = execRowTargets.get(idx);
         if (targets !== undefined && result.status === "ok") {
-          for (const rowId of targets.rows) rowSuccessfulAttempt.add(rowId);
-          if (targets.windowEvidence) anySuccessfulWindowEvidence = true;
+          for (const rowId of targets) rowSuccessfulAttempt.add(rowId);
         }
       }
       toolElapsedSec = Math.max(0, nowFn() - toolStart);
@@ -2005,7 +1934,7 @@ export async function driveToolLoop(
       // failed call never backs a satisfied row's receipt.
       const admittedRows = execRowTargets.get(disposition.data);
       if (admittedRows !== undefined) {
-        for (const rowId of admittedRows.rows) {
+        for (const rowId of admittedRows) {
           const admitted = rowAdmittingCalls.get(rowId);
           if (admitted === undefined) rowAdmittingCalls.set(rowId, [executedCallReceipt]);
           else admitted.push(executedCallReceipt);
@@ -2119,73 +2048,14 @@ export async function driveToolLoop(
       // cut short still reads as an incomplete investigation to the coverage
       // machinery, and `investigation-complete` keeps meaning exactly one
       // thing: the model confirmed it.
-      coverageGateSatisfiedThisRound = true;
       if (callsExecuted < budgets.maxToolCalls && outcome.rounds < roundCeiling) {
         completionConfirmationPending = true;
       }
-      // #1702 precedence preserved: a round that satisfies the coverage gate
-      // kept beating the #1627 obligations-settled stop (a trace row may have
-      // settled in the same round) — including the exhausted covered round,
-      // which must report its exhaustion stop rather than `obligations-settled`.
-      // The settled check below is suppressed for THIS round only; it still
-      // fires on any later round that did not satisfy the gate (failed calls,
-      // incomplete coverage).
     }
     if (callsExecuted >= budgets.maxToolCalls) {
       outcome.stopReason = STOP_BUDGET;
       broke = true;
       break loop;
-    }
-
-    // #1627: the deterministic early stop. Once the obligation surface was
-    // active this run and NO active row remains — every row discharged by an
-    // admitted call or cap-released as unprovable (the loop's own discharge
-    // bookkeeping; unprovable rows are settled too) — continuing to the
-    // round ceiling would only spend budget on optional exploration. Stop
-    // here and let the caller proceed to the verdict from the warm
-    // conversation. Guards: the check sits at the loop body's end, so it can
-    // never fire before the first round or while this round's
-    // admission/refusal decisions are pending; the surface flag only sets
-    // when a row was actually active, so surface-less and fully-seeded
-    // continuations never fire it. A budget exhausted in the SAME round that
-    // settled the rows reports `STOP_BUDGET` unless coverage completion
-    // already preempted it above.
-    //
-    // #1627 (M1): the stranding guard. A row settled by attempts that never
-    // saw a SUCCESSFUL execution cannot back the fold's citation gate (which
-    // requires a cited successful call), so stopping here would hand the
-    // verdict an `uncited-satisfaction` it cannot avoid — a single transient
-    // fetch failure must not strand the model. In that shape the early stop
-    // does NOT fire: the loop continues under the pre-existing budget/round/
-    // no-calls stops, restoring exactly the pre-#1627 exploration freedom.
-    // The stop still fires when every settled row had a successful attempt
-    // among its admitting calls, was seeded discharged by the repair seam
-    // (the prior loop's settlement), or was cap-released with a successful
-    // in-window evidence execution on record.
-    // #1702: a trace admission means "test file was read", not "the PR is
-    // fully investigated". The pre-#1702 obligations-settled shortcut is
-    // allowed for ordinary required checks and dependency rows unchanged,
-    // but trace reads may invoke it only once the existing changed-file /
-    // specialist coverage predicate is also satisfied.
-    const traceNeedsCoverage = pendingRows.some((row) =>
-      row.tools !== undefined && row.obligation === undefined);
-    if (obligationsSeenActive && !hasActiveRow()
-      && (!traceNeedsCoverage || options.coverageComplete?.(outcome) === true)
-      && !coverageGateSatisfiedThisRound) {
-      const strandedSettlement = pendingRows.some((row) => {
-        if (discharged.has(row.id)) {
-          return !seededDischarged.has(row.id) && !rowSuccessfulAttempt.has(row.id);
-        }
-        // Cap-released (not discharged): the attempts that released it are
-        // the in-window evidence executions.
-        return !anySuccessfulWindowEvidence;
-      });
-      if (!strandedSettlement) {
-        outcome.stopReason = STOP_OBLIGATIONS_SETTLED;
-        outcome.requiredEvidenceSettledStop = true;
-        broke = true;
-        break loop;
-      }
     }
   }
   if (!broke) {
