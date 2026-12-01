@@ -292,6 +292,7 @@ function harness(options: HarnessOptions = {}) {
   const propertyWrites: Array<{ prop: string; value: unknown }> = [];
   const listeners: Record<string, Array<(event?: any) => unknown>> = {};
   const paths: string[] = [];
+  const requestBodies: Array<{ path: string; body: string }> = [];
   const elements = new Map<string, { proxy: any; raw: any }>();
   const created: any[] = [];
   function make(name: string) {
@@ -347,8 +348,9 @@ function harness(options: HarnessOptions = {}) {
     document,
     confirm: options.confirm ?? (() => true),
     Date,
-    fetch: async (path: string) => {
+    fetch: async (path: string, init?: { body?: unknown }) => {
     paths.push(String(path));
+    requestBodies.push({ path: String(path), body: typeof init?.body === "string" ? init.body : "" });
     if (options.reject === path) throw new Error("offline");
     const forced = responseMap[path];
     const body = forced?.body ?? JSON.stringify(options.payloads?.[path] ?? {});
@@ -376,7 +378,7 @@ function harness(options: HarnessOptions = {}) {
     walk(elements.get(id)?.raw);
     return out;
   }
-  return { textData, attributeCalls, propertyWrites, listeners, paths, elements, created, containerText, documentElement: document.documentElement, sandbox, responses: options.responses ?? {}, untilSettled, handlerForLabel };
+  return { textData, attributeCalls, propertyWrites, listeners, paths, requestBodies, elements, created, containerText, documentElement: document.documentElement, sandbox, responses: options.responses ?? {}, untilSettled, handlerForLabel };
 }
 function uiStateOf(h: { sandbox: vm.Context }): string {
   return vm.runInContext("uiState", h.sandbox) as string;
@@ -581,11 +583,18 @@ test("a cancellation whose publication is in flight is reported as undetermined 
   assert.ok(!h.textData.includes("Cancellation accepted."), "an undetermined cancellation is never reported as applied");
 });
 
+test("#1774: a blank rereview reason still POSTs, sent as an empty string", async () => {
+  const h = harness({ form: { reason: "   " }, responses: { "/admin/rereview": { status: 202, body: '{"jobId":"blank-reason-sentinel"}' } } });
+  await bootSettled(h);
+  authenticate(h);
+  await h.listeners["#rereview:click"]![0]!();
+  await h.untilSettled(() => h.textData.includes("Rereview accepted."), "blank-reason rereview accepted");
+  const posts = h.requestBodies.filter((entry) => entry.path === "/admin/rereview");
+  assert.equal(posts.length, 1);
+  assert.deepEqual(JSON.parse(posts[0]!.body), { prKey: "owner/repo#7", reason: "" });
+});
+
 test("an invalid rereview form never reaches the controller", async () => {
-  const noReason = harness({ form: { reason: "   " } });
-  await noReason.listeners["#rereview:click"]![0]!();
-  assert.ok(!noReason.paths.includes("/admin/rereview"), "an empty reason never POSTs");
-  assert.ok(noReason.containerText("rereview-msg").includes("The reason is required."), noReason.containerText("rereview-msg"));
   const badKey = harness({ form: { prKey: "owner/repo" } });
   await badKey.listeners["#rereview:click"]![0]!();
   assert.ok(!badKey.paths.includes("/admin/rereview"), "a malformed PR key never POSTs");

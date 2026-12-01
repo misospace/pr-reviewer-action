@@ -233,7 +233,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <h2>Force rereview</h2>
         <div class="rereview-form">
           <input id="rereview-key" placeholder="owner&#47;repo#123" aria-label="owner&#47;repo#123" autocomplete="off">
-          <input id="rereview-reason" placeholder="Reason" aria-label="Reason" autocomplete="off">
+          <input id="rereview-reason" placeholder="Reason (optional)" aria-label="Reason (optional)" autocomplete="off">
           <button id="rereview" class="danger">Force rereview</button>
         </div>
         <span id="rereview-msg" class="feedback muted" role="status"></span>
@@ -1070,15 +1070,11 @@ const DASHBOARD_JS = `"use strict";
     const message = document.getElementById("rereview-msg");
     const prKey = (document.getElementById("rereview-key").value || "").trim();
     const reason = (document.getElementById("rereview-reason").value || "").trim();
-    // The client's own gate: an invalid key or an empty reason never
-    // reaches the controller, and the operator learns WHICH field was wrong
-    // without a round trip.
+    // The client's own gate: an invalid key never reaches the controller,
+    // and the operator learns WHICH field was wrong without a round trip.
+    // The reason is optional (#1774): a blank one is sent as "".
     if (!PR_KEY_PATTERN.test(prKey)) {
       setFeedback(message, "Rereview was not requested.", "The PR key must look like " + PR_KEY_EXAMPLE + ".");
-      return;
-    }
-    if (reason === "") {
-      setFeedback(message, "Rereview was not requested.", "The reason is required.");
       return;
     }
     if (!confirm("Force a rereview of " + prKey + "?")) return;

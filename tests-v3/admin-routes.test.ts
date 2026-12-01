@@ -216,9 +216,43 @@ test("an invalid rereview request names the offending field and why", async () =
   assert.equal((badKey.body as { detail: string }).detail, "the PR key must be a trimmed identifier of letters, digits, and . _ / @ # : -");
   const badReason = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: "  " } }));
   assert.equal(badReason.status, 400);
-  assert.equal((badReason.body as { detail: string }).detail, "the reason must be a trimmed, non-empty single line");
+  assert.equal((badReason.body as { detail: string }).detail, "the reason, when provided, must be a non-empty trimmed single line of at most 256 characters");
+  // The reason being OPTIONAL is not being UNBOUNDED (#1774): a value that
+  // IS provided keeps every bound, and each failure names the field.
+  for (const hostile of ["x".repeat(257), "two\nlines", "nul\u0000", 42, null, ["list"]]) {
+    const response = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: hostile } }));
+    assert.equal(response.status, 400, String(hostile));
+    assert.equal((response.body as { detail: string }).detail, "the reason, when provided, must be a non-empty trimmed single line of at most 256 characters");
+  }
   // A malformed request never reaches the effect seam.
   assert.deepEqual(calls, []);
+});
+
+test("an absent or empty rereview reason is accepted and audited as empty (#1774)", async () => {
+  const { context, events } = fixture();
+  const headers = { authorization: "Bearer secret-value", contentType: "application/json" };
+  const inputs: { prKey: string; reason: string }[] = [];
+  context.deps.forceRereview = async (input) => { inputs.push({ prKey: input.prKey, reason: input.reason }); return { jobId: "job-new" }; };
+  const absent = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7" } }));
+  assert.equal(absent.status, 202);
+  assert.deepEqual(absent.body, { jobId: "job-new" });
+  const empty = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: "" } }));
+  assert.equal(empty.status, 202);
+  assert.deepEqual(inputs, [
+    { prKey: "owner/repo#7", reason: "" },
+    { prKey: "owner/repo#7", reason: "" },
+  ]);
+  // Every outcome still writes its audit row, with the empty reason present.
+  context.deps.forceRereview = async () => ({ refused: "terminal" });
+  assert.equal((await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7" } }))).status, 409);
+  context.deps.forceRereview = async () => { throw new Error("seam failure"); };
+  assert.equal((await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: "" } }))).status, 500);
+  assert.deepEqual(events.map((event) => ({ outcome: event.outcome, reason: event.reason })), [
+    { outcome: "accepted", reason: "" },
+    { outcome: "accepted", reason: "" },
+    { outcome: "refused", reason: "" },
+    { outcome: "error", reason: "" },
+  ]);
 });
 
 test("a refused rereview carries the seam's reason to the operator", async () => {
