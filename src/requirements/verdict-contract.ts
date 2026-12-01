@@ -255,8 +255,8 @@ const capList = (values: readonly string[]): { list: string[]; truncated: boolea
 
 /**
  * The deterministic pre-acceptance validator: for N expected requirement
- * IDs, a valid closing `requirement_coverage` is an array carrying EXACTLY
- * those N IDs — each once, each with a valid status, and nothing else.
+ * IDs, a valid closing `requirement_coverage` carries each expected ID once
+ * with a valid status. Other well-formed IDs remain available for disclosure.
  * N === 0 is always valid (the existing `null` behavior is preserved and
  * the contract stays inert). This never synthesizes missing rows and never
  * judges semantics: a well-formed `unknown` row passes; a missing row does
