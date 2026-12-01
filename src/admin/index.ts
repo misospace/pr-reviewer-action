@@ -15,7 +15,7 @@ export type {
   UsageRole,
   AggregatedCostProvenance,
 } from "./types.js";
-export { validateCursor, validatePrKey, validateReason, validateRunId, validateRunListQuery } from "./types.js";
+export { validateCursor, validateOptionalReason, validatePrKey, validateReason, validateRunId, validateRunListQuery } from "./types.js";
 export { AdminAuthenticator } from "./auth.js";
 export type { AdminFailureCategory, AdminMcpOutcome, AdminMetricDefinition, AdminMetricsOptions, AdminPublicationOutcome, AdminToolStopReason, AdminVerdict, AdminWebhookOutcome } from "./metrics.js";
 export { AdminMetricsRegistry } from "./metrics.js";

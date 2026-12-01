@@ -97,8 +97,9 @@ export interface AdminAuditEvent {
   readonly requestId: string;
   readonly target: AdminAuditTarget;
   readonly outcome: "accepted" | "refused" | "error";
-  /** The operator's stated reason for the mutation; absent when the
-   *  mutation carries none (the cancel request has no reason). */
+  /** The operator's stated reason for the mutation. A rereview always
+   *  carries one — empty when the operator stated none (#1774); the cancel
+   *  request carries none and omits the field. */
   readonly reason?: string;
 }
 export interface ControllerAdminDeps {
@@ -126,6 +127,12 @@ export function validatePrKey(value: unknown): string | null {
 }
 export function validateReason(value: unknown): string | null {
   return bounded(value, 256, /^[^\r\n]+$/);
+}
+/** The rereview reason is OPTIONAL (#1774): absent or empty means "no reason
+ *  stated" and settles as `""`; any other value keeps the full bounds. */
+export function validateOptionalReason(value: unknown): string | null {
+  if (value === undefined || value === "") return "";
+  return validateReason(value);
 }
 export function validateCursor(value: unknown): string | null {
   return bounded(value, 256, /^[A-Za-z0-9._~-]+$/);

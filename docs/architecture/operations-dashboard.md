@@ -174,9 +174,10 @@ plane logic remains in the controller.
 
 The rereview form's own gate runs BEFORE the request: the PR key must match
 the controller's grammar (`owner/repo#123` — an owner, a repository, a `#`,
-and a positive PR number with no leading zero) and the reason must be
-non-empty after trimming. An invalid form NEVER reaches the controller: the
-feedback element names the field that was wrong, and no request is made.
+and a positive PR number with no leading zero). The reason is OPTIONAL
+(#1774): the field says so, and a blank one is sent trimmed as `""`. An
+invalid key NEVER reaches the controller: the feedback element names the
+field that was wrong, and no request is made.
 
 A refused mutation renders the CONTROLLER's reason, not a bare status: the
 response body is read as JSON and its `detail` (or its `error`) becomes the
@@ -211,8 +212,8 @@ coverage pins the `confirm()` refusal gate (no mutation request), asserts the
 cancel call, and exercises empty runs, denied/offline responses, pagination, and
 accepted/refused mutation feedback. The mutation coverage pins the refusal
 REASON: a `409` carries the controller's `detail` into the feedback element,
-and an empty reason or a malformed PR key names the offending field and posts
-nothing. A whitelist-completeness pin covers all
+a malformed PR key names the offending field and posts nothing, and a blank
+reason still posts as `""` (#1774). A whitelist-completeness pin covers all
 lifecycle chip states, while the CSP/style-hash test, served header, and this
 documentation line must agree exactly. Redaction coverage confirms sensitive
 diagnostics remain filtered by the API.

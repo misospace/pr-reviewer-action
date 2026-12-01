@@ -102,7 +102,7 @@ Authorization policy facts an operator relies on:
 | `/admin/runs` | GET | paged run list (`?limit=` 1–200 default 50, `?cursor=`) |
 | `/admin/runs/{runId}` | GET | run detail: lifecycle, publication summary, per-role usage aggregates |
 | `/admin/runs/{runId}/cancel` | POST | cancel a non-terminal run |
-| `/admin/rereview` | POST | force rereview: body `{"prKey": ..., "reason": ...}` |
+| `/admin/rereview` | POST | force rereview: body `{"prKey": ..., "reason"?: ...}` (`reason` optional, #1774) |
 | `/admin/diagnostics` | GET | redacted configuration diagnostics |
 
 Mutations require `Content-Type: application/json` and accept at most
@@ -174,7 +174,7 @@ data route stays bearer-protected (see
 
 | Mutation | Request body | Accepted | Refused |
 |---|---|---|---|
-| `POST /admin/rereview` | `{"prKey": "owner/repo#123", "reason": "<one line>"}` | `202 {"jobId": "<generation id>"}` | `400` invalid request, `409` refused effect |
+| `POST /admin/rereview` | `{"prKey": "owner/repo#123", "reason"?: "<one line>"}` | `202 {"jobId": "<generation id>"}` | `400` invalid request, `409` refused effect |
 | `POST /admin/runs/{runId}/cancel` | `{}` | `200 {"cancelled": true}` (applied), `202 {"status": "cancellation-registered", "cancelled": false, "detail": "<reason>"}` (publication attempted) | `404` unknown run, `409` terminal run, `409` refused effect |
 
 - **The PR key names ONE pull request.** The controller's grammar is
@@ -235,18 +235,20 @@ data route stays bearer-protected (see
   about what actually happened. Every attempted outcome writes exactly
   ONE row — accepted, refused, or error — and the row is written after
   the effect settled, never before.
-- **The operator's WHY rides the row.** The rereview's `reason` is a
-  required, validated input, so the row carries it: `reason` is present
-  on every rereview row (accepted, refused, and error) and ABSENT on
-  every cancel row — the cancel request carries no reason, and the field
-  is omitted rather than written as an empty value, so a row's shape
-  stays byte-compatible. The reason is operator free text on its way to a
-  durable ledger, so it passes the same redaction every other outbound
-  string passes (a credential shape is never written down) and keeps the
-  request's own bounds (trimmed, one line, at most 256 characters, capped
-  again after the redaction can lengthen it). It is never echoed into an
-  HTTP response body: the response carries the EFFECT's refusal reason,
-  not the operator's text.
+- **The operator's WHY rides the row — stating one is optional
+  (#1774).** The rereview's `reason` is optional: absent or empty settles
+  as `""`, and a value that IS provided keeps the full bounds (a
+  violation is a `400` naming the field). The row carries it on every
+  rereview outcome (accepted, refused, and error) — empty when the
+  operator stated none — and is ABSENT on every cancel row — the cancel
+  request carries no reason, and the field is omitted rather than written
+  as an empty value, so a row's shape stays byte-compatible. The reason is
+  operator free text on its way to a durable ledger, so it passes the same
+  redaction every other outbound string passes (a credential shape is
+  never written down) and keeps the request's own bounds (trimmed, one
+  line, at most 256 characters, capped again after the redaction can
+  lengthen it). It is never echoed into an HTTP response body: the
+  response carries the EFFECT's refusal reason, not the operator's text.
 
 ## Readiness exposure (two projections, one seam)
 

@@ -917,10 +917,9 @@ function createAdminDeps(deps: {
         target: event.target,
         outcome: event.outcome,
         // The operator's stated reason rides the row when the mutation
-        // carries one (the rereview): the ledger must answer WHY the
-        // operator forced it. The key is OMITTED — never `undefined` — when
-        // there is no reason (the cancel), so the row's shape stays
-        // byte-compatible.
+        // carries one (the rereview, empty when none was stated — #1774).
+        // The key is OMITTED — never `undefined` — when the mutation carries
+        // none (the cancel), so the row's shape stays byte-compatible.
         ...(event.reason === undefined ? {} : { reason: event.reason }),
       }));
     },

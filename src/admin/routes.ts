@@ -11,8 +11,8 @@ import { csrfMatches, type AdminSessionPrincipal } from "./oidc.js";
 import { SECRET_KEY_ALTERNATION } from "../context/redact.js";
 import { redactSecretShapes } from "../context/secret-shape.js";
 import {
+  validateOptionalReason,
   validatePrKey,
-  validateReason,
   validateRunId,
   validateRunListQuery,
   type AdminAuditEvent,
@@ -84,7 +84,7 @@ const MAX_REFUSAL_REASON = 200;
  * gets a reason, never an empty "why". */
 const REFUSAL_FALLBACK = "the request was refused";
 /** The audited operator reason's cap: the request's own bound
- * (`validateReason`), re-applied after the redaction can lengthen it. */
+ * (`validateOptionalReason`), re-applied after the redaction can lengthen it. */
 const MAX_AUDIT_REASON = 256;
 
 /** The refusal reason as the operator may read it (#1772).
@@ -213,13 +213,13 @@ async function audit(context: AdminRouteContext, event: Omit<AdminAuditEvent, "a
  * The reason is operator free text on its way to a DURABLE ledger, so it
  * passes the same redaction every other outbound string passes: a
  * credential shape must never be written down. It passes the same character
- * sanitation too: `validateReason` rejects only C0 controls and CR/LF, so a
+ * sanitation too: the request gate rejects only C0 controls and CR/LF, so a
  * C1 control, a bidi override, or a zero-width character would otherwise be
  * persisted verbatim — invisible to a human reader, present to anything that
  * renders or re-emits the ledger. The bounds are the request's own
- * (`validateReason`: trimmed, one line, at most 256 characters); the
- * redaction can lengthen the text, so the result is capped at the same
- * bound. */
+ * (`validateOptionalReason`: empty, or trimmed, one line, at most 256
+ * characters); the redaction can lengthen the text, so the result is capped
+ * at the same bound. */
 function auditedReason(reason: string): string {
   const cleaned = reason.replace(UNSAFE_CHARS, " ").replace(/\s+/g, " ").trim();
   return redactSecretShapes(cleaned).slice(0, MAX_AUDIT_REASON);
@@ -278,10 +278,13 @@ export async function dispatchAdminRoute(context: AdminRouteContext, request: Ad
     const record = body as Record<string, unknown>;
     const prKey = validatePrKey(record["prKey"]);
     if (prKey === null) return fixed(400, { error: "invalid request", detail: "the PR key must be a trimmed identifier of letters, digits, and . _ / @ # : -" });
-    const reason = validateReason(record["reason"]);
-    if (reason === null) return fixed(400, { error: "invalid request", detail: "the reason must be a trimmed, non-empty single line" });
-    // The operator's WHY rides the audit row: a rereview the trail cannot
-    // explain is a mutation nobody can justify later.
+    // The reason is optional (#1774): a forced rereview is an operator
+    // action, not a confession. Absent or empty settles as ""; a value that
+    // IS provided keeps the full bounds.
+    const reason = validateOptionalReason(record["reason"]);
+    if (reason === null) return fixed(400, { error: "invalid request", detail: "the reason must be a trimmed single line of at most 256 characters" });
+    // The operator's WHY rides the audit row — empty when none was stated,
+    // so every rereview row exists and says whether it carried a reason.
     const stated = auditedReason(reason);
     try {
       const result = await context.deps.forceRereview({ prKey, reason, requestId: request.requestId });
