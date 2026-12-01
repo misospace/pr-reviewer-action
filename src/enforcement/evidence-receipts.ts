@@ -83,7 +83,7 @@
  * call id, and never repaired from model prose. Malformed or stale
  * provenance stays reason-coded.
  */
-import { type HeadBoundCiEvidence } from "./required-check-ci.js";
+import { ciReceiptIds, MAX_EVIDENCE_CHECKS, type HeadBoundCiEvidence } from "./required-check-ci.js";
 import { corpusDiffCoveredFiles } from "../tools/coverage.js";
 import { FORGE_READ_TOOL } from "../platform/endpoint.js";
 import { authoritativeRegistryPackageSlug, canonicalRegistryCatalogImageIdentity, dependencyEvidenceObligationsForCall, isCanonicalSourceRepoIdentity, registryDocumentSourceRepo, registryRedirectSourceMapping, sourceRepoSurfaceIdentity, type DependencyEvidenceObligation } from "../tools/dependency-evidence.js";
@@ -105,7 +105,7 @@ export const MAX_EXECUTED_CALL_INDEX = 200;
 
 /** Bounds on the derived (non-trace) receipt classes. */
 export const MAX_CORPUS_DIFF_RECEIPTS = 50;
-export const MAX_CI_RECEIPTS = 50;
+export const MAX_CI_RECEIPTS = MAX_EVIDENCE_CHECKS;
 export const MAX_RECEIPT_PATHS = 10;
 /** Bounded subject fields (UTF-16 code units, what `String#length` measures). */
 export const MAX_RECEIPT_FIELD_LENGTH = 512;
@@ -1003,9 +1003,11 @@ export function buildEvidenceLedger(input: EvidenceLedgerInput): EvidenceLedger 
   // state machine-readable for the #1656 disposition surface.
   const ci = input.ciEvidence ?? null;
   if (ci !== null) {
-    for (const check of ci.checks.slice(0, MAX_CI_RECEIPTS)) {
+    const checks = ci.checks.slice(0, MAX_CI_RECEIPTS);
+    const ids = ciReceiptIds(checks);
+    for (const [index, check] of checks.entries()) {
       receipts.push({
-        id: `ci:${check.name.slice(0, 100)}`, kind: "ci-check", capability: "acquisition",
+        id: ids[index]!, kind: "ci-check", capability: "acquisition",
         acquired: check.state === "success" && (check.conclusion === null || check.conclusion === "success"),
         complete: true,
         freshness: reviewedHeadSha !== "" && ci.headSha.toLowerCase() === reviewedHeadSha ? "head-bound" : "unbound",
