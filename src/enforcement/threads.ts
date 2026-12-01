@@ -421,7 +421,7 @@ export function applyReviewThreadEnforcement(
     } else if (disposition === "fixed" && !botFixedSettled(evidence, thread.path, grounding)) {
       disposition = "open";
       note = "fixed without evidence citing current code";
-      if (materialIfUnverified) reassessment = "unverified";
+      reassessment = "unverified";
     } else if (disposition === "fixed") {
       reassessment = "resolved";
     } else if (disposition === "disputed") {
@@ -434,7 +434,7 @@ export function applyReviewThreadEnforcement(
       if (evidence === null || evidence.trim() === "") {
         disposition = "open";
         note = "disputed without an explanation";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else {
         reassessment = "invalid";
       }
@@ -442,18 +442,18 @@ export function applyReviewThreadEnforcement(
       if (!WITHDRAWABLE_CATEGORIES.has(thread.category ?? "")) {
         disposition = "open";
         note = "withdrawn without a verification/question finding";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else if (!isAlwaysNonBlockingCategory(thread.category) && isBlockingSeverity(thread.severity)) {
         // #977: a question the model could have blocked on may be a real
         // defect in disguise — only `fixed`, which demands code evidence,
         // may close it.
         disposition = "open";
         note = "withdrawn on a blocking finding";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else if (evidence === null || evidence.trim() === "") {
         disposition = "open";
         note = "withdrawn without evidence from a reply";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else {
         reassessment = "resolved";
       }

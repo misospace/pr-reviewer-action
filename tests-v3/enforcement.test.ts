@@ -480,7 +480,7 @@ test("thread settlement handles no rows, missing/fixed evidence, and retained va
   assert.equal(rows[3].enforced, "disputed without an explanation");
   assert.ok(a.review_markdown.includes("## Unresolved Review Threads"));
   assert.ok(a.review_markdown.includes("- `bad`: open — fixed without evidence citing current code"));
-  assert.deepEqual((a.findings as any[]).filter((f) => f.thread_id).map((f) => f.thread_id), ["bad", "disputed"]);
+  assert.equal((a.findings as any[]).filter((f) => f.thread_id).length, 0);
 });
 
 test("threads reemit severity once and findings policy escalates blocker threads", () => {
