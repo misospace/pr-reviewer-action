@@ -282,7 +282,7 @@ export async function dispatchAdminRoute(context: AdminRouteContext, request: Ad
     // action, not a confession. Absent or empty settles as ""; a value that
     // IS provided keeps the full bounds.
     const reason = validateOptionalReason(record["reason"]);
-    if (reason === null) return fixed(400, { error: "invalid request", detail: "the reason must be a trimmed single line of at most 256 characters" });
+    if (reason === null) return fixed(400, { error: "invalid request", detail: "the reason, when provided, must be a non-empty trimmed single line of at most 256 characters" });
     // The operator's WHY rides the audit row — empty when none was stated,
     // so every rereview row exists and says whether it carried a reason.
     const stated = auditedReason(reason);

@@ -216,13 +216,13 @@ test("an invalid rereview request names the offending field and why", async () =
   assert.equal((badKey.body as { detail: string }).detail, "the PR key must be a trimmed identifier of letters, digits, and . _ / @ # : -");
   const badReason = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: "  " } }));
   assert.equal(badReason.status, 400);
-  assert.equal((badReason.body as { detail: string }).detail, "the reason must be a trimmed single line of at most 256 characters");
+  assert.equal((badReason.body as { detail: string }).detail, "the reason, when provided, must be a non-empty trimmed single line of at most 256 characters");
   // The reason being OPTIONAL is not being UNBOUNDED (#1774): a value that
   // IS provided keeps every bound, and each failure names the field.
   for (const hostile of ["x".repeat(257), "two\nlines", "nul\u0000", 42, null, ["list"]]) {
     const response = await dispatchAdminRoute(context, req("POST", "/admin/rereview", { ...headers, body: { prKey: "owner/repo#7", reason: hostile } }));
     assert.equal(response.status, 400, String(hostile));
-    assert.equal((response.body as { detail: string }).detail, "the reason must be a trimmed single line of at most 256 characters");
+    assert.equal((response.body as { detail: string }).detail, "the reason, when provided, must be a non-empty trimmed single line of at most 256 characters");
   }
   // A malformed request never reaches the effect seam.
   assert.deepEqual(calls, []);
