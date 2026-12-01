@@ -66,6 +66,14 @@ function readBody(request: IncomingMessage, cap: number): Promise<{ readonly bod
   return readBoundedBody(request, cap);
 }
 
+// #1806: the browser-return path inherits the redirect base's path prefix — a
+// prefix-routed ingress strips it on the way in, so a bare "/" would drop the
+// browser outside the app. A base without a path keeps the bare origin.
+function returnPathFor(redirectBase: string): string {
+  const path = new URL(redirectBase).pathname;
+  return path.endsWith("/") ? path : `${path}/`;
+}
+
 export function createAdminHost(options: AdminHostOptions): AdminHost {
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_ADMIN_BODY_BYTES;
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) throw new RangeError("invalid admin body cap");
@@ -75,6 +83,7 @@ export function createAdminHost(options: AdminHostOptions): AdminHost {
   const oidc = oidcConfig === null ? null : new OidcAdminProvider(oidcConfig, options.oidcFetch ?? fetch);
   const secureCookies = oidcConfig?.redirectBase.startsWith("https://") ?? false;
   const callbackUrl = oidcConfig === null ? "" : `${oidcConfig.redirectBase}/auth/callback`;
+  const returnPath = oidcConfig === null ? "/" : returnPathFor(oidcConfig.redirectBase);
   const registry = new AdminMetricsRegistry(options);
   const nowMs = options.nowMs ?? Date.now;
   // A broken clock must never break the request path: an unusable value
@@ -154,11 +163,11 @@ export function createAdminHost(options: AdminHostOptions): AdminHost {
           if (!created) {
             // Pending-transaction cap full (login flood): send the browser
             // back to the sign-in state instead of a bare 503 — /auth/login
-            // is a top-level browser navigation. #1768: browser-return paths
-            // stay at the bare origin (`/?login=failed` serves the same
-            // shell); /dashboard is compatibility-only and must not become
-            // a redirect destination.
-            response.statusCode = 302; response.setHeader("location", "/?login=failed"); response.setHeader("cache-control", "no-store"); response.end(); return;
+            // is a top-level browser navigation. #1768/#1806: browser-return
+            // paths stay on the redirect base's own path (that address serves
+            // the same shell); /dashboard is compatibility-only and must not
+            // become a redirect destination.
+            response.statusCode = 302; response.setHeader("location", `${returnPath}?login=failed`); response.setHeader("cache-control", "no-store"); response.end(); return;
           }
           try {
             response.statusCode = 302; response.setHeader("location", await oidc.authorizationUrl(created.transaction, callbackUrl));
@@ -181,14 +190,16 @@ export function createAdminHost(options: AdminHostOptions): AdminHost {
             // email, the session stays subject-keyed and the dashboard falls
             // back to the subject.
             const id = sessions.create({ subject: claims.sub, email: attestedEmail(claims), groups: Array.isArray(claims.groups) ? claims.groups.filter((x): x is string => typeof x === "string").slice(0, 128) : [] }, oidcConfig.sessionTtlMs);
-            // #1768: a successful login returns the browser to the bare
-            // origin — `/` serves the shell natively and /dashboard stays a
-            // compatibility alias, never a canonical redirect destination.
-            response.statusCode = 302; response.setHeader("location", "/");
+            // #1768/#1806: a successful login returns the browser to the
+            // redirect base's own path — the bare root serves the shell
+            // natively and a configured path prefix survives the
+            // prefix-stripping ingress; /dashboard stays a compatibility
+            // alias, never a canonical redirect destination.
+            response.statusCode = 302; response.setHeader("location", returnPath);
             response.setHeader("cache-control", "no-store");
             response.setHeader("set-cookie", [buildCookie("pr_reviewer_admin_session", id, secureCookies, Math.floor(oidcConfig.sessionTtlMs / 1000)), buildCookie("pr_reviewer_oidc_tx", "", secureCookies, 0)]); response.end(); return;
           } catch {
-            response.statusCode = 302; response.setHeader("location", "/?login=failed"); response.setHeader("cache-control", "no-store"); response.setHeader("set-cookie", buildCookie("pr_reviewer_oidc_tx", "", secureCookies, 0)); response.end(); return;
+            response.statusCode = 302; response.setHeader("location", `${returnPath}?login=failed`); response.setHeader("cache-control", "no-store"); response.setHeader("set-cookie", buildCookie("pr_reviewer_oidc_tx", "", secureCookies, 0)); response.end(); return;
           }
         }
         send(response, 404, NOT_FOUND); return;

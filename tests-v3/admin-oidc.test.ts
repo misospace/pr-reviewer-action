@@ -372,3 +372,64 @@ test("OIDC discovery endpoints must use secure transports (fail closed)", async 
   assert.equal(allowed.status, 302);
   assert.ok(new URL(allowed.headers.get("location")!).searchParams.get("code_challenge"));
 });
+
+test("OIDC browser-return targets keep a path prefix configured in the redirect base (#1806)", async (t) => {
+  // A prefix-routed ingress strips the prefix on the way in, so a prefixed
+  // base is a valid configuration — but a bare "/" or "/?login=failed" return
+  // target drops the browser outside the prefix. Both must inherit it.
+  const parsed = parseOidcAdminAuth({ ...env, PR_REVIEWER_ADMIN_OIDC_REDIRECT_BASE: "https://admin.example.test/pr-admin/" });
+  assert.equal(parsed.mode, "oidc");
+  if (parsed.mode !== "oidc") return;
+  assert.equal(parsed.config.redirectBase, "https://admin.example.test/pr-admin");
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const publicJwk = publicKey.export({ format: "jwk" });
+  let nonce = "";
+  const issueIdToken = (issueNonce: string): string => {
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: "key-1" })).toString("base64url");
+    const claims = Buffer.from(JSON.stringify({ iss: parsed.config.issuer, aud: parsed.config.clientId, azp: parsed.config.clientId, exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000), nonce: issueNonce, sub: "allowed-sub", email: "admin@example.test", email_verified: true, groups: [] })).toString("base64url");
+    const signingInput = `${header}.${claims}`;
+    const signature = sign("RSA-SHA256", Buffer.from(signingInput), privateKey).toString("base64url");
+    return `${signingInput}.${signature}`;
+  };
+  let lastRedirectUri = "";
+  const providerFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/openid-configuration")) return Response.json({ issuer: parsed.config.issuer, authorization_endpoint: "https://issuer.example.test/authorize", token_endpoint: "https://issuer.example.test/token", jwks_uri: "https://issuer.example.test/jwks" });
+    if (url.endsWith("/jwks")) return Response.json({ keys: [{ ...publicJwk, kid: "key-1", use: "sig" }] });
+    if (url.endsWith("/token")) {
+      const body = new URLSearchParams(String(init?.body));
+      lastRedirectUri = body.get("redirect_uri") ?? "";
+      return Response.json({ id_token: issueIdToken(nonce) });
+    }
+    throw new Error("unexpected provider request");
+  };
+  const deps: ControllerAdminDeps = {
+    readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
+    adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+  };
+  const host = createAdminHost({ deps, auth: parsed, token: "break-glass", oidcFetch: providerFetch });
+  const server = createServer(host.handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const login = await fetch(`${base}/auth/login`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  const authorization = new URL(login.headers.get("location")!);
+  // The provider-facing callback keeps the full prefixed base unchanged.
+  assert.equal(authorization.searchParams.get("redirect_uri"), "https://admin.example.test/pr-admin/auth/callback");
+  nonce = authorization.searchParams.get("nonce")!;
+  const txCookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  const callback = await fetch(`${base}/auth/callback?code=one&state=${encodeURIComponent(authorization.searchParams.get("state")!)}`, { headers: { cookie: txCookie }, redirect: "manual" });
+  assert.equal(callback.status, 302);
+  assert.equal(lastRedirectUri, "https://admin.example.test/pr-admin/auth/callback");
+  // A successful login returns inside the prefix (trailing-slash canonical,
+  // so a prefix-matching route forwards the stripped root).
+  assert.equal(callback.headers.get("location"), "/pr-admin/");
+  // A failed login keeps the prefix too.
+  const failedLogin = await fetch(`${base}/auth/login`, { redirect: "manual" });
+  const failedTx = failedLogin.headers.get("set-cookie")!.split(";")[0]!;
+  const failedCallback = await fetch(`${base}/auth/callback?code=one&state=forged-state`, { headers: { cookie: failedTx }, redirect: "manual" });
+  assert.equal(failedCallback.status, 302);
+  assert.equal(failedCallback.headers.get("location"), "/pr-admin/?login=failed");
+});
