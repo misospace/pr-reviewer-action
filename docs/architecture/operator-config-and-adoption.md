@@ -341,6 +341,15 @@ identical to `normalizeRepoFullName` for a valid two-segment GitHub/Forgejo
 entry), so a mixed-case entry matches the lowercased event identity and the
 duplicate check runs on the canonical forms (#1783/#1810).
 
+The nested grammar is reachable only through the raw instance config. The
+Helm chart's standard `config.repos` section stays GitHub `owner/name`
+(`deploy/charts/pr-reviewer/templates/_helpers.tpl`, `values.schema.json`),
+because one list also drives the poll targets of the GitHub App identity that
+section synthesizes — a nested entry there could match no event identity, so
+the chart refuses it instead of accepting dead configuration. A GitLab
+instance keeps the raw surface, where both the allow/denylist entries and
+`PR_REVIEWER_RECONCILE_REPOS` carry the nested path.
+
 Forge installation visibility is deliberately not an input: discovery is the
 controller reconciler's concern — it feeds every repository an approved
 installation can *see* into the ladder. Visibility is not adoption.

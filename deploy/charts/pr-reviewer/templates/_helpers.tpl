@@ -449,7 +449,7 @@ carries the synthesized default executor profile (#1766).
 {{- end -}}
 {{- range $repo := $repos -}}
 {{- if not (regexMatch "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" $repo) -}}
-{{- fail (printf "config.repos entry %q must be owner/name" $repo) -}}
+{{- fail (printf "config.repos entry %q must be GitHub owner/name: the standard config section generates a GitHub forge, and a nested GitLab group/subgroup/project path is adopted through the raw controller.instanceConfig surface" $repo) -}}
 {{- end -}}
 {{- range $segment := splitList "/" $repo -}}
 {{- if regexMatch "^\\.+$" $segment -}}
