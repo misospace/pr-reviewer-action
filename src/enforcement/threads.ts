@@ -417,11 +417,11 @@ export function applyReviewThreadEnforcement(
     } else if (disposition === undefined || !THREAD_DISPOSITIONS.includes(disposition)) {
       disposition = "open";
       note = "no disposition given";
-      if (materialIfUnverified) reassessment = "unverified";
+      reassessment = "unverified";
     } else if (disposition === "fixed" && !botFixedSettled(evidence, thread.path, grounding)) {
       disposition = "open";
       note = "fixed without evidence citing current code";
-      if (materialIfUnverified) reassessment = "unverified";
+      reassessment = "unverified";
     } else if (disposition === "fixed") {
       reassessment = "resolved";
     } else if (disposition === "disputed") {
@@ -434,7 +434,7 @@ export function applyReviewThreadEnforcement(
       if (evidence === null || evidence.trim() === "") {
         disposition = "open";
         note = "disputed without an explanation";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else {
         reassessment = "invalid";
       }
@@ -442,32 +442,25 @@ export function applyReviewThreadEnforcement(
       if (!WITHDRAWABLE_CATEGORIES.has(thread.category ?? "")) {
         disposition = "open";
         note = "withdrawn without a verification/question finding";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else if (!isAlwaysNonBlockingCategory(thread.category) && isBlockingSeverity(thread.severity)) {
         // #977: a question the model could have blocked on may be a real
         // defect in disguise — only `fixed`, which demands code evidence,
         // may close it.
         disposition = "open";
         note = "withdrawn on a blocking finding";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else if (evidence === null || evidence.trim() === "") {
         disposition = "open";
         note = "withdrawn without evidence from a reply";
-        if (materialIfUnverified) reassessment = "unverified";
+        reassessment = "unverified";
       } else {
         reassessment = "resolved";
       }
-    } else if (blocking && (evidence === null || evidence.trim() === "")) {
-      // #1663: `open` is the reviewer's claim that the defect remains at this
-      // head, and for a carried BLOCKING concern that claim must carry the
-      // reason the review settled on — the same support the reviewer gives
-      // for a current-head finding. This check demands neither a citation
-      // format nor a token count: it distinguishes a re-affirmation from the
-      // default word the output shape encourages. An unsupported claim
-      // withholds the historical severity and becomes the material unknown;
-      // it never fabricates a blocker.
+    } else if (evidence === null || evidence.trim() === "") {
+      // An unsupported open claim cannot re-emit a historical finding.
       note = "open without a current-head reason";
-      if (materialIfUnverified) reassessment = "unverified";
+      reassessment = "unverified";
     } else {
       // A supported `open` is the current-head re-affirmation (#1663 Reading
       // A); it preserves the severity.
@@ -523,6 +516,7 @@ export function applyReviewThreadEnforcement(
     if (
       state === "live_unresolved"
       && reassessment === "unverified"
+      && materialIfUnverified
       // #1663: a fresh current-head finding that already proves the same
       // concern keeps it blocking on its own authority — its thread fallback
       // is not an unverified gap. Identity includes severity, so a match here
