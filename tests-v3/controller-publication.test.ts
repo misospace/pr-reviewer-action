@@ -356,6 +356,17 @@ test("forge failure details remain well-formed when truncation crosses an astral
   assert.ok(detail.length <= 256);
 });
 
+test("forge failure details replace isolated surrogates without damaging valid pairs", async (t) => {
+  const h = setup();
+  t.after(() => cleanup(h));
+  writeArtifacts(h.runsRoot, "job-1");
+  h.forge.publish = async () => { throw new Error("high \uD800 low \uDC00 pair \uD83D\uDE00"); };
+  assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
+  const detail = (await h.store.getPublication("job-1"))!.history.at(-1)!.detail;
+  assert.equal(detail, "high \uFFFD low \uFFFD pair \uD83D\uDE00");
+  assert.equal(Buffer.from(detail, "utf8").toString("utf8"), detail);
+});
+
 test("an already-published record short-circuits without a second forge write", async (t) => {
   const h = setup();
   t.after(() => cleanup(h));
