@@ -29,7 +29,7 @@ needed. The listener's ingress is still bounded by the NetworkPolicy.
 {{- if or (eq (kindOf $vSm) "invalid") (ne (kindOf $vSm) "map") }}
 {{- fail "serviceMonitor must be a mapping while the monitor is enabled (serviceMonitor: null would drop the scrape endpoint)" }}
 {{- end }}
-{{- $sm := default dict $vSm -}}
+{{- $sm := $vSm -}}
 {{- /* #1768 review: an override that disagrees with the admin listener
        would render a ServiceMonitor Prometheus silently never scrapes
        (the metrics are served on the admin port). */ -}}
