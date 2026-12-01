@@ -42,7 +42,7 @@
 
 import { parse as parseYaml } from "yaml";
 import { parseGitLabProjectPath } from "../platform/repo-ref.js";
-import { normalizeGitLabProjectPath } from "../events/normalize.js";
+import { normalizeGitLabProjectPath } from "../platform/repo-identity.js";
 import { forgeWireFamily, isForgeId, type ForgeId } from "../platform/resolve.js";
 import type { ActionContract } from "./contract.js";
 import type { AdoptionPolicy } from "./adoption.js";

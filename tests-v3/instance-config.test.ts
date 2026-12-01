@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { validateContract } from "../src/config/contract.js";
 import { decideAdoption } from "../src/config/adoption.js";
-import { normalizeGitLabProjectPath } from "../src/events/normalize.js";
+import { normalizeGitLabProjectPath } from "../src/platform/repo-identity.js";
 import {
   forgeFamily,
   MAX_INSTANCE_CONFIG_BYTES,
@@ -727,6 +727,15 @@ test("adoption lists accept nested GitLab project paths and still refuse malform
       return message.includes("nested") && !message.includes("must be an 'owner/name' repository identity");
     },
   );
+});
+
+test("the config layer never depends on the event layer (#1810)", () => {
+  // `src/platform/repo-identity.ts` records that the identity canonicalizers
+  // live in the platform seam precisely so this direction stays one-way.
+  const offenders = readdirSync("src/config")
+    .filter((name) => name.endsWith(".ts"))
+    .filter((name) => readFileSync(`src/config/${name}`, "utf8").includes('from "../events/'));
+  assert.deepEqual(offenders, []);
 });
 
 test("queue and storage are bounded", () => {

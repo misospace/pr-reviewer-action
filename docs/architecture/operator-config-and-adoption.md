@@ -336,10 +336,12 @@ Allowlist and denylist entries are validated against the nested project-path
 grammar (`parseGitLabProjectPath`, so a GitLab `group/subgroup/project` is
 admissible while traversal and empty segments are refused) and
 lowercase-canonicalized during instance validation
-(`normalizeGitLabProjectPath`, the identity canonicalizer forge events use —
-identical to `normalizeRepoFullName` for a valid two-segment GitHub/Forgejo
-entry), so a mixed-case entry matches the lowercased event identity and the
-duplicate check runs on the canonical forms (#1783/#1810).
+(`normalizeGitLabProjectPath`, the platform-seam identity canonicalizer forge
+events also use — identical to `normalizeRepoFullName` for a valid
+two-segment GitHub/Forgejo entry), so a mixed-case entry matches the
+lowercased event identity and the duplicate check runs on the canonical forms
+(#1783/#1810). Both canonicalizers live in `src/platform/repo-identity.ts`, so
+the config layer never depends on the event layer for identity.
 
 The nested grammar is reachable only through the raw instance config. The
 Helm chart's standard `config.repos` section stays GitHub `owner/name`
