@@ -528,10 +528,12 @@ and intake disagree.
   private key (mounted from a secret). Set
   `controller.reconcile.githubInstallationId`
   (`PR_REVIEWER_GITHUB_APP_INSTALLATION_ID`) to the installation the
-  instance serves: it is required for the poll and is the identity the
+  instance serves: it is required for the poll and authenticated follow-up
+  reads and writes, and is the identity the
   webhook intake repairs a delivery with when the signed payload omitted
   `installation.id` (#1723). With none configured, a job-minting delivery
-  that carries no installation is refused at intake; either outcome is
+  that carries no installation is refused at intake, and follow-up reads
+  cannot establish PR state or authority; either intake outcome is
   counted in `/admin/diagnostics`. The install token lifecycle, webhook
   signature verification (`X-Hub-Signature-256`), and publication
   idempotency follow
