@@ -875,6 +875,11 @@ jobs:
               exit 1
             fi
           done
+          # #1808: nulling the ADVANCED section while the monitor is still
+          # enabled through the standard side refuses the render with the
+          # guard message (the enabled path reads port/path/interval from
+          # that section), never a nil-pointer template error.
+          expect_refusal 'serviceMonitor must be a mapping while the monitor is enabled' -f "$standard" --set serviceMonitor=null
           # The advanced section stays nullable too (monitoring off by
           # default there): `serviceMonitor: null` must render, never a
           # nil-pointer error on the disabled path.
