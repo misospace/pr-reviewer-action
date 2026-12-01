@@ -300,6 +300,19 @@ class TestRealPRCorpusFromFile:
         corpus = RealPRCorpus.from_file(CORPUS_PATH)
         assert len(corpus.vulnerable) >= 1
         assert len(corpus.clean) >= 1
+        organic = next(s for s in corpus.vulnerable if s.id == "pr-reviewer-action-1891-oidc-return-origin")
+        assert organic.head_sha == "908adf0c5d596beb57b23ef9bd5cee92905a4e1f"
+        assert organic.semantic_fixture is not None
+        assert organic.raw["provenance"]["review_base_sha"] == "70f1f899a56c63944b6fc5c464d07d019c40dfce"
+        controls = next(s for s in corpus.vulnerable if s.id == "pr-reviewer-action-1886-fixture-controls")
+        assert controls.head_sha == "a732d1718cc77a6741798bb53e97d4d7611e92a3"
+        assert controls.semantic_fixture is not None
+        assert controls.raw["provenance"]["review_base_sha"] is None
+        assert "partial fixture" in controls.raw["provenance"]["note"]
+        corrected = next(s for s in corpus.clean if s.id == "pr-reviewer-action-1886-corrected-controls-clean")
+        assert corrected.head_sha == "5cfba22cd4b73d93fa044a385c36ac32a2456745"
+        assert corrected.semantic_fixture is not None
+        assert corrected.raw["provenance"]["review_base_sha"] is None
         for scenario in corpus.vulnerable:
             assert len(scenario.head_sha) == 40
             assert scenario.defect is not None

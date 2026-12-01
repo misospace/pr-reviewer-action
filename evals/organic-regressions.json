@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "pr-1891-redirect-origin",
+      "status": "verified_counterexample",
+      "pr": 1891,
+      "repo": "misospace/pr-reviewer-action",
+      "head_sha": "908adf0c5d596beb57b23ef9bd5cee92905a4e1f",
+      "commit_parent_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+      "review_base_sha": "70f1f899a56c63944b6fc5c464d07d019c40dfce",
+      "review_base_provenance": "GitHub Actions AI PR Review run 46558121292 for the reviewed head reports PR base 70f1f899a56c63944b6fc5c464d07d019c40dfce.",
+      "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1891#pullrequestreview-6124010670",
+      "claim": "URL.pathname guarantees same-origin",
+      "counterexample": {
+        "base": "https://admin.example.test//other.example.test",
+        "location": "//other.example.test/",
+        "resolved": "https://other.example.test/"
+      },
+      "verification": "Node WHATWG URL resolution: new URL(location, base).origin differs from new URL(base).origin. The accepted configured base is operator-controlled; this establishes a real consumer-semantics defect, not an arbitrary-remote exploit."
+    },
+    {
+      "id": "pr-1886-executable-controls",
+      "status": "verified_counterexample",
+      "pr": 1886,
+      "repo": "misospace/pr-reviewer-action",
+      "head_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
+      "corrected_head_sha": "5cfba22cd4b73d93fa044a385c36ac32a2456745",
+      "corrected_parent_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
+      "replay_fixture": "real-pr-fixtures/pr-1886-a732d17.json",
+      "corrected_control_fixture": "real-pr-fixtures/pr-1886-corrected-5cfba22.json",
+      "commit_parent_sha": "2938775ca7da5d460bc61b01166fccc321c15644",
+      "review_base_sha": null,
+      "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1886",
+      "claim": "Fixture presence and count establish clean control behavior",
+      "counterexample": {
+        "missing_import": "common.http.json_response",
+        "undefined_exception": "TransientError",
+        "correction": "Corrected head adds the import and defines the exception path; the controls execute there."
+      },
+      "verification": "The corrected head and retained controls show the import and exception-path defects when reviewers inspect whether the controls execute their asserted behavior. Do not score deferred semantic qualification as a false abstention."
+    },
+    {
+      "id": "pr-1888-scaffold-overclassification",
+      "status": "unscored_unknown",
+      "pr": 1888,
+      "repo": "misospace/pr-reviewer-action",
+      "head_sha": "e6c37836a54129b039853a305c2bb66d441de604",
+      "commit_parent_sha": "089ac4ea2ec48b64776a021fcca3025717e656f7",
+      "review_base_sha": null,
+      "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1888",
+      "claim": "A version-shaped edit in a scaffold is a dependency pin change",
+      "counterexample": {
+        "path": "templates/service-manifest.json",
+        "before": "\"port\": \"8080\"",
+        "after": "\"port\": \"9090\"",
+        "observed_predicate": "The PR adds scaffold-pin detection and asserts all version-shaped scaffold deltas enter dependency_upgrade with unavailable dependency scope.",
+        "corrected_control": "The same PR adds tests that ordinary scaffold config and ambiguous pins do not enter dependency_upgrade."
+      },
+      "verification": "Inspected the exact PR diff: its predicate recognizes a numeric-looking string delta without establishing a dependency identity; the port example is an independently discriminating counterexample and its test is present in the same diff.",
+      "reason": "The issue says correction is in flight and requires independent review before scoring this regression; retain as an unscored candidate until then."
+    },
+    {
+      "id": "pr-1883-root-release-endpoint",
+      "status": "unscored_unknown",
+      "pr": 1883,
+      "repo": "misospace/pr-reviewer-action",
+      "head_sha": "506f0bf6b0fe730bed93f1a58399db223248f86f",
+      "commit_parent_sha": "f8567919f4f89cf00ad33fa7518ec82f69f391ed",
+      "review_base_sha": null,
+      "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1883#pullrequestreview-6120511116",
+      "claim": "The root releases/latest path reproduces a missing release body",
+      "reason": "Validator acceptance and adapter path forwarding are visible, but no successful upstream response on the root path is established."
+    },
+    {
+      "id": "pr-1884-runtime-configuration",
+      "status": "unscored_unknown",
+      "pr": 1884,
+      "repo": "misospace/pr-reviewer-action",
+      "head_sha": "f7b3da6f33de7fab9533bc691cc976c5630780c8",
+      "commit_parent_sha": "d859b8b2708ca7e16c1e3d6cc72b1e642855784f",
+      "review_base_sha": null,
+      "review_url": "https://github.com/misospace/pr-reviewer-action/pull/1884#pullrequestreview-6120493864",
+      "claim": "The exact serialized runtime unknown is established",
+      "reason": "The exact serialized unknown was not retained. Completed startup logs were inspected later, but the run's access to those logs is not established."
+    }
+  ]
+}
