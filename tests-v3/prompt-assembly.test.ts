@@ -799,7 +799,7 @@ test("#1835: the in-conversation verdict instruction carries the material_unknow
   // would leave the unsupported categorical finding authoritative).
   assert.match(VERDICT_USER_INSTRUCTION, /Emit 'material_unknowns' as null when none/);
   assert.match(VERDICT_USER_INSTRUCTION, /one object per unresolved question that materially bears on the verdict/);
-  assert.match(VERDICT_USER_INSTRUCTION, /the reference unavailable, the comparison not performed/);
+  assert.match(VERDICT_USER_INSTRUCTION, /not every unavailable reference or unperformed comparison/);
   assert.match(VERDICT_USER_INSTRUCTION, /affects \(the path or path:LINE citation naming the location whose finding the unresolved question undermines; null when it ties to no specific location\)/);
   assert.match(VERDICT_USER_INSTRUCTION, /including a question required_check_dispositions also carries as unresolved/);
   assert.match(VERDICT_USER_INSTRUCTION, /do not declare routine tool unavailability that bore on no conclusion/);
@@ -889,4 +889,3 @@ test("#1845: the declaration route defines material unknowns by current-head con
   );
   assert.equal(description.includes("declare a genuine material unknown even when the verdict is approve"), true);
 });
-
