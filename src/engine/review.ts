@@ -4552,8 +4552,8 @@ async function callTier(
     let acceptedRaw = outcome.rawResponse;
     // #1678 hardening — PRE-ACCEPTANCE verdict-contract validation on the
     // corpus lane (the sibling of `produceNativeVerdict`'s gate on the
-    // native lane). A closing verdict whose `requirement_coverage` is not
-    // all the run's in-scope requirement IDs is an invalid
+    // native lane). A closing verdict missing a valid decision for any
+    // in-scope requirement ID is an invalid
     // serialization, never a semantic answer, and must not become the
     // authoritative artifact unseen: the first verdict is discarded from
     // authority, ONE no-tools, no-new-evidence correction request reuses

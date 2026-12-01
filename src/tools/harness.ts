@@ -1043,8 +1043,8 @@ export interface ProduceVerdictInput {
   tier?: string;
   /** #1678 hardening: the run's exact in-scope requirement IDs (empty/absent
    * = no contract, existing behavior byte-identical). A response that parses
-   * but whose `requirement_coverage` is not EXACTLY these IDs (each once, no
-   * extras, valid statuses) is an invalid closing serialization, not seven
+   * but whose `requirement_coverage` lacks a unique valid row for each ID
+   * is an invalid closing serialization, not seven
    * semantic "unknown" answers: it gets at most ONE no-tools, no-new-evidence
    * correction turn in the same conversation. This state is disjoint from the
    * transport retries above (which require a failed wire attempt), so the
@@ -5432,5 +5432,4 @@ turnTimeout,
   }
   return { result, exitCode: 0 };
 }
-
 
