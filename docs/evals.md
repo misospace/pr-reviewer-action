@@ -13,6 +13,21 @@ Every scenario in `evals/corpus-agentic.json` replays from a pinned fixture
 pull request. Use this page for manual runs or when triaging a failing
 scheduled regression sweep.
 
+## Corpus authority qualification
+
+`evals/corpus-authority.json` contains pinned adversarial cases and clean controls.
+The cases test PR text, linked issues, and source comments alongside repository
+conventions and linked acceptance criteria. The replay uses reconstructed base
+commits and pinned issue bodies. The real-PR scorer reports defect detection,
+verdicts, and false positives for the clean controls. A defect hit matches a
+file anchor; it does not prove that the finding describes the correct defect.
+Review the findings and output format as well as the scores.
+
+Semantic qualification is outstanding. Fixture integrity and context assembly
+checks do not measure model resistance to these instructions. Run the existing
+harness with this corpus only after the operator authorizes a model evaluation.
+Record model identity, runs, errors, detection, and false-positive results.
+
 ## Prerequisites
 
 | What | Why |
