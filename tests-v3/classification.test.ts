@@ -131,8 +131,9 @@ test("scaffold dependency context cannot cross a hunk or nested object", () => {
 test("ordinary scaffold config does not defeat license-only metadata exemption", () => {
   const manifest = "package.json";
   const scaffold = "templates/service-manifest.json";
-  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n-"license": "MIT"\n+"license": "Apache-2.0"\ndiff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"port": "8080"\n+"port": "9090"\n`;
-  const result = classifyPr({ prFiles: [digestFile(manifest, 1, 1), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff });
+  const license = '@@ -1,4 +1,5 @@\n {\n   "name": "example",\n+  "license": "MIT",\n   "version": "1.0.0",\n';
+  const diff = `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n${license}diff --git a/${scaffold} b/${scaffold}\n--- a/${scaffold}\n+++ b/${scaffold}\n@@ -1 +1 @@\n-"port": "8080"\n+"port": "9090"\n`;
+  const result = classifyPr({ prFiles: [digestFile(manifest, 1, 0), digestFile(scaffold, 1, 1)], authoritativeChangedFiles: 2, diffText: diff });
   assert.notEqual(result.prKind, "dependency_upgrade");
   assert.notEqual(result.firstPartyMetadataEdits, null);
   assert.equal(parseDependencyScope(diff).available, true);
