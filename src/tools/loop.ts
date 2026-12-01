@@ -1390,6 +1390,7 @@ export async function driveToolLoop(
   // here so a first-round no-tool-calls reply keeps its
   // model-stopped/no-tool-calls meaning.
   let completionConfirmationPending = false;
+  let completionConfirmationDelivered = false;
   loop: while (outcome.rounds < roundCeiling) {
     let carriedConfirmationNote = false;
     if (
@@ -1601,9 +1602,10 @@ export async function driveToolLoop(
     // stale confirmation request in the transcript the verdict turn reads.
     // The note rides beside (never replaces) the regular budget note; it is
     // a different note class with its own prefix.
-    if (completionConfirmationPending) {
+    if (completionConfirmationPending && !completionConfirmationDelivered) {
       conversation.addTurnNote(INVESTIGATION_COMPLETION_CONFIRMATION_TURN_NOTE);
       carriedConfirmationNote = true;
+      completionConfirmationDelivered = true;
     }
 
     const payload = conversation.toRequestPayload(options.apiFormat, options.model, {

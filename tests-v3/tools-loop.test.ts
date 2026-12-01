@@ -3774,11 +3774,10 @@ test("#1729: coverage completion with unused budget arms a confirmation round in
   assert.equal(outcome.rounds, 3, "coverage round + verification round + confirmation round");
   assert.equal(outcome.executed.length, 2, "the model spent unused budget on the verification read");
   assert.equal(outcome.requestsRemaining, 38);
-  // The confirmation note rode BOTH armed rounds: the first asking, and the
-  // re-arm after the model answered it with more work.
+  // The append-only transcript retains the original note without duplicating it.
   assert.match(payloads[1]!, /\[loop coverage\]/);
   assert.match(payloads[1]!, /please confirm/);
-  assert.match(payloads[2]!, /\[loop coverage\]/);
+  assert.equal((payloads[2]!.match(/\[loop coverage\]/g) ?? []).length, 1);
 });
 
 test("#1729: a model with nothing cheaply checkable left confirms on the first armed round", async () => {
@@ -3863,4 +3862,3 @@ test("#1729: a no-tool-calls reply on an ordinary round keeps model-stopped", as
     "without a satisfied coverage gate there is no confirmation to give");
   assert.equal(outcome.rounds, 2);
 });
-
