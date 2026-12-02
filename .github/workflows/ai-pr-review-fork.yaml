@@ -174,7 +174,7 @@ jobs:
         # Only to build the bundle from the trusted checkout on the repo's
         # Node pin; the action runs on the runner's own node24
         # (`runs.using: node24`).
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
 
