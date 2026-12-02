@@ -35,7 +35,7 @@ import {
   pyDumpsAscii,
 } from "../model/conversation.js";
 import { redactPrTextDeep, redactPrTextLines, redactText } from "../context/redact.js";
-import { fenceDelimiterFor, escapeCodeSpan } from "../context/fence.js";
+import { fenceDelimiterFor, endsWithNewline, escapeCodeSpan } from "../context/fence.js";
 import { fenceSafeLength } from "../context/related-context.js";
 import { KNOWN_SECRET_REDACTED, containsKnownSecret, maskAndTruncate, maskDiagnostic, maskKnownSecrets, maskKnownSecretsDeep, MIN_KNOWN_SECRET_CONTENT_LEN } from "../context/redact.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
@@ -1023,6 +1023,9 @@ export interface NativeVerdictOutcome {
   /** #1047: the raised completion budget the non-streamed retry used, when
    * the streamed attempt's failure shape justified one (absent otherwise). */
   budgetRaisedTo?: number;
+  /** Every attempt of this turn that died on the wire, in call order, whether
+   * or not a later attempt recovered. Content-free (the #1628 record). */
+  failedAttempts: StreamedAttemptFailureRecord[];
 }
 
 export interface ProduceVerdictInput {
@@ -1098,6 +1101,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
   const knownSecrets = callKnownSecrets(input.apiKey, input.extraHeaders, endpointUrlCredentialOrEmpty(input.baseUrl));
 
   let terminalProviderFailure: TerminalProviderReason | undefined;
+  const failedAttempts: StreamedAttemptFailureRecord[] = [];
   const request = async (
     payload: Record<string, unknown>,
     // #1628's terminal cap for the #1687 retry: the caller may lower the
@@ -1105,14 +1109,20 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
     // authority for BOTH attempts (and clamps this cap too).
     timeoutCapSec?: number,
   ): Promise<{ response: unknown; transportError: string | null; thrown: unknown }> => {
+    const attemptStartMs = performance.now();
+    let sent = false;
     try {
       const remaining = input.deadline - timeFn();
       if (remaining <= 0) throw new Error("tool-loop wall-clock budget exhausted");
+      sent = true;
       const budget = Math.min(input.turnTimeout, Math.max(1, Math.trunc(remaining)));
       const timeout = timeoutCapSec === undefined
         ? budget
         : Math.min(budget, Math.max(1, Math.trunc(timeoutCapSec)));
-      const response = await transport(input.baseUrl, input.apiFormat, payload, input.apiKey, timeout);
+      const response = await transport(
+        input.baseUrl, input.apiFormat, payload, input.apiKey, timeout, undefined,
+        (): number => input.deadline - timeFn(),
+      );
       // #1466: the transport probe of THIS attempt, read off the body the
       // transport returned. One entry per attempt, in call order — the last
       // one is the accepted attempt's (see `summarizeTransportProbes`).
@@ -1126,6 +1136,19 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
       // reads the TYPED TransportFailure (kind/status/wire observation), never
       // a prose match on the described message.
       attemptProbes.push(null);
+      if (sent) {
+        const failure = classifyThrownStreamedAttempt(exc);
+        failedAttempts.push({
+          reason: failure.reason,
+          status: failure.status,
+          elapsed_sec: roundSeconds((performance.now() - attemptStartMs) / 1000),
+          first_byte_sec: failure.first_byte_sec === null ? null : roundSeconds(failure.first_byte_sec),
+          first_sse_event_sec: failure.first_sse_event_sec === null ? null : roundSeconds(failure.first_sse_event_sec),
+          first_content_sec: failure.first_content_sec === null ? null : roundSeconds(failure.first_content_sec),
+          retry_elapsed_sec: null,
+          route: /^[a-z][a-z0-9_-]{0,31}$/.test(input.tier ?? "primary") ? (input.tier ?? "primary") : "unknown",
+        });
+      }
       if (exc instanceof TransportFailure) {
         const terminal = exc.terminalProviderReason !== undefined
           ? { reason: exc.terminalProviderReason }
@@ -1523,6 +1546,7 @@ export async function produceNativeVerdict(input: ProduceVerdictInput): Promise<
     usageTotals,
     knownSecrets,
     timing,
+    failedAttempts,
     ...(finalDiagnostics !== null ? { diagnostics: finalDiagnostics } : {}),
     ...(finalBudgetRaisedTo !== null ? { budgetRaisedTo: finalBudgetRaisedTo } : {}),
     ...(terminalProviderFailure !== undefined ? { terminalProviderFailure } : {}),
@@ -1590,6 +1614,18 @@ export function extractCorpusRegions(corpusText: string): Record<string, string>
     if (end > 0) regions.standards = corpusText.slice(0, end).replace(/\s+$/, "");
   }
   return regions;
+}
+
+/** The corpus's own `# PR Diff` section, rebuilt from the diff artifact the
+ * way the corpus renders it, when the corpus carries exactly those bytes and
+ * they fit `cap`. Located by content, never by heading: an earlier untrusted
+ * section can forge a `# PR Diff` header. */
+export function wholeCorpusDiffSection(diff: string | null, corpusText: string, cap: number): string | null {
+  if (diff === null || diff.trim() === "" || corpusText === "") return null;
+  const fence = fenceDelimiterFor(diff);
+  const section = `# PR Diff\n${fence}diff\n${diff}${endsWithNewline(diff) ? "" : "\n"}${fence}`;
+  if (Buffer.byteLength(section, "utf8") + 2 > cap) return null;
+  return corpusText.includes(`${section}\n`) ? section : null;
 }
 
 /** Byte cap for the Required Review Evidence planning section (#1381). Five
@@ -2285,14 +2321,15 @@ export function buildPlanningContext(
   }
 
   if (sections.length > 0) {
-    // Whatever budget remains goes to the head of the diff. The diff head is
-    // never embedded from the corpus — a prefix of the full diff can't be
-    // deduped byte-exactly.
+    // Whatever budget remains goes to the diff. A diff that fits whole is the
+    // corpus's own section, so the closing turn's dedup drops the repeat; a
+    // prefix can't be deduped byte-exactly and stays a head excerpt.
     const diffCap = Math.max(
       PLANNING_DIFF_HEAD_MIN,
       maxBytes - used() - PLANNING_BUDGET_MARGIN - Buffer.byteLength(PLANNING_NOTES, "utf8") - 2,
     );
-    const diffSection = excerpt("PR Diff (head)", "pr.diff.truncated", diffCap, "diff");
+    const diffSection = wholeCorpusDiffSection(deps.readText("pr.diff.truncated"), corpusText, diffCap)
+      ?? excerpt("PR Diff (head)", "pr.diff.truncated", diffCap, "diff");
     if (diffSection !== null) sections.push(diffSection);
     // Tell the planner what it already holds so its calls go to file
     // contents rather than re-fetching PR/issue metadata over the API.
@@ -3270,14 +3307,15 @@ export function nativeLoopVerdictLogLine(rec: {
   attempts: number;
   wire_calls: number;
   finish_reason: string;
-}): string {
+}, failed = ""): string {
   return (
     `  native_loop verdict: model=${fmtLatencySec(rec.model_sec)}` +
     ` prompt=${fmtUsageTokens(rec.prompt_tokens)} completion=${fmtUsageTokens(rec.completion_tokens)}` +
     ` cached=${fmtUsageTokens(rec.cached_tokens)}` +
     // #1466: the transport measurements ride AFTER the pre-#1466 prefix.
     transportTail(rec) +
-    (rec.streamed_fallback ? " (streamed→non-streamed)" : "")
+    (rec.streamed_fallback ? " (streamed→non-streamed)" : "") +
+    (failed !== "" ? ` failed=${failed}` : "")
   );
 }
 
@@ -3845,9 +3883,8 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     // same-request 429/5xx retries AND the #824/#1047 clamp/strip repair
     // recursions — cannot spend the reserved slice. An exhausted boundary
     // takes the transport's bounded 1s floor on the must-fire attempt below;
-    // follow-up attempts are refused outright. Unclamped calls (the closing
-    // verdict, the #1145 repair continuation) keep their existing transport
-    // behavior.
+    // follow-up attempts are refused outright. The closing verdict passes
+    // its own absolute deadline through the same hook.
     const attemptBudgetSec = explorationClamped
       ? (): number => effectiveDeadline - timeFn()
       : undefined;
@@ -4685,9 +4722,13 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
             finish_reason: verdict.timing.finish_reason,
           };
           input.result.native_loop_verdict_telemetry = verdictTelemetry;
-          // Heartbeat only for a verdict actually produced; a failed verdict turn
-          // is reported by the existing fallback line below, not a metrics line.
-          if (verdict.ok) log(nativeLoopVerdictLogLine(verdictTelemetry));
+          for (const failure of verdict.failedAttempts) {
+            log(`  native_loop verdict: attempt died on the wire (${formatStreamedAttemptFailure(failure)})`);
+          }
+          if (verdict.failedAttempts.length > 0) {
+            input.result.native_loop_verdict_failed_attempts = verdict.failedAttempts;
+          }
+          log(nativeLoopVerdictLogLine(verdictTelemetry, verdictAccepted ? "" : verdict.ok ? "deadline" : verdict.reason));
         }
         input.result.native_loop_verdict_attempts = verdict.attempts;
         input.result.native_loop_verdict_retried = verdict.retried;

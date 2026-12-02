@@ -218,6 +218,15 @@ anywhere. The verdict record's `streamed_fallback` keeps its exact streamed
 meaning and stays false for this retry; the step summary's `retry:` token
 (`transport`) names the same distinction.
 
+Every closing-verdict attempt that died on the wire is also listed in
+`native_loop_verdict_failed_attempts`, in call order and in the same record
+shape, whether or not a later attempt recovered; each one logs a
+`native_loop verdict: attempt died on the wire (...)` line. The
+`native_loop verdict:` metrics line is logged for a failed turn too, ending
+in `failed=<reason>` (the turn's closed reason token, or `deadline`). The
+transport's own same-request retries and repair hops for the closing verdict
+are bound to the turn's absolute deadline.
+
 ### Cache accounting on the Anthropic wire
 
 The Anthropic wire format reports the cache counters beside the input
