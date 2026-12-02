@@ -5547,7 +5547,7 @@ export function parseDependencyScope(
 /** #1763: copy one scope entry for a row/artifact, propagating #1763's
  * `kind` and `digests` only when present — npm-era entries keep exactly
  * `{slug, versions}` on the wire too. */
-function projectDependencyScopeEntry(entry: DependencyScopeEntry): DependencyScopeEntry {
+export function projectDependencyScopeEntry(entry: DependencyScopeEntry): DependencyScopeEntry {
   return {
     slug: entry.slug,
     versions: [...entry.versions],

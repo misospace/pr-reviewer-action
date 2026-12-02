@@ -4,6 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { buildPlanningContext } from "../src/tools/harness.js";
+import { candidateRowsToObligations, foldObligationDispositions } from "../src/enforcement/review-obligations.js";
+import { evaluateRequiredCheckCoverage } from "../src/enforcement/required-checks.js";
 import { npmReviewInventory } from "../src/context/npm-review-inventory.js";
 import { registryEncodedName } from "../src/context/npm-package-provenance.js";
 import { classificationToArtifact, classifyPr } from "../src/classification/classify.js";
@@ -190,6 +193,28 @@ test("a direct addition carries the addition marker", async () => {
     ],
   });
   for (const tag of tags) assert.equal(evaluateRowEvidence(tag, tag.text, ledger).state, "receipt-backed", tag.text);
+  const written = new Map<string, string>();
+  buildPlanningContext(60000, {
+    readText: (name) => name === "classification.json" ? JSON.stringify(artifact) : name === "review-corpus.truncated.md" ? "# PR Diff\n+ change\n" : null,
+    env: {},
+    writeArtifact: (name, body) => { written.set(name, body); },
+  }, "review-corpus.truncated.md");
+  const candidates = JSON.parse(written.get("review-obligations-candidates.json")!) as { injected: boolean; obligations: unknown[] };
+  assert.equal(candidates.injected, true);
+  const obligations = candidateRowsToObligations(candidates.obligations, []);
+  const deltaObligation = obligations.find((row) => row.obligations?.includes("release_delta"));
+  assert.ok(deltaObligation);
+  assert.equal(deltaObligation.dependencyScope?.[0]?.addition, true);
+  const deltaTag = tags.find((tag) => tag.obligations.includes("release_delta"))!;
+  const dispositions = [{ check: deltaTag.text, status: "satisfied" as const, rationale: "No previous version exists for this addition." }];
+  const required = evaluateRequiredCheckCoverage([deltaTag.text], dispositions, ledger, tags);
+  assert.equal(required.checks[0]?.status, "satisfied");
+  assert.equal(required.checks[0]?.evidence?.state, "receipt-backed");
+  const folded = foldObligationDispositions(obligations, dispositions, ledger);
+  const foldedDelta = folded.find((row) => row.id === deltaObligation.id);
+  assert.equal(foldedDelta?.status, "satisfied");
+  assert.equal(foldedDelta?.evidence?.state, "receipt-backed");
+
   const delta = tags.find((tag) => tag.obligations.includes("release_delta"))!;
   const update = { slug: "other", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] };
   const mixed = { ...delta, dependencyScope: [...delta.dependencyScope, update] };
