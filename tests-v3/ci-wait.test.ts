@@ -1208,3 +1208,68 @@ test("runCiWait: a hostile check name cannot break the evidence line or the pars
   assert.equal(evidence!.checks[0]!.name.length <= 200, true);
   rmSync(h.dir, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------------------
+// Code scanning is an independent automated reviewer, not the repository's
+// CI. Its check is listed for context, but the gate neither waits for it nor
+// reads its conclusion as the CI state — a `CodeQL` rollup that stayed
+// pending held every review of this repository for 3-10 minutes after the
+// test jobs were green.
+// ---------------------------------------------------------------------------
+
+test("GitHub externalChecks: only the code-scanning app's check runs are tagged as an independent review", async () => {
+  const run = (name: string, slug: string, status: string, conclusion: string | null): Record<string, unknown> =>
+    ({ id: name.length, name, status, conclusion, app: { slug } });
+  const routes = {
+    [RUNS]: [{ body: { total_count: 3, check_runs: [
+      run("validate-typescript", "github-actions", "completed", "success"),
+      run("CodeQL", "github-advanced-security", "in_progress", null),
+      // A third-party CI app is real CI: it keeps being awaited.
+      run("ci/build", "some-ci-app", "in_progress", null),
+    ] } }],
+    [STATUS]: [{ body: { state: "pending", total_count: 0, statuses: [] } }],
+  };
+  assert.deepEqual(await github(routes).externalChecks(SHA, strict), [
+    { name: "validate-typescript", state: "success", origin: "actions", conclusion: "success" },
+    { name: "CodeQL", state: "pending", origin: "check", independentReview: true },
+    { name: "ci/build", state: "pending", origin: "check" },
+  ]);
+});
+
+const independent = (state: string, conclusion?: string): { name: string; state: string; conclusion?: string; independentReview: true } =>
+  ({ name: "CodeQL", state, ...(conclusion === undefined ? {} : { conclusion }), independentReview: true });
+
+test("runCiWait: a pending independent-review check does not hold the wait and stays listed", async () => {
+  const adapter = fakeAdapter([
+    [{ name: "validate-typescript", state: "pending" }, independent("pending")],
+    [{ name: "validate-typescript", state: "success", conclusion: "success" }, independent("pending")],
+  ]);
+  const h = harness(adapter);
+  assert.equal(await runCiWait(h.deps), 0);
+  const output = readFileSync(h.outputFile, "utf8");
+  assert.match(output, /ci_status_final=success\nci_status_skipped=false\n/);
+  // One interval for the real CI job; none for CodeQL.
+  assert.deepEqual(h.sleeps, [10]);
+  // Listed for the reader, absent from the machine evidence the state came from.
+  assert.match(readFileSync(h.checksFile, "utf8"), /CodeQL/);
+  assert.doesNotMatch(output, /CodeQL/);
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("runCiWait: an independent-review failure is not the CI state; any other pending check is still awaited", async () => {
+  const failed = harness(fakeAdapter([[{ name: "validate-typescript", state: "success", conclusion: "success" }, independent("failure", "failure")]]));
+  assert.equal(await runCiWait(failed.deps), 0);
+  assert.match(readFileSync(failed.outputFile, "utf8"), /ci_status_final=success/);
+  rmSync(failed.dir, { recursive: true, force: true });
+  // A slow check from anything else — Actions or a third-party CI app — keeps
+  // the wait: nobody has to declare it for it to count.
+  const slow = harness(fakeAdapter([[{ name: "validate-typescript", state: "success", conclusion: "success" }, { name: "new-e2e-suite", state: "pending" }, independent("success", "success")]]), { CI_TIMEOUT_SEC: "30" });
+  assert.equal(await runCiWait(slow.deps), 1);
+  assert.match(readFileSync(slow.outputFile, "utf8"), /ci_status_skipped=true/);
+  rmSync(slow.dir, { recursive: true, force: true });
+  // Only independent checks on the commit: there is no external CI.
+  const none = harness(fakeAdapter([[independent("pending")]]));
+  assert.equal(await runCiWait(none.deps), 0);
+  assert.match(readFileSync(none.outputFile, "utf8"), /ci_status_final=none/);
+  rmSync(none.dir, { recursive: true, force: true });
+});

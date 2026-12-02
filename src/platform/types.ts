@@ -137,6 +137,11 @@ export interface ExternalCheck {
   /** Raw forge conclusion/state for review context; absent when pending or unavailable. */
   conclusion?: string | undefined;
   origin?: "actions" | "check" | "status" | undefined;
+  /** True for a check posted by an independent automated reviewer (code
+   * scanning) rather than by the repository's CI. It is listed for context
+   * but the CI gate neither waits for it nor folds its conclusion into the
+   * CI state: its verdict is its own. */
+  independentReview?: true | undefined;
 }
 
 export interface ExternalChecksOptions extends CiBoundOptions {

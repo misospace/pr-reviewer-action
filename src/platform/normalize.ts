@@ -180,6 +180,12 @@ export function normalizeForgejoIssue(data: unknown): unknown {
  * truncated. */
 export const CONVERSATION_COMMENTS_SNAPSHOT_CAP = 100;
 
+/** The GitHub App that posts code-scanning results (the `CodeQL` rollup and
+ * third-party SARIF uploads). An independent automated reviewer, not the
+ * repository's CI: its check can stay pending long after every CI job is
+ * done, and its verdict gates the merge on its own. */
+export const GITHUB_CODE_SCANNING_APP = "github-advanced-security";
+
 function conversationNode(node: unknown): Record<string, unknown> {
   const actorType = jqPath(node, "author", "__typename");
   // #1681 round 7: the review submission that CREATED this inline comment,
@@ -726,12 +732,14 @@ export function normalizeExternalChecks(
       .map(({ run }): ExternalCheck => {
         const completed = jqField(run, "status") === "completed";
         const conclusion = completed ? rawConclusion(jqField(run, "conclusion")) : undefined;
-        const isActions = nestedField(run, "app", "slug") === "github-actions";
+        const appSlug = nestedField(run, "app", "slug");
+        const isActions = appSlug === "github-actions";
         return {
           name: jqAlt(jqField(run, "name"), "(unnamed)"),
           state: checkRunState(run),
           origin: isActions ? "actions" : "check",
           ...(conclusion === undefined ? {} : { conclusion }),
+          ...(appSlug === GITHUB_CODE_SCANNING_APP ? { independentReview: true as const } : {}),
         };
       });
     const statusEntries = jqEachOpt(jqField(combined, "statuses"));
