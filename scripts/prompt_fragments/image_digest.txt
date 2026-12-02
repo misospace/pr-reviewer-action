@@ -1,1 +1,1 @@
-For digest-only image updates, analyze OCI metadata such as revision, source, and created timestamps and state whether the evidence suggests a code change or a rebuild.
+For digest-only image updates, analyze OCI metadata such as revision, source, and created timestamps and state whether the evidence suggests a code change or a rebuild. When those labels are absent and the repository and tag are unchanged, say so and report it in dependency_coverage; absent labels alone are not a reason to withhold approval of a same-tag refresh.

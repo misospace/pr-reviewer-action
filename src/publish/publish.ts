@@ -37,7 +37,7 @@ import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/own
 import { strictReviewResult, hasBlockingOpenFinding } from "../enforcement/verdict-policy.js";
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
-import { COVERAGE_NOTICE_MAX_ITEMS, type PartialCoverage } from "../tools/coverage.js";
+import { COVERAGE_NOTICE_MAX_ITEMS, isUnusableExecutionStopReason, type PartialCoverage } from "../tools/coverage.js";
 import { isIncompleteReason, renderFindingsSummary, severityCountsLabel, MAX_REVIEW_TRIAGE_REASON_CHARS, publishedConfidenceReason, type IncompleteReason } from "./outputs.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
 import type { HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
@@ -387,7 +387,7 @@ export function resolveIncompleteReason(input: {
   const trace = reason === "requirement_trace" || reason === "both";
   const execution = reason === "execution" || reason === "both"
     || (reason === undefined || reason === "none") && input.requiredChecks === "incomplete"
-    || Boolean(input.partialCoverage)
+    || input.partialCoverage !== undefined && isUnusableExecutionStopReason(input.partialCoverage.stop_reason)
     || Boolean(input.coverageUnknown);
   return execution && trace ? "both"
     : execution ? "execution"
@@ -1078,11 +1078,16 @@ function flattenSurfaceReason(reason: string | undefined): string {
  * clean approve).
  */
 export function renderPartialCoverageNotice(coverage: PartialCoverage): string {
+  // #1636: a budget stop is a disclosure — the recommendation above already
+  // says whether anything material stayed open. Only an unusable execution
+  // makes the review itself incomplete.
+  const lead = isUnusableExecutionStopReason(coverage.stop_reason)
+    ? "**This review is incomplete.** The evidence-gathering tool loop stopped early"
+    : "**Coverage disclosure.** The evidence-gathering tool loop stopped on a budget";
   const lines = [
     "## Partial Coverage Notice",
     "",
-    `> **This review is incomplete.** The evidence-gathering tool loop stopped early ` +
-      `(\`${escapeCodeSpan(coverage.stop_reason, 80)}\`) before finishing.`,
+    `> ${lead} (\`${escapeCodeSpan(coverage.stop_reason, 80)}\`) before finishing.`,
   ];
   if (coverage.unread_files.length > 0) {
     const listed = coverage.unread_files.slice(0, COVERAGE_NOTICE_MAX_ITEMS);

@@ -358,9 +358,16 @@ a loop that ran but left its harness artifact unreadable synthesizes
 `publish` CLI that could not confirm coverage at all (no run artifact to
 read) publishes `coverage: "unknown"` with no stop reason (#873/#838).
 
-**Partial coverage never approves.** `review-result: partial` means the
-review's own coverage is incomplete; gate merges on both the verdict and the
-review result, never on the verdict alone.
+**A budget stop is disclosure, not a veto (#1636).** The notice and the
+marker fields are always published, but unread files alone do not withhold
+approval: the reviewer still reached its verdict over what it gathered. What
+withholds is whatever stayed materially open — a reviewer-declared material
+unknown, an unresolved mandatory check or risk obligation, failing required
+CI — each through its own entry on the final disposition. An unusable
+execution (`request-error`, `harness-unreadable`) still withholds on its own
+and reads `incomplete_reason: execution`. `review-result: partial` means the
+disposition abstained; gate merges on both the verdict and the review
+result, never on the verdict alone.
 
 ## Verdict wall-clock reserve (#1464)
 

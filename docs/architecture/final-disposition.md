@@ -113,7 +113,7 @@ Advisory codes (observable, never vetoing, never independent authorities):
 `investigation_partial`. These are SEAM vocabulary: the engine feeds
 `investigation_floor_unmet` (the configured min-successful CALL-COUNT floor —
 a count never defines adequacy), `generic_scrutiny_row_missing` and
-`investigation_partial` (#1657/#1659 row metadata), and `stale_thread_bookkeeping`
+`investigation_partial` (#1657/#1659 row metadata, and since #1636 a #810 budget stop that left changed files unread — only an unusable execution stop stays material `investigation_unavailable`), and `stale_thread_bookkeeping`
 (#1645: the settlement-time reconciliation of carried review threads reported
 `incomplete`, i.e. at least one carried thread whose live state the listing
 could not prove — provenance for the disclosure only, never a veto and never a

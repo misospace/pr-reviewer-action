@@ -24,6 +24,7 @@ import {
 } from "../publish/attestation.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { ACTION_VERSION } from "../version.js";
+import { isUnusableExecutionStopReason } from "../tools/coverage.js";
 import { rawInputsFromEnv, runReview } from "./review.js";
 import { createRunDir } from "./run-dir.js";
 import { blockingGateSummary, escapeWorkflowData, renderBlockingAnnotations } from "./blocking-findings.js";
@@ -537,11 +538,15 @@ async function runActionPipeline(
 
   // #1425: the machine-readable bundle for a review this run produced
   // (state precedence documented on `reviewBundleState`).
+  // #1636: only an unusable execution marks the run partial by itself; a
+  // budget stop with unread files is disclosure the disposition weighs.
+  const executionUnusable = review.partialCoverage !== undefined
+    && isUnusableExecutionStopReason(review.partialCoverage.stop_reason);
   const bundleState = reviewBundleState(
     publishStatus,
     review.outputs.incompleteReason,
     review.outputs.reviewResult,
-    review.partialCoverage !== undefined,
+    executionUnusable,
   );
   // The exact head this run reviewed — the bundle head SHA and the
   // #1576 attestation head SHA are ONE value, so the two machine surfaces
@@ -555,7 +560,7 @@ async function runActionPipeline(
     requiredChecks: review.outputs.requiredChecks,
     reviewResult: review.outputs.reviewResult,
     incompleteReason: review.outputs.incompleteReason,
-    partialCoverage: review.partialCoverage !== undefined,
+    partialCoverage: executionUnusable,
     // #1656: the authoritative disposition — when present it owns the
     // semantic conclusion and only the publication proof is decided here.
     ...(review.finalDisposition !== undefined ? { disposition: review.finalDisposition } : {}),

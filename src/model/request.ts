@@ -1,3 +1,4 @@
+import { MATERIAL_UNKNOWN_BAR } from "./materiality.js";
 import type { AnthropicSystem, AnthropicWireBody, ModelRequestConfig, OpenAiWireBody, TransportWirePayload } from "./types.js";
 
 /**
@@ -161,7 +162,7 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
         // declared here rather than left in prose.
         material_unknowns: {
           type: ["array", "null"],
-          description: "Declare each unresolved question that materially bears on the verdict — not every unavailable reference or unperformed comparison — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). A question materially bears on the verdict only when the unresolved fact is about the implementation under review and leaves open a specific current-head contract — correctness, security, compatibility, or an applicable mandatory requirement — whose answer could change the merge recommendation; historical motivation you need not independently reproduce, unchanged code with no material connection to the change, and an exhausted tool budget are not material unknowns. An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved, and declare a genuine material unknown even when the verdict is approve; do not declare routine tool unavailability that bore on no conclusion.",
+          description: "Declare each unresolved question that materially bears on the verdict — not every unavailable reference or unperformed comparison — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved, and declare a genuine material unknown even when the verdict is approve; do not declare routine tool unavailability that bore on no conclusion.",
           items: {
             type: "object",
             properties: {

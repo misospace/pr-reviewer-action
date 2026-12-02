@@ -68,6 +68,22 @@ export function isIncompleteInvestigationStopReason(stopReason: string): boolean
   return isBudgetStopReason(stopReason) || stopReason === STOP_REQUEST_ERROR || stopReason === STOP_WALL_CLOCK_RESERVE;
 }
 
+/** The gap record `resolvePartialCoverage` synthesizes when the loop ran but
+ * its artifact cannot be read back. */
+export const STOP_HARNESS_UNREADABLE = "harness-unreadable";
+
+/**
+ * A coverage gap whose stop means the review EXECUTION was unusable — a
+ * provider request error, or a harness artifact that cannot be read — as
+ * opposed to a budget stop, after which the reviewer still reached its own
+ * verdict over what it gathered. Only the former withholds approval by
+ * itself (#1636); a budget stop is disclosure, and what it left materially
+ * open is the reviewer's `material_unknowns` and the objective folds' call.
+ */
+export function isUnusableExecutionStopReason(stopReason: string): boolean {
+  return stopReason === STOP_REQUEST_ERROR || stopReason === STOP_HARNESS_UNREADABLE;
+}
+
 /** One specialist lead, identified by role plus its own fields. */
 export interface CoverageLeadRef {
   role: string;

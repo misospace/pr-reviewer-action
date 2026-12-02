@@ -41,6 +41,7 @@ import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { foldOwnershipForDependencyQuestions, type FinalSettlementRow } from "../enforcement/settlement.js";
 import { dispositionEvidence, type DispositionEvidence } from "./final.js";
 import type { DeclaredMaterialUnknown } from "../model/types.js";
+import { isUnusableExecutionStopReason } from "../tools/coverage.js";
 
 export interface DispositionEvidenceParts {
   /** The completeness fold's rows: `{check, status, reason}` plus the
@@ -68,9 +69,9 @@ export interface DispositionEvidenceParts {
   /** True when the configured min-successful CALL-COUNT floor was unmet —
    * advisory only (#1656 audit delta). */
   toolFloorUnmet: boolean;
-  /** The #810 partial-coverage stop reason, or null — a TRANSITIONAL
-   * CONSERVATIVE material unknown until #1657 settles it (#1656 audit
-   * round 2). */
+  /** The #810 partial-coverage stop reason, or null. A budget stop is the
+   * ADVISORY `investigation_partial` disclosure; only an unusable-execution
+   * stop (`isUnusableExecutionStopReason`) is material (#1636). */
   partialCoverageStopReason: string | null;
   /** #1658 summary class: at least one unresolved requirement-trace row
    * whose relevance class is MATERIAL (missing claim, invalid objective
@@ -339,13 +340,15 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
   if (parts.noEvidenceReason !== null) {
     evidence.push(dispositionEvidence("investigation_unavailable", "deterministic", "material", parts.noEvidenceReason));
   }
-  // The loop stopping early is a TRANSITIONAL CONSERVATIVE material
-  // unknown (#1656 audit round 2): while #1657 has not landed, the run
-  // cannot prove the affected behavior had adequate available evidence, so
-  // the approval is withheld inside this disposition — never re-derived by
-  // a downstream guardrail.
+  // The loop stopping on a budget with changed files unread is disclosure,
+  // not a veto (#1636): the reviewer still judged what it gathered, and an
+  // unread path that matters withholds through its own entry — a declared
+  // material unknown, an unresolved obligation, a cap-released material
+  // settlement. Only an execution that was itself unusable is material.
   if (parts.partialCoverageStopReason !== null) {
-    evidence.push(dispositionEvidence("investigation_unavailable", "deterministic", "material", parts.partialCoverageStopReason));
+    evidence.push(isUnusableExecutionStopReason(parts.partialCoverageStopReason)
+      ? dispositionEvidence("investigation_unavailable", "deterministic", "material", parts.partialCoverageStopReason)
+      : dispositionEvidence("investigation_partial", "deterministic", "advisory", parts.partialCoverageStopReason));
   }
   // The requirement trace settles by PROVENANCE (#1658 replaced the
   // TRANSITIONAL flag mapping): the artifact's reason-coded summary

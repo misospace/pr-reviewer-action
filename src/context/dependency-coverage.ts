@@ -248,7 +248,7 @@ export function buildDependencyCoverageContext(input: BuildDependencyCoverageInp
 function deterministicAspectState(aspect: string, change: DependencyChange): string {
   switch (aspect) {
     case "source_mapping":
-      return "deterministic evidence: image repository and tag/digest pair in this row; canonical upstream mapping requires the OCI source labels in the Image Digest Provenance section when present — state unknown when that section shows no source label";
+      return "deterministic evidence: image repository and tag/digest pair in this row; canonical upstream mapping requires the OCI source labels in the Image Digest Provenance section when present — report `unavailable` when that section shows no source label";
     case "release_notes":
       return "deterministic evidence: the release-notes link state in this section; the compare/review investigation path is the reviewer's";
     case "advisories":

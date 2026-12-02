@@ -654,6 +654,10 @@ async function publishRunHandoff(
     // (entrypoints reads `final-disposition.json`), so this exercises the
     // authoritative path rather than the legacy scalar derivation.
     ...(result.finalDisposition !== undefined ? { finalDisposition: result.finalDisposition } : {}),
+    // The run's own coverage record and incomplete reason ride along exactly
+    // as the action wires them (#1636).
+    ...(result.partialCoverage ? { partialCoverage: result.partialCoverage } : {}),
+    incompleteReason: result.outputs.incompleteReason,
   }, api, { diffText: "" });
   assert.equal(published.status, "published");
   return api;
@@ -3870,7 +3874,13 @@ function gitInit(dir: string): void {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], { cwd: dir });
 }
 
-test("#810: a budget-exhausted tool loop publishes partial coverage in the run marker", async () => {
+/** #810/#1636: one budget-exhausted native-loop run that leaves a changed
+ * file unread, closing with the given verdict object. */
+async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise<{
+  result: Awaited<ReturnType<typeof runReview>>;
+  harness: Record<string, unknown>;
+  api: MinimalPublishApi;
+}> {
   // #921: the small README diff sits in the corpus whole and is credited
   // without a read, so the gap comes from a large docs file whose diff the
   // corpus budget truncates — that file stays strictly unread. The paths
@@ -3893,7 +3903,7 @@ test("#810: a budget-exhausted tool loop publishes partial coverage in the run m
       }));
       return;
     }
-    res.end(verdictBody(baseVerdict()));
+    res.end(verdictBody(verdict));
   });
   const { runDir, cleanup } = withRunDir();
   try {
@@ -3912,6 +3922,9 @@ test("#810: a budget-exhausted tool loop publishes partial coverage in the run m
         "ai-api-key": "k",
         "tool-mode": "native_loop",
         "tool-max-requests": "1",
+        "deep-review": "false",
+        "ci-status-check": "false",
+        "publish-mode": "review_verdict",
       },
       runDir,
       workspace: runDir,
@@ -3928,22 +3941,51 @@ test("#810: a budget-exhausted tool loop publishes partial coverage in the run m
       quiet: true,
     });
     const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.json"), "utf8")) as Record<string, unknown>;
-    assert.equal(harness.stop_reason, "tool-call-budget-exhausted");
-    const coverage = harness.partial_coverage as { unread_files: string[] };
-    assert.deepEqual(coverage.unread_files, ["docs/big-guide.md"]);
-    // #930: the credit audit lives on the harness result, not in the gap record.
-    assert.deepEqual(harness.corpus_diff_covered_files, ["README.md"]);
-    // The strict default reports the gap instead of a plain clean approve.
-    assert.equal(result.outputs.verdict, "approve");
-    assert.match(result.marker, /review_result.{0,4}partial/);
-    assert.match(result.marker, /coverage.{0,4}partial/);
-    assert.match(result.marker, /coverage_stop_reason.{0,4}tool-call-budget-exhausted/);
-    // #847: the loop stop reason is now recorded on every harness run.
-    assert.match(result.marker, /"tool_stop_reason":"tool-call-budget-exhausted"/);
+    const api = await publishRunHandoff(result);
+    assertDispositionAgreement(result, api);
+    return { result, harness, api };
   } finally {
     await server.close();
     cleanup();
   }
+}
+
+test("#810/#1636: a budget-exhausted loop with an approving reviewer publishes a native APPROVE and discloses the gap", async () => {
+  // pr-reviewer-action#1915 shape: the loop stopped on a budget with a
+  // changed file unread, and the reviewer approved declaring no material
+  // unknown. The gap is disclosed everywhere; it no longer vetoes.
+  const { result, harness, api } = await runBudgetStoppedReview(baseVerdict({ material_unknowns: null }));
+  assert.equal(harness.stop_reason, "tool-call-budget-exhausted");
+  assert.deepEqual((harness.partial_coverage as { unread_files: string[] }).unread_files, ["docs/big-guide.md"]);
+  // #930: the credit audit lives on the harness result, not in the gap record.
+  assert.deepEqual(harness.corpus_diff_covered_files, ["README.md"]);
+  assert.equal(result.outputs.verdict, "approve");
+  assert.equal(result.finalDisposition?.kind, "approve");
+  assert.deepEqual(result.finalDisposition?.advisoryDiagnostics.map((entry) => entry.code), ["investigation_partial"]);
+  assert.equal(result.outputs.incompleteReason, "none");
+  assert.equal(api.submitted[0]!.event, "APPROVE");
+  // Telemetry and disclosure are retained.
+  assert.match(result.marker, /"review_result":"clean"/);
+  assert.match(result.marker, /coverage.{0,4}partial/);
+  assert.match(result.marker, /coverage_stop_reason.{0,4}tool-call-budget-exhausted/);
+  // #847: the loop stop reason is recorded on every harness run.
+  assert.match(result.marker, /"tool_stop_reason":"tool-call-budget-exhausted"/);
+  const body = api.submitted[0]!.body;
+  assert.ok(body.includes("## Partial Coverage Notice"));
+  assert.ok(body.includes("`docs/big-guide.md`"));
+  assert.ok(!body.includes("This review is incomplete"));
+  assert.ok(!body.includes("Approval withheld"));
+});
+
+test("#1636 control: the same budget stop withholds approval when the reviewer declares the unread change material", async () => {
+  const { result, api } = await runBudgetStoppedReview(baseVerdict({
+    material_unknowns: [{ subject: "The rewritten guide's upgrade steps were never read, so their correctness is unverified", affects: "docs/big-guide.md" }],
+  }));
+  assert.equal(result.outputs.verdict, "approve");
+  assert.equal(result.finalDisposition?.kind, "incomplete");
+  assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "reviewer_declared_unknown"));
+  assert.equal(api.submitted[0]!.event, "COMMENT");
+  assert.match(result.marker, /"review_result":"partial"/);
 });
 
 test("#930: primary review grants corpus-diff credit through the primary artifact slot", async () => {
