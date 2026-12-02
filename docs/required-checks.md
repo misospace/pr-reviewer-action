@@ -663,7 +663,9 @@ The rules this buys, and their limits:
   primary; ordinary same-major churn keeps the #1595 scoped advisory path as
   per-slug version facts, with every transition (material or not) listed in
   the corpus context for the reviewer's own materiality judgment. Missing
-  snapshots, malformed lockfiles, mixed package managers, and any
+  snapshots, lockfiles or root manifests over 1 MiB (the git reader also
+  rejects any snapshot blob over 2 MiB), malformed lockfiles, mixed package
+  managers, and any
   unprovable state fail the npm scope CLOSED — never an empty change
   inventory. The remaining diff-parsed surfaces are npm manifest dependency
   sections, Helm chart manifests, and — #1763 —

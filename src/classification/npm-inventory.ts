@@ -204,6 +204,27 @@ function directDeclarations(manifestText: string): Map<string, string> | NpmInve
   }
   return declarations;
 }
+function optionalPeerNames(manifestText: string): Set<string> | null {
+  const manifest = parseJson(manifestText);
+  if (!object(manifest)) return null;
+  const peers = stringMap(manifest.peerDependencies);
+  if (!peers) return null;
+  const meta = manifest.peerDependenciesMeta;
+  if (meta === undefined) return new Set();
+  if (!object(meta)) return null;
+  const optional = new Set<string>();
+  for (const [name, value] of Object.entries(meta)) {
+    if (!object(value) || (value.optional !== undefined && typeof value.optional !== "boolean")) return null;
+    if (value.optional === true && peers[name] !== undefined) optional.add(name);
+  }
+  // A dependency declared in an installable section is still required.
+  for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+    const deps = stringMap(manifest[field]);
+    if (!deps) return null;
+    for (const name of Object.keys(deps)) optional.delete(name);
+  }
+  return optional;
+}
 function matchingPackages(items: LockPackage[], name: string, importer = ""): LockPackage[] {
   const segments = importer ? importer.split("/") : [];
   const candidates: string[] = [];
@@ -288,26 +309,37 @@ export function inventoryNpmSnapshots(input: {
   const directAdded: Array<{ name: string; declared: string; resolved: string }> = [];
   const directRemoved: Array<{ name: string; declared: string; resolved: string }> = [];
   const declarationChanges: Array<{ name: string; from: string; to: string }> = [];
-  const compareImporter = (importer: string, oldDeps: Map<string, string>, newDeps: Map<string, string>) => {
+  const compareImporter = (importer: string, oldDeps: Map<string, string>, newDeps: Map<string, string>, oldOptional: Set<string>, newOptional: Set<string>) => {
     for (const name of new Set([...oldDeps.keys(), ...newDeps.keys()])) {
       const old = oldDeps.get(name), next = newDeps.get(name);
       const oldPkg = matchingPackages(base.packages, name, importer), newPkg = matchingPackages(head.packages, name, importer);
-      if (old !== undefined && oldPkg.length !== 1 || next !== undefined && newPkg.length !== 1) return false;
-      const label = importer ? `${importer}:${name}` : name;
-      if (old === undefined) directAdded.push({ name: label, declared: next!, resolved: newPkg[0]!.version });
-      else if (next === undefined) directRemoved.push({ name: label, declared: old, resolved: oldPkg[0]!.version });
-      else {
-        if (old !== next) declarationChanges.push({ name: importer ? `${importer}:${name}` : name, from: old, to: next });
-        if (oldPkg[0]!.version !== newPkg[0]!.version) directUpdates.push({ name, from: oldPkg[0]!.version, to: newPkg[0]!.version, ...(importer ? { importerPath: importer } : {}) });
+      if (old !== undefined && oldPkg.length !== 1 && !oldOptional.has(name) || next !== undefined && newPkg.length !== 1 && !newOptional.has(name)) return false;
+      if (old !== undefined && next !== undefined && old !== next) declarationChanges.push({ name: importer ? `${importer}:${name}` : name, from: old, to: next });
+      if (oldPkg.length === 0 && newPkg.length === 0) continue;
+      if (old === undefined || oldPkg.length === 0) {
+        if (next !== undefined && newPkg.length > 0) directAdded.push({ name: importer ? `${importer}:${name}` : name, declared: next, resolved: newPkg[0]!.version });
+        continue;
       }
+      if (next === undefined || newPkg.length === 0) {
+        directRemoved.push({ name: importer ? `${importer}:${name}` : name, declared: old, resolved: oldPkg[0]!.version });
+        continue;
+      }
+      if (oldPkg[0]!.version !== newPkg[0]!.version) directUpdates.push({ name, from: oldPkg[0]!.version, to: newPkg[0]!.version, ...(importer ? { importerPath: importer } : {}) });
     }
     return true;
   };
-  if (!compareImporter("", baseDirect, headDirect)) return { ok: false, error: "unresolved_direct_dependency" };
+  const baseOptional = optionalPeerNames(input.baseManifest), headOptional = optionalPeerNames(input.headManifest);
+  if (!baseOptional || !headOptional) return { ok: false, error: "invalid_manifest" };
+  if (!compareImporter("", baseDirect, headDirect, baseOptional, headOptional)) return { ok: false, error: "unresolved_direct_dependency" };
   for (const importer of new Set([...baseWorkspaceDirect.keys(), ...headWorkspaceDirect.keys()])) {
     const oldDeps = baseWorkspaceDirect.get(importer) ?? new Map();
     const newDeps = headWorkspaceDirect.get(importer) ?? new Map();
-    if (!compareImporter(importer, oldDeps, newDeps)) return { ok: false, error: "unresolved_direct_dependency" };
+    const oldManifest = input.baseWorkspaces?.find((item) => item.path === importer);
+    const newManifest = input.headWorkspaces?.find((item) => item.path === importer);
+    const oldOptional = oldManifest ? optionalPeerNames(oldManifest.text) : new Set<string>();
+    const newOptional = newManifest ? optionalPeerNames(newManifest.text) : new Set<string>();
+    if (!oldOptional || !newOptional) return { ok: false, error: "invalid_manifest" };
+    if (!compareImporter(importer, oldDeps, newDeps, oldOptional, newOptional)) return { ok: false, error: "unresolved_direct_dependency" };
   }
   const samePathTransitions = [...before].flatMap(([path, previous]) => {
     const current = after.get(path);

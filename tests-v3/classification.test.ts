@@ -6113,3 +6113,13 @@ test("#1763: persisted artifact rows preserve entry kind/digests inside the stri
     }
   }
 });
+
+test("#1915 regression fixture filenames do not classify the PR as a dependency upgrade", () => {
+  const names = ["docs/required-checks.md", "src/classification/classify.ts", "src/classification/npm-inventory.ts", "src/context/npm-review-inventory.ts", "src/context/npm-snapshots.ts", "src/enforcement/evidence-receipts.ts", "src/engine/review.ts", "src/run/stages.ts", "tests-v3/classification.test.ts", "tests-v3/engine.test.ts", "tests-v3/evidence-receipts.test.ts", "tests-v3/npm-1909-inventory.test.ts", "tests-v3/npm-inventory.test.ts", "tests-v3/npm-package-corpus.test.ts", "tests-v3/npm-review-inventory.test.ts", "tests-v3/npm-snapshots.test.ts", ...["base-marketplace-package.json", "base-package-lock.json", "base-package.json", "head-marketplace-package.json", "head-package-lock.json", "head-package.json"].map((name) => `tests/fixtures/npm-musebridge-295/${name}`), ...["base-lock.json", "base-manifest.json", "head-lock.json", "head-manifest.json"].map((name) => `tests/fixtures/npm-pr1909/${name}`)];
+  const result = classifyPr({ prFiles: files(...names), authoritativeChangedFiles: names.length, diffText: "" });
+  assert.notEqual(result.prKind, "dependency_upgrade");
+  assert.ok(result.mustCheck.every((check) => !DEPENDENCY_EVIDENCE_CHECKS.includes(check)));
+  for (const name of ["package-lock.json", "service/package-lock.json", "template/package-lock.json", "service/npm-shrinkwrap.json", "go.mod"]) {
+    assert.equal(classifyPr({ prFiles: files(name), authoritativeChangedFiles: 1, diffText: `diff --git a/${name} b/${name}\n- version: 1.0.0\n+ version: 2.0.0\n` }).prKind, "dependency_upgrade", name);
+  }
+});

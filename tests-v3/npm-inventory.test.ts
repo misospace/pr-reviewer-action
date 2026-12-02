@@ -188,3 +188,25 @@ test("adversarial dependency ranges are bounded and rejected", () => {
     assert.equal(result.ok, true, range);
   }
 });
+
+test("optional absent peers are allowed but required peers still resolve", () => {
+  const snapshot = (optional: boolean, installed: boolean, version: string) => {
+    const peerDependencies = { astro: "^4.0.0" };
+    const peerDependenciesMeta = optional ? { astro: { optional: true } } : {};
+    return {
+      manifest: JSON.stringify({ peerDependencies, peerDependenciesMeta }),
+      lock: JSON.stringify({ lockfileVersion: 3, packages: { "": { peerDependencies, peerDependenciesMeta }, ...(installed ? { "node_modules/astro": pkg("astro", version) } : {}) } }),
+    };
+  };
+  const absent = snapshot(true, false, "4.0.0");
+  const installed = snapshot(true, true, "4.1.0");
+  const requiredAbsent = snapshot(false, false, "4.0.0");
+  const requiredInstalled = snapshot(false, true, "4.0.0");
+  const run = (a: typeof absent, b: typeof absent) => inventoryNpmSnapshots(input(a.lock, b.lock, a.manifest, b.manifest));
+  assert.equal(run(absent, absent).ok, true);
+  const added = run(absent, installed);
+  assert.ok(added.ok);
+  assert.deepEqual(added.directAdded.map((entry) => entry.resolved), ["4.1.0"]);
+  assert.deepEqual(run(requiredAbsent, requiredAbsent), { ok: false, error: "unresolved_direct_dependency" });
+  assert.equal(run(requiredInstalled, requiredInstalled).ok, true);
+});
