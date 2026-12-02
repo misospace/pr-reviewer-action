@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { npmReviewInventory } from "../src/context/npm-review-inventory.js";
+import { registryEncodedName } from "../src/context/npm-package-provenance.js";
 import { classificationToArtifact, classifyPr } from "../src/classification/classify.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence } from "../src/enforcement/evidence-receipts.js";
 import { mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
@@ -214,4 +215,41 @@ test("a merged inventory overflowing the entry cap fails closed", async () => {
   const surfaceEntries = Array.from({ length: 21 }, (_, index) => ({ slug: `ghcr.io/org/chart-${index}`, versions: ["1.0.0"], kind: "chart" as const }));
   const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package-lock.json")], total: 1, diffScope: { available: true, entries: surfaceEntries } });
   assert.ok(result && !result.scope.available && result.primaryUpdate);
+});
+
+test("scoped npm updates settle through the canonical producer identity", async () => {
+  const root = mkdtempSync(join(tmpdir(), "npm-review-scoped-"));
+  git(root, "init", "-q");
+  for (const [side, version] of [["base", "1.0.0"], ["head", "1.1.0"]] as const) {
+    const dependencies = { "@types/node": `^${version}` };
+    file(root, "package.json", JSON.stringify({ dependencies }));
+    file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: {
+      "": { dependencies },
+      "node_modules/@types/node": { version, resolved: `https://registry.npmjs.org/@types/node/-/node-${version}.tgz` },
+    } }));
+    git(root, "add", "."); git(root, "commit", "-qm", side);
+  }
+  const files = [changed("package.json"), changed("package-lock.json")];
+  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files, total: 2, diffScope: { available: true, entries: [] } });
+  assert.ok(result && result.scope.available && result.primaryUpdate);
+  assert.deepEqual(result.scope.entries, [{ slug: "types/node", versions: ["1.0.0", "1.1.0"], raw_versions: ["1.0.0", "1.1.0"] }]);
+  assert.deepEqual(result.comparisons, [{ slug: "types/node", oldVersion: "1.0.0", newVersion: "1.1.0" }]);
+  assert.equal(registryEncodedName(result.comparisons![0]!.slug), "@types%2Fnode");
+  const classification = classifyPr({ prFiles: files, authoritativeChangedFiles: 2, diffText: "", dependencyScope: result.scope, npmPrimaryUpdate: true });
+  const artifact = JSON.parse(JSON.stringify(classificationToArtifact(classification))) as Record<string, unknown>;
+  const tags = checkEvidenceTagsFromArtifact(artifact.must_check_evidence).filter((tag) => tag.gate === "dependency-evidence");
+  assert.equal(tags.length, 3);
+  const ledger = buildEvidenceLedger({
+    toolCalls: [
+      { tool: "web_fetch", args: { url: "https://registry.npmjs.org/@types%2Fnode" }, status: "ok" },
+      { tool: "web_fetch", args: { url: "https://github.com/types/node/compare/v1.0.0...v1.1.0" }, status: "ok" },
+      { tool: "web_search", args: { query: "types/node 1.0.0 1.1.0 security advisory CVE" }, status: "ok" },
+    ],
+    toolResults: [
+      { status: "ok", result: { content: '{"name":"@types/node"}', truncated: false } },
+      { status: "ok", result: { content: "compare", truncated: false } },
+      { status: "ok", result: { results: '[]', truncated: false } },
+    ],
+  });
+  for (const tag of tags) assert.equal(evaluateRowEvidence(tag, tag.text, ledger).state, "receipt-backed", tag.text);
 });

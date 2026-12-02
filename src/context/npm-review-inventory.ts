@@ -115,8 +115,9 @@ export async function npmReviewInventory(input: {
   // bind receipts and fails closed instead of being folded.
   const additions = new Map<string, string>();
   for (const added of inventory.directAdded) {
-    const slug = added.name.includes(":") ? added.name.slice(added.name.indexOf(":") + 1) : added.name;
-    if (slug !== slug.toLowerCase() || added.resolved !== added.resolved.toLowerCase()) return failClosed;
+    const name = added.name.includes(":") ? added.name.slice(added.name.indexOf(":") + 1) : added.name;
+    if (name !== name.toLowerCase() || added.resolved !== added.resolved.toLowerCase()) return failClosed;
+    const slug = name.startsWith("@") ? name.slice(1) : name;
     const previous = additions.get(slug);
     if (previous !== undefined && previous !== added.resolved) return failClosed;
     additions.set(slug, added.resolved);
@@ -128,17 +129,19 @@ export async function npmReviewInventory(input: {
   const churnVersions = new Map<string, Set<string>>();
   for (const update of inventory.directUpdates) {
     if (update.name !== update.name.toLowerCase() || update.from !== update.from.toLowerCase() || update.to !== update.to.toLowerCase()) return failClosed;
-    if (additions.has(update.name)) return failClosed;
+    const slug = update.name.startsWith("@") ? update.name.slice(1) : update.name;
+    if (additions.has(slug)) return failClosed;
     // Two importers updating the same package: one entry could never assert
     // both pairings — conflicting facts fail closed, identical ones dedupe.
-    const previous = primaryTransitions.get(update.name);
+    const previous = primaryTransitions.get(slug);
     if (previous !== undefined && (previous.from !== update.from || previous.to !== update.to)) return failClosed;
-    primaryTransitions.set(update.name, { from: update.from, to: update.to });
+    primaryTransitions.set(slug, { from: update.from, to: update.to });
   }
   for (const transition of inventory.samePathTransitions) {
     if (transition.name !== transition.name.toLowerCase() || transition.from !== transition.from.toLowerCase() || transition.to !== transition.to.toLowerCase()) return failClosed;
-    if (additions.has(transition.name)) return failClosed;
-    const direct = primaryTransitions.get(transition.name);
+    const slug = transition.name.startsWith("@") ? transition.name.slice(1) : transition.name;
+    if (additions.has(slug)) return failClosed;
+    const direct = primaryTransitions.get(slug);
     if (direct !== undefined) {
       // The direct declaration's own resolution path: identical pair → the
       // same fact; a different material pair at another location cannot
@@ -147,21 +150,21 @@ export async function npmReviewInventory(input: {
       if (materialTransition(transition.from, transition.to)) return failClosed;
       // A second importer's ordinary refresh at a different pair is churn:
       // it rides the comparisons/context, never a manufactured entry.
-      const otherChurn = churnVersions.get(transition.name);
-      if (otherChurn === undefined) churnVersions.set(transition.name, new Set());
-      churnVersions.get(transition.name)!.add(transition.from);
-      churnVersions.get(transition.name)!.add(transition.to);
+      const otherChurn = churnVersions.get(slug);
+      if (otherChurn === undefined) churnVersions.set(slug, new Set());
+      churnVersions.get(slug)!.add(transition.from);
+      churnVersions.get(slug)!.add(transition.to);
       continue;
     }
-    const churn = churnVersions.get(transition.name);
+    const churn = churnVersions.get(slug);
     if (materialTransition(transition.from, transition.to)) {
       if (churn !== undefined) return failClosed;
-      primaryTransitions.set(transition.name, { from: transition.from, to: transition.to });
+      primaryTransitions.set(slug, { from: transition.from, to: transition.to });
       continue;
     }
-    if (churn === undefined) churnVersions.set(transition.name, new Set());
-    churnVersions.get(transition.name)!.add(transition.from);
-    churnVersions.get(transition.name)!.add(transition.to);
+    if (churn === undefined) churnVersions.set(slug, new Set());
+    churnVersions.get(slug)!.add(transition.from);
+    churnVersions.get(slug)!.add(transition.to);
   }
   // A churn identity with three-plus distinct versions cannot assert which
   // pairing this PR changed; an ambiguous version set fails closed.
