@@ -124,6 +124,7 @@ import { classifyTerminalProviderFailure, type TerminalProviderReason } from "..
 import {
   COVERAGE_NOTICE_MAX_ITEMS,
   computePartialCoverage,
+  renderCoverageGapLines,
   corpusDiffCoveredFiles,
   coverageGaps,
   isIncompleteInvestigationStopReason,
@@ -2316,7 +2317,7 @@ export function buildPlanningContext(
 /** Render the Tool Harness Findings section body for the verdict turn.
  * Deliberately compact: every tool result is already in the verdict turn's
  * conversation as a tool message. */
-export function verdictHarnessFindingsBody(outcome: LoopOutcome): string {
+export function verdictHarnessFindingsBody(outcome: LoopOutcome, coverage?: PartialCoverage | null): string {
   const lines = [
     `The tool harness ran for this review: ${outcome.executed.length} tool call(s) ` +
       `executed across ${outcome.rounds} round(s) ` +
@@ -2373,6 +2374,22 @@ export function verdictHarnessFindingsBody(outcome: LoopOutcome): string {
         "evidence you actually have.",
     );
     lines.push("");
+  }
+  if (coverage !== undefined && coverage !== null) {
+    // #1636: the harness's own coverage record — the same lines the published
+    // notice carries. The stop no longer withholds approval by itself, so the
+    // reviewer must see the gap to judge whether it is material.
+    const gapLines = renderCoverageGapLines(coverage);
+    if (gapLines.length > 0) {
+      lines.push("Coverage gap recorded by the harness when the loop stopped:");
+      for (const line of gapLines) lines.push(`- ${line}`);
+      lines.push(
+        "Declare a gap in `material_unknowns` when it leaves a question open " +
+          "that materially bears on the verdict; otherwise it is disclosed to " +
+          "the reader as-is.",
+      );
+      lines.push("");
+    }
   }
   for (let index = 0; index < outcome.executed.length; index++) {
     const executed = outcome.executed[index]!;
@@ -4528,7 +4545,7 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
         // #1598: the fallback tier's request shape is fixed to "default"
         // (tierRequestShape has no fallback override).
         const shape = tierRequestShape(input.tier === "smart" ? "smart" : input.tier === "fallback" ? "fallback" : "primary", env);
-        verdictCorpus = replaceHarnessFindingsSection(verdictCorpus, verdictHarnessFindingsBody(outcome));
+        verdictCorpus = replaceHarnessFindingsSection(verdictCorpus, verdictHarnessFindingsBody(outcome, input.result.partial_coverage));
         // #1627: the compact proof index — must_check identity rows, the
         // executed-call id list, and the citation instruction. Inert (the
         // corpus is byte-identical) unless the loop executed calls.

@@ -124,7 +124,7 @@ import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposi
 import { buildDispositionEvidence } from "../disposition/engine-evidence.js";
 import { toolCapabilityFailure, toolMinSuccessfulFloorUnmet } from "../enforcement/enforce.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
-import { loadChangedFilePaths, type PartialCoverage } from "../tools/coverage.js";
+import { isUnusableExecutionStopReason, loadChangedFilePaths, STOP_HARNESS_UNREADABLE, type PartialCoverage } from "../tools/coverage.js";
 import { applyRequiredCheckValidation, unresolvedRequiredCheckIds } from "../enforcement/completeness.js";
 import { parseHeadBoundCiEvidence, reconcileObligationsWithCiEvidence, type HeadBoundCiEvidence } from "../enforcement/required-check-ci.js";
 import { applyAllEnforcement, failClosedEnforcementFired, reconcileEnforcedReviewMarkdown, type EnforcementInputs } from "../enforcement/enforce.js";
@@ -3004,7 +3004,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // output — persisted immediately below — already reflects a tool-loop
   // coverage gap, not only a completed run's required-check status.
   const partialCoverage = resolvePartialCoverage(harnessForMarker, toolMode === "native_loop", ws.isNonEmpty(enforcementHarness));
-  const executionIncomplete = partialCoverage !== undefined || completenessStatus === "incomplete";
+  // #1636: a budget stop that left changed files unread is disclosed (the
+  // notice, the marker's `coverage`/`coverage_stop_reason`) but is not by
+  // itself an incomplete execution; an unusable one is.
+  const executionIncomplete = (partialCoverage !== undefined && isUnusableExecutionStopReason(partialCoverage.stop_reason))
+    || completenessStatus === "incomplete";
   const traceIncomplete = reviewRecord.requirement_trace_incomplete === true;
   const incompleteReason: IncompleteReason = executionIncomplete && traceIncomplete ? "both"
     : executionIncomplete ? "execution"
@@ -3946,7 +3950,7 @@ export function resolvePartialCoverage(
 ): PartialCoverage | undefined {
   const recorded = partialCoverageOf(harness);
   if (recorded !== undefined || !loopRan || harness !== null || !harnessWritten) return recorded;
-  return { stop_reason: "harness-unreadable", changed_files_total: 0, unread_files: [], leads_total: 0, unresolved_leads: [] };
+  return { stop_reason: STOP_HARNESS_UNREADABLE, changed_files_total: 0, unread_files: [], leads_total: 0, unresolved_leads: [] };
 }
 
 export function partialCoverageOf(harness: Record<string, unknown> | null): PartialCoverage | undefined {

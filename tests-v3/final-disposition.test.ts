@@ -508,10 +508,19 @@ test("pin: call-ID bookkeeping identified by trusted reason codes => advisory; t
   });
   assert.deepEqual(behavioral.evidence.map((entry) => entry.code), ["mandatory_requirement_unresolved"]);
   assert.deepEqual(behavioral.evidence.map((entry) => entry.materiality), ["material"]);
-  // The #810 loop-stopped-early record is a conservative material unknown.
-  const partial = buildDispositionEvidence({ ...base, completenessChecks: [], partialCoverageStopReason: "context-budget" });
-  assert.deepEqual(partial.evidence.map((entry) => entry.code), ["investigation_unavailable"]);
-  assert.deepEqual(partial.evidence.map((entry) => entry.materiality), ["material"]);
+  // #1636: a #810 budget stop with unread files is advisory disclosure —
+  // every budget stop reason, never a veto by itself.
+  for (const stop of ["tool-call-budget-exhausted", "max-rounds", "wall-clock-exceeded", "wall-clock-verdict-reserve"]) {
+    const partial = buildDispositionEvidence({ ...base, completenessChecks: [], partialCoverageStopReason: stop });
+    assert.deepEqual(partial.evidence.map((entry) => [entry.code, entry.materiality, entry.subject]), [["investigation_partial", "advisory", stop]]);
+  }
+  // Everything else fails closed as a material unknown: an unusable
+  // execution (provider request error, unreadable harness artifact) and any
+  // stop reason this runtime does not recognize.
+  for (const stop of ["request-error", "harness-unreadable", "context-budget", "", "Tool-Call-Budget-Exhausted"]) {
+    const unusable = buildDispositionEvidence({ ...base, completenessChecks: [], partialCoverageStopReason: stop });
+    assert.deepEqual(unusable.evidence.map((entry) => [entry.code, entry.materiality]), [["investigation_unavailable", "material"]]);
+  }
 });
 
 test("the engine evidence builder keeps capability failures material and confirmed negatives proven", () => {
@@ -1797,4 +1806,188 @@ test("#1822: an unresolved requirement's material-unknown subject leads with its
     "performed and failed",
   ]);
   assert.ok(build.evidence.every((entry) => entry.subject.length <= 200), "subjects stay bounded");
+});
+
+// ---------------------------------------------------------------------------
+// #1636 reliability correction — the two organic failures, through the
+// production parser, the evidence builder, the disposition and the final
+// native publication. Provider-free: the model output is the reported run's
+// own verdict shape.
+// ---------------------------------------------------------------------------
+
+/** A budget-stop coverage gap as the harness records it. */
+function coverageGap(stopReason: string, unread: string[], total: number): Record<string, unknown> {
+  return { stop_reason: stopReason, changed_files_total: total, unread_files: unread, leads_total: 0, unresolved_leads: [] };
+}
+
+/** Parse the model output for real, build the disposition from the run's
+ * evidence parts, and publish natively. */
+async function publishRun(
+  modelOutput: Record<string, unknown>,
+  parts: Partial<DispositionEvidenceParts>,
+  publishOverrides: Record<string, unknown> = {},
+  findings: ArtifactFinding[] = [],
+): Promise<{ disposition: FinalDisposition; event: string; body: string }> {
+  const { findings: verified, declared } = await productionReview(findings, modelOutput);
+  const { input: dispositionIn } = dispositionInput(verified, declared, String(modelOutput.verdict), parts);
+  const disposition = computeFinalDisposition(dispositionIn);
+  const api = new MockPublishApi();
+  await publishReview(publishInput({
+    finalDisposition: disposition,
+    verdict: modelOutput.verdict,
+    findings: verified,
+    ...publishOverrides,
+  }), api, { diffText: "" });
+  return { disposition, event: api.submitted[0]!.event, body: api.submitted[0]!.body };
+}
+
+const GROUNDED_MAJOR: ArtifactFinding = {
+  severity: "major", category: "bug", file: "src/auth/session.ts", line: 42,
+  message: "the session middleware interpolates the request body into the token lookup unsanitized",
+};
+
+const PR1915_UNREAD = [
+  "tests/fixtures/npm-dispatch-1753/base-package-lock.json",
+  "tests/fixtures/npm-dispatch-1753/head-package-lock.json",
+  "tests/fixtures/npm-pr1909/base-lock.json",
+];
+
+test("#1636 (pr-reviewer-action#1915): approve with no material unknown after a budget stop publishes a native APPROVE with the gap disclosed", async () => {
+  const gap = coverageGap("wall-clock-verdict-reserve", PR1915_UNREAD, 31);
+  const run = await publishRun(
+    { verdict: "approve", review_markdown: "## Review\nNo material unknown remains.", material_unknowns: null },
+    { partialCoverageStopReason: "wall-clock-verdict-reserve" },
+    { partialCoverage: gap },
+  );
+  assert.equal(run.disposition.kind, "approve");
+  assert.deepEqual(run.disposition.advisoryDiagnostics.map((entry) => entry.code), ["investigation_partial"]);
+  assert.equal(run.event, "APPROVE");
+  // Disclosure survives: the notice, the unread paths and the marker telemetry.
+  assert.ok(run.body.includes("## Partial Coverage Notice"));
+  assert.ok(run.body.includes("**Coverage disclosure.**"));
+  assert.ok(!run.body.includes("This review is incomplete"));
+  for (const path of PR1915_UNREAD) assert.ok(run.body.includes(path), path);
+  assert.ok(run.body.includes('"coverage":"partial"'));
+  assert.ok(run.body.includes('"coverage_stop_reason":"wall-clock-verdict-reserve"'));
+  // And nothing on the published surface contradicts the approval.
+  assert.ok(!run.body.includes('"incomplete_reason"'));
+  assert.ok(!run.body.includes("Approval withheld"));
+  assert.equal(handoffPayload(run.body).review_result, "clean");
+});
+
+/** home-ops#12698: the reviewer's own dependency coverage answer for a
+ * same-tag digest refresh of an official image with no OCI labels. */
+const DIGEST_ONLY_COVERAGE = [
+  { aspect: "source_mapping", status: "unavailable", note: "the image publishes no OCI source or revision label" },
+  { aspect: "release_notes", status: "unavailable", note: "no release notes for a same-tag rebuild" },
+  { aspect: "advisories", status: "not_checked" },
+  { aspect: "signature_verification", status: "not_checked" },
+  { aspect: "relevance", status: "checked_no_match", note: "the consumer only runs python3 /config/generate.py" },
+];
+
+test("#1636 (home-ops#12698): a digest-only refresh whose only gaps are optional dependency evidence publishes a native APPROVE", async () => {
+  const run = await publishRun(
+    {
+      verdict: "approve",
+      review_markdown: "## Review\nSame-tag digest refresh; repository and tag unchanged. No OCI labels are published.",
+      dependency_coverage: DIGEST_ONLY_COVERAGE,
+      material_unknowns: null,
+    },
+    {
+      // The mandatory digest-only check was satisfied; the loop spent its
+      // low-risk budget (the reported `tool-call-budget-exhausted` stop left
+      // no file unread, so the harness recorded no coverage gap).
+      completenessChecks: [{ check: "verify only image digests changed; repository and tag unchanged", status: "satisfied" }],
+    },
+  );
+  assert.equal(run.disposition.kind, "approve");
+  assert.deepEqual(run.disposition.materialUnknowns, []);
+  assert.equal(run.event, "APPROVE");
+  assert.equal(handoffPayload(run.body).review_result, "clean");
+});
+
+test("#1636 control: a concrete supply-chain concern the reviewer declares still withholds approval", async () => {
+  const run = await publishRun(
+    {
+      verdict: "approve",
+      review_markdown: "## Review\nThe digest could not be tied to the claimed repository.",
+      dependency_coverage: DIGEST_ONLY_COVERAGE,
+      material_unknowns: [{ subject: "The new digest resolves under a different publisher than the pinned repository", affects: null }],
+    },
+    {},
+  );
+  assert.equal(run.disposition.kind, "incomplete");
+  assert.deepEqual(run.disposition.materialUnknowns.map((entry) => entry.code), ["reviewer_declared_unknown"]);
+  assert.equal(run.event, "COMMENT");
+  assert.equal(handoffPayload(run.body).review_result, "partial");
+});
+
+test("#1636 control: a budget stop that left affected behavior uninvestigated still withholds approval", async () => {
+  const gap = coverageGap("tool-call-budget-exhausted", ["src/auth/session.ts"], 4);
+  // The risk obligation over the unread path is unresolved — the affected
+  // path's own entry withholds, not the stop.
+  const run = await publishRun(
+    { verdict: "approve", review_markdown: "## Review\nLooks fine.", material_unknowns: null },
+    {
+      partialCoverageStopReason: "tool-call-budget-exhausted",
+      obligations: [{ id: "risk-1", source: "risk", status: "unresolved", text: "session token validation", anchors: ["src/auth/session.ts"] }] as never,
+    },
+    { partialCoverage: gap },
+  );
+  assert.equal(run.disposition.kind, "incomplete");
+  assert.deepEqual(run.disposition.materialUnknowns.map((entry) => entry.code), ["unread_affected_path"]);
+  assert.equal(run.event, "COMMENT");
+  // The same stop with the reviewer's own declared unknown also withholds.
+  const declared = await publishRun(
+    {
+      verdict: "approve",
+      review_markdown: "## Review\nThe session path was never read.",
+      material_unknowns: [{ subject: "Token expiry handling in the changed session path was not inspected", affects: "src/auth/session.ts" }],
+    },
+    { partialCoverageStopReason: "tool-call-budget-exhausted" },
+    { partialCoverage: gap },
+  );
+  assert.equal(declared.event, "COMMENT");
+});
+
+test("#1636 control: an unusable execution still withholds approval and reads incomplete", async () => {
+  for (const stop of ["request-error", "harness-unreadable"]) {
+    const run = await publishRun(
+      { verdict: "approve", review_markdown: "## Review\nLooks fine.", material_unknowns: null },
+      { partialCoverageStopReason: stop },
+      { partialCoverage: coverageGap(stop, ["src/a.ts"], 2) },
+    );
+    assert.equal(run.disposition.kind, "incomplete", stop);
+    assert.deepEqual(run.disposition.materialUnknowns.map((entry) => entry.code), ["investigation_unavailable"]);
+    assert.equal(run.event, "COMMENT", stop);
+    assert.ok(run.body.includes("**This review is incomplete.**"), stop);
+    assert.ok(run.body.includes('"incomplete_reason":"execution"'), stop);
+  }
+});
+
+test("#1636 control: failed mandatory checks still withhold approval after a budget stop", async () => {
+  const budget = { partialCoverageStopReason: "max-rounds" };
+  const unresolved = await publishRun(
+    { verdict: "approve", review_markdown: "## Review\nLooks fine.", material_unknowns: null },
+    { ...budget, completenessChecks: [{ check: "verify the platform compatibility matrix lists the target version", status: "unresolved", reason: "no-disposition" }] },
+  );
+  assert.deepEqual(unresolved.disposition.materialUnknowns.map((entry) => entry.code), ["mandatory_requirement_unresolved"]);
+  assert.equal(unresolved.event, "COMMENT");
+  const failingCi = await publishRun(
+    { verdict: "approve", review_markdown: "## Review\nLooks fine.", material_unknowns: null },
+    { ...budget, ciConclusion: "failure", ciEvidenceContractActive: true },
+  );
+  assert.deepEqual(failingCi.disposition.materialUnknowns.map((entry) => entry.code), ["required_ci_failing"]);
+  assert.equal(failingCi.event, "COMMENT");
+});
+
+test("#1636 control: an actual defect still requests changes after a budget stop", async () => {
+  const run = await publishRun(
+    { verdict: "request_changes", review_markdown: "## Review\nThe guard is inverted.", material_unknowns: null },
+    { partialCoverageStopReason: "tool-call-budget-exhausted" },
+    { partialCoverage: coverageGap("tool-call-budget-exhausted", ["src/b.ts"], 3) },
+    [GROUNDED_MAJOR],
+  );
+  assert.equal(run.disposition.kind, "request_changes");
+  assert.equal(run.event, "REQUEST_CHANGES");
 });

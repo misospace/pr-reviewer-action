@@ -37,7 +37,7 @@ import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/own
 import { strictReviewResult, hasBlockingOpenFinding } from "../enforcement/verdict-policy.js";
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
-import { COVERAGE_NOTICE_MAX_ITEMS, type PartialCoverage } from "../tools/coverage.js";
+import { isUnusableExecutionStopReason, renderCoverageGapLines, type PartialCoverage } from "../tools/coverage.js";
 import { isIncompleteReason, renderFindingsSummary, severityCountsLabel, MAX_REVIEW_TRIAGE_REASON_CHARS, publishedConfidenceReason, type IncompleteReason } from "./outputs.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
 import type { HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
@@ -387,7 +387,7 @@ export function resolveIncompleteReason(input: {
   const trace = reason === "requirement_trace" || reason === "both";
   const execution = reason === "execution" || reason === "both"
     || (reason === undefined || reason === "none") && input.requiredChecks === "incomplete"
-    || Boolean(input.partialCoverage)
+    || input.partialCoverage !== undefined && isUnusableExecutionStopReason(input.partialCoverage.stop_reason)
     || Boolean(input.coverageUnknown);
   return execution && trace ? "both"
     : execution ? "execution"
@@ -1078,37 +1078,18 @@ function flattenSurfaceReason(reason: string | undefined): string {
  * clean approve).
  */
 export function renderPartialCoverageNotice(coverage: PartialCoverage): string {
+  // #1636: a budget stop is a disclosure — the recommendation above already
+  // says whether anything material stayed open. Only an unusable execution
+  // makes the review itself incomplete.
+  const lead = isUnusableExecutionStopReason(coverage.stop_reason)
+    ? "**This review is incomplete.** The evidence-gathering tool loop stopped early"
+    : "**Coverage disclosure.** The evidence-gathering tool loop stopped on a budget";
   const lines = [
     "## Partial Coverage Notice",
     "",
-    `> **This review is incomplete.** The evidence-gathering tool loop stopped early ` +
-      `(\`${escapeCodeSpan(coverage.stop_reason, 80)}\`) before finishing.`,
+    `> ${lead} (\`${escapeCodeSpan(coverage.stop_reason, 80)}\`) before finishing.`,
   ];
-  if (coverage.unread_files.length > 0) {
-    const listed = coverage.unread_files.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
-    const more = coverage.unread_files.length - listed.length;
-    lines.push(
-      `> Changed files never read (${coverage.unread_files.length} of ` +
-        `${coverage.changed_files_total}): ` +
-        listed.map((path) => `\`${escapeCodeSpan(path, 200)}\``).join(", ") +
-        (more > 0 ? `, … and ${more} more` : ""),
-    );
-  }
-  if (coverage.unresolved_leads.length > 0) {
-    const listed = coverage.unresolved_leads.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
-    const more = coverage.unresolved_leads.length - listed.length;
-    const items = listed.map((lead) =>
-      `\`${escapeCodeSpan(lead.role, 60)}\`` +
-      (lead.file ? ` (\`${escapeCodeSpan(lead.file, 200)}\`)` : " (no file path)") +
-      (lead.excerpt ? `: ${escapeCodeSpan(lead.excerpt, 120)}` : ""),
-    );
-    lines.push(
-      `> Specialist leads never resolved (${coverage.unresolved_leads.length} of ` +
-        `${coverage.leads_total}): ` +
-        items.join("; ") +
-        (more > 0 ? `; … and ${more} more` : ""),
-    );
-  }
+  for (const line of renderCoverageGapLines(coverage)) lines.push(`> ${line}`);
   lines.push("> Absence of findings in the unread paths is not evidence they are safe.");
   return lines.join("\n");
 }

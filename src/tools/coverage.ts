@@ -44,6 +44,7 @@
  */
 
 import { SPECIALIST_ROLES_ORDER } from "../specialists/types.js";
+import { escapeCodeSpan } from "../context/fence.js";
 import { splitChunks } from "../corpus/diff-priority.js";
 import { STOP_BUDGET, STOP_MAX_ROUNDS, STOP_REQUEST_ERROR, STOP_WALL_CLOCK, STOP_WALL_CLOCK_RESERVE, type LoopOutcome } from "./loop.js";
 
@@ -66,6 +67,23 @@ export function isIncompleteInvestigationStopReason(stopReason: string): boolean
   // did not run to the model's own choice.
   // Legacy obligations-settled results remain non-budget stops.
   return isBudgetStopReason(stopReason) || stopReason === STOP_REQUEST_ERROR || stopReason === STOP_WALL_CLOCK_RESERVE;
+}
+
+/** The gap record `resolvePartialCoverage` synthesizes when the loop ran but
+ * its artifact cannot be read back. */
+export const STOP_HARNESS_UNREADABLE = "harness-unreadable";
+
+/**
+ * A coverage gap whose stop withholds approval by itself (#1636). Only the
+ * KNOWN budget stops are disclosure — the reviewer still reached its own
+ * verdict over what it gathered and was shown the gap, so what it left
+ * materially open is the reviewer's `material_unknowns` and the objective
+ * folds' call. Everything else fails closed: a provider request error, an
+ * unreadable harness artifact, and any stop reason this runtime does not
+ * recognize.
+ */
+export function isUnusableExecutionStopReason(stopReason: string): boolean {
+  return !isBudgetStopReason(stopReason) && stopReason !== STOP_WALL_CLOCK_RESERVE;
 }
 
 /** One specialist lead, identified by role plus its own fields. */
@@ -95,6 +113,42 @@ export interface PartialCoverage {
 /** Bounded notice size: beyond this many entries the section lists a count
  * instead of every path (deterministic cap, never model-chosen). */
 export const COVERAGE_NOTICE_MAX_ITEMS = 20;
+
+/**
+ * The gap record's two list lines — unread changed files and unresolved
+ * file-bound specialist leads — capped and code-span escaped. ONE renderer
+ * for the published notice and the closing verdict context (#1636), so the
+ * reviewer judges exactly the gap the reader is shown.
+ */
+export function renderCoverageGapLines(coverage: PartialCoverage): string[] {
+  const lines: string[] = [];
+  if (coverage.unread_files.length > 0) {
+    const listed = coverage.unread_files.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
+    const more = coverage.unread_files.length - listed.length;
+    lines.push(
+      `Changed files never read (${coverage.unread_files.length} of ` +
+        `${coverage.changed_files_total}): ` +
+        listed.map((path) => `\`${escapeCodeSpan(path, 200)}\``).join(", ") +
+        (more > 0 ? `, … and ${more} more` : ""),
+    );
+  }
+  if (coverage.unresolved_leads.length > 0) {
+    const listed = coverage.unresolved_leads.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
+    const more = coverage.unresolved_leads.length - listed.length;
+    const items = listed.map((lead) =>
+      `\`${escapeCodeSpan(lead.role, 60)}\`` +
+      (lead.file ? ` (\`${escapeCodeSpan(lead.file, 200)}\`)` : " (no file path)") +
+      (lead.excerpt ? `: ${escapeCodeSpan(lead.excerpt, 120)}` : ""),
+    );
+    lines.push(
+      `Specialist leads never resolved (${coverage.unresolved_leads.length} of ` +
+        `${coverage.leads_total}): ` +
+        items.join("; ") +
+        (more > 0 ? `; … and ${more} more` : ""),
+    );
+  }
+  return lines;
+}
 
 function normalizeRelPath(value: unknown): string {
   if (typeof value !== "string") return "";

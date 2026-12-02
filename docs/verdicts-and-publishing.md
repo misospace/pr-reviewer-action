@@ -52,7 +52,7 @@ The metadata marker's `review-result` output distinguishes four states, in prece
 | State | Meaning |
 | --- | --- |
 | `issues` | Blocking — at least one open finding is blocker/major (verdict is `request_changes`). |
-| `partial` | Coverage gap, no blocking findings: required-check validation reported `incomplete`, or the tool loop stopped before reading every changed file (see [Tool loop](tool-loop.md#stop-reasons-and-partial-coverage)). |
+| `partial` | Coverage gap, no blocking findings: required-check validation reported `incomplete`, the reviewer declared a material unknown, or the review execution was unusable. A budget stop that left changed files unread is disclosed but is not `partial` by itself (see [Tool loop](tool-loop.md#stop-reasons-and-partial-coverage)). |
 | `findings` | Open minor/info findings only; coverage is otherwise complete. |
 | `clean` | Nothing open, coverage complete. |
 

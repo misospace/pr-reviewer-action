@@ -1,4 +1,5 @@
 import test from "node:test";
+import { MATERIAL_UNKNOWN_BAR } from "../src/model/materiality.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { VERDICT_USER_INSTRUCTION } from "../src/model/conversation.js";
@@ -883,9 +884,28 @@ test("#1845: the declaration route defines material unknowns by current-head con
     description.includes("A question materially bears on the verdict only when the unresolved fact is about the implementation under review and leaves open a specific current-head contract"),
     true,
   );
-  assert.equal(
-    description.includes("historical motivation you need not independently reproduce, unchanged code with no material connection to the change, and an exhausted tool budget are not material unknowns"),
-    true,
-  );
+  // #1636: the schema carries the same bar as the other two surfaces.
+  for (const phrase of materialityDefinition) assert.equal(description.includes(phrase), true, phrase);
   assert.equal(description.includes("declare a genuine material unknown even when the verdict is approve"), true);
+});
+
+test("#1636: one materiality bar rides the system prompt, the closing verdict turn and the verdict schema", () => {
+  // home-ops#12698: a same-tag digest refresh was withheld three times over
+  // absent OCI labels. The three declaration surfaces used to restate the
+  // bar in different words; they now carry one constant, and it names
+  // optional dependency evidence as a coverage gap unless a concrete concern
+  // stays open — the concerns themselves are listed, so they stay material.
+  const description = ((OPENAI_VERDICT_JSON_SCHEMA as {
+    json_schema?: { schema: { properties: { material_unknowns?: { description: string } } } };
+  }).json_schema?.schema.properties.material_unknowns ?? {}).description ?? "";
+  withWorkspace({}, (dir) => {
+    const ws = workspaceAt(dir);
+    const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws).systemPrompt;
+    for (const surface of [assembled, VERDICT_USER_INSTRUCTION, description]) {
+      assert.equal(surface.includes(MATERIAL_UNKNOWN_BAR), true);
+    }
+  });
+  assert.match(MATERIAL_UNKNOWN_BAR, /dependency evidence no applicable required check demands/);
+  assert.match(MATERIAL_UNKNOWN_BAR, /is a dependency_coverage gap, material only when it leaves a concrete concern open/);
+  assert.match(MATERIAL_UNKNOWN_BAR, /a changed publisher, repository or tag, a specific applicable advisory or security policy, or a compatibility requirement the update must meet/);
 });
