@@ -3880,6 +3880,8 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
   result: Awaited<ReturnType<typeof runReview>>;
   harness: Record<string, unknown>;
   api: MinimalPublishApi;
+  /** The closing verdict request's body, exactly as it reached the model. */
+  verdictRequest: string;
 }> {
   // #921: the small README diff sits in the corpus whole and is credited
   // without a read, so the gap comes from a large docs file whose diff the
@@ -3891,7 +3893,8 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
     Array.from({ length: 5000 }, (_, i) => `@@ -${i * 10 + 1},9 +${i * 10 + 1},10 @@\n ${i} context\n+${i} added line that makes this diff far larger than the corpus diff budget\n`).join("");
   const rawDiff = `diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n` + bigDiff;
   let calls = 0;
-  const server = await startMockServer((_req, _body, res) => {
+  let verdictRequest = "";
+  const server = await startMockServer((_req, body, res) => {
     calls += 1;
     res.setHeader("Content-Type", "application/json");
     if (calls === 1) {
@@ -3903,6 +3906,7 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
       }));
       return;
     }
+    verdictRequest = String(body);
     res.end(verdictBody(verdict));
   });
   const { runDir, cleanup } = withRunDir();
@@ -3943,7 +3947,7 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
     const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.json"), "utf8")) as Record<string, unknown>;
     const api = await publishRunHandoff(result);
     assertDispositionAgreement(result, api);
-    return { result, harness, api };
+    return { result, harness, api, verdictRequest };
   } finally {
     await server.close();
     cleanup();
@@ -3954,7 +3958,11 @@ test("#810/#1636: a budget-exhausted loop with an approving reviewer publishes a
   // pr-reviewer-action#1915 shape: the loop stopped on a budget with a
   // changed file unread, and the reviewer approved declaring no material
   // unknown. The gap is disclosed everywhere; it no longer vetoes.
-  const { result, harness, api } = await runBudgetStoppedReview(baseVerdict({ material_unknowns: null }));
+  const { result, harness, api, verdictRequest } = await runBudgetStoppedReview(baseVerdict({ material_unknowns: null }));
+  // The reviewer now owns the materiality call, so the closing request must
+  // carry the harness's own gap record — the same lines the notice publishes.
+  assert.ok(verdictRequest.includes("Coverage gap recorded by the harness when the loop stopped:"));
+  assert.ok(verdictRequest.includes("Changed files never read (1 of 2): `docs/big-guide.md`"));
   assert.equal(harness.stop_reason, "tool-call-budget-exhausted");
   assert.deepEqual((harness.partial_coverage as { unread_files: string[] }).unread_files, ["docs/big-guide.md"]);
   // #930: the credit audit lives on the harness result, not in the gap record.
@@ -3978,9 +3986,10 @@ test("#810/#1636: a budget-exhausted loop with an approving reviewer publishes a
 });
 
 test("#1636 control: the same budget stop withholds approval when the reviewer declares the unread change material", async () => {
-  const { result, api } = await runBudgetStoppedReview(baseVerdict({
+  const { result, api, verdictRequest } = await runBudgetStoppedReview(baseVerdict({
     material_unknowns: [{ subject: "The rewritten guide's upgrade steps were never read, so their correctness is unverified", affects: "docs/big-guide.md" }],
   }));
+  assert.ok(verdictRequest.includes("Changed files never read (1 of 2): `docs/big-guide.md`"));
   assert.equal(result.outputs.verdict, "approve");
   assert.equal(result.finalDisposition?.kind, "incomplete");
   assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "reviewer_declared_unknown"));

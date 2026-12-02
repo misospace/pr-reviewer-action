@@ -124,6 +124,8 @@ test("#954: incomplete-reason resolver separates trace and execution while retai
   // with unread files is disclosure and leaves the recorded reason alone.
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "request-error" } as never, incompleteReason: "requirement_trace" }), "both");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "harness-unreadable" } as never }), "execution");
+  // An unrecognized stop reason fails closed.
+  assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "budget-exhausted" } as never }), "execution");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "tool-call-budget-exhausted" } as never, incompleteReason: "requirement_trace" }), "requirement_trace");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "wall-clock-verdict-reserve" } as never }), "none");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", incompleteReason: "both" }), "both");

@@ -514,9 +514,10 @@ test("pin: call-ID bookkeeping identified by trusted reason codes => advisory; t
     const partial = buildDispositionEvidence({ ...base, completenessChecks: [], partialCoverageStopReason: stop });
     assert.deepEqual(partial.evidence.map((entry) => [entry.code, entry.materiality, entry.subject]), [["investigation_partial", "advisory", stop]]);
   }
-  // An unusable execution (provider request error, unreadable harness
-  // artifact) stays a material unknown.
-  for (const stop of ["request-error", "harness-unreadable"]) {
+  // Everything else fails closed as a material unknown: an unusable
+  // execution (provider request error, unreadable harness artifact) and any
+  // stop reason this runtime does not recognize.
+  for (const stop of ["request-error", "harness-unreadable", "context-budget", "", "Tool-Call-Budget-Exhausted"]) {
     const unusable = buildDispositionEvidence({ ...base, completenessChecks: [], partialCoverageStopReason: stop });
     assert.deepEqual(unusable.evidence.map((entry) => [entry.code, entry.materiality]), [["investigation_unavailable", "material"]]);
   }

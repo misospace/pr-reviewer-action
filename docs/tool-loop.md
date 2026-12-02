@@ -363,9 +363,12 @@ marker fields are always published, but unread files alone do not withhold
 approval: the reviewer still reached its verdict over what it gathered. What
 withholds is whatever stayed materially open — a reviewer-declared material
 unknown, an unresolved mandatory check or risk obligation, failing required
-CI — each through its own entry on the final disposition. An unusable
-execution (`request-error`, `harness-unreadable`) still withholds on its own
-and reads `incomplete_reason: execution`. `review-result: partial` means the
+CI — each through its own entry on the final disposition. The closing
+verdict request carries the same unread-file and unresolved-lead lines the
+notice publishes, so the reviewer judges the gap it is shown. Only the four
+budget stops above are disclosure: an unusable execution (`request-error`,
+`harness-unreadable`) and any unrecognized stop reason still withhold on
+their own and read `incomplete_reason: execution`. `review-result: partial` means the
 disposition abstained; gate merges on both the verdict and the review
 result, never on the verdict alone.
 
