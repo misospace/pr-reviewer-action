@@ -5913,9 +5913,11 @@ export function classifyPr(input: ClassifyInput): PRClassification {
   // stay on the full kind rows.
   const producerScopeHasSurfaceEntries = input.dependencyScope?.available === true
     && input.dependencyScope.entries.some((entry) => entry.kind !== undefined);
-  const producerChurn = input.npmPrimaryUpdate === false && !producerScopeHasSurfaceEntries;
+  const producerChurn = input.npmPrimaryUpdate === false && input.dependencyScope?.available === true
+    && input.dependencyScope.entries.length > 0 && !producerScopeHasSurfaceEntries;
   const lockfileOnlyRefresh =
     producerChurn ? { material: 0, lowRisk: 0, parseable: true }
+    : input.dependencyScope?.available === false ? null
     : prKind === "dependency_upgrade" && !input.npmPrimaryUpdate &&
     fileListComplete(prFiles, authoritativeChangedFiles) &&
     allFilesAreLockfiles(prFiles.map((file) => file.filename))

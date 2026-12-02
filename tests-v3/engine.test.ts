@@ -2044,7 +2044,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
   // the suite row from the #1612 head-bound CI reconciliation — and the run
   // certifies native APPROVE (review_result clean, required-check coverage
   // complete), all inside the existing budget.
-  async function fullyEvidencedRun(): Promise<{
+  async function fullyEvidencedRun(fixtureName: string, slug: string, oldVersion: string, newVersion: string, lateCi: boolean, scenario: "clean" | "wrong" | "missing" | "defect" = "clean"): Promise<{
     result: Awaited<ReturnType<typeof runReview>>;
     runDir: string;
     cleanup: () => void;
@@ -2057,7 +2057,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
       // The configured search endpoint (search-url → SEARCH_URL): the
       // web_search executor answers here, version-bound.
       if ((req.url ?? "").startsWith("/search")) {
-        res.end(JSON.stringify({ results: [{ title: "lodash advisory DB", url: "https://github.com/advisories?query=lodash", content: "no advisory affects the 1.2.3..4.5.6 range" }] }));
+        res.end(JSON.stringify({ results: [{ title: `${slug} advisory DB`, url: `https://github.com/advisories?query=${slug}`, content: `no advisory affects ${oldVersion}..${newVersion}` }] }));
         return;
       }
       const parsed = JSON.parse(body || "{}") as { tools?: unknown[] };
@@ -2065,9 +2065,9 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         const turn = loopTurns++;
         if (turn === 0) {
           res.end(JSON.stringify({ id: "c0", object: "chat.completion", model: "x", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [
-            { id: "t1", type: "function", function: { name: "web_fetch", arguments: '{"url":"https://registry.npmjs.org/lodash/4.5.6"}' } },
-            { id: "t2", type: "function", function: { name: "gh_api", arguments: '{"endpoint":"repos/upstream/lodash/compare/v1.2.3...v4.5.6"}' } },
-            { id: "t3", type: "function", function: { name: "web_search", arguments: '{"query":"lodash npm security advisories 1.2.3 4.5.6"}' } },
+            { id: "t1", type: "function", function: { name: "web_fetch", arguments: JSON.stringify({ url: `https://registry.npmjs.org/${scenario === "wrong" ? "wrong-package" : slug}/${newVersion}` }) } },
+            { id: "t2", type: "function", function: { name: "gh_api", arguments: JSON.stringify({ endpoint: `repos/upstream/${slug}/compare/v${oldVersion}...v${newVersion}` }) } },
+            { id: "t3", type: "function", function: { name: "web_search", arguments: JSON.stringify({ query: `${scenario === "missing" ? "other-package" : slug} npm security advisories ${oldVersion} ${newVersion}` }) } },
           ] } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
           return;
         }
@@ -2075,7 +2075,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         return;
       }
       res.end(JSON.stringify({ id: "c3", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-        verdict: "approve", review_markdown: "Provenance, exact delta, advisories and head CI all verified; no defects.\n", smart_review_requested: false, smart_review_reason: null, findings: [], requirement_coverage: null,
+        verdict: scenario === "defect" ? "request_changes" : "approve", review_markdown: "Reviewed dependency compatibility.\n", smart_review_requested: false, smart_review_reason: null, findings: scenario === "defect" ? [{ severity: "major", category: "bug", path: "package-lock.json", line: null, message: "The updated dependency breaks a required compatibility contract." }] : [], requirement_coverage: null,
         required_check_dispositions: [
           { check: CITATION_CHECKS[0], status: "not_applicable", rationale: "single-version lockfile bump: no API surface is exercised by this repository" },
         ],
@@ -2083,7 +2083,16 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
     };
     const server = await startMockServer(handler);
     const root = mkdtempSync(join(tmpdir(), "v3-engine-dep-approve-"));
-    const revisions = lodashSnapshotCommits(root);
+    const source = (name: string) => readFileSync(join(process.cwd(), "tests/fixtures", fixtureName, name), "utf8");
+    const paths = fixtureName === "npm-pr1909" ? ["site/package.json", "site/package-lock.json"] : fixtureName === "npm-musebridge-295" ? ["package.json", "package-lock.json", "services/marketplace/package.json"] : ["package.json", "package-lock.json"];
+    const fixtureFile = (side: string, path: string) => fixtureName === "npm-pr1909" ? `${side}-${path.endsWith("package-lock.json") ? "lock" : "manifest"}.json` : fixtureName === "npm-musebridge-295" && path.startsWith("services/") ? `${side}-marketplace-package.json` : `${side}-${path}`;
+    for (const path of paths) { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), source(fixtureFile("base", path))); }
+    gitInit(root);
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    for (const path of paths) writeFileSync(join(root, path), source(fixtureFile("head", path)));
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "update"], { cwd: root });
+    const revisions = { base, head: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim() };
     head = revisions.head;
     const result = await runReview({
       env: { IS_FORK_PR: "false" },
@@ -2095,7 +2104,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         "tool-allowed-gh-api-repos": "*",
         "allowed-source-hosts": "registry.npmjs.org",
         "search-url": `${server.url}/search`,
-        "ci-status-check": "true",
+        "ci-status-check": "true", "approve-forks": "true", "publish-mode": "review_verdict",
       },
       // #1748 TEST SEAM: serve the registry document to web_fetch and pass
       // the per-hop DNS gate without real network I/O. The search-url rides
@@ -2103,8 +2112,8 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
       // (the JSON the mock server's /search route serves).
       toolIo: {
         fetch: async (url: string) => new URL(url).hostname === "registry.npmjs.org"
-          ? { status: 200, headers: {}, body: "{\"name\":\"lodash\",\"version\":\"4.5.6\",\"repository\":{\"type\":\"git\",\"url\":\"git+https://github.com/lodash/lodash.git\"}}" }
-          : { status: 200, headers: {}, body: JSON.stringify({ results: [{ title: "lodash advisory DB", url: "https://github.com/advisories?query=lodash", content: "no advisory affects the 1.2.3..4.5.6 range" }] }) },
+          ? scenario === "wrong" ? { status: 404, headers: {}, body: "{}" } : { status: 200, headers: {}, body: JSON.stringify({ name: slug, version: newVersion, repository: { type: "git", url: `git+https://github.com/upstream/${slug}.git` } }) }
+          : { status: 200, headers: {}, body: JSON.stringify({ results: [{ title: `${slug} advisory DB`, url: `https://github.com/advisories?query=${slug}`, content: `no advisory affects ${oldVersion}..${newVersion}` }] }) },
         resolver: async (_hostname: string) => ["93.184.216.34"],
       },
       // The CI gate as an in-process workload branch: it writes the same
@@ -2117,7 +2126,7 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         envAllowlist: [],
         workload: async (_signal: AbortSignal) => {
           writeFileSync(join(root, "ci-gate-outputs.txt"),
-            `ci_checks_evidence=${JSON.stringify({ version: 1, head_sha: head, final_state: "success", checks: [{ name: "test (node-22)", state: "success", conclusion: "success" }] })}\nci-status-final=success\nci_status_skipped=false\n`);
+            lateCi ? "ci_status_skipped=true\n" : `ci_checks_evidence=${JSON.stringify({ version: 1, head_sha: head, final_state: "success", checks: [{ name: "test (node-22)", state: "success", conclusion: "success" }] })}\nci-status-final=success\nci_status_skipped=false\n`);
           return 0;
         },
       },
@@ -2125,24 +2134,26 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
       platformAdapter: {
         ...mockPlatform(),
         ghApi: async (endpoint: string) => {
-          if (endpoint.includes("repos/upstream/lodash")) return { data: { ok: true, endpoint } };
+          if (endpoint.includes(`repos/upstream/${slug}`)) return { data: { ok: true, endpoint } };
           return { error: "not served" };
         },
         getPr: async () => ({
-          number: 7, title: "chore(deps): bump lodash from 1.2.3 to 4.5.6",
+          number: 7, title: `chore(deps): bump ${slug} from ${oldVersion} to ${newVersion}`,
           body: "Only one file changed. No CRDs changed and the CRD schema is unchanged.",
           state: "open", draft: false, head: { sha: head, ref: "renovate/lodash-4.x" }, base: { ref: "main", sha: revisions.base },
-          user: { login: "someone" }, changed_files: 1, additions: 2, deletions: 2,
+          user: { login: "someone" }, changed_files: fixtureName === "npm-musebridge-295" ? 2 : 1, additions: 2, deletions: 2,
         }),
-        getPrDiff: async () => "diff --git a/package-lock.json b/package-lock.json\n    \"node_modules/lodash\": {\n-      \"version\": \"1.2.3\",\n+      \"version\": \"4.5.6\",\n    },\n",
-        listPrFiles: async () => ({ ok: true, data: [{ filename: "package-lock.json", status: "modified", additions: 2, deletions: 2, changes: 4 }] }),
+        getPrDiff: async () => execFileSync("git", ["diff", revisions.base, revisions.head], { cwd: root, encoding: "utf8" }),
+        listPrFiles: async () => ({ ok: true, data: (fixtureName === "npm-musebridge-295" ? ["package-lock.json", "services/marketplace/package.json"] : [paths.find((p) => p.endsWith("package-lock.json"))!]).map((filename) => ({ filename, status: "modified", additions: 2, deletions: 2, changes: 4 })) }),
+        externalChecks: async () => lateCi ? [{ name: "test (node-22)", state: "success", conclusion: "success", origin: "check" }] : [],
       } as unknown as PlatformReadAdapter,
       quiet: true,
     });
     return { result, runDir: root, cleanup: (): void => rmSync(root, { recursive: true, force: true }), close: (): Promise<void> => server.close() };
   }
 
-  const run = await fullyEvidencedRun();
+  for (const [fixtureName, slug, oldVersion, newVersion, lateCi] of [["npm-pr1909", "astro", "7.4.13", "7.4.14", false], ["npm-musebridge-295", "playwright", "1.65.1", "1.65.2", false], ["npm-dispatch-1753", "lucide-react", "1.85.0", "1.86.0", true]] as const) {
+  const run = await fullyEvidencedRun(fixtureName, slug, oldVersion, newVersion, lateCi);
   try {
     // One round, three attributed upstream acquisitions.
     const harness = JSON.parse(readFileSync(join(run.runDir, "tool-harness.json"), "utf8")) as { tool_calls?: Array<{ tool?: string; status?: string }> };
@@ -2172,8 +2183,34 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
     assert.equal(output.required_checks, "complete");
     assert.equal(run.result.outputs.verdict, "approve");
     assert.equal(run.result.outputs.reviewResult, "clean");
+    const disposition = JSON.parse(readFileSync(join(run.runDir, "final-disposition.json"), "utf8"));
+    assert.equal(disposition.nativeEvent, "APPROVE");
+    const classification = JSON.parse(readFileSync(join(run.runDir, "classification.json"), "utf8"));
+    const scope = classification.must_check_evidence.find((row: { obligations?: string[] }) => row.obligations?.includes("provenance")).dependency_scope;
+    assert.ok(scope.some((entry: { slug: string }) => entry.slug === slug));
+    const candidates = JSON.parse(readFileSync(join(run.runDir, "review-obligations-candidates.json"), "utf8"));
+    assert.ok(candidates.obligations.some((row: { dependency_scope?: Array<{ slug: string }> }) => row.dependency_scope?.some((entry) => entry.slug === slug)));
+    if (fixtureName === "npm-pr1909") assert.ok(!scope.some((entry: { slug: string }) => entry.slug === "rolldown"));
+    if (fixtureName === "npm-dispatch-1753") assert.match(readFileSync(join(run.runDir, "manifest-context.md"), "utf8"), /staleBaseDeclarations/);
   } finally {
     await run.close();
     run.cleanup();
+  }
+  }
+  for (const scenario of ["wrong", "missing", "defect"] as const) {
+    const run = await fullyEvidencedRun("npm-dispatch-1753", "lucide-react", "1.85.0", "1.86.0", true, scenario);
+    try {
+      const disposition = JSON.parse(readFileSync(join(run.runDir, "final-disposition.json"), "utf8"));
+      assert.notEqual(disposition.nativeEvent, "APPROVE", scenario);
+      if (scenario === "defect") {
+        assert.equal(run.result.outputs.verdict, "request_changes");
+      } else {
+        assert.equal(run.result.outputs.requiredChecks, "incomplete", scenario);
+        assert.notEqual(run.result.outputs.reviewResult, "clean", scenario);
+      }
+    } finally {
+      await run.close();
+      run.cleanup();
+    }
   }
 });

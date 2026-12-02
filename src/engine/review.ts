@@ -21,6 +21,7 @@ import { redactDiffText, redactPrTextDeep, redactPrTextLines, redactText } from 
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { buildHarnessObligations } from "../requirements/obligations.js";
 import { externalChecksConclusion } from "../precheck/decide.js";
+import { renderCiEvidenceOutput } from "../gates/ci-wait.js";
 import { readStandardsFileAtRef, StandardsFileRefError } from "../context/standards-file-ref.js";
 import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, repositorySkillsAllowed } from "../context/repository-skills.js";
 import { loopContextLimits, resolveLoopLimits, VERDICT_WALL_CLOCK_RESERVE_MIN_SEC, type HarnessDeps } from "../tools/harness.js";
@@ -2266,6 +2267,25 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let ciGateEvidence: HeadBoundCiEvidence | null = null;
   if (ciFork !== null) {
     ciGateEvidence = parseHeadBoundCiEvidence(/^ci_checks_evidence=([^\r\n]*)$/m.exec(ciGateRawText)?.[1]);
+  }
+  // Refresh incomplete CI once before settlement, pinned to the reviewed head.
+  if (ciFork !== null && adapter.platform === "github" && (ciGateEvidence === null || ciGateEvidence.checks.some((check) => check.state === "pending"))) {
+    const head = context.headSha || String(pr.headRefOid ?? "");
+    if (head !== "") {
+      const checks = await adapter.externalChecks(head, {
+        runId: env.GITHUB_RUN_ID ?? "", githubWorkflow: env.GITHUB_WORKFLOW ?? "", githubJob: env.GITHUB_JOB ?? "",
+        statusContext: env.CI_STATUS_CONTEXT || "pr-reviewer-action", transientAsUnknown: true,
+      }).catch(() => null);
+      if (checks !== null) {
+        const conclusion = externalChecksConclusion(checks);
+        const line = renderCiEvidenceOutput(head, conclusion === "pending" ? "none" : conclusion, checks);
+        const refreshedEvidence = parseHeadBoundCiEvidence(line.startsWith("ci_checks_evidence=") ? line.slice("ci_checks_evidence=".length) : undefined);
+        if (refreshedEvidence !== null) {
+          ciGateEvidence = refreshedEvidence;
+          traceCiState = conclusion;
+        }
+      }
+    }
   }
   const ledgerValue = safeJson(ws.read("requirement-ledger.json"));
   // #959: the in-scope ids are computed once here and reused by the repair

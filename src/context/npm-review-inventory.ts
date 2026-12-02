@@ -8,7 +8,7 @@ const MAX_SCOPE_ENTRIES = 20;
 export interface NpmReviewInventory {
   scope: DependencyScopeResult;
   /** True when the snapshot inventory holds primary facts (a direct update,
-   * a direct addition, or a material same-path transitive transition). */
+   * a direct addition, or a material transitive-only transition). */
   primaryUpdate: boolean;
   /** Exact old→new comparisons for the published-package phase; additions
    * are never compared (no old version exists). */
@@ -34,7 +34,7 @@ type Entry = { slug: string; versions: string[]; raw_versions: string[]; additio
  * exact merge-base/head snapshot comparison, never from diff hunks.
  *
  * - Primary updates (direct version updates, direct additions, material
- *   same-path transitive transitions) become scope entries: additions are
+ *   same-path transitive-only transitions) become scope entries: additions are
  *   one-version entries carrying the `addition` marker (provenance +
  *   advisory bind; no delta exists to demand), transitions carry both
  *   endpoints.
@@ -105,7 +105,7 @@ export async function npmReviewInventory(input: {
   if (!inventory.ok) return { ...failClosed, context: `${failClosed.context} Inventory error: ${inventory.error}.` };
   const context = JSON.stringify({
     directUpdates: inventory.directUpdates, directAdded: inventory.directAdded, directRemoved: inventory.directRemoved,
-    declarationChanges: inventory.declarationChanges, samePathTransitions: inventory.samePathTransitions,
+    declarationChanges: inventory.declarationChanges, staleBaseDeclarations: inventory.staleBaseDeclarations, samePathTransitions: inventory.samePathTransitions,
     sourceChanges: inventory.sourceChanges, integrityChanges: inventory.integrityChanges,
     dependencyChanges: inventory.dependencyChanges, metadataChanges: inventory.metadataChanges,
     introduced: inventory.introduced.map((item) => item.identity), removed: inventory.removed.map((item) => item.identity),
@@ -123,7 +123,7 @@ export async function npmReviewInventory(input: {
     additions.set(slug, added.resolved);
   }
   // Direct updates are always primary (#1379); a material same-path
-  // transitive transition is primary too (#1636). Ordinary same-major churn
+  // transitive-only transition is primary too (#1636). Ordinary same-major churn
   // keeps the #1595 scoped path as unioned per-slug version facts.
   const primaryTransitions = new Map<string, { from: string; to: string }>();
   const churnVersions = new Map<string, Set<string>>();
@@ -157,7 +157,7 @@ export async function npmReviewInventory(input: {
       continue;
     }
     const churn = churnVersions.get(slug);
-    if (materialTransition(transition.from, transition.to)) {
+    if (inventory.directUpdates.length === 0 && additions.size === 0 && materialTransition(transition.from, transition.to)) {
       if (churn !== undefined) return failClosed;
       primaryTransitions.set(slug, { from: transition.from, to: transition.to });
       continue;

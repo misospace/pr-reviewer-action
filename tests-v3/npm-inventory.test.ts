@@ -210,3 +210,27 @@ test("optional absent peers are allowed but required peers still resolve", () =>
   assert.deepEqual(run(requiredAbsent, requiredAbsent), { ok: false, error: "unresolved_direct_dependency" });
   assert.equal(run(requiredInstalled, requiredInstalled).ok, true);
 });
+
+test("ordinary hyphen ranges in transitive declarations remain valid", () => {
+  const packageSet = { "node_modules/astro": pkg("astro", "4.0.0"), "node_modules/example": pkg("example", "1.0.0", { dependencies: { internmap: "1 - 2" } }) };
+  assert.equal(inventoryNpmSnapshots(input(lock(packageSet), lock(packageSet))).ok, true);
+});
+
+test("stale base importer metadata cannot conceal a changed installed package", () => {
+  const manifest = JSON.stringify({ dependencies: { astro: "*" } });
+  const lockWith = (extraVersion: string, stale: boolean) => JSON.stringify({ lockfileVersion: 3, packages: {
+    "": { dependencies: { astro: "*", ...(stale ? { effect: "^3.0.0" } : {}) } },
+    "node_modules/astro": pkg("astro", "4.0.0"), "node_modules/effect": pkg("effect", extraVersion),
+  } });
+  const stable = inventoryNpmSnapshots(input(lockWith("3.0.0", true), lockWith("3.0.0", false), manifest, manifest));
+  assert.ok(stable.ok);
+  assert.deepEqual(stable.staleBaseDeclarations, [{ name: "effect", spec: "^3.0.0" }]);
+  assert.deepEqual(inventoryNpmSnapshots(input(lockWith("3.0.0", true), lockWith("4.0.0", false), manifest, manifest)), { ok: false, error: "manifest_lock_mismatch" });
+});
+
+
+test("direct package source substitution fails closed", () => {
+  const base = lock({ "node_modules/astro": pkg("astro", "4.0.0") });
+  const head = lock({ "node_modules/astro": pkg("astro", "4.1.0", { resolved: "https://evil.example/astro-4.1.0.tgz" }) });
+  assert.deepEqual(inventoryNpmSnapshots(input(base, head)), { ok: false, error: "invalid_lockfile" });
+});

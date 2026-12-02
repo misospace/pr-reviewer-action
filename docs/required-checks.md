@@ -659,8 +659,8 @@ The rules this buys, and their limits:
   (one-version entries carrying an `addition` marker — no old version
   exists, so no release delta is
   demanded; provenance and the advisory range still bind), and material
-  semver-major/prerelease/`0.x` same-path transitive transitions are
-  primary; ordinary same-major churn keeps the #1595 scoped advisory path as
+  semver-major/prerelease/`0.x` same-path transitions are primary when
+  there is no direct update; ordinary same-major churn keeps the #1595 scoped advisory path as
   per-slug version facts, with every transition (material or not) listed in
   the corpus context for the reviewer's own materiality judgment. Missing
   snapshots, lockfiles or root manifests over 1 MiB (the git reader also

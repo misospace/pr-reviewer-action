@@ -6123,3 +6123,10 @@ test("#1915 regression fixture filenames do not classify the PR as a dependency 
     assert.equal(classifyPr({ prFiles: files(name), authoritativeChangedFiles: 1, diffText: `diff --git a/${name} b/${name}\n- version: 1.0.0\n+ version: 2.0.0\n` }).prKind, "dependency_upgrade", name);
   }
 });
+
+test("unavailable npm scope cannot certify low-risk churn", () => {
+  const diff = 'diff --git a/package-lock.json b/package-lock.json\n@@ -1,4 +1,4 @@\n   "node_modules/example": {\n-    "version": "1.0.0",\n+    "version": "1.0.1",\n   }\n';
+  const result = classifyPr({ prFiles: files("package-lock.json"), authoritativeChangedFiles: 1, diffText: diff, dependencyScope: { available: false }, npmPrimaryUpdate: false });
+  assert.equal(result.lockfileOnlyRefresh, null);
+  for (const check of DEPENDENCY_EVIDENCE_CHECKS) assert.ok(result.mustCheck.includes(check));
+});

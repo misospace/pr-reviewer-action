@@ -26,6 +26,7 @@ export type NpmInventoryResult =
       directAdded: Array<{ name: string; declared: string; resolved: string }>;
       directRemoved: Array<{ name: string; declared: string; resolved: string }>;
       declarationChanges: Array<{ name: string; from: string; to: string }>;
+      staleBaseDeclarations: Array<{ name: string; spec: string }>;
       introduced: NpmPackage[];
       removed: NpmPackage[];
       retained: NpmPackage[];
@@ -74,6 +75,10 @@ function validRange(value: string): boolean {
     const tokens = part.trim().split(/\s+/);
     for (let i = 0; i < tokens.length; i++) {
       let token = tokens[i]!;
+      if (i + 2 < tokens.length && tokens[i + 1] === "-" && RANGE_VERSION.test(token) && RANGE_VERSION.test(tokens[i + 2]!)) {
+        i += 2;
+        continue;
+      }
       if (RANGE_OPERATORS.has(token)) token = tokens[++i] ?? "";
       else if (token.startsWith(">=") || token.startsWith("<=")) token = token.slice(2);
       else if (RANGE_OPERATORS.has(token[0] ?? "")) token = token.slice(1);
@@ -280,7 +285,17 @@ export function inventoryNpmSnapshots(input: {
     const roots = new Map(Object.entries(inv.roots));
     return roots.size === declarations.size && [...declarations].every(([name, spec]) => roots.get(name) === spec);
   };
-  if (!consistent(base, baseDirect) || !consistent(head, headDirect)) return { ok: false, error: "manifest_lock_mismatch" };
+  if (!consistent(head, headDirect)) return { ok: false, error: "manifest_lock_mismatch" };
+  const staleBaseDeclarations = Object.entries(base.roots)
+    .filter(([name]) => !baseDirect.has(name))
+    .map(([name, spec]) => ({ name, spec }));
+  if ([...baseDirect].some(([name, spec]) => base.roots[name] !== spec)) return { ok: false, error: "manifest_lock_mismatch" };
+  // A stale declaration must not conceal a changed installed package.
+  for (const { name } of staleBaseDeclarations) {
+    const oldPkg = matchingPackages(base.packages, name);
+    const newPkg = matchingPackages(head.packages, name);
+    if (oldPkg.length !== newPkg.length || oldPkg.some((item, i) => item.identity !== newPkg[i]?.identity || item.source !== newPkg[i]?.source || item.integrity !== newPkg[i]?.integrity)) return { ok: false, error: "manifest_lock_mismatch" };
+  }
   const baseManifestParsed = parseJson(input.baseManifest), headManifestParsed = parseJson(input.headManifest);
   if (!object(baseManifestParsed) || !object(headManifestParsed)) return { ok: false, error: "invalid_manifest" };
   const baseWorkspaceDirect = workspaceManifests(base, input.baseWorkspaces, baseManifestParsed);
@@ -288,6 +303,25 @@ export function inventoryNpmSnapshots(input: {
   if (typeof baseWorkspaceDirect === "string") return { ok: false, error: baseWorkspaceDirect };
   if (typeof headWorkspaceDirect === "string") return { ok: false, error: headWorkspaceDirect };
 
+  // A direct update must retain the same registry source authority.
+  for (const [name] of baseDirect) {
+    if (!headDirect.has(name)) continue;
+    const oldPkg = matchingPackages(base.packages, name)[0];
+    const newPkg = matchingPackages(head.packages, name)[0];
+    if (!oldPkg || !newPkg || oldPkg.version === newPkg.version) continue;
+    const canonicalSource = (item: LockPackage) => {
+      if (item.source === null) return null;
+      try {
+        const url = new URL(item.source);
+        if (url.protocol !== "https:") return null;
+        if (url.hostname === "registry.npmjs.org" && !decodeURIComponent(url.pathname).startsWith(`/${item.name}/-/`)) return null;
+        return url.origin;
+      } catch { return null; }
+    };
+    if (oldPkg.source !== null || newPkg.source !== null) {
+      if (canonicalSource(oldPkg) === null || canonicalSource(oldPkg) !== canonicalSource(newPkg)) return { ok: false, error: "invalid_lockfile" };
+    }
+  }
   const before = new Map(base.packages.map((item) => [item.resolutionPath, item]));
   const after = new Map(head.packages.map((item) => [item.resolutionPath, item]));
   const introduced = [...after].filter(([path, item]) => !before.has(path) || before.get(path)!.identity !== item.identity).map(([, item]) => item);
@@ -359,5 +393,5 @@ export function inventoryNpmSnapshots(input: {
     ...dependencyChanges.map((item) => `Package dependencies changed: ${item.name}@${item.version} at ${item.resolutionPath}.`),
     ...metadataChanges.map((item) => `Package metadata changed: ${item.name}@${item.version} at ${item.resolutionPath}.`),
   ];
-  return { ok: true, directUpdates, directAdded, directRemoved, declarationChanges, introduced, removed, retained, sourceChanges: changes("source"), integrityChanges: changes("integrity"), dependencyChanges, metadataChanges, samePathTransitions, reviewerContext };
+  return { ok: true, directUpdates, directAdded, directRemoved, declarationChanges, staleBaseDeclarations, introduced, removed, retained, sourceChanges: changes("source"), integrityChanges: changes("integrity"), dependencyChanges, metadataChanges, samePathTransitions, reviewerContext };
 }
