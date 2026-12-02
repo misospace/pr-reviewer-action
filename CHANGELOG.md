@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.11.1](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.0...source-v3.11.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** produce npm scope from exact merge-base/head snapshots ([#1915](https://github.com/misospace/pr-reviewer-action/issues/1915)) ([7275207](https://github.com/misospace/pr-reviewer-action/commit/7275207881b5f537e06f3299c6fc6cbf27cff12a))
+* **deps:** update dependency astro (7.4.13 → 7.4.14) ([#1909](https://github.com/misospace/pr-reviewer-action/issues/1909)) ([7fbe165](https://github.com/misospace/pr-reviewer-action/commit/7fbe165943aaeb7ee0a606d6aafc0e66d70078d8))
+
+
+### Refactors
+
+* **state:** one shared definition for usage equality and terminal-state checks ([#1908](https://github.com/misospace/pr-reviewer-action/issues/1908)) ([ce0ddf3](https://github.com/misospace/pr-reviewer-action/commit/ce0ddf3a6980cafd39689c39934e37e26b8fbddb))
+
 ## [3.11.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.10.0...source-v3.11.0) (2026-12-01)
 
 
