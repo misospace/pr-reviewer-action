@@ -186,6 +186,14 @@ export const CONVERSATION_COMMENTS_SNAPSHOT_CAP = 100;
  * done, and its verdict gates the merge on its own. */
 export const GITHUB_CODE_SCANNING_APP = "github-advanced-security";
 
+/** The checks that ARE the repository's CI: everything except an independent
+ * reviewer's rows. The ONE filter every CI fold uses — the gate's wait, the
+ * shared conclusion fold and the machine evidence — so they cannot disagree
+ * about whether code scanning counts. */
+export function ciGatingChecks<T extends { independentReview?: true | undefined }>(checks: readonly T[]): T[] {
+  return checks.filter((check) => check.independentReview !== true);
+}
+
 function conversationNode(node: unknown): Record<string, unknown> {
   const actorType = jqPath(node, "author", "__typename");
   // #1681 round 7: the review submission that CREATED this inline comment,

@@ -7,6 +7,7 @@ import { TangledNotImplementedError } from "../src/platform/tangled.js";
 import { ciAdapterFromEnv, escapeTableCell, renderCiEvidenceOutput, runCiWait, type CiWaitDeps } from "../src/gates/ci-wait.js";
 import { ciDischargeForCheckText, parseHeadBoundCiEvidence } from "../src/enforcement/required-check-ci.js";
 import { isTransientCiRead } from "../src/platform/bounded.js";
+import { externalChecksConclusion } from "../src/precheck/decide.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { normalizeExternalChecks } from "../src/platform/normalize.js";
@@ -1272,4 +1273,16 @@ test("runCiWait: an independent-review failure is not the CI state; any other pe
   assert.equal(await runCiWait(none.deps), 0);
   assert.match(readFileSync(none.outputFile, "utf8"), /ci_status_final=none/);
   rmSync(none.dir, { recursive: true, force: true });
+});
+
+test("externalChecksConclusion: an independent-review row never enters the shared CI fold", () => {
+  const ok = { name: "validate-typescript", state: "success", conclusion: "success" };
+  // The settlement refresh and the run marker use this fold; a pending or red
+  // code-scanning rollup must not turn green CI into pending or failure.
+  assert.equal(externalChecksConclusion([ok, independent("pending")]), "success");
+  assert.equal(externalChecksConclusion([ok, independent("failure", "failure")]), "success");
+  assert.equal(externalChecksConclusion([independent("pending")]), "none");
+  // Real CI keeps its meaning beside it.
+  assert.equal(externalChecksConclusion([ok, { name: "new-e2e-suite", state: "pending" }, independent("success", "success")]), "pending");
+  assert.equal(externalChecksConclusion([{ name: "validate-python", state: "failure", conclusion: "failure" }, independent("success", "success")]), "failure");
 });

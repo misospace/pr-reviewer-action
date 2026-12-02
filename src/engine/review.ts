@@ -37,6 +37,7 @@ import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
 import type { TerminalProviderReason } from "../transport/terminal.js";
 import { withCancellationSignal, type FetchLike } from "../platform/http.js";
 import { normalizePrIdentity } from "../platform/pr.js";
+import { ciGatingChecks } from "../platform/normalize.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
 import { buildPlatformReadAdapter } from "../run/platform.js";
 import type { ReviewDependencies, ReviewRequest } from "./types.js";
@@ -2278,7 +2279,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       }).catch(() => null);
       if (checks !== null) {
         const conclusion = externalChecksConclusion(checks);
-        const line = renderCiEvidenceOutput(head, conclusion === "pending" ? "none" : conclusion, checks);
+        const line = renderCiEvidenceOutput(head, conclusion === "pending" ? "none" : conclusion, ciGatingChecks(checks));
         const refreshedEvidence = parseHeadBoundCiEvidence(line.startsWith("ci_checks_evidence=") ? line.slice("ci_checks_evidence=".length) : undefined);
         if (refreshedEvidence !== null) {
           ciGateEvidence = refreshedEvidence;
