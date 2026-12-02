@@ -902,12 +902,32 @@ test("#1657 (round 9): a versionless entry backs provenance identity — and can
     evaluateRowEvidence(tag(ADVISORY_ROW, "objective", "dependency-evidence", ["security_advisory"], reResolution), ADVISORY_ROW, searchLedger).state,
     "receipt-mismatch",
   );
-  // A one-sided captured identity certifies no exact delta either: the
-  // receipts must jointly carry EVERY captured version, and with only one
-  // side captured the complete old→new range was never established.
-  const oneSided = [{ slug: "example-pkg", versions: ["1.4.0"] }];
+  // #1636: a ONE-version npm entry is settleable for release_delta ONLY
+  // when it carries the snapshot inventory's addition marker — the delta
+  // cell is then inapplicable (no old version exists) and covers with NO
+  // receipts at all. The same one-version shape WITHOUT the marker is a
+  // diff-parsed manifest identity the snapshots never proved: main's
+  // strict no-delta rule applies (the right-kind receipt stays a
+  // mismatch).
+  const markedAddition = [{ slug: "example-pkg", versions: ["1.4.0"], addition: true as const }];
   assert.equal(
-    evaluateRowEvidence(tag(DELTA_ROW, "objective", "dependency-evidence", ["release_delta"], oneSided), DELTA_ROW, compareLedger).state,
+    evaluateRowEvidence(tag(DELTA_ROW, "objective", "dependency-evidence", ["release_delta"], markedAddition), DELTA_ROW, compareLedger).state,
+    "receipt-backed",
+  );
+  const unmarkedOneSided = [{ slug: "example-pkg", versions: ["1.4.0"] }];
+  assert.equal(
+    evaluateRowEvidence(tag(DELTA_ROW, "objective", "dependency-evidence", ["release_delta"], unmarkedOneSided), DELTA_ROW, compareLedger).state,
+    "receipt-mismatch",
+  );
+  // A TWO-version npm entry is always a real transition: the same receipts
+  // must still jointly carry both endpoints, and an endpoint-missing set
+  // never covers.
+  const pairOnlyOld = [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"] }];
+  assert.equal(
+    evaluateRowEvidence(tag(DELTA_ROW, "objective", "dependency-evidence", ["release_delta"], pairOnlyOld), DELTA_ROW, buildEvidenceLedger({
+      toolCalls: [{ tool: "web_fetch", args: { url: "https://github.com/example/example-pkg/compare/v1.2.3...v1.3.0" }, status: "ok" }],
+      toolResults: [{ status: "ok", result: { content: "Compare 1.2.3...v1.3.0 · example/example-pkg\n", truncated: false } }],
+    })).state,
     "receipt-mismatch",
   );
   // With a complete captured pair, the SAME acquisitions certify — and two
@@ -1111,12 +1131,19 @@ test("#1657 (round 3): the strict tag parser takes the {slug, versions} entry sh
     checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: [LODASH_UPDATE] }]),
     [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependencyScope: [LODASH_UPDATE] }],
   );
+  // #1636: the snapshot inventory's addition marker survives the round trip.
+  assert.deepEqual(
+    checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: [{ slug: "lodash", versions: ["5.0.0"], addition: true }] }]),
+    [{ text: "t", rowClass: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependencyScope: [{ slug: "lodash", versions: ["5.0.0"], addition: true }] }],
+  );
   for (const bad of [
     ["lodash"],                                  // the retired bare-slug shape
     [{ slug: "lodash", versions: ["4.17"] }],    // a partial numeric run is not a version identity
     [{ slug: "lodash", versions: "4.17.21" }],
     [{ slug: "lodash", versions: ["4.17.21"], extra: true }],
     [{ slug: "../evil", versions: [] }],
+    [{ slug: "lodash", versions: ["4.17.21"], addition: false }],        // the marker is true-only
+    [{ slug: "lodash", versions: ["4.17.21", "5.0.0"], addition: true }], // an addition has exactly one version
   ]) {
     assert.deepEqual(
       checkEvidenceTagsFromArtifact([{ text: "t", row_class: "objective", gate: "dependency-evidence", obligations: ["release_delta"], dependency_scope: bad }]),

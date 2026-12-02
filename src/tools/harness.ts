@@ -22,6 +22,7 @@
  * corpus port is a later migration ticket; v2 remains its producer until
  * cutover, handed in here as a seam).
  */
+import { projectDependencyScopeEntry } from "../classification/classify.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -1956,13 +1957,7 @@ export function buildPlanningContext(
                   // absent); absent/empty fails closed downstream.
                   ...(tag.dependencyScope.length > 0
                     ? {
-                      dependency_scope: tag.dependencyScope.map((entry) => ({
-                        slug: entry.slug,
-                        versions: [...entry.versions],
-                        ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
-                        ...(entry.digests !== undefined && entry.digests.length > 0 ? { digests: [...entry.digests] } : {}),
-                        ...(entry.raw_versions !== undefined ? { raw_versions: [...entry.raw_versions] } : {}),
-                      })),
+                      dependency_scope: tag.dependencyScope.map(projectDependencyScopeEntry),
                     }
                     : {}),
                 }

@@ -14,11 +14,14 @@ import { truncateClean } from "../corpus/truncate.js";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
+import { npmReviewInventory } from "../context/npm-review-inventory.js";
+import { fenced } from "../context/fence.js";
 import { type BoundedIdList } from "../context/id-lists.js";
 import { redactDiffText, redactPrTextDeep, redactPrTextLines, redactText } from "../context/redact.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { buildHarnessObligations } from "../requirements/obligations.js";
 import { externalChecksConclusion } from "../precheck/decide.js";
+import { renderCiEvidenceOutput } from "../gates/ci-wait.js";
 import { readStandardsFileAtRef, StandardsFileRefError } from "../context/standards-file-ref.js";
 import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, repositorySkillsAllowed } from "../context/repository-skills.js";
 import { loopContextLimits, resolveLoopLimits, VERDICT_WALL_CLOCK_RESERVE_MIN_SEC, type HarnessDeps } from "../tools/harness.js";
@@ -66,7 +69,7 @@ import {
   renderVerdictContractCorrectionMessage,
   validateVerdictRequirementContract,
 } from "../requirements/verdict-contract.js";
-import { classifyPr, classificationToArtifact, DEPENDENCY_UPDATE_KINDS } from "../classification/classify.js";
+import { classifyPr, classificationToArtifact, DEPENDENCY_UPDATE_KINDS, parseDependencyScope } from "../classification/classify.js";
 import { resolveReviewRoute, resolveTierProfiles, resolveConfidenceProfile, tierRequestShape, anthropicEffortInactiveWarning, anthropicJsonObjectsPromptOnlyWarning, anthropicStructuredOutputInactiveWarning, effectiveWireEffort, effectiveWireResponseFormat, type TierProfiles } from "../routing/tiers.js";
 import { reviewerRequestedEscalation } from "../routing/escalation.js";
 import { buildSpecialistCorpus } from "../specialists/corpus.js";
@@ -1621,6 +1624,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // Manifest context (context.sh tail).
   const manifest = buildManifestContext(rawFilesList, workspace);
   for (const [name, data] of manifest.artifacts) ws.write(name, data);
+  const npmInventory = await npmReviewInventory({ workspace, baseSha: pre.base_sha, headSha, files: rawFilesList.map(canonicalChangedFile), total: totalChangedFiles, diffScope: parseDependencyScope(diffText) });
+  if (npmInventory !== null && npmInventory.context !== "") {
+    const section = fenced("Exact npm snapshot inventory (untrusted repository data):", redactText(npmInventory.context));
+    ws.write("manifest-context.md", `${ws.readText("manifest-context.md") ?? ""}\n${section}\n`);
+  }
 
   // ── Advisory phases (the #371 background forks, in-process) ──────────
   const extraction = extractEnrichmentArtifacts(env, ws, diffText, pr);
@@ -1634,7 +1642,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ws.write("image-digest-context.md", "Image digest provenance analysis failed for this run.\n");
     return null;
   });
-  const npmPackagePromise = runNpmPackageProvenancePhase(ws, diffText, env, cancellation.scope.signal).catch((cause: unknown) => {
+  const npmPackagePromise = runNpmPackageProvenancePhase(ws, diffText, env, cancellation.scope.signal, npmInventory?.comparisons).catch((cause: unknown) => {
     errorLog(`npm package comparison failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     ws.write("npm-package-provenance.md", "npm published-package comparison failed for this run.\n");
     // The settlement artifact is cleared on the failure path too: nothing
@@ -1672,6 +1680,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // The PR object's authoritative changed-file count; the image-digest rule
     // reconciles the (single-page) file list and diff against it.
     authoritativeChangedFiles: totalChangedFiles,
+    ...(npmInventory !== null ? { dependencyScope: npmInventory.scope, npmPrimaryUpdate: npmInventory.primaryUpdate } : {}),
     // classifyPr sits behind the canonical LinkedIssue boundary
     // (src/context/types.ts): the linked-issue stage's raw collection —
     // GitHub refs with labels only when fetched, Linear records — is
@@ -2258,6 +2267,25 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let ciGateEvidence: HeadBoundCiEvidence | null = null;
   if (ciFork !== null) {
     ciGateEvidence = parseHeadBoundCiEvidence(/^ci_checks_evidence=([^\r\n]*)$/m.exec(ciGateRawText)?.[1]);
+  }
+  // Refresh incomplete CI once before settlement, pinned to the reviewed head.
+  if (ciFork !== null && adapter.platform === "github" && (ciGateEvidence === null || ciGateEvidence.checks.some((check) => check.state === "pending"))) {
+    const head = context.headSha || String(pr.headRefOid ?? "");
+    if (head !== "") {
+      const checks = await adapter.externalChecks(head, {
+        runId: env.GITHUB_RUN_ID ?? "", githubWorkflow: env.GITHUB_WORKFLOW ?? "", githubJob: env.GITHUB_JOB ?? "",
+        statusContext: env.CI_STATUS_CONTEXT || "pr-reviewer-action", transientAsUnknown: true,
+      }).catch(() => null);
+      if (checks !== null) {
+        const conclusion = externalChecksConclusion(checks);
+        const line = renderCiEvidenceOutput(head, conclusion === "pending" ? "none" : conclusion, checks);
+        const refreshedEvidence = parseHeadBoundCiEvidence(line.startsWith("ci_checks_evidence=") ? line.slice("ci_checks_evidence=".length) : undefined);
+        if (refreshedEvidence !== null) {
+          ciGateEvidence = refreshedEvidence;
+          traceCiState = conclusion;
+        }
+      }
+    }
   }
   const ledgerValue = safeJson(ws.read("requirement-ledger.json"));
   // #959: the in-scope ids are computed once here and reused by the repair

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact, type DependencyScopeSideProvenance } from "../src/classification/classify.js";
+import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence, type DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
 import { dependencyObligationForCheckText } from "../src/tools/loop.js";
 import {
@@ -3166,59 +3166,11 @@ function assertNoDependencyObligations(result: ReturnType<typeof classifyPr>): v
   assert.ok(!("lockfile_only_refresh" in artifact));
 }
 
-test("#1851: mixed first-party license edits preserve a settleable dependency scope", () => {
-  const bump = '@@ -20,4 +20,4 @@\n   "node_modules/example-pkg": {\n-    "version": "1.2.3",\n+    "version": "1.4.0",\n   }\n';
-  const diff = surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY + bump)
-    + surfaceFileDiff("package.json", LICENSE_MANIFEST_BODY)
-    + surfaceFileDiff("pyproject.toml", LICENSE_PYPROJECT_BODY);
-  const scope = parseDependencyScope(diff);
-  assert.deepEqual(scope, { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
-  const result = classifyPr({
-    prFiles: [surfaceEntry("package-lock.json", LICENSE_LOCKFILE_ROOT_BODY, bump), surfaceEntry("package.json", LICENSE_MANIFEST_BODY), surfaceEntry("pyproject.toml", LICENSE_PYPROJECT_BODY)],
-    authoritativeChangedFiles: 3,
-    diffText: diff,
-  });
-  assert.equal(result.prKind, "dependency_upgrade");
 
-  const checks = [
-    "establish upstream provenance for the updated dependency: publisher and canonical source repository",
-    "inspect the exact old→new upstream release delta for the updated dependency",
-    "check upstream security advisories for the updated dependency version range, or report the advisory check as not performed",
-  ];
-  const tags = checkEvidenceTagsFromArtifact(mustCheckEvidenceTagsToArtifact(result.mustCheckEvidence))
-    .filter((tag) => checks.includes(tag.text));
-  const ledger = buildEvidenceLedger({
-    toolCalls: [
-      { tool: "web_fetch", args: { url: "https://registry.npmjs.org/example-pkg/1.4.0" }, status: "ok" },
-      { tool: "web_fetch", args: { url: "https://github.com/example/example-pkg/compare/v1.2.3...v1.4.0" }, status: "ok" },
-      { tool: "web_search", args: { query: "example-pkg 1.2.3 1.4.0 security advisory CVE" }, status: "ok" },
-    ],
-    toolResults: [
-      { status: "ok", result: { content: '{"name":"example-pkg","version":"1.4.0","repository":{"type":"git","url":"git+https://github.com/example/example-pkg.git"}}', truncated: false } },
-      { status: "ok", result: { content: "Compare 1.2.3...1.4.0 · example/example-pkg", truncated: false } },
-      { status: "ok", result: { results: '[{"title":"example-pkg 1.2.3 security advisory CVE"}]', truncated: false } },
-    ],
-  });
-  assert.equal(tags.length, 3);
-  for (const tag of tags) {
-    assert.equal(evaluateRowEvidence(tag, tag.text, ledger).state, "receipt-backed");
-  }
-});
 
-test("#1851: first-party metadata and a dependency bump may share a hunk", () => {
-  const body = '@@ -1,10 +1,10 @@\n   "packages": {\n     "": {\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n     },\n     "node_modules/example-pkg": {\n-      "version": "1.2.3"\n+      "version": "1.4.0"\n     }\n';
-  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", body)), { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
-});
 
-test("#1851: workspace metadata is hunk-local and dependency maps are not exempt", () => {
-  const bump = '@@ -20,4 +20,4 @@\n   "node_modules/example-pkg": {\n-    "version": "1.2.3",\n+    "version": "1.4.0",\n   }\n';
-  const workspace = parseDependencyScope(surfaceFileDiff("package-lock.json", LICENSE_LOCKFILE_WORKSPACE_BODY + bump));
-  assert.deepEqual(workspace, { available: true, entries: [{ slug: "example-pkg", versions: ["1.2.3", "1.4.0"], raw_versions: ["1.2.3", "1.4.0"] }] });
-  const nested = '@@ -1,4 +1,4 @@\n   "": {\n     "dependencies": {\n-      "license": "1.0.0",\n+      "license": "2.0.0",\n';
-  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", nested + bump)), { available: false });
-  const separateHunk = LICENSE_LOCKFILE_ROOT_BODY + '@@ -40 +40 @@\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n' + bump;
-  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", separateHunk)), { available: false });
-});
+
+
 
 test("#1851: an unrecognized inline opener cannot lend root attribution to a dependency named license", () => {
   const body = '@@ -1,5 +1,5 @@\n {\n   "dependencies": { "other": "1.0.0",\n-    "license": "1.0.0"\n+    "license": "2.0.0"\n   }\n';
@@ -3227,17 +3179,12 @@ test("#1851: an unrecognized inline opener cannot lend root attribution to a dep
   });
 });
 
-test("#1851: third-party and unattributed license edits remain in scope or fail closed", () => {
-  const thirdParty = surfaceFileDiff("package-lock.json", '@@ -1,4 +1,4 @@\n   "node_modules/example-pkg": {\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n   }\n');
-  assert.deepEqual(parseDependencyScope(thirdParty), { available: true, entries: [{ slug: "example-pkg", versions: [], raw_versions: [] }] });
-  for (const [path, body] of [
-    ["package-lock.json", '@@ -10 +10 @@\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n'],
-    ["package.json", '@@ -10 +10 @@\n-  "license": "MIT",\n+  "license": "Apache-2.0",\n'],
-    ["package.json", '@@ -1,4 +1,4 @@\n {\n-  "license": {\n+  "license": [\n'],
-    ["package-lock.json", '@@ -1,4 +1,4 @@\n   "": {\n     "dependencies": {\n-      "license": "MIT",\n+      "license": "Apache-2.0",\n'],
-    ["pyproject.toml", '@@ -1,3 +1,3 @@\n [tool.poetry.dependencies]\n-license = "1.0"\n+license = "2.0"\n'],
-  ]) assert.deepEqual(parseDependencyScope(surfaceFileDiff(path!, body!)), { available: false });
+test("#1851: unattributed manifest license edits still fail closed; third-party lockfile edits carry no diff identity", () => {
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package.json", '@@ -10 +10 @@\n-  "license": "MIT",\n+  "license": "Apache-2.0",\n')), { available: false });
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package.json", '@@ -1,4 +1,4 @@\n {\n-  "license": {\n+  "license": [\n')), { available: false });
+  assert.deepEqual(parseDependencyScope(surfaceFileDiff("package-lock.json", '@@ -1,4 +1,4 @@\n   "node_modules/example-pkg": {\n-    "license": "MIT",\n+    "license": "Apache-2.0",\n   }\n')), { available: true, entries: [] });
 });
+
 
 test("#1834 shape 1: an npm manifest license-field edit creates no dependency obligation", () => {
   const changed = [surfaceEntry("package.json", LICENSE_MANIFEST_BODY),
@@ -5431,19 +5378,7 @@ test("#1379: the new kinds route and keep specialist scrutiny (zero-selection ga
 // Overflow, unattributable shapes, and unread dependency surfaces fail the
 // scope CLOSED — never a partial-prefix certificate.
 
-test("#1657 (round 3): an unchanged neighboring lockfile block never enters trusted scope; the changed block does, with its exact old→new identity", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "    \"node_modules/chalk\": {\n" +
-    "      \"version\": \"5.3.0\",\n" +
-    "    },\n" +
-    "    \"node_modules/lodash\": {\n" +
-    "-      \"version\": \"4.17.15\",\n" +
-    "+      \"version\": \"4.17.21\",\n" +
-    "    },\n";
-  const scope = parseDependencyScope(diff);
-  assert.deepEqual(scope, { available: true, entries: [{ slug: "lodash", versions: ["4.17.15", "4.17.21"], raw_versions: ["4.17.15", "4.17.21"] }] });
-});
+
 
 test("#1657 (round 3): dependency-shaped text in an unrelated changed file is NOT trusted scope", () => {
   const diff =
@@ -5455,16 +5390,7 @@ test("#1657 (round 3): dependency-shaped text in an unrelated changed file is NO
   assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [] });
 });
 
-test("#1831: parser preserves raw version authority while keeping folded generic versions", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    " \"node_modules/astro\": {\n" +
-    "- \"version\": \"1.0.0-RC1\",\n" +
-    "+ \"version\": \"1.0.1\",\n" +
-    " },\n";
-  const scope = parseDependencyScope(diff);
-  assert.deepEqual(scope, { available: true, entries: [{ slug: "astro", versions: ["1.0.0-rc1", "1.0.1"], raw_versions: ["1.0.0-RC1", "1.0.1"] }] });
-});
+
 
 test("#1657 (round 3): a manifest dependency pair records the exact changed range identity", () => {
   const diff =
@@ -5476,12 +5402,7 @@ test("#1657 (round 3): a manifest dependency pair records the exact changed rang
   assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "chalk", versions: ["4.1.2", "5.3.0"], raw_versions: ["4.1.2", "5.3.0"] }] });
 });
 
-test("#1657 (round 3): scope overflow fails CLOSED — a truncated prefix never certifies the aggregate", () => {
-  const blocks = Array.from({ length: 25 }, (_, i) =>
-    `    "node_modules/pkg-${i}": {\n-      "version": "1.0.0",\n+      "version": "1.0.1",\n    },\n`).join("");
-  const scope = parseDependencyScope("diff --git a/package-lock.json b/package-lock.json\n" + blocks);
-  assert.deepEqual(scope, { available: false });
-});
+
 
 test("#1657 (round 3): a dependency surface this parser does not read fails the scope closed", () => {
   const diff =
@@ -5495,71 +5416,12 @@ test("#1657 (round 3): a dependency surface this parser does not read fails the 
   assert.deepEqual(parseDependencyScope(diff), { available: false });
 });
 
-test("#1657 (round 3): hostile or unrepresentable changed dependency identities fail closed", () => {
-  const hostile = "diff --git a/package-lock.json b/package-lock.json\n-    \"node_modules/../evil\": {\n";
-  assert.deepEqual(parseDependencyScope(hostile), { available: false });
-});
 
-// ── #1826: the case-folded slug is an observation, not an identity. The
-//    producer records the RAW block identity each sided token came from so
-//    the clean-bump consumer can refuse a pair the diff never made.
 
-test("#1826: sided tokens carry their raw block identity, including the scope marker", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -1,8 +1,8 @@\n" +
-    "     \"node_modules/@Foo/Bar\": {\n" +
-    "-      \"version\": \"1.0.0\",\n" +
-    "       \"license\": \"MIT\"\n" +
-    "     },\n" +
-    "+    \"node_modules/@foo/bar\": {\n" +
-    "+      \"version\": \"2.0.0\",\n" +
-    "+      \"license\": \"MIT\"\n" +
-    "     }\n";
-  const sides = new Map<string, DependencyScopeSideProvenance>();
-  // The scope parse itself stays observation-only: the case-folded slug still
-  // records both tokens.
-  assert.deepEqual(parseDependencyScope(diff, sides), {
-    available: true,
-    entries: [{ slug: "foo/bar", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] }],
-  });
-  const provenance = sides.get("foo/bar")!;
-  assert.deepEqual([...provenance.minusSpellings.get("1.0.0")!], ["@Foo/Bar"]);
-  assert.deepEqual([...provenance.plusSpellings.get("2.0.0")!], ["@foo/bar"]);
-  // The scope marker is identity, not spelling: a scoped/unscoped pair is
-  // equally distinct even when the case matches.
-  const scoped = new Map<string, DependencyScopeSideProvenance>();
-  parseDependencyScope(
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -1,8 +1,8 @@\n" +
-    "-    \"node_modules/@foo/bar\": {\n" +
-    "-      \"version\": \"1.0.0\",\n" +
-    "-    },\n" +
-    "+    \"node_modules/foo/bar\": {\n" +
-    "+      \"version\": \"2.0.0\",\n" +
-    "+    },\n",
-    scoped,
-  );
-  assert.deepEqual([...scoped.get("foo/bar")!.minusSpellings.get("1.0.0")!], ["@foo/bar"]);
-  assert.deepEqual([...scoped.get("foo/bar")!.plusSpellings.get("2.0.0")!], ["foo/bar"]);
-  // #1826 counterexample: BOTH headers change and an unchanged license line
-  // sits between them. The minus token must stay on the removed block's
-  // identity even after the added header has been seen.
-  const swapped = new Map<string, DependencyScopeSideProvenance>();
-  parseDependencyScope(
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -1,8 +1,8 @@\n" +
-    "-    \"node_modules/@Foo/Bar\": {\n" +
-    "+    \"node_modules/@foo/bar\": {\n" +
-    "       \"license\": \"MIT\",\n" +
-    "-      \"version\": \"1.0.0\"\n" +
-    "+      \"version\": \"2.0.0\"\n" +
-    "     }\n",
-    swapped,
-  );
-  assert.deepEqual([...swapped.get("foo/bar")!.minusSpellings.get("1.0.0")!], ["@Foo/Bar"]);
-  assert.deepEqual([...swapped.get("foo/bar")!.plusSpellings.get("2.0.0")!], ["@foo/bar"]);
-});
+// ── #1826/#1636: case-folded and re-spelled block identities are now
+//    handled by the exact snapshot inventory (tests-v3/npm-inventory.test.ts,
+//    npm-review-inventory.test.ts), which fails closed on any identity the
+//    lockfile does not state; the diff parser no longer pairs blocks.
 
 // ── #1657 (review round 8): attribution is HUNK-LOCAL and version
 // extraction is EXACT. A `@@` hunk header resets the lockfile package
@@ -5584,57 +5446,11 @@ test("#1657 (round 8): a dependency section opened in hunk 1 never makes hunk 2'
   assert.deepEqual(parseDependencyScope(diff), { available: false });
 });
 
-test("#1657 (round 8): a package block header in hunk 1 never attributes hunk 2's changed lines — a hunk opening mid-package fails closed", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -10,4 +10,4 @@\n" +
-    '     "node_modules/lodash": {\n' +
-    '-      "version": "4.17.15",\n' +
-    '+      "version": "4.17.21",\n' +
-    "     },\n" +
-    "@@ -80,3 +80,3 @@\n" +
-    '-      "resolved": "https://registry.npmjs.org/lost/-/lost-1.0.0.tgz",\n' +
-    '+      "resolved": "https://registry.npmjs.org/lost/-/lost-1.0.1.tgz",\n';
-  // Hunk 2 opens inside a package without its header: attribution state was
-  // reset at `@@`, and the changed dependency-bearing line cannot be
-  // attributed to a package — fail closed, never credit hunk 1's block.
-  assert.deepEqual(parseDependencyScope(diff), { available: false });
-});
 
-test("#1657 (round 8): a version identity comes ONLY from the package block's actual \"version\" field — relation values never become versions", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -10,5 +10,5 @@\n" +
-    '     "node_modules/example-pkg": {\n' +
-    '-      "resolved": "https://registry.npmjs.org/example-pkg/-/example-pkg-2.3.3.tgz",\n' +
-    '+      "resolved": "https://registry.npmjs.org/example-pkg/-/example-pkg-2.3.4.tgz",\n' +
-    '+      "peer": "9.9.9",\n' +
-    "       \"license\": \"MIT\"\n" +
-    "     },\n";
-  // The changed block proves example-pkg's entry changed (a re-resolution),
-  // but NO version identity: 2.3.3/2.3.4 live in a resolved URL and 9.9.9
-  // in a relation value — neither is the \"version\" field.
-  assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [{ slug: "example-pkg", versions: [], raw_versions: [] }] });
-  // The actual old/new \"version\" field lines still produce the exact pair.
-  const bumped =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -10,4 +10,4 @@\n" +
-    '     "node_modules/example-pkg": {\n' +
-    '-      "version": "2.3.3",\n' +
-    '+      "version": "2.3.4",\n' +
-    "     },\n";
-  assert.deepEqual(parseDependencyScope(bumped), { available: true, entries: [{ slug: "example-pkg", versions: ["2.3.3", "2.3.4"], raw_versions: ["2.3.3", "2.3.4"] }] });
-});
 
-test("#1657 (round 8): a lockfile \"version\" field that is not an exact version token fails closed", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    '     "node_modules/example-pkg": {\n' +
-    '-      "version": "^2.0.0 || ^3.0.0",\n' +
-    '+      "version": "latest",\n' +
-    "     },\n";
-  assert.deepEqual(parseDependencyScope(diff), { available: false });
-});
+
+
+
 
 test("#1657 (round 8): chart identity anchors hunk-locally — unchanged name context credits THIS hunk's changed version; no identity fails closed", () => {
   const anchored =
@@ -5665,44 +5481,11 @@ test("#1657 (round 8): chart identity anchors hunk-locally — unchanged name co
 // structural punctuation and the lockfile root object's OWN keys changed
 // inside the attributed root at brace depth exactly 1.
 
-test("#1657 (round 9): a hunk opening mid-package with a boolean package field fails closed — no identity, no silent omission", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -80,3 +80,3 @@\n" +
-    '-      "dev": true,\n' +
-    '+      "dev": false,\n';
-  assert.deepEqual(parseDependencyScope(diff), { available: false });
-});
 
-test("#1657 (round 9): numeric, null, object, and array-shaped unattributed package fields fail closed too", () => {
-  for (const pair of [
-    '-      "someCount": 1,\n+      "someCount": 2,\n',
-    '-      "optional": null,\n+      "optional": false,\n',
-    '-      "funding": {\n+      "funding": {\n',
-    '-        "url": "https://x.example",\n+        "url": "https://y.example",\n',
-    '-      "cpu": [\n+      "cpu": [\n',
-  ]) {
-    const diff = "diff --git a/package-lock.json b/package-lock.json\n@@ -80,4 +80,4 @@\n" + pair;
-    assert.deepEqual(parseDependencyScope(diff), { available: false }, pair);
-  }
-});
 
-test("#1657 (round 9): one attributable package hunk plus one unattributable mid-package hunk fails the WHOLE scope — never a partial update set", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -10,4 +10,4 @@\n" +
-    '     "node_modules/lodash": {\n' +
-    '-      "version": "4.17.15",\n' +
-    '+      "version": "4.17.21",\n' +
-    "     },\n" +
-    "@@ -80,3 +80,3 @@\n" +
-    '-      "dev": true,\n' +
-    '+      "dev": false,\n';
-  // The trustworthy scope would be `{ lodash → 4.17.15→4.17.21 }`, but the
-  // second hunk's changed package-shaped content has no identity in scope:
-  // the COMPLETE changed-update set is not provable — fail closed whole.
-  assert.deepEqual(parseDependencyScope(diff), { available: false });
-});
+
+
+
 
 test("#1657 (round 9): changed root lockfile metadata stays non-scope — no bogus entries, scope stays available", () => {
   const diff =
@@ -5725,30 +5508,9 @@ test("#1657 (round 9): changed root lockfile metadata stays non-scope — no bog
   assert.deepEqual(parseDependencyScope(diff), { available: true, entries: [] });
 });
 
-test("#1657 (round 9): a root metadata NAME deep inside a package block is not excused — unattributed means unattributed", () => {
-  const diff =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -80,3 +80,3 @@\n" +
-    '-      "version": "1.0.0",\n' +
-    '+      "version": "2.0.0",\n';
-  // At hunk-start depth this line could be a package block's version —
-  // without a block header in THIS hunk the identity is unattributable.
-  assert.deepEqual(parseDependencyScope(diff), { available: false });
-});
 
-test("#1657 (round 9): an unattributed array element fails closed; unquoted text with no JSON identity stays ignored", () => {
-  const element =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -80,3 +80,3 @@\n" +
-    '-      "libc": "glibc",\n' +
-    '+      ["glibc", "musl"],\n';
-  assert.deepEqual(parseDependencyScope(element), { available: false });
-  const quoted =
-    "diff --git a/package-lock.json b/package-lock.json\n" +
-    "@@ -80,2 +80,3 @@\n" +
-    "+a stray word without JSON shape carries no dependency identity\n";
-  assert.deepEqual(parseDependencyScope(quoted), { available: true, entries: [] });
-});
+
+
 
 test("#1657 (round 3): an unavailable scope leaves the dependency rows scope-less; an available one rides the row verbatim", () => {
   const rows = ["check upstream security advisories for the packages changed in this lockfile-only refresh, or report the advisory check as not performed"];
@@ -5771,6 +5533,9 @@ test("#1657 (round 3): the persisted tag rows carry strictly the artifact shape 
     diffText:
       "diff --git a/site/package-lock.json b/site/package-lock.json\n" +
       lockfileBump("ms", "2.1.2", "2.1.3"),
+    // #1636: the producer scope is the snapshot inventory's; the diff parser
+    // no longer derives npm lockfile identity, so the test injects it.
+    dependencyScope: { available: true, entries: [{ slug: "ms", versions: ["2.1.2", "2.1.3"], raw_versions: ["2.1.2", "2.1.3"] }] },
   }));
   const rows = artifact.must_check_evidence as Array<Record<string, unknown>>;
   assert.ok(rows.length > 0);
@@ -6191,29 +5956,7 @@ test("#1763: Dockerfile FROM lines canonicalize to docker.io slugs with library/
   });
 });
 
-test("#1831: raw spelling variants and caps fail closed without partial authority", () => {
-  const diff = [
-    "diff --git a/package-lock.json b/package-lock.json",
-    "@@ -1,4 +1,4 @@",
-    ' "node_modules/astro": {',
-    '-    "version": "1.0.0-RC1",',
-    '+    "version": "1.0.0-rc1",',
-    " },",
-  ].join("\n");
-  assert.deepEqual(parseDependencyScope(diff), {
-    available: true,
-    entries: [{ slug: "astro", versions: ["1.0.0-rc1"], raw_versions: ["1.0.0-RC1", "1.0.0-rc1"] }],
-  });
-  const tooMany = Array.from({ length: 21 }, (_, i) => [
-    "diff --git a/package-lock.json b/package-lock.json",
-    "@@ -1,4 +1,4 @@",
-    ` "node_modules/pkg-${i}": {`,
-    '-    "version": "1.0.0",',
-    '+    "version": "1.0.1",',
-    " },",
-  ].join("\n")).join("\n");
-  assert.deepEqual(parseDependencyScope(tooMany), { available: false });
-});
+
 
 test("#1831: image tag raw spelling strips one leading v/V and carries case-sensitive identity", () => {
   for (const raw of ["v1.2.3-RC1", "V1.2.3-RC1"]) {
@@ -6369,4 +6112,21 @@ test("#1763: persisted artifact rows preserve entry kind/digests inside the stri
       for (const key of Object.keys(entry)) assert.ok(entryAllowed.has(key), JSON.stringify(entry));
     }
   }
+});
+
+test("#1915 regression fixture filenames do not classify the PR as a dependency upgrade", () => {
+  const names = ["docs/required-checks.md", "src/classification/classify.ts", "src/classification/npm-inventory.ts", "src/context/npm-review-inventory.ts", "src/context/npm-snapshots.ts", "src/enforcement/evidence-receipts.ts", "src/engine/review.ts", "src/run/stages.ts", "tests-v3/classification.test.ts", "tests-v3/engine.test.ts", "tests-v3/evidence-receipts.test.ts", "tests-v3/npm-1909-inventory.test.ts", "tests-v3/npm-inventory.test.ts", "tests-v3/npm-package-corpus.test.ts", "tests-v3/npm-review-inventory.test.ts", "tests-v3/npm-snapshots.test.ts", ...["base-marketplace-package.json", "base-package-lock.json", "base-package.json", "head-marketplace-package.json", "head-package-lock.json", "head-package.json"].map((name) => `tests/fixtures/npm-musebridge-295/${name}`), ...["base-lock.json", "base-manifest.json", "head-lock.json", "head-manifest.json"].map((name) => `tests/fixtures/npm-pr1909/${name}`)];
+  const result = classifyPr({ prFiles: files(...names), authoritativeChangedFiles: names.length, diffText: "" });
+  assert.notEqual(result.prKind, "dependency_upgrade");
+  assert.ok(result.mustCheck.every((check) => !DEPENDENCY_EVIDENCE_CHECKS.includes(check)));
+  for (const name of ["package-lock.json", "service/package-lock.json", "template/package-lock.json", "service/npm-shrinkwrap.json", "go.mod"]) {
+    assert.equal(classifyPr({ prFiles: files(name), authoritativeChangedFiles: 1, diffText: `diff --git a/${name} b/${name}\n- version: 1.0.0\n+ version: 2.0.0\n` }).prKind, "dependency_upgrade", name);
+  }
+});
+
+test("unavailable npm scope cannot certify low-risk churn", () => {
+  const diff = 'diff --git a/package-lock.json b/package-lock.json\n@@ -1,4 +1,4 @@\n   "node_modules/example": {\n-    "version": "1.0.0",\n+    "version": "1.0.1",\n   }\n';
+  const result = classifyPr({ prFiles: files("package-lock.json"), authoritativeChangedFiles: 1, diffText: diff, dependencyScope: { available: false }, npmPrimaryUpdate: false });
+  assert.equal(result.lockfileOnlyRefresh, null);
+  for (const check of DEPENDENCY_EVIDENCE_CHECKS) assert.ok(result.mustCheck.includes(check));
 });

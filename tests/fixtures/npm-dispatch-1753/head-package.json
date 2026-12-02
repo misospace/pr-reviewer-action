@@ -1,0 +1,85 @@
+{
+  "name": "dispatch",
+  "license": "AGPL-3.0-only",
+  "version": "0.5.76",
+  "private": true,
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "NODE_ENV=production next build",
+    "start": "next start",
+    "audit": "npm audit --omit=dev --include=prod --audit-level=high --fetch-retries=5 --fetch-timeout=120000 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000",
+    "lint": "NODE_ENV=development eslint . --max-warnings=0",
+    "test": "NODE_ENV=development vitest run",
+    "test:watch": "NODE_ENV=development vitest",
+    "test:coverage": "NODE_ENV=development vitest run --coverage",
+    "typecheck": "NODE_ENV=development tsc --noEmit",
+    "postinstall": "test -f prisma/schema.prisma && prisma generate || true",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "mcp:stdio": "tsx src/mcp/server.ts"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.1.0",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@prisma/adapter-pg": "^7.8.0",
+    "@prisma/client": "^7.8.0",
+    "@radix-ui/react-slot": "^1.2.4",
+    "class-variance-authority": "^0.7.0",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.0.0",
+    "next": "^16.2.7",
+    "next-auth": "^5.0.0-beta.31",
+    "prisma": "^7.8.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^3.0.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@eslint/compat": "^2.1.0",
+    "@tailwindcss/postcss": "^4.3.0",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^26.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.0.1",
+    "@vitest/coverage-v8": "^5.0.0",
+    "eslint": "^10.0.0",
+    "eslint-config-next": "^16.2.6",
+    "jsdom": "^31.0.0",
+    "postcss": "^8.5.10",
+    "tailwindcss": "^4.3.0",
+    "tsx": "^4.22.1",
+    "typescript": "^6.0.0",
+    "vitest": "^5.0.0"
+  },
+  "//": {
+    "overrides": "These pins exist to remediate npm advisories (originally added in #350). DO NOT remove without verifying the originating transitive deps have shipped patched versions: postcss ^8.5.10 (XSS-class advisory), sharp ^0.35.0 (libvips CVE-2026-33327/33328/35590/35591, #675 — already satisfied transitively by next@16.3.0's optional dep `sharp: ^0.35.3`, but the override survives any future `next` downgrade), deepmerge-ts ^8.0.0 (GHSA-ggr8-5vv4-36mx stack-exhaustion — pulled in by @prisma/config <=6.13.0-dev.1 and the transitive prisma <=7.10.0-integration-fix-prisma-publish-token.1, #761), mysql2 ^3.22.0 (GHSA-3f6p-5ww8-9rcr plaintext-credential leak via mysql_clear_password auth-plugin downgrade — pulled in by the transitive prisma >=6.20.0-dev.1 / <=7.10.0, #897), effect ^3.22.1 (GHSA-7589-6fvf-x4pw / CVE-2026-121707 ReDoS in Schema.TemplateLiteral compiled regex — effect is not a Dispatch dependency; it is transitive through @prisma/config 7.10.1, which pins it exactly at 3.20.0, and no prisma release can carry the patch today: 7.10.1 is the newest 7.x and 8.x is release-candidate only; #1670. The override is a temporary security compatibility shim scoped to that consumer, not a global pin, so the vulnerable copy resolves to a patched 3.x release without forcing unrelated consumers. It must remain on Effect 3.x while Prisma 7's config package depends on Effect 3 APIs (`Either`, `Schema.decodeUnknownEither`): effect 4 removed both and breaks Prisma CLI config loading. Remove this override once a stable Prisma release ships a patched, effect-4-compatible dependency itself. `renovate.json` blocks Renovate from major-bumping this override past 3.x). npm validates every entry of `overrides` strictly, so this rationale lives at the top level rather than inside the `overrides` block.",
+    "audit": "The audit gate scopes to production dependencies. .npmrc sets include=dev so npm ci installs devDependencies for lint/test, and npm's include set overrides --omit, which silently pulled the dev tree into `npm audit --omit=dev` — the dev-only braces advisory GHSA-vfj7-8cjw-p6xm (all versions, no patched release, reached via eslint-config-next -> fast-glob -> micromatch) turned that latent bug red on main (#1166). The explicit CLI --include=prod replaces the .npmrc include value so --omit=dev takes effect; production and optional dependencies remain fully in scope (verified: a prod-installed vulnerable package is still reported). Guarded by package-audit.test.ts."
+  },
+  "overrides": {
+    "postcss": "^8.5.10",
+    "sharp": "^0.35.0",
+    "deepmerge-ts": "^8.0.0",
+    "mysql2": "^3.22.0",
+    "@prisma/config": {
+      "effect": "^3.22.1"
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "unrs-resolver@1.12.2": true,
+    "@prisma/engines@7.10.1": true,
+    "prisma@7.10.1": true
+  }
+}
