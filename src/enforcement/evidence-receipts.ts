@@ -1580,16 +1580,6 @@ function dependencyReceiptCoverage(
       unverified.push(receipt);
     }
   }
-  if (verified.length === 0) {
-    // Nothing verified covers any cell. The disclosed gap is still per-cell:
-    // an aggregate row must not read as one undifferentiated failure when the
-    // scope names several packages (#1822).
-    return {
-      state: unverified.length > 0 ? "receipt-unverified" : "receipt-absent",
-      receipts: [],
-      uncoveredCells: uncoveredCellIdentities(kinds, scope),
-    };
-  }
   const uncovered: Array<{ kind: DependencyEvidenceObligation; entry: DependencyScopeEntry }> = [];
   for (const [index, entry] of scope.entries()) {
     for (const kind of kinds) {
@@ -1597,6 +1587,15 @@ function dependencyReceiptCoverage(
     }
   }
   if (uncovered.length === 0) return { state: "receipt-backed", receipts: verified, uncoveredCells: [] };
+  if (verified.length === 0) {
+    return {
+      state: unverified.length > 0 ? "receipt-unverified" : "receipt-absent",
+      receipts: [],
+      uncoveredCells: uncovered.slice(0, MAX_UNCOVERED_CELLS)
+        .map((cell) => uncoveredCellIdentity(cell.kind, cell.entry))
+        .filter((cell): cell is string => cell !== null),
+    };
+  }
   // An uncovered cell that the verified receipts plus an unverified
   // acquisition WOULD cover keeps `receipt-unverified`; verified-but-
   // partial coverage is a mismatch.
@@ -1611,23 +1610,6 @@ function dependencyReceiptCoverage(
       .map((cell) => uncoveredCellIdentity(cell.kind, cell.entry))
       .filter((cell): cell is string => cell !== null),
   };
-}
-
-/** The per-cell gap identities for a row whose receipts cover nothing:
- * every demanded kind × every trusted scope entry, bounded. */
-function uncoveredCellIdentities(
-  kinds: readonly DependencyEvidenceObligation[],
-  scope: readonly DependencyScopeEntry[],
-): readonly string[] {
-  const cells: string[] = [];
-  for (const entry of scope) {
-    for (const kind of kinds) {
-      if (cells.length >= MAX_UNCOVERED_CELLS) return cells;
-      const cell = uncoveredCellIdentity(kind, entry);
-      if (cell !== null) cells.push(cell);
-    }
-  }
-  return cells;
 }
 
 function supportedIdentityReceipts(

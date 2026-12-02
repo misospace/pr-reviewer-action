@@ -44,7 +44,8 @@ type WorkspaceManifest = { path: string; text: string };
 type Inventory = { packages: LockPackage[]; roots: Record<string, string>; workspaces: Map<string, Record<string, string>>; links: Map<string, string> };
 const MAX_SNAPSHOT_BYTES = 1024 * 1024;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-const RANGE_TOKEN = /^(?:\*|(?:\^|~|>=|>|<=|<|=)?\s*(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*|x|X|\*))?(?:\.(?:0|[1-9]\d*|x|X|\*))?(?:-[0-9A-Za-z.-]+)?(?:\s+(?:\^|~|>=|>|<=|<|=)?\s*(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*|x|X|\*))?(?:\.(?:0|[1-9]\d*|x|X|\*))?(?:-[0-9A-Za-z.-]+)?)*)$/;
+const RANGE_VERSION = /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*|[xX*])){0,2}(?:-[0-9A-Za-z.-]+)?$/;
+const RANGE_OPERATORS = new Set(["^", "~", ">=", ">", "<=", "<", "="]);
 
 function object(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -66,7 +67,20 @@ function validPackageName(name: string): boolean {
   return /^(?:@[a-z0-9._~-]+\/[a-z0-9._~-]+|[a-z0-9._~-]+)$/i.test(name) && !name.includes("..") && !name.endsWith(".");
 }
 function validRange(value: string): boolean {
-  return !/^(?:npm:|file:|link:|workspace:|git\+|https?:|github:|\.)/i.test(value) && value.split(/\s*\|\|\s*/).length <= 16 && value.split(/\s*\|\|\s*/).every((part) => RANGE_TOKEN.test(part));
+  if (value.length > 1024 || /^(?:npm:|file:|link:|workspace:|git\+|https?:|github:|\.)/i.test(value)) return false;
+  const alternatives = value.split("||");
+  if (alternatives.length > 16) return false;
+  return alternatives.every((part) => {
+    const tokens = part.trim().split(/\s+/);
+    for (let i = 0; i < tokens.length; i++) {
+      let token = tokens[i]!;
+      if (RANGE_OPERATORS.has(token)) token = tokens[++i] ?? "";
+      else if (token.startsWith(">=") || token.startsWith("<=")) token = token.slice(2);
+      else if (RANGE_OPERATORS.has(token[0] ?? "")) token = token.slice(1);
+      if (token !== "*" && !RANGE_VERSION.test(token)) return false;
+    }
+    return true;
+  });
 }
 function packageNameFromPath(path: string): string | null {
   const parts = path.split("/");

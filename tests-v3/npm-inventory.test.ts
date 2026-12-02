@@ -177,3 +177,14 @@ test("rejects unresolved direct declarations and malformed JSON", () => {
   assert.deepEqual(result, { ok: false, error: "unresolved_direct_dependency" });
   assert.equal(inventoryNpmSnapshots(input("{", "{}", "{}", "{}")).ok, false);
 });
+
+test("adversarial dependency ranges are bounded and rejected", () => {
+  for (const range of ["^" + " ".repeat(200000) + "!", "1" + ".0".repeat(10000) + "!", "1.0.0 || ".repeat(10000), "1.0.0-" + "a".repeat(100000) + "!"]) {
+    const result = inventoryNpmSnapshots(input(lock({ "node_modules/astro": pkg("astro", "4.0.0") }, 3, range), lock({ "node_modules/astro": pkg("astro", "4.0.0") }, 3, range), manifest(range), manifest(range)));
+    assert.equal(result.ok, false);
+  }
+  for (const range of ["^4.0.0", ">= 4.0.0 <5.0.0", "1.x || ~2.0.0", "*"]) {
+    const result = inventoryNpmSnapshots(input(lock({ "node_modules/astro": pkg("astro", "4.0.0") }, 3, range), lock({ "node_modules/astro": pkg("astro", "4.0.0") }, 3, range), manifest(range), manifest(range)));
+    assert.equal(result.ok, true, range);
+  }
+});
