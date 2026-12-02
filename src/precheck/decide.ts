@@ -1,5 +1,5 @@
 import type { PlatformReadAdapter } from "../platform/types.js";
-import type { ExternalCheck } from "../platform/normalize.js";
+import { ciGatingChecks, type ExternalCheck } from "../platform/normalize.js";
 import { ownerMatchesIdentity, type IdentityResolution, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
 import { deriveDraftState, deriveIsFork, derivePrState, normalizePrIdentity } from "../platform/pr.js";
 import { resolvePlatform } from "../platform/resolve.js";
@@ -87,8 +87,11 @@ export function evaluatePrecheck(
 /** Fold normalized external checks into one verdict-relevant conclusion
  * (#812): `failure` when any check failed, `pending` when none failed but
  * some are incomplete, `success` when every check passed, `none` when no
- * external check ran. The same states `checkRunState`/`statusState` emit. */
-export function externalChecksConclusion(checks: readonly ExternalCheck[]): "success" | "failure" | "pending" | "none" {
+ * external check ran. The same states `checkRunState`/`statusState` emit.
+ * An independent reviewer's rows (code scanning) are not CI and never enter
+ * the fold (`ciGatingChecks`). */
+export function externalChecksConclusion(allChecks: readonly ExternalCheck[]): "success" | "failure" | "pending" | "none" {
+  const checks = ciGatingChecks(allChecks);
   let sawPending = false;
   let sawSuccess = false;
   for (const check of checks) {

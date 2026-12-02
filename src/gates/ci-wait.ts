@@ -14,7 +14,7 @@ import { GitHubAdapter } from "../platform/github.js";
 import { GitLabAdapter } from "../platform/gitlab.js";
 import { gitlabTokenFromEnv } from "../platform/gitlab-auth.js";
 import { jqCompact } from "../platform/jq.js";
-import { forgejoSelfRunOrigin, type ExternalCheck } from "../platform/normalize.js";
+import { ciGatingChecks, forgejoSelfRunOrigin, type ExternalCheck } from "../platform/normalize.js";
 import { declaredFamilyForge, resolvePlatform } from "../platform/resolve.js";
 import { requireImplementedBackend } from "../platform/tangled.js";
 import type { ExternalChecksOptions, PlatformReadAdapter } from "../platform/types.js";
@@ -479,7 +479,9 @@ export async function runCiWait(deps: CiWaitDeps): Promise<number> {
 
   const finalize = (state: string): never => {
     renderEvidence(state);
-    const evidenceLine = renderCiEvidenceOutput(sha, state, checks ?? []);
+    // The machine evidence carries the CI the state was folded from; an
+    // independent reviewer's row is context only (the table above).
+    const evidenceLine = renderCiEvidenceOutput(sha, state, ciGatingChecks(checks ?? []));
     if (evidenceLine !== "") output(evidenceLine);
     output(`ci_status_final=${state}`);
     output("ci_status_skipped=false");
@@ -560,9 +562,13 @@ export async function runCiWait(deps: CiWaitDeps): Promise<number> {
         continue;
       }
 
-      const total = checks.length;
-      const pending = checks.filter((check) => check.state === "pending").length;
-      const failed = checks.filter((check) => check.state === "failure").length;
+      // An independent reviewer's check (code scanning) is not this
+      // repository's CI: it stays listed in the context, but the gate neither
+      // waits for it nor reads its conclusion as the CI state.
+      const gating = ciGatingChecks(checks);
+      const total = gating.length;
+      const pending = gating.filter((check) => check.state === "pending").length;
+      const failed = gating.filter((check) => check.state === "failure").length;
 
       if (failed > 0) {
         log(`Detected ${failed} failed check(s) — treating as failure`);

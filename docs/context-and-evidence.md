@@ -302,7 +302,13 @@ run reviews in an isolated environment.
 Set `ci-status-check: true` to wait for all CI checks to reach a terminal
 state before the AI review starts, so the review considers final results
 instead of in-progress ones. This needs the `checks: read` permission —
-without it, CI evidence is silently skipped. On Forgejo, auto-discovery first
+without it, CI evidence is silently skipped. One kind of check is not
+waited for: GitHub code scanning (check runs posted by the
+`github-advanced-security` app, such as the `CodeQL` rollup). It is an
+independent automated reviewer rather than the repository's CI, so it is
+listed for context but neither holds the wait nor counts toward the CI
+state. Every other check — Actions jobs, third-party CI apps, commit
+statuses — is awaited with no configuration. On Forgejo, auto-discovery first
 uses `FORGEJO_RUN_NUMBER` or `GITHUB_RUN_NUMBER` to find a pending status whose
 URL is scoped to this repository and the runner's origin (`FORGEJO_API_URL`, or
 `GITHUB_SERVER_URL` fallback). It excludes that status only when the run-jobs
