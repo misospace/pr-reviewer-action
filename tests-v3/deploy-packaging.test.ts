@@ -645,14 +645,14 @@ test("#1712: executor-mode token projection uses the bjw-s common 5.x `pod` key,
   assert.match(
     workflow,
     new RegExp(
-      String.raw`${deploymentScope} [^\n]*\| grep -q "automountServiceAccountToken: true"`,
+      String.raw`${deploymentScope} [^\n]*\| grep "automountServiceAccountToken: true" > /dev/null`,
     ),
     "charts.yaml must pin the kubernetes-executor render assertion (Deployment automount true)",
   );
   assert.match(
     workflow,
     new RegExp(
-      String.raw`if ${deploymentScope} [^\n]*\| grep -q "automountServiceAccountToken: true"; then`,
+      String.raw`if ${deploymentScope} [^\n]*\| grep "automountServiceAccountToken: true" > /dev/null; then`,
     ),
     "charts.yaml must pin the controller-only render assertion (Deployment automount stays false)",
   );
@@ -740,53 +740,53 @@ test("#1725/#1737: every executor mode injects the fix-roots claim-root init con
   const workflow = read(".github/workflows/charts.yaml");
   assert.ok(
     workflow.includes(
-      `awk '/^kind: Deployment$/,0' /var/tmp/render-kubernetes-executor.yaml | grep -q "name: fix-roots"`,
+      `awk '/^kind: Deployment$/,0' /var/tmp/render-kubernetes-executor.yaml | grep "name: fix-roots" > /dev/null`,
     ),
     "charts.yaml must pin the fix-roots render assertion for the Kubernetes executor",
   );
   assert.ok(
     workflow.includes(
-      String.raw`| tr '\n' ' ' | tr -s ' ' | grep -Eq 'chown 1000:65532 .* && chmod 2750 '`,
+      String.raw`| tr '\n' ' ' | tr -s ' ' | grep -E 'chown 1000:65532 .* && chmod 2750 ' > /dev/null`,
     ),
     "charts.yaml must pin the exact chown/chmod 2750 fix command in the Kubernetes-executor Deployment",
   );
   assert.ok(
     workflow.includes(
-      `awk '/^kind: Deployment$/,0' /var/tmp/render-controller-only.yaml | grep -q "name: fix-roots"`,
+      `awk '/^kind: Deployment$/,0' /var/tmp/render-controller-only.yaml | grep "name: fix-roots" > /dev/null`,
     ),
     "charts.yaml must pin the fix-roots render assertion for controller-only mode",
   );
   assert.ok(
     workflow.includes(
-      String.raw`| tr '\n' ' ' | tr -s ' ' | grep -Eq 'chown 1000:65532 .* && chmod 0750 '`,
+      String.raw`| tr '\n' ' ' | tr -s ' ' | grep -E 'chown 1000:65532 .* && chmod 0750 ' > /dev/null`,
     ),
     "charts.yaml must pin the exact chown/chmod 0750 fix command in the controller-only Deployment",
   );
   assert.ok(
-    workflow.includes(`grep -Eq 'chmod 2750 '; then`),
+    workflow.includes(`grep -E 'chmod 2750 ' > /dev/null; then`),
     "charts.yaml must pin the controller-only rejection of the Kubernetes-mode setgid shape",
   );
   // Review follow-ups (#1736): CI must pin that fix-roots actually receives
   // the claim-root mounts, that an operator-defined init container
   // coexists with fix-roots, and that a list-shaped initContainers refuses.
   assert.ok(
-    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/runs' /var/tmp/render-init-section.yaml | grep -q 'name: runs'`),
+    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/runs' /var/tmp/render-init-section.yaml | grep 'name: runs' > /dev/null`),
     "charts.yaml must pin the runs mount on fix-roots",
   );
   assert.ok(
-    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/cache' /var/tmp/render-init-section.yaml | grep -q 'name: workspace-cache'`),
+    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/cache' /var/tmp/render-init-section.yaml | grep 'name: workspace-cache' > /dev/null`),
     "charts.yaml must pin the workspace-cache mount on fix-roots",
   );
   assert.ok(
-    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/runs' /var/tmp/render-controller-only-init-section.yaml | grep -q 'name: runs'`),
+    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/runs' /var/tmp/render-controller-only-init-section.yaml | grep 'name: runs' > /dev/null`),
     "charts.yaml must pin the controller-only runs mount on fix-roots",
   );
   assert.ok(
-    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/cache' /var/tmp/render-controller-only-init-section.yaml | grep -q 'name: workspace-cache'`),
+    workflow.includes(`grep -A1 'mountPath: /var/lib/pr-reviewer/cache' /var/tmp/render-controller-only-init-section.yaml | grep 'name: workspace-cache' > /dev/null`),
     "charts.yaml must pin the controller-only workspace-cache mount on fix-roots",
   );
   assert.ok(
-    workflow.includes(`awk '/initContainers:/,/containers:/' /var/tmp/render-operator-init.yaml | grep -q 'name: operator-init'`),
+    workflow.includes(`awk '/initContainers:/,/containers:/' /var/tmp/render-operator-init.yaml | grep 'name: operator-init' > /dev/null`),
     "charts.yaml must pin operator-defined init container preservation",
   );
   assert.ok(
@@ -1090,7 +1090,7 @@ test("#1767: standard shared storage is declared once and derived; ambiguous top
     assert.ok(workflow.includes(message), `charts.yaml must pin the fail-closed guard: ${message}`);
   }
   assert.ok(
-    workflow.includes(`grep -A1 'mountPath: /data/runs' /var/tmp/render-relocated-init-section.yaml | grep -q 'name: runs'`),
+    workflow.includes(`grep -A1 'mountPath: /data/runs' /var/tmp/render-relocated-init-section.yaml | grep 'name: runs' > /dev/null`),
     "charts.yaml must pin the relocated-root single-source render",
   );
   assert.ok(
