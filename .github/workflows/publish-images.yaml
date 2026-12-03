@@ -165,7 +165,7 @@ jobs:
             case "$GIT_REF" in
               refs/tags/*)
                 version="${REF_NAME#v}"
-                if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+                if ! printf '%s' "$version" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' > /dev/null; then
                   echo "::error::release tag ${REF_NAME} is not v<major>.<minor>.<patch>; refusing to derive a release alias."
                   exit 1
                 fi
