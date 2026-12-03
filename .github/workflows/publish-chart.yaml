@@ -109,7 +109,7 @@ jobs:
           # are REFUSED — the release contract is a vX.Y.Z release, and a
           # pre-release chart publish would be a deliberate separate
           # versioning design, never an implicit alias of this guard.
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! printf '%s' "$version" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' > /dev/null; then
             echo "::error::release tag ${TAG} is not a plain vX.Y.Z SemVer release (no prerelease/build suffixes); refusing to publish."
             exit 1
           fi
@@ -202,7 +202,7 @@ jobs:
           # authorization failure reports "basic credential not found",
           # which must never read as absence. Anything else (auth, TLS,
           # network, an unexpected OCI error) refuses the run.
-          if ! printf '%s\n' "$out" | grep -Eq ': not found|manifest unknown|name unknown'; then
+          if ! printf '%s\n' "$out" | grep -E ': not found|manifest unknown|name unknown' > /dev/null; then
             echo "registry answer for ${CHART_REF}:${CHART_VERSION}:" >&2
             printf '%s\n' "$out" >&2
             echo "::error::cannot confirm that ${CHART_REF}:${CHART_VERSION} is absent; refusing to push over uncertain registry state."
