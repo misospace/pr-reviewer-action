@@ -3876,12 +3876,14 @@ function gitInit(dir: string): void {
 
 /** #810/#1636: one budget-exhausted native-loop run that leaves a changed
  * file unread, closing with the given verdict object. */
-async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise<{
+async function runBudgetStoppedReview(verdict: Record<string, unknown>, closingVerdictFails = false): Promise<{
   result: Awaited<ReturnType<typeof runReview>>;
   harness: Record<string, unknown>;
   api: MinimalPublishApi;
   /** The closing verdict request's body, exactly as it reached the model. */
   verdictRequest: string;
+  /** The standard review request sent after a failed closing verdict. */
+  recoveryRequest: string;
 }> {
   // #921: the small README diff sits in the corpus whole and is credited
   // without a read, so the gap comes from a large docs file whose diff the
@@ -3894,9 +3896,17 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
   const rawDiff = `diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n` + bigDiff;
   let calls = 0;
   let verdictRequest = "";
+  let recoveryRequest = "";
   const server = await startMockServer((_req, body, res) => {
     calls += 1;
     res.setHeader("Content-Type", "application/json");
+    if (closingVerdictFails && calls === 2) {
+      verdictRequest = String(body);
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: { message: "rejected" } }));
+      return;
+    }
+    if (closingVerdictFails && calls === 3) recoveryRequest = String(body);
     if (calls === 1) {
       // One read of a file the PR did not change, then the budget (1) is spent.
       res.end(JSON.stringify({
@@ -3906,13 +3916,13 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
       }));
       return;
     }
-    verdictRequest = String(body);
+    if (!closingVerdictFails) verdictRequest = String(body);
     res.end(verdictBody(verdict));
   });
   const { runDir, cleanup } = withRunDir();
   try {
     writeFileSync(join(runDir, "README.md"), "hello\nworld\n");
-    writeFileSync(join(runDir, "OTHER.md"), "unrelated\n");
+    writeFileSync(join(runDir, "OTHER.md"), "unrelated EVIDENCE-SENTINEL\n");
     gitInit(runDir);
     const result = await runReview({
       env: { GITHUB_OUTPUT: join(runDir, "gh-output.txt"), IS_FORK_PR: "false" },
@@ -3947,7 +3957,7 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>): Promise
     const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.json"), "utf8")) as Record<string, unknown>;
     const api = await publishRunHandoff(result);
     assertDispositionAgreement(result, api);
-    return { result, harness, api, verdictRequest };
+    return { result, harness, api, verdictRequest, recoveryRequest };
   } finally {
     await server.close();
     cleanup();
@@ -3995,6 +4005,20 @@ test("#1636 control: the same budget stop withholds approval when the reviewer d
   assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "reviewer_declared_unknown"));
   assert.equal(api.submitted[0]!.event, "COMMENT");
   assert.match(result.marker, /"review_result":"partial"/);
+});
+
+test("a failed closing verdict recovers through a standard review that still carries the investigation's evidence", async () => {
+  const { result, harness, api, verdictRequest, recoveryRequest } = await runBudgetStoppedReview(baseVerdict({ material_unknowns: null }), true);
+  assert.ok(verdictRequest.includes("EVIDENCE-SENTINEL"), "the closing turn held the tool result");
+  assert.equal(harness.native_loop_verdict_status, "fallback");
+  assert.deepEqual((harness.native_loop_verdict_failed_attempts as Array<{ reason: string; status: number }>).map((f) => [f.reason, f.status]), [["http_status", 400]]);
+  // The corpus is rebuilt after the harness, so the recovery request carries
+  // the executed call and its result, and the harness's own gap record.
+  assert.ok(recoveryRequest.includes("Tool 1: read_file"));
+  assert.ok(recoveryRequest.includes("EVIDENCE-SENTINEL"));
+  assert.ok(recoveryRequest.includes("docs/big-guide.md"));
+  assert.equal(result.outputs.verdict, "approve");
+  assert.equal(api.submitted[0]!.event, "APPROVE");
 });
 
 test("#930: primary review grants corpus-diff credit through the primary artifact slot", async () => {

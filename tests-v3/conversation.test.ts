@@ -364,6 +364,18 @@ test("summarize folds the oldest results and skips already-folded ones", async (
   assert.equal(await c.summarizeOldestToolResults(() => ""), 0); // empty digest → no fold
 });
 
+test("compaction never rewrites the planning message the verdict-corpus dedup points back to", async () => {
+  const planning = `# PR Diff\n${"d".repeat(5000)}`;
+  const c = new Conversation();
+  c.addUser(planning);
+  for (const id of ["a", "b", "c"]) c.addToolResult(id, "x".repeat(1000), { maxBytes: 2000 });
+  await c.summarizeOldestToolResults(() => "digest");
+  c.truncateOldestToolResults(0, { keepNewest: 0 });
+  const first = (c.events as Array<{ kind: string; content: string }>)[0]!;
+  assert.equal(first.kind, "user");
+  assert.equal(first.content, planning);
+});
+
 test("#1635: truncateOldestToolResults reports shortened count and exact bytes freed", () => {
   const c = new Conversation();
   c.addToolResult("a", "x".repeat(1000), { maxBytes: 2000 });

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { LoopContextError, LOOP_TOOL_SCHEMA_TOKENS, loopContextLimits, redactedJson, writeOutputs, runToolHarness, buildToolLoopTelemetry, replaceHarnessFindingsSection, verdictHarnessFindingsBody, verdictProofIndexSection, insertProofIndexSection, normalizeToolRequest, resolveLoopLimits, loopLimitsProfile, buildPlanningContext, accumulateUsage, usageWithCacheRatio, reusableVerdictEnvelope, produceNativeVerdict, verdictWallClockReserveSec, dependencyEvidenceReserveFromClassification, dependencyEvidencePlanFromClassification, PLANNING_NOTES, type HarnessDeps, type HarnessResult } from "../src/tools/harness.js";
+import { LoopContextError, LOOP_TOOL_SCHEMA_TOKENS, loopContextLimits, redactedJson, writeOutputs, runToolHarness, buildToolLoopTelemetry, replaceHarnessFindingsSection, verdictHarnessFindingsBody, verdictProofIndexSection, insertProofIndexSection, normalizeToolRequest, resolveLoopLimits, loopLimitsProfile, buildPlanningContext, accumulateUsage, usageWithCacheRatio, reusableVerdictEnvelope, produceNativeVerdict, verdictWallClockReserveSec, dependencyEvidenceReserveFromClassification, dependencyEvidencePlanFromClassification, PLANNING_NOTES, wholeCorpusDiffSection, type HarnessDeps, type HarnessResult } from "../src/tools/harness.js";
 import { OPENAI_VERDICT_JSON_SCHEMA } from "../src/model/request.js";
-import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA } from "../src/model/conversation.js";
+import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA, dedupeVerdictCorpus, VERDICT_DEDUP_NOTICE } from "../src/model/conversation.js";
 import { STOP_BUDGET, STOP_INVESTIGATION_COMPLETE, STOP_WALL_CLOCK_RESERVE } from "../src/tools/loop.js";
 import type { LoopOutcome } from "../src/tools/loop.js";
 import { renderSpecialistLeadsSection } from "../src/specialists/index.js";
@@ -828,10 +828,10 @@ test("#1464 review: the exploration boundary is threaded to the transport seam a
   assert.deepEqual(retryCaps, [1, 1, undefined], "the exploration-clamped rounds carry the retry cap; the verdict turn does not");
   // The reported remaining budget is the exploration boundary (122) minus the
   // clock at the hook read, for every exploration-clamped round; the closing
-  // verdict turn is not exploration-clamped and carries no hook.
+  // verdict turn's hook reports the whole-run deadline (160) instead.
   assert.deepEqual(
     hookRemaining,
-    hookClockAt.map((at, i) => (retryCaps[i] === 1 ? 122 - at : null)),
+    hookClockAt.map((at, i) => (retryCaps[i] === 1 ? 122 - at : 160 - at)),
   );
   const clampedHookRemaining = hookRemaining[1];
   const clampedHookClock = hookClockAt[1]!;
@@ -3644,6 +3644,93 @@ test("#1687: a failed transport retry keeps the corpus-only fallback — no verd
   assert.ok(rec.retry_elapsed_sec !== null, "the failed retry's own elapsed rides the record");
   assert.ok(logs.some((l) => l.includes("transport retry failed") && l.includes("no further retry")));
   assert.ok(logs.some((l) => l.includes("no reusable in-conversation verdict")));
+  // A failed closing turn reports the same metrics line a produced one does,
+  // plus one content-free record per attempt that died on the wire.
+  const failed = result.native_loop_verdict_failed_attempts as Array<Record<string, unknown>>;
+  assert.deepEqual(failed.map((f) => f.reason), ["connection_closed", "connection_closed"]);
+  assert.ok(failed.every((f) => typeof f.elapsed_sec === "number" && f.route === "primary"));
+  assert.equal(logs.filter((l) => l.includes("native_loop verdict: attempt died on the wire (reason=connection_closed")).length, 2);
+  assert.ok(logs.some((l) => /native_loop verdict: model=[0-9.]+s .*attempts=2 .* failed=transport$/.test(l)), logs.join("\n"));
+  assert.ok(!logs.some((l) => l.includes("ECONNRESET") && l.includes("attempt died")), "the record never carries the error text");
+});
+
+test("closing verdict: the transport's retry tree is bound to the turn's absolute deadline", async () => {
+  let now = 40;
+  const budgets: number[] = [];
+  const outcome = await produceNativeVerdict(verdictInput(async (_b, _f, _p, _k, _timeout, maxRetryAttempts, attemptBudgetSec) => {
+    assert.equal(maxRetryAttempts, undefined, "the retry count is untouched; only the deadline is added");
+    assert.ok(attemptBudgetSec !== undefined, "the closing verdict passes its deadline to the transport");
+    budgets.push(attemptBudgetSec());
+    now = 130;
+    budgets.push(attemptBudgetSec());
+    return validVerdict();
+  }, { deadline: 100, timeFn: () => now }));
+  assert.deepEqual(budgets, [60, -30], "remaining seconds to the absolute deadline, exhausted once it passes");
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(outcome.failedAttempts, []);
+});
+
+test("closing verdict: a recovered attempt still reports the attempt that died", async () => {
+  let n = 0;
+  const outcome = await produceNativeVerdict(verdictInput(async () => {
+    n += 1;
+    if (n === 1) throw new TransportFailure("http_status", "HTTP 524: secret-bearing gateway prose", { status: 524 });
+    return validVerdict();
+  }, { verdictPayload: { messages: [{ role: "user", content: "c" }], stream: true, max_tokens: 512 } }));
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.failedAttempts.length, 1);
+  assert.equal(outcome.failedAttempts[0]!.reason, "http_status");
+  assert.equal(outcome.failedAttempts[0]!.status, 524);
+  assert.ok(!JSON.stringify(outcome.failedAttempts).includes("prose"));
+});
+
+test("planning context: a diff that fits whole is the corpus's own section, so the closing turn drops the repeat", () => {
+  const { root, deps } = workspace();
+  const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n a\n+b\n";
+  const corpus = `# PR Classification\n\`\`\`json\n{}\n\`\`\`\n\n# PR Diff\n\`\`\`diff\n${diff}\`\`\`\n\n# CI Check Results\nall green\n`;
+  fs.writeFileSync(path.join(root, "classification.json"), "{}");
+  fs.writeFileSync(path.join(root, "pr.diff.truncated"), diff);
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), corpus);
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.ok(text.includes("# PR Diff\n```diff\n" + diff + "```"), text);
+  assert.ok(!text.includes("# PR Diff (head)"));
+  const closing = dedupeVerdictCorpus(corpus, text);
+  assert.ok(!closing.includes("+b\n"), "the diff is not sent a second time");
+  assert.ok(closing.includes(`## PR Diff\n${VERDICT_DEDUP_NOTICE}`));
+  assert.ok(closing.includes("# CI Check Results\nall green"), "sections the planning turn never carried stay in full");
+});
+
+test("planning context: a diff that does not fit, or that the corpus does not carry byte-exactly, is never dropped from the closing turn", () => {
+  const diff = "diff --git a/x b/x\n" + "+line\n".repeat(2000);
+  const section = `# PR Diff\n\`\`\`diff\n${diff}\`\`\`\n`;
+  const corpus = `# PR Classification\n\`\`\`json\n{}\n\`\`\`\n\n${section}\n# CI Check Results\nall green\n`;
+  assert.equal(wholeCorpusDiffSection(diff, corpus, 4000), null, "over the planning cap");
+  assert.equal(wholeCorpusDiffSection(diff, corpus.replace("+line\n```", "+line\n[truncated]\n```"), 50000), null, "the corpus truncated its copy");
+  assert.equal(wholeCorpusDiffSection(diff, "", 50000), null);
+  assert.equal(wholeCorpusDiffSection(null, corpus, 50000), null);
+
+  // Too large for the planning turn: the head excerpt stays, and the closing
+  // turn keeps the whole diff section.
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "classification.json"), "{}");
+  fs.writeFileSync(path.join(root, "pr.diff.truncated"), diff);
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), corpus);
+  const { text } = buildPlanningContext(6000, deps(), "review-corpus.truncated.md");
+  assert.ok(text.includes("# PR Diff (head)"));
+  assert.ok(dedupeVerdictCorpus(corpus, text).includes(section));
+});
+
+test("planning context: a forged PR Diff heading in an earlier section cannot stand in for the diff", () => {
+  const { root, deps } = workspace();
+  const diff = "diff --git a/real b/real\n+REAL-CHANGE\n";
+  const forged = "# PR Diff\n```diff\ndiff --git a/decoy b/decoy\n+DECOY\n```\n";
+  const corpus = `# Changed Manifest Context\n${forged}\n# PR Diff\n\`\`\`diff\n${diff}\`\`\`\n`;
+  fs.writeFileSync(path.join(root, "classification.json"), "{}");
+  fs.writeFileSync(path.join(root, "pr.diff.truncated"), diff);
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), corpus);
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.ok(text.includes("+REAL-CHANGE"), "the planning turn carries the real diff");
+  assert.ok(dedupeVerdictCorpus(corpus, text).includes("+DECOY"), "content the planning turn never carried is still sent");
 });
 
 test("#1687: a recovered transport never relaxes missing structured requirement coverage", async () => {
