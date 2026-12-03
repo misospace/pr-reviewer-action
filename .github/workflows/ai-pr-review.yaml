@@ -318,14 +318,21 @@ jobs:
 
       - name: Export review diagnostics
         id: diagnostics
-        # Diagnostic only: an allowlisted investigation trace (no prompts,
-        # responses, tool-result contents or credentials), exported for
-        # failed and incomplete reviews too. Neither step can change the job
-        # result. The step holds no secret; untrusted values arrive via env.
+        # Diagnostic only, and the artifact is PUBLIC: the trace holds only
+        # harness numbers, closed-vocabulary tokens and paths that exactly
+        # name a tracked file of this public checkout; all other text is
+        # reduced to its size. Exported for failed and incomplete reviews
+        # too. Neither step can change the job result. The step holds no
+        # secret; untrusted values arrive via env.
         if: ${{ always() && steps.review.outcome != 'skipped' && steps.review.outcome != '' }}
         continue-on-error: true
         env:
           DIAG_REPOSITORY: ${{ github.repository }}
+          # Paths are exported only when the forge reports the repository public.
+          DIAG_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          DIAG_MODEL_PRIMARY: ${{ vars.PRIMARY_MODEL }}
+          DIAG_MODEL_FALLBACK: ${{ vars.FALLBACK_MODEL }}
+          DIAG_MODEL_SMART: ${{ vars.SMART_MODEL }}
           DIAG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           DIAG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DIAG_HEAD_SHA: ${{ github.event.pull_request.head.sha || steps.pr-gate.outputs.head_sha }}
@@ -351,7 +358,8 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/review-diagnostics"
           npx --no-install esbuild scripts/export-review-diagnostics.ts --bundle --platform=node --format=cjs --log-level=warning --outfile="$RUNNER_TEMP/export-review-diagnostics.cjs"
-          node "$RUNNER_TEMP/export-review-diagnostics.cjs" "$run_dir" "$RUNNER_TEMP/review-diagnostics/review-diagnostics.json"
+          git ls-files -z > "$RUNNER_TEMP/review-diagnostics-tracked-paths"
+          node "$RUNNER_TEMP/export-review-diagnostics.cjs" "$run_dir" "$RUNNER_TEMP/review-diagnostics/review-diagnostics.json" "$RUNNER_TEMP/review-diagnostics-tracked-paths"
 
       - name: Upload review diagnostics
         if: ${{ always() && steps.diagnostics.outcome == 'success' }}

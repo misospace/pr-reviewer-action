@@ -828,3 +828,9 @@ def test_diagnostics_export_step_holds_no_secret() -> None:
     # Untrusted step outputs reach the script through env, never shell text.
     run = _parsed_step(EXPORT_DIAGNOSTICS_STEP)["run"]
     assert "${{" not in run
+
+
+def test_diagnostics_paths_are_gated_on_forge_reported_visibility() -> None:
+    export = _parsed_step(EXPORT_DIAGNOSTICS_STEP)
+    assert export["env"]["DIAG_REPOSITORY_PRIVATE"] == "${{ github.event.repository.private }}"
+    assert "git ls-files -z" in export["run"]
