@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.11.2](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.1...source-v3.11.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **#1636:** stop vetoing approval on budget-stop coverage; one materiality bar for optional dependency evidence ([#1918](https://github.com/misospace/pr-reviewer-action/issues/1918)) ([9a0fb80](https://github.com/misospace/pr-reviewer-action/commit/9a0fb808acbc43c19be294c1e66a7b70d55dbf10))
+* **ci:** avoid grep quiet pipelines under pipefail ([#1924](https://github.com/misospace/pr-reviewer-action/issues/1924)) ([dced4a2](https://github.com/misospace/pr-reviewer-action/commit/dced4a2e991e5a16b3db900a35d68ff10802d65d))
+
+
+### Performance Improvements
+
+* **ci-gate:** do not wait on code-scanning checks ([#1919](https://github.com/misospace/pr-reviewer-action/issues/1919)) ([1cb5450](https://github.com/misospace/pr-reviewer-action/commit/1cb5450f3691ef5f7f3169a47b114f76294c6e8a))
+* **verdict:** bound closing-verdict retries to its deadline; stop re-sending the diff ([#1921](https://github.com/misospace/pr-reviewer-action/issues/1921)) ([e87ad42](https://github.com/misospace/pr-reviewer-action/commit/e87ad42e72a764a010a533e94331c76cf1a028e9))
+
 ## [3.11.1](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.0...source-v3.11.1) (2026-12-02)
 
 
