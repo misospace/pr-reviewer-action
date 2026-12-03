@@ -87,7 +87,9 @@ export const MATERIAL_DISPOSITION_CODES = [
    * unresolved (the structured counterpart of the Unknowns or Needs
    * Verification section, `ruledBy: "reviewer"`). The reviewer's own
    * materiality judgment: its answer could change the verdict, so the run
-   * can never certify an approval while it stands. A declaration whose
+   * can never certify an approval while it stands (a readable declaration
+   * beside a clean `approve` is the advisory `reviewer_open_question`
+   * instead). A declaration whose
    * `affects` citation names the location of an open blocker/major finding
    * the verification boundary never decided also undermines THAT finding's
    * categorical authority — upstream, per finding (`hasUnunderminedBlockingFinding`),
@@ -146,6 +148,9 @@ export const ADVISORY_DISPOSITION_CODES = [
    * (#1659). A partial investigation, not a capability failure — an
    * unusable execution stays MATERIAL `investigation_unavailable`. */
   "investigation_partial",
+  /** The reviewer approved with no open blocker/major finding and still
+   * named an unresolved question: disclosed to the reader, never a veto. */
+  "reviewer_open_question",
 ] as const;
 export type AdvisoryDispositionCode = (typeof ADVISORY_DISPOSITION_CODES)[number];
 

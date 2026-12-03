@@ -869,7 +869,7 @@ test("#1845: the declaration route defines material unknowns by current-head con
     /Declare an unresolved question you raise in the Unknowns or Needs Verification section there too only when it meets that bar/,
   );
   assert.doesNotMatch(VERDICT_USER_INSTRUCTION, /Needs Verification section there too, including/);
-  assert.equal(VERDICT_USER_INSTRUCTION.includes("declare a genuine material unknown even when your verdict is approve"), true);
+  assert.equal(VERDICT_USER_INSTRUCTION.includes("a question declared beside an approve verdict is disclosed to the reader and does not withhold the approval"), true);
   // Definition sits between the affects clause and the bridge: the model
   // reads the materiality test before the instruction that applies it.
   const affects = VERDICT_USER_INSTRUCTION.indexOf("affects (the path or path:LINE");

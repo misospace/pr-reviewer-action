@@ -193,7 +193,7 @@ function normalizeRequiredCheckDispositions(
 const MAX_MATERIAL_UNKNOWNS = 8;
 const MAX_MATERIAL_UNKNOWN_CHARS = 200;
 /** The fail-closed subject for a declaration the run cannot read. */
-const MATERIAL_UNKNOWNS_UNUSABLE = "material_unknowns present but unusable";
+export const MATERIAL_UNKNOWNS_UNUSABLE = "material_unknowns present but unusable";
 
 /**
  * #1835: normalize the model's declared materially-relevant unresolved

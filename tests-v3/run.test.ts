@@ -3985,16 +3985,19 @@ test("#810/#1636: a budget-exhausted loop with an approving reviewer publishes a
   assert.ok(!body.includes("Approval withheld"));
 });
 
-test("#1636 control: the same budget stop withholds approval when the reviewer declares the unread change material", async () => {
+test("an approving reviewer's declared question is disclosed and does not withhold the approval", async () => {
+  const subject = "The rewritten guide's upgrade steps were never read, so their correctness is unverified";
   const { result, api, verdictRequest } = await runBudgetStoppedReview(baseVerdict({
-    material_unknowns: [{ subject: "The rewritten guide's upgrade steps were never read, so their correctness is unverified", affects: "docs/big-guide.md" }],
+    material_unknowns: [{ subject, affects: "docs/big-guide.md" }],
   }));
   assert.ok(verdictRequest.includes("Changed files never read (1 of 2): `docs/big-guide.md`"));
   assert.equal(result.outputs.verdict, "approve");
-  assert.equal(result.finalDisposition?.kind, "incomplete");
-  assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "reviewer_declared_unknown"));
-  assert.equal(api.submitted[0]!.event, "COMMENT");
-  assert.match(result.marker, /"review_result":"partial"/);
+  assert.equal(result.finalDisposition?.kind, "approve");
+  assert.deepEqual(result.finalDisposition?.materialUnknowns, []);
+  assert.ok(result.finalDisposition?.advisoryDiagnostics.some((entry) => entry.code === "reviewer_open_question" && entry.subject === subject));
+  assert.equal(api.submitted[0]!.event, "APPROVE");
+  assert.match(api.submitted[0]!.body, /Reviewer open questions/);
+  assert.ok(api.submitted[0]!.body.includes(subject));
 });
 
 test("#930: primary review grants corpus-diff credit through the primary artifact slot", async () => {

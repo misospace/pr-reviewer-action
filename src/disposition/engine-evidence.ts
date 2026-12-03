@@ -36,7 +36,8 @@
  *   refutation → the proven count; an IN-SCOPE bare claim → a material
  *   unknown; an out-of-scope claim → disclosure only, never a veto).
  */
-import { isUnverifiedBlockingGrounding, underminedBlockingFindingIndexes } from "../enforcement/verdict-policy.js";
+import { isBlockingOpenFinding, isUnverifiedBlockingGrounding, underminedBlockingFindingIndexes } from "../enforcement/verdict-policy.js";
+import { MATERIAL_UNKNOWNS_UNUSABLE } from "../model/verdict.js";
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { foldOwnershipForDependencyQuestions, type FinalSettlementRow } from "../enforcement/settlement.js";
 import { dispositionEvidence, type DispositionEvidence } from "./final.js";
@@ -56,13 +57,17 @@ export interface DispositionEvidenceParts {
   /** #1835: the reviewer's declared materially-relevant unresolved
    * questions (the parser's fail-closed `material_unknowns` normalization).
    * Each becomes a MATERIAL `reviewer_declared_unknown` entry ruled by the
-   * reviewer; a declaration whose `affects` citation names the location of
+   * reviewer (see `reviewerVerdict` for the approve case); a declaration whose `affects` citation names the location of
    * an open blocker/major finding additionally discloses THAT finding as an
    * `unverified_blocking_claim` — the reviewer's own record then contradicts
    * that finding's categorical establishment, per finding. Absent/empty for
    * legacy artifacts and runs that declared nothing, keeping their evidence
    * bytes identical. */
   declaredMaterialUnknowns?: ReadonlyArray<DeclaredMaterialUnknown>;
+  /** The reviewer's own verdict. An `approve` with no open blocker/major
+   * finding turns its readable declarations into ADVISORY
+   * `reviewer_open_question` disclosures; absent keeps them material. */
+  reviewerVerdict?: string;
   /** The tool CAPABILITY failure reason (planning/execution error, every
    * call failed), or null. Never a call count. */
   toolCapabilityFailure: string | null;
@@ -311,8 +316,14 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
   // contradicts that finding's categorical establishment — that finding
   // alone, never review-wide.
   const declaredUnknowns = parts.declaredMaterialUnknowns ?? [];
+  // The verdict is the reviewer's materiality call: a question it approved over is disclosed, not a veto.
+  const approvedOver = parts.reviewerVerdict === "approve"
+    && !parts.findings.some((finding) => isBlockingOpenFinding((finding ?? {}) as never));
   for (const unknown of declaredUnknowns) {
-    evidence.push(dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", unknown.subject));
+    const disclosedOnly = approvedOver && unknown.subject !== MATERIAL_UNKNOWNS_UNUSABLE;
+    evidence.push(disclosedOnly
+      ? dispositionEvidence("reviewer_open_question", "reviewer", "advisory", unknown.subject)
+      : dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", unknown.subject));
   }
   for (const index of underminedBlockingFindingIndexes(parts.findings, declaredUnknowns)) {
     const record = (parts.findings[index] ?? {}) as { file?: unknown; line?: unknown };

@@ -100,7 +100,7 @@ export interface ArtifactFinding {
    * association — the reviewer's own citation naming the location whose
    * finding the question undermines. The authoritative disposition consumes
    * them as `reviewer_declared_unknown` material evidence: they withhold
-   * certification, and a declaration associated with an open blocker/major
+   * certification unless the reviewer approved with no open blocker/major, and a declaration associated with an open blocker/major
    * finding the verification boundary never decided withholds that finding's
    * categorical REQUEST_CHANGES — that finding alone, never review-wide. */
   material_unknowns?: Array<{ subject: string; affects?: string | null }>;

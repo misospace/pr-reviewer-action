@@ -1719,15 +1719,22 @@ function dispositionReasonText(disposition: { materialUnknowns: ReadonlyArray<{ 
 }
 
 function renderReviewerDeclaredUnknowns(disposition: FinalDisposition, linkMode: UpstreamLinkMode): string {
-  if (disposition.kind !== "incomplete" || disposition.reason !== "material_unknown") return "";
-  const subjects = disposition.materialUnknowns.filter((entry) => entry.code === "reviewer_declared_unknown");
+  const withheld = disposition.kind === "incomplete" && disposition.reason === "material_unknown"
+    ? disposition.materialUnknowns.filter((entry) => entry.code === "reviewer_declared_unknown")
+    : [];
+  const subjects = withheld.length > 0
+    ? withheld
+    : disposition.advisoryDiagnostics.filter((entry) => entry.code === "reviewer_open_question");
   if (subjects.length === 0) return "";
+  const heading = withheld.length > 0
+    ? "**Reviewer-declared material unknowns** (unresolved questions, not proven defects)"
+    : "**Reviewer open questions** (disclosed for the reader; the reviewer approved over them)";
   const lines = subjects.slice(0, 8).map((entry) => {
     const safe = escapeCodeSpan(stripReservedMarkers(redactText(entry.subject)), 200);
     return `- \`${sanitizeMarkdown(safe, linkMode)}\``;
   });
   if (subjects.length > 8) lines.push(`- ${subjects.length - 8} additional reviewer-declared unknown(s) omitted.`);
-  return `\n**Reviewer-declared material unknowns** (unresolved questions, not proven defects):\n${lines.join("\n")}\n`;
+  return `\n${heading}:\n${lines.join("\n")}\n`;
 }
 
 /**

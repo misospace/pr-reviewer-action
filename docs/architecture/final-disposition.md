@@ -110,7 +110,7 @@ Advisory codes (observable, never vetoing, never independent authorities):
 `proof_shape_mismatch`, `citation_allocation_failed`,
 `stale_thread_bookkeeping`, `generic_scrutiny_row_missing`,
 `serialization_diagnostic`, `investigation_floor_unmet`,
-`investigation_partial`. These are SEAM vocabulary: the engine feeds
+`investigation_partial`, `reviewer_open_question`. These are SEAM vocabulary: the engine feeds
 `investigation_floor_unmet` (the configured min-successful CALL-COUNT floor —
 a count never defines adequacy), `generic_scrutiny_row_missing` and
 `investigation_partial` (#1657/#1659 row metadata, and since #1636 a #810 budget stop that left changed files unread — only an unusable execution stop stays material `investigation_unavailable`), and `stale_thread_bookkeeping`
@@ -195,7 +195,11 @@ settle a state:
   the verdict — the structured counterpart of the Unknowns or Needs
   Verification section) each become a MATERIAL `reviewer_declared_unknown`
   entry ruled by the reviewer. The disposition never validates the subject:
-  the reviewer judges what relevant evidence means. Round 2 made the
+  the reviewer judges what relevant evidence means. When the reviewer's
+  verdict is `approve` and no blocker/major finding is open, a readable
+  declaration is instead the ADVISORY `reviewer_open_question`: disclosed in
+  the published body, never a veto — the verdict is the reviewer's own
+  materiality call. An unreadable declaration stays material. Round 2 made the
   undermining PER FINDING: a declaration's own `affects` citation — the
   reviewer's answer to WHICH location's finding the question contradicts —
   is matched structurally by the one canonical citation grammar against the

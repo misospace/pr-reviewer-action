@@ -3097,6 +3097,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // #1835: the reviewer's declared materially-relevant unresolved
     // questions (the parser's fail-closed normalization on the artifact).
     declaredMaterialUnknowns: declaredMaterialUnknownsOf(reviewRecord),
+    reviewerVerdict: outputVerdict,
     // A tool CAPABILITY failure is material; the configured min-successful
     // CALL-COUNT floor is advisory — a count never defines adequacy
     // (#1656 audit delta).

@@ -65,6 +65,7 @@ function reviewChain(raw: Record<string, unknown>) {
     obligations: [],
     findings: artifact.findings,
     declaredMaterialUnknowns: declaredMaterialUnknownsOf(artifact),
+    reviewerVerdict: verdict.verdict,
     toolCapabilityFailure: null,
     toolFloorUnmet: false,
     noEvidenceReason: null,
@@ -171,25 +172,20 @@ test("#1859: minor findings with advisory diagnostics alone never withhold the a
   assert.doesNotMatch(api.submitted[0]!.body, /Reviewer-declared/);
 });
 
-test("#1859: a genuine declared unknown stays INCOMPLETE and publishes its specific subject beside the generic clause", async () => {
+test("a question declared beside an approve verdict is disclosed and the approval stands", async () => {
   const { build } = reviewChain({
     verdict: "approve",
     review_markdown: "## OK",
     material_unknowns: [{ subject: GENUINE_SUBJECT, affects: null }],
   });
   assert.deepEqual(build.evidence.map((entry) => [entry.code, entry.ruledBy, entry.materiality, entry.subject]), [
-    ["reviewer_declared_unknown", "reviewer", "material", GENUINE_SUBJECT],
+    ["reviewer_open_question", "reviewer", "advisory", GENUINE_SUBJECT],
   ]);
   const disposition = computeFinalDisposition(input({ evidence: build.evidence }));
-  assert.equal(disposition.kind, "incomplete");
-  assert.equal(disposition.reason, "material_unknown");
-  assert.equal(disposition.nativeEvent, "COMMENT");
-  assert.equal(disposition.approvalCertified, false);
-  // Code/subject distinction: the recommendation line carries the generic
-  // clause for the code; the specific authority is the entry's own subject.
-  assert.ok(disposition.recommendation.includes(MATERIAL_CODE_CLAUSES.reviewer_declared_unknown));
-  assert.equal(disposition.materialUnknowns[0]!.code, "reviewer_declared_unknown");
-  assert.equal(disposition.materialUnknowns[0]!.subject, GENUINE_SUBJECT);
+  assert.equal(disposition.kind, "approve");
+  assert.equal(disposition.nativeEvent, "APPROVE");
+  assert.deepEqual(disposition.materialUnknowns, []);
+  assert.equal(parseFinalDisposition(JSON.parse(JSON.stringify(disposition)))?.advisoryDiagnostics[0]?.subject, GENUINE_SUBJECT);
 
   const api = new MockPublishApi();
   const result = await publishReview(publishInput({
@@ -197,14 +193,50 @@ test("#1859: a genuine declared unknown stays INCOMPLETE and publishes its speci
     reviewResult: reviewResultFromDisposition(disposition, { strict: true, openFindings: 0 }),
   }), api, { diffText: "" });
   assert.equal(result.status, "published");
+  assert.equal(api.submitted[0]!.event, "APPROVE");
+  const body = api.submitted[0]!.body;
+  assert.match(body, /Reviewer open questions/);
+  assert.ok(body.includes(GENUINE_SUBJECT), body);
+  assert.doesNotMatch(body, /Reviewer-declared material unknowns/);
+});
+
+test("a declared unknown stays material when the reviewer did not approve, publishing its specific subject", async () => {
+  const { build } = reviewChain({
+    verdict: "request_changes",
+    review_markdown: "## OK",
+    material_unknowns: [{ subject: GENUINE_SUBJECT, affects: null }],
+  });
+  assert.deepEqual(build.evidence.map((entry) => [entry.code, entry.materiality, entry.subject]), [
+    ["reviewer_declared_unknown", "material", GENUINE_SUBJECT],
+  ]);
+  const disposition = computeFinalDisposition(input({ verdict: "request_changes", evidence: build.evidence }));
+  assert.equal(disposition.kind, "incomplete");
+  assert.equal(disposition.reason, "material_unknown");
+  assert.equal(disposition.nativeEvent, "COMMENT");
+  assert.equal(disposition.materialUnknowns[0]!.subject, GENUINE_SUBJECT);
+
+  const api = new MockPublishApi();
+  await publishReview(publishInput({
+    finalDisposition: disposition,
+    reviewResult: reviewResultFromDisposition(disposition, { strict: true, openFindings: 0 }),
+  }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  // The native body names the SPECIFIC authoritative reason, not only the
-  // generic code clause — the exact defect #1859 reports losing.
-  assert.match(body, /Reviewer-declared/);
+  assert.match(body, /Reviewer-declared material unknowns/);
   assert.ok(body.includes(GENUINE_SUBJECT), body);
-  assert.ok(body.includes(MATERIAL_CODE_CLAUSES.reviewer_declared_unknown));
   assert.equal(handoffPayload(body).review_result, "partial");
+});
+
+test("a question declared beside approve stays material while a blocker or major finding is open", () => {
+  const major = { severity: "major", category: "bug", file: "src/a.ts", line: 7, message: "auth bypass" };
+  const { build } = reviewChain({
+    verdict: "approve",
+    review_markdown: "## OK",
+    findings: [major],
+    material_unknowns: [{ subject: GENUINE_SUBJECT, affects: null }],
+  });
+  assert.ok(build.evidence.some((entry) => entry.code === "reviewer_declared_unknown" && entry.materiality === "material"));
+  assert.ok(!build.evidence.some((entry) => entry.code === "reviewer_open_question"));
 });
 
 test("#1859: the malformed-declaration sentinel stays fail-closed and distinct from a real subject", async () => {
