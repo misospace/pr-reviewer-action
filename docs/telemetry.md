@@ -218,9 +218,11 @@ anywhere. The verdict record's `streamed_fallback` keeps its exact streamed
 meaning and stays false for this retry; the step summary's `retry:` token
 (`transport`) names the same distinction.
 
-Every closing-verdict attempt that died on the wire is also listed in
+Every closing-verdict request that failed is also listed in
 `native_loop_verdict_failed_attempts`, in call order and in the same record
-shape, whether or not a later attempt recovered; each one logs a
+shape, whether or not a later request recovered. One record covers one
+verdict request: the transport's own same-request retries and repair hops
+fold into it. Each one logs a
 `native_loop verdict: attempt died on the wire (...)` line. The
 `native_loop verdict:` metrics line is logged for a failed turn too, ending
 in `failed=<reason>` (the turn's closed reason token, or `deadline`). The

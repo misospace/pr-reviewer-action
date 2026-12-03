@@ -1023,8 +1023,8 @@ export interface NativeVerdictOutcome {
   /** #1047: the raised completion budget the non-streamed retry used, when
    * the streamed attempt's failure shape justified one (absent otherwise). */
   budgetRaisedTo?: number;
-  /** Every attempt of this turn that died on the wire, in call order, whether
-   * or not a later attempt recovered. Content-free (the #1628 record). */
+  /** One content-free record per failed request of this turn, in call order,
+   * whether or not a later request recovered. */
   failedAttempts: StreamedAttemptFailureRecord[];
 }
 
