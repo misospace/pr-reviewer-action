@@ -257,3 +257,49 @@ unreported.
 The loop therefore never counts one turn twice, and it never keeps a
 placeholder count from the first event when a later event reports the real
 one.
+
+## Dogfood investigation trace
+
+This repository's own review workflow (`.github/workflows/ai-pr-review.yaml`)
+uploads a `review-diagnostics-<run>-<attempt>` artifact after every review
+that ran, including failed and incomplete ones, kept for seven days. It is not
+part of the action; other repositories get nothing unless they copy the steps.
+
+The artifact is public, and a review can touch text that is not: other
+repositories, fetched pages, model output. Pattern-based redaction cannot
+clear such text for publication, so `scripts/export-review-diagnostics.ts`
+exports no free-form text at all. Every value in `review-diagnostics.json` is
+one of:
+
+- a number or boolean the harness produced;
+- a member of a closed vocabulary (any other value is written as `other`);
+- a path that exactly names a tracked file or directory of this checkout,
+  and only when the forge reports the repository public.
+
+Everything else is reduced to its byte size.
+
+| Section | Contents |
+| --- | --- |
+| `identity` | repository, PR number, base/head SHA, configured model, wire format, action version, run id |
+| `outputs` | the action's verdict, review-result, required-checks, incomplete-reason and route tokens |
+| `harness.<lane>.tool_calls` | ordered calls: round, tool, status, per-tool arguments, result size |
+| `harness.<lane>.loop` | budgets, usage, per-round telemetry (requested/executed/refused/deduplicated), stop reason, evidence settlements |
+| `harness.<lane>.closing_verdict` | status, reason, attempts, timing and content-free failure records |
+| `coverage`, `obligations` | coverage gap, required-evidence state, final settlement rows, obligation status |
+| `final_disposition` | kind, reason, native event and evidence codes |
+
+Tool arguments follow an explicit per-tool table in the script. Local read
+paths and numeric ranges and limits are kept. Search patterns, web queries,
+URLs, `gh_api` endpoints and another repository's name, path and ref are
+withheld with their size, as is any path that is not a tracked one. A
+`run_command` name is kept only when it is one of the fixed catalog names.
+Arguments of a tool outside the table (an MCP tool, for example) are counted,
+not shown.
+
+Never exported: prompts, the corpus, model responses, tool-result contents,
+error message text, evidence subjects, obligation text, headers, environment
+and the endpoint URL.
+
+Two things the run does not record, so the trace cannot show them: a
+duration per call (only `tool_elapsed_sec` per round) and the arguments of
+refused or deduplicated calls (only their per-round counts).

@@ -315,3 +315,58 @@ jobs:
           review-verbosity: concise
           smart-model-context-tokens: ${{ vars.SMART_CONTEXT_TOKENS }}
           tool-allowed-gh-api-repos: "*"
+
+      - name: Export review diagnostics
+        id: diagnostics
+        # Diagnostic only, and the artifact is PUBLIC: the trace holds only
+        # harness numbers, closed-vocabulary tokens and paths that exactly
+        # name a tracked file of this public checkout; all other text is
+        # reduced to its size. Exported for failed and incomplete reviews
+        # too. Neither step can change the job result. The step holds no
+        # secret; untrusted values arrive via env.
+        if: ${{ always() && steps.review.outcome != 'skipped' && steps.review.outcome != '' }}
+        continue-on-error: true
+        env:
+          DIAG_REPOSITORY: ${{ github.repository }}
+          # Paths are exported only when the forge reports the repository public.
+          DIAG_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          DIAG_MODEL_PRIMARY: ${{ vars.PRIMARY_MODEL }}
+          DIAG_MODEL_FALLBACK: ${{ vars.FALLBACK_MODEL }}
+          DIAG_MODEL_SMART: ${{ vars.SMART_MODEL }}
+          DIAG_PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          DIAG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DIAG_HEAD_SHA: ${{ github.event.pull_request.head.sha || steps.pr-gate.outputs.head_sha }}
+          DIAG_RUN_ID: ${{ github.run_id }}
+          DIAG_RUN_ATTEMPT: ${{ github.run_attempt }}
+          DIAG_OUTPUT_VERDICT: ${{ steps.review.outputs.verdict }}
+          DIAG_OUTPUT_VERDICT_SOURCE: ${{ steps.review.outputs.verdict-source }}
+          DIAG_OUTPUT_REVIEW_RESULT: ${{ steps.review.outputs.review-result }}
+          DIAG_OUTPUT_REQUIRED_CHECKS: ${{ steps.review.outputs.required-checks }}
+          DIAG_OUTPUT_INCOMPLETE_REASON: ${{ steps.review.outputs.incomplete-reason }}
+          DIAG_OUTPUT_REVIEW_ROUTE: ${{ steps.review.outputs.review-route }}
+        run: |
+          set -euo pipefail
+          run_dir=""
+          for candidate in "$RUNNER_TEMP"/v3-review-run-*; do
+            if [ -d "$candidate" ] && { [ -z "$run_dir" ] || [ "$candidate" -nt "$run_dir" ]; }; then
+              run_dir="$candidate"
+            fi
+          done
+          if [ -z "$run_dir" ]; then
+            echo "no review run directory; nothing to export"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/review-diagnostics"
+          npx --no-install esbuild scripts/export-review-diagnostics.ts --bundle --platform=node --format=cjs --log-level=warning --outfile="$RUNNER_TEMP/export-review-diagnostics.cjs"
+          git ls-files -z > "$RUNNER_TEMP/review-diagnostics-tracked-paths"
+          node "$RUNNER_TEMP/export-review-diagnostics.cjs" "$run_dir" "$RUNNER_TEMP/review-diagnostics/review-diagnostics.json" "$RUNNER_TEMP/review-diagnostics-tracked-paths"
+
+      - name: Upload review diagnostics
+        if: ${{ always() && steps.diagnostics.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: review-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-diagnostics/review-diagnostics.json
+          retention-days: 7
+          if-no-files-found: ignore
