@@ -246,3 +246,32 @@ unreported.
 The loop therefore never counts one turn twice, and it never keeps a
 placeholder count from the first event when a later event reports the real
 one.
+
+## Dogfood investigation trace
+
+This repository's own review workflow (`.github/workflows/ai-pr-review.yaml`)
+uploads a `review-diagnostics-<run>-<attempt>` artifact after every review
+that ran, including failed and incomplete ones, kept for seven days. It is not
+part of the action; other repositories get nothing unless they copy the steps.
+
+`scripts/export-review-diagnostics.ts` builds the single
+`review-diagnostics.json` file from the run directory as an allowlist: every
+field is named in the script and passed through its own sanitizer.
+
+| Section | Contents |
+| --- | --- |
+| `identity` | repository, PR number, base/head SHA, model, wire format, action version, run id |
+| `outputs` | the action's verdict, review-result, required-checks, incomplete-reason and route tokens |
+| `harness.<lane>.tool_calls` | ordered calls: round, tool, status, sanitized arguments (paths, line ranges, search terms), result size |
+| `harness.<lane>.loop` | budgets, usage, per-round telemetry (requested/executed/refused/deduplicated), stop reason, evidence settlements |
+| `harness.<lane>.closing_verdict` | status, reason, attempts, timing and content-free failure records |
+| `coverage`, `obligations` | coverage gap, required-evidence state, final settlement rows, obligation status |
+| `final_disposition` | kind, reason, native event and evidence codes |
+
+Never exported: prompts, the corpus, model responses, tool-result contents,
+error message text, headers, environment, and the endpoint URL. A
+reviewer-declared unknown keeps its code and size, not its sentence.
+
+Two things the run does not record, so the trace cannot show them: a
+duration per call (only `tool_elapsed_sec` per round) and the arguments of
+refused or deduplicated calls (only their per-round counts).

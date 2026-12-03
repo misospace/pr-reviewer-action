@@ -789,3 +789,42 @@ def test_review_step_pins_the_gate_head_sha() -> None:
     assert "PR_REVIEWER_GATE_HEAD_SHA: ${{ steps.pr-gate.outputs.head_sha }}" in block, (
         "PR_REVIEWER_GATE_HEAD_SHA must be bound to the pr-gate head_sha output"
     )
+
+
+EXPORT_DIAGNOSTICS_STEP = "Export review diagnostics"
+UPLOAD_DIAGNOSTICS_STEP = "Upload review diagnostics"
+
+
+def _parsed_step(step_name: str) -> dict:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if step.get("name") == step_name:
+                return step
+    raise AssertionError(f"step {step_name!r} not found in {WORKFLOW}")
+
+
+def test_diagnostics_steps_cannot_change_the_review_result() -> None:
+    export = _parsed_step(EXPORT_DIAGNOSTICS_STEP)
+    upload = _parsed_step(UPLOAD_DIAGNOSTICS_STEP)
+    for step in (export, upload):
+        assert step.get("continue-on-error") is True
+        assert "always()" in step["if"]
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert _step_index(REVIEW_STEP, text) < _step_index(EXPORT_DIAGNOSTICS_STEP, text) < _step_index(UPLOAD_DIAGNOSTICS_STEP, text)
+
+
+def test_diagnostics_upload_is_one_allowlisted_file_kept_seven_days() -> None:
+    upload = _parsed_step(UPLOAD_DIAGNOSTICS_STEP)
+    assert upload["with"]["retention-days"] == 7
+    assert upload["with"]["path"] == "${{ runner.temp }}/review-diagnostics/review-diagnostics.json"
+    assert "v3-review-run" not in str(upload["with"])
+
+
+def test_diagnostics_export_step_holds_no_secret() -> None:
+    block = _step_block(EXPORT_DIAGNOSTICS_STEP, WORKFLOW.read_text(encoding="utf-8"))
+    assert "secrets." not in block
+    assert "app-token" not in block
+    # Untrusted step outputs reach the script through env, never shell text.
+    run = _parsed_step(EXPORT_DIAGNOSTICS_STEP)["run"]
+    assert "${{" not in run
