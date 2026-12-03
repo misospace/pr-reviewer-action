@@ -339,8 +339,13 @@ jobs:
           DIAG_OUTPUT_REVIEW_ROUTE: ${{ steps.review.outputs.review-route }}
         run: |
           set -euo pipefail
-          run_dir="$(ls -dt "$RUNNER_TEMP"/v3-review-run-* 2>/dev/null | head -n 1 || true)"
-          if [ -z "$run_dir" ] || [ ! -d "$run_dir" ]; then
+          run_dir=""
+          for candidate in "$RUNNER_TEMP"/v3-review-run-*; do
+            if [ -d "$candidate" ] && { [ -z "$run_dir" ] || [ "$candidate" -nt "$run_dir" ]; }; then
+              run_dir="$candidate"
+            fi
+          done
+          if [ -z "$run_dir" ]; then
             echo "no review run directory; nothing to export"
             exit 0
           fi
