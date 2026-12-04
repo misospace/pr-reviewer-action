@@ -1,8 +1,20 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
 import { extraHeaderFingerprint } from "../transport/headers.js";
+import { contractInputDefault } from "../config/contract.js";
+import { parseAllowedHosts } from "../context/enrichment.js";
+import { compareCodePoints } from "../platform/jq.js";
 import { ACTION_VERSION } from "../version.js";
 import { CONFIDENCE_RUBRIC_VERSION, CONFIDENCE_VERIFIER_REVISION } from "../confidence/result.js";
+
+/** #1934: the shipped source-host allowlist in the canonical form the
+ * fingerprint records (normalized, code-point sorted, deduplicated). A
+ * configured value equal to this contributes nothing, so only a genuine change
+ * of read authority — including the empty deny-all — invalidates a cached
+ * review. Read through the contract default, never a second copy of the list. */
+const CANONICAL_DEFAULT_SOURCE_HOSTS = [...parseAllowedHosts(contractInputDefault("allowed-source-hosts") ?? "")]
+  .sort(compareCodePoints)
+  .join(",");
 
 /** Precheck fingerprinting (#674) — the faithful TS port of
  * `pr_reviewer/precheck.py`. The marker form `<diff_fp>|cfg:<config_hash>`
@@ -439,6 +451,18 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
   // configuration contributes nothing and keeps the pre-feature hash.
   const conversationTokens = (env.TOOL_MAX_CONVERSATION_TOKENS ?? "").trim();
   if (conversationTokens !== "") lines.push(`TOOL_MAX_CONVERSATION_TOKENS=${conversationTokens}`);
+  // #1934: the source-host allowlist gates what a review may READ, so a change
+  // of read authority must invalidate a cached review rather than replay one
+  // built on different hosts. Conditional (not an exact key): the non-empty
+  // contract default is always projected by `stageEnvFromConfig`, so an
+  // unconditional line would churn every install. A binding equal to the
+  // canonical default contributes nothing; any other present value — including
+  // the fork lane's "" deny-all — contributes its canonical form. An absent key
+  // (never produced by the shipped projection) stays inert like the default.
+  if (env.ALLOWED_SOURCE_HOSTS !== undefined) {
+    const sourceHosts = [...parseAllowedHosts(env.ALLOWED_SOURCE_HOSTS)].sort(compareCodePoints).join(",");
+    if (sourceHosts !== CANONICAL_DEFAULT_SOURCE_HOSTS) lines.push(`ALLOWED_SOURCE_HOSTS=${sourceHosts}`);
+  }
   // RISK_OBLIGATIONS (#1577): only an enabled scan changes the corpus and
   // the obligation contract, so only "true" contributes and the default
   // leaves existing fingerprints valid (same rule as above).

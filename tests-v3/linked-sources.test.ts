@@ -141,6 +141,22 @@ test("renderLinkedSources fetches under the configured ALLOWED_SOURCE_HOSTS for 
   assert.equal(await renderLinkedSources({ urls: [], allowedHosts: new Set(), targetVersion: "", ghcrImages: [], compareShas: null }, deps()), "");
 });
 
+// #1934: an empty allowlist denies every host. The fork lane pins
+// `allowed-source-hosts: ""`, so a fork-controlled URL must never reach
+// fetchSource when nothing is allowlisted — even a host that would otherwise be
+// fetched, and even when the fetch itself would succeed. This pins the
+// render-layer half of that deny-all (the loader half lives in config.test.ts).
+test("an empty ALLOWED_SOURCE_HOSTS fetches nothing (#1934)", async () => {
+  const fetched: string[] = [];
+  const md = await renderLinkedSources(
+    { urls: ["https://artifacthub.io/p", "https://registry.npmjs.org/pkg"], allowedHosts: new Set(), targetVersion: "", ghcrImages: [], compareShas: null },
+    deps({ fetchSource: async (url) => { fetched.push(url); return Buffer.from("must not be fetched"); } }),
+  );
+  assert.deepEqual(fetched, [], "no host is fetched when the allowlist is empty");
+  assert.doesNotMatch(md, /must not be fetched/);
+  assert.match(md, /non-allowlisted or non-fetchable hosts: artifacthub\.io, registry\.npmjs\.org/);
+});
+
 const FIXTURE_DIR = join(process.cwd(), "tests", "fixtures", "parity", "linked-sources");
 
 test("every linked-sources fixture renders its pinned v3 output (v3_golden where v3 diverges, else the v2 golden)", async () => {

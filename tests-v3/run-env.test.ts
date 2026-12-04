@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
-import { validateContract } from "../src/config/contract.js";
+import { contractInputDefault, validateContract } from "../src/config/contract.js";
 import { loadConfig } from "../src/config/load-config.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { SemanticFixtureAdapter } from "../src/platform/semantic-fixture.js";
@@ -367,6 +367,38 @@ test("#1053: an unset fallback override stays out of the config fingerprint thro
   const overriddenLines = collectConfigLines(stageEnvFromConfig(overridden));
   assert.ok(overriddenLines.includes("AI_FALLBACK_REASONING_EFFORT=high"));
   assert.notEqual(computeConfigHash(overriddenLines), computeConfigHash(unsetLines));
+});
+
+test("#1934: the source-host allowlist drives the config fingerprint only when it differs from the shipped default", () => {
+  // The shipped loadConfig → stageEnvFromConfig → collectConfigLines path the
+  // precheck runs. The non-empty contract default is always projected, so it
+  // contributes nothing (no churn on upgrade). An explicit empty deny-all — what
+  // the fork lane pins — contributes a line, so switching to deny-all does not
+  // replay a review cached on the full default list. A reordering is the same
+  // authority and stays inert.
+  const base = { "repo": "o/r", "pr-number": "7", "ai-base-url": "http://m/v1", "ai-model": "m" };
+  const defaultEnv = stageEnvFromConfig(loadConfig(contract, base));
+  assert.equal(defaultEnv.ALLOWED_SOURCE_HOSTS, contractInputDefault("allowed-source-hosts"));
+
+  const defaultLines = collectConfigLines(defaultEnv);
+  assert.equal(defaultLines.some((line) => line.startsWith("ALLOWED_SOURCE_HOSTS")), false, "the default allowlist is inert");
+  const withoutKey = { ...defaultEnv };
+  delete withoutKey.ALLOWED_SOURCE_HOSTS;
+  assert.deepEqual(defaultLines, collectConfigLines(withoutKey), "a default projection hashes like a build without the key");
+
+  const denyAll = stageEnvFromConfig(loadConfig(contract, { ...base, "allowed-source-hosts": "" }));
+  assert.equal(denyAll.ALLOWED_SOURCE_HOSTS, "");
+  const denyAllLines = collectConfigLines(denyAll);
+  assert.ok(denyAllLines.includes("ALLOWED_SOURCE_HOSTS="), "the deny-all binding contributes a line");
+  assert.notEqual(computeConfigHash(denyAllLines), computeConfigHash(defaultLines), "deny-all invalidates a review cached on the default");
+
+  const narrowed = collectConfigLines(stageEnvFromConfig(loadConfig(contract, { ...base, "allowed-source-hosts": "registry.npmjs.org" })));
+  assert.ok(narrowed.includes("ALLOWED_SOURCE_HOSTS=registry.npmjs.org"));
+  assert.notEqual(computeConfigHash(narrowed), computeConfigHash(defaultLines));
+  assert.notEqual(computeConfigHash(narrowed), computeConfigHash(denyAllLines));
+
+  const reordered = { ...defaultEnv, ALLOWED_SOURCE_HOSTS: String(contractInputDefault("allowed-source-hosts")).split(",").reverse().join(",") };
+  assert.deepEqual(collectConfigLines(reordered), collectConfigLines(withoutKey), "a reordered default is the same authority");
 });
 
 test("#914: the pr-gate's pinned head sha is projected from the ambient env into the stage env", () => {

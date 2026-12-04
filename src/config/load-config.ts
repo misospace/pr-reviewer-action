@@ -37,6 +37,11 @@ export type RawInputs = Readonly<Record<string, string | undefined>>;
 export const EMPTY_DISABLING_INPUTS: ReadonlySet<string> = new Set([
   "ai-temperature",
   "rereview-command",
+  // #1934: for this list an empty value denies every host, not "use the
+  // defaults" — the fork lane pins it to "" and must not be coalesced back to
+  // the shipped 12-host default. `fingerprint.ts` carries the matching rule so
+  // the deny-all state also invalidates a cached review built on the default.
+  "allowed-source-hosts",
 ]);
 
 // #998: the reasoning-effort values are free-form but bounded, so they get
