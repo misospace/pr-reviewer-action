@@ -1,0 +1,6 @@
+{
+  "allowed_source_hosts": " Registry.Home-Ops.Example ,, ghcr.io",
+  "allowed_source_hosts_mode": "append",
+  "expected_custom_hosts": ["registry.home-ops.example"],
+  "expected_canonical_hosts": ["github.com", "api.github.com", "registry.npmjs.org", "ghcr.io", "quay.io"]
+}
