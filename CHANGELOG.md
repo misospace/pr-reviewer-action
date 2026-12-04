@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.12.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.2...source-v3.12.0) (2026-12-04)
+
+
+### Features
+
+* **config:** add allowed-source-hosts-mode to append onto the shipped defaults ([#1933](https://github.com/misospace/pr-reviewer-action/issues/1933)) ([8eeb677](https://github.com/misospace/pr-reviewer-action/commit/8eeb677e2d9f3952c4ef5c80b06f717bee770bb9))
+
+
+### Bug Fixes
+
+* **#1930:** stop withholding approval on pending CI that no review question needs ([#1936](https://github.com/misospace/pr-reviewer-action/issues/1936)) ([9fe01a5](https://github.com/misospace/pr-reviewer-action/commit/9fe01a5ee56d37cb520bdc881505e07c63801001))
+
+
+### Chores
+
+* **container:** update image node (abe7e5a → 0266f6c) ([#1931](https://github.com/misospace/pr-reviewer-action/issues/1931)) ([9ca27f0](https://github.com/misospace/pr-reviewer-action/commit/9ca27f0c89d5efeb61ba885cb7384a15754f7a70))
+
 ## [3.11.2](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.1...source-v3.11.2) (2026-12-03)
 
 
