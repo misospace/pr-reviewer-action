@@ -89,7 +89,9 @@ const NEVER_REPO_CONFIGURABLE = new Set([
   "ai_fallback_base_url", "ai_fallback_api_key", "ai_primary_api_key", "ai_smart_api_key",
   "ai-specialist-api-key",
   "linear_api_key", "tool_mcp_token", "forgejo_token",
-  "allowed_source_hosts", "tool_mode", "tool_enable_for_forks", "tool_mcp_servers",
+  // #1929: the mode that combines the allowlist with the shipped defaults is
+  // as much an operator ceiling as the list itself.
+  "allowed_source_hosts", "allowed-source-hosts-mode", "tool_mode", "tool_enable_for_forks", "tool_mcp_servers",
   "evidence_enable_for_forks", "linear_enable_for_forks", "allow_approve", "approve_forks",
   "publish_mode", "evidence_providers_file", "allow_repo_policy_overrides",
 ]);
@@ -131,6 +133,21 @@ test("the default allowed-source-hosts carries every npm host settlement credits
   for (const host of ["registry.npmjs.org", "npmjs.com", "www.npmjs.com"]) {
     assert.ok(hosts.has(host), host);
   }
+});
+
+// #1929: the allowlist-combination mode must stay a trusted operator workflow
+// input (like the list itself) and stay documented next to it, so the docs
+// cannot present the list without the mode that decides how it combines.
+test("#1929: allowed-source-hosts-mode is operator-only, defaults to overwrite, and is grouped next to the list", () => {
+  const entry = loadContract().inputs.find((input) => input.id === "allowed-source-hosts-mode");
+  assert.ok(entry);
+  assert.ok(!entry!["repo-configurable"], "a repository config file must never pick the mode");
+  assert.equal(entry!.default, "overwrite");
+  assert.ok(NEVER_REPO_CONFIGURABLE.has("allowed-source-hosts-mode"));
+  const groups = parse(readFileSync("scripts/docs/input-groups.json", "utf8")) as { title: string; inputs: string[] }[];
+  const group = groups.find((candidate) => candidate.inputs.includes("allowed-source-hosts"));
+  assert.ok(group, "the list is documented in a group");
+  assert.ok(group!.inputs.includes("allowed-source-hosts-mode"), "the mode is documented next to the list");
 });
 
 // Tier-resolved and specialist transport inputs stay operator-only workflow

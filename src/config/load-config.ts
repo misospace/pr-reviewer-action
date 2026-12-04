@@ -1,4 +1,5 @@
 import type { ActionContract } from "./contract.js";
+import { resolveAllowedSourceHosts } from "./source-hosts.js";
 import { BOOLEAN_INPUTS, ENUM_INPUTS, FLOAT_INPUTS, INTEGER_INPUTS, POSITIVE_INTEGER_INPUTS, SECRET_INPUTS } from "./schema.js";
 import { parseExtraHeaders } from "../transport/headers.js";
 import { isRuntimeConfig, isSecretValue, secretValue, type RuntimeConfig } from "./types.js";
@@ -154,6 +155,13 @@ export function loadConfig(contract: ActionContract, raw: RawInputs): RuntimeCon
     if (allowed && text !== "" && !allowed.includes(text)) throw new Error(`Input '${input.id}' must be one of: ${allowed.join(", ")}`);
     config[toCamelCase(input.id)] = SECRET_INPUTS.has(input.id) ? secretValue(text) : value;
   }
+  // #1929: the operator's host list and the mode that combines it with the
+  // shipped defaults resolve to ONE effective authority right here, so every
+  // consumer of the projected `ALLOWED_SOURCE_HOSTS` binding — linked-source
+  // fetch, `web_fetch` with its per-hop re-check, the npm package transport —
+  // and the precheck fingerprint all read the same list. 'overwrite' (the
+  // default) returns the configured text untouched.
+  config.allowedSourceHosts = resolveAllowedSourceHosts(String(config.allowedSourceHosts), String(config.allowedSourceHostsMode));
   const authMethod = typeof config.forgejoAuthMethod === "string" ? config.forgejoAuthMethod : undefined;
   const declaredPlatform = typeof config.platform === "string" ? config.platform : undefined;
   if (authMethod === "authorized_integration") {

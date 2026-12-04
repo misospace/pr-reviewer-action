@@ -389,6 +389,31 @@ remaining catalog hosts (`gcr.io` and its regional variants,
 provenance row stays fail-closed unresolved — add that registry's host to
 `allowed-source-hosts` when runs should be able to settle its provenance.
 
+### Adding a host without losing the defaults
+
+`allowed-source-hosts-mode` says how your list combines with the default list
+above:
+
+```yaml
+    allowed-source-hosts: "registry.internal.example"
+    allowed-source-hosts-mode: append
+```
+
+- `overwrite` (the default) makes your list the whole allowlist. This is how
+  you lock a run down to one host, and it is why a short list drops the
+  canonical registry hosts above.
+- `append` keeps the shipped defaults and adds your hosts on top. Use it to
+  trust one more registry, such as an internal OCI or npm mirror, without
+  losing the canonical hosts. Hosts are trimmed, lowercased and deduplicated,
+  so repeating a default host changes nothing, and an empty or omitted list
+  under `append` is simply the defaults. An append also picks up hosts that a
+  later release adds to the shipped defaults.
+
+Any other value fails the run when the action loads its config, before it
+makes a request. The mode is trusted operator workflow input: a repository
+config file can never set it, so a reviewed repository cannot widen the
+allowlist.
+
 ## Published npm package comparison (#1821)
 
 For an npm version bump the review gains a deterministic

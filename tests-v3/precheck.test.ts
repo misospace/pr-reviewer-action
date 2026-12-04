@@ -45,7 +45,9 @@ import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { PlatformRequestError } from "../src/platform/http.js";
 import type { ManagedComment, ManagedReview } from "../src/platform/types.js";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
+import { contractInputDefault } from "../src/config/contract.js";
 import { loadConfig } from "../src/config/load-config.js";
+import { canonicalSourceHosts } from "../src/config/source-hosts.js";
 import { stageEnvFromConfig } from "../src/run/env.js";
 import { failOnRequestChanges } from "../src/run/action.js";
 
@@ -2797,4 +2799,53 @@ test("#1481: the confidence token-limit field contributes only while the confide
     AI_CONFIDENCE_ISOLATION: "require-dedicated",
   });
   assert.ok(!dedicated.some((line) => line.startsWith("AI_CONFIDENCE_TOKENS_PARAM")));
+});
+
+// #1929: the effective source-host allowlist is fingerprinted conditionally
+// (an untouched installation keeps its cached-review hash) and canonically
+// (a reordering is not a change of authority).
+test("#1929: ALLOWED_SOURCE_HOSTS contributes one canonical line only when the authority differs from the defaults", () => {
+  const base = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
+  const declared = contractInputDefault("allowed-source-hosts")!;
+  const sourceLines = (lines: string[]) => lines.filter((line) => line.startsWith("ALLOWED_SOURCE_HOSTS="));
+
+  // Unset or blank states no authority: no line, unchanged hash.
+  for (const value of [undefined, "", "   "]) {
+    const lines = collectConfigLines(value === undefined ? base : { ...base, ALLOWED_SOURCE_HOSTS: value });
+    assert.deepEqual(sourceLines(lines), [], JSON.stringify(value));
+    assert.equal(computeConfigHash(lines), computeConfigHash(collectConfigLines(base)), JSON.stringify(value));
+  }
+
+  // The shipped defaults (in declared order or any reordering) are not a
+  // change of authority: still no line, so an upgrade never churns caches.
+  for (const value of [declared, [...declared.split(",")].reverse().join(",")]) {
+    const lines = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: value });
+    assert.deepEqual(sourceLines(lines), []);
+    assert.equal(computeConfigHash(lines), computeConfigHash(collectConfigLines(base)));
+  }
+
+  // A narrowing contributes exactly one canonical line (normalized: trimmed,
+  // lowercased, deduped, code-point sorted).
+  const restrictive = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: "GitHub.com, Internal.Example ,," });
+  assert.deepEqual(sourceLines(restrictive), ["ALLOWED_SOURCE_HOSTS=github.com,internal.example"]);
+
+  // An extension contributes exactly one canonical line carrying both sides.
+  const appended = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: `${declared},registry.internal.example` });
+  assert.deepEqual(sourceLines(appended), [`ALLOWED_SOURCE_HOSTS=${canonicalSourceHosts(`${declared},registry.internal.example`)}`]);
+  const appendedLine = sourceLines(appended)[0]!;
+  for (const host of ["github.com", "registry.npmjs.org", "quay.io", "registry.internal.example"]) {
+    assert.ok(appendedLine.includes(`,${host},`) || appendedLine.endsWith(`,${host}`), host);
+  }
+
+  // Default, restrictive and appended authorities are three different hashes.
+  const baseline = collectConfigLines(base);
+  assert.notEqual(computeConfigHash(restrictive), computeConfigHash(baseline));
+  assert.notEqual(computeConfigHash(appended), computeConfigHash(baseline));
+  assert.notEqual(computeConfigHash(restrictive), computeConfigHash(appended));
+
+  // Order-insensitivity: two orderings of the same set hash identically.
+  const oneOrder = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: "quay.io,github.com,internal.example" });
+  const otherOrder = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: "internal.example,quay.io, GitHub.com" });
+  assert.deepEqual(oneOrder, otherOrder);
+  assert.equal(computeConfigHash(oneOrder), computeConfigHash(otherOrder));
 });

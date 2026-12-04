@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
 import { extraHeaderFingerprint } from "../transport/headers.js";
+import { canonicalDefaultSourceHosts, canonicalSourceHosts } from "../config/source-hosts.js";
 import { ACTION_VERSION } from "../version.js";
 import { CONFIDENCE_RUBRIC_VERSION, CONFIDENCE_VERIFIER_REVISION } from "../confidence/result.js";
 
@@ -439,6 +440,21 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
   // configuration contributes nothing and keeps the pre-feature hash.
   const conversationTokens = (env.TOOL_MAX_CONVERSATION_TOKENS ?? "").trim();
   if (conversationTokens !== "") lines.push(`TOOL_MAX_CONVERSATION_TOKENS=${conversationTokens}`);
+  // #1929: the effective source-host allowlist decides which evidence a review
+  // could actually READ, so a change to it must invalidate a cached review
+  // instead of replaying one built on different authority. It is conditional
+  // rather than an exact key because the input has a non-empty contract default
+  // that `stageEnvFromConfig` always projects: an unconditional line would
+  // churn every installation's cached review on upgrade. So: a blank binding
+  // states no authority and contributes nothing, and a binding equal to the
+  // shipped defaults (canonically — a reordering is not a change, and 'append'
+  // whose additions are already defaults changes nothing) likewise contributes
+  // nothing. Only a genuine narrowing or extension of authority invalidates.
+  const declaredSourceHosts = (env.ALLOWED_SOURCE_HOSTS ?? "").trim();
+  if (declaredSourceHosts !== "") {
+    const sourceHosts = canonicalSourceHosts(declaredSourceHosts);
+    if (sourceHosts !== canonicalDefaultSourceHosts()) lines.push(`ALLOWED_SOURCE_HOSTS=${sourceHosts}`);
+  }
   // RISK_OBLIGATIONS (#1577): only an enabled scan changes the corpus and
   // the obligation contract, so only "true" contributes and the default
   // leaves existing fingerprints valid (same rule as above).

@@ -1611,6 +1611,68 @@ test("a configured compaction watermark reaches the admission fingerprint", () =
   assert.notEqual(hashOf(""), hashOf("60000"));
 });
 
+// #1929: the EFFECTIVE source-host authority reaches the same fingerprint
+// through the two workflow inputs. The admission env is what
+// `collectConfigLines` hashes, and `loadConfig` merges the list with the mode
+// before `stageEnvFromConfig` projects it, so an appended or narrowed
+// allowlist invalidates a cached review instead of replaying one that could
+// read a different set of hosts. The repository config file cannot set either
+// input, so there is no second source that could miss the fingerprint.
+test("the allowed source-host list and its mode reach the admission fingerprint", () => {
+  const contract = validateContract(V3_CONTRACT);
+  const workspace = "/checkouts/pr";
+  const env: NodeJS.ProcessEnv = {
+    "INPUT_GITHUB-TOKEN": "tok",
+    "INPUT_REPO": "o/r",
+    "INPUT_PR-NUMBER": "7",
+    "INPUT_AI-BASE-URL": "https://model.invalid",
+    "INPUT_AI-MODEL": "m",
+    "INPUT_AI-API-KEY": "k",
+    GITHUB_REPOSITORY: "o/r",
+    GITHUB_WORKSPACE: workspace,
+  };
+  const request: ReviewRequest = {
+    repository: env.GITHUB_REPOSITORY ?? "",
+    prNumber: env.PR_NUMBER ?? "",
+    headSha: "",
+    baseRef: "",
+    isForkPr: "",
+    platform: "github",
+    forgejoApiUrl: "",
+    ciChecksFile: "",
+    inputs: rawInputsFromEnv(contract, env),
+    ambient: env,
+    triggerReason: "push",
+    forceRereview: false,
+  };
+  const linesOf = (extra: Record<string, string>) => collectConfigLines(admissionStageEnv(contract, {
+    ...request,
+    inputs: rawInputsFromEnv(contract, { ...env, ...extra }),
+  }, workspace));
+  // The untouched configuration states no deviation, so it contributes nothing.
+  assert.deepEqual(linesOf({}).filter((line) => line.startsWith("ALLOWED_SOURCE_HOSTS=")), []);
+  const hashOf = (extra: Record<string, string>) => computeConfigHash(linesOf(extra));
+  // An extension and a narrowing are each a different authority from the default.
+  const appended = { "INPUT_ALLOWED-SOURCE-HOSTS": "mirror.internal.example", "INPUT_ALLOWED-SOURCE-HOSTS-MODE": "append" };
+  const narrowed = { "INPUT_ALLOWED-SOURCE-HOSTS": "mirror.internal.example" };
+  assert.notEqual(hashOf(appended), hashOf({}));
+  assert.notEqual(hashOf(narrowed), hashOf({}));
+  assert.notEqual(hashOf(appended), hashOf(narrowed));
+  // The line an append produces carries BOTH the added host and the defaults it
+  // kept, which is the whole point of the mode.
+  const appendedLine = linesOf(appended).find((line) => line.startsWith("ALLOWED_SOURCE_HOSTS=")) ?? "";
+  for (const host of ["mirror.internal.example", "github.com", "quay.io"]) {
+    assert.ok(appendedLine.includes(host), host);
+  }
+  // An append with nothing to add is not a change of authority, and the same
+  // authority spelled in another order is not one either.
+  assert.equal(hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS-MODE": "append" }), hashOf({}));
+  assert.equal(
+    hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS": "quay.io,github.com" }),
+    hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS": " GitHub.com ,,quay.io " }),
+  );
+});
+
 test("review-request.json records the folded admission identity on an Action-path request", async () => {
   const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
   const f = fixture();
