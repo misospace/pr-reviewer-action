@@ -39,6 +39,7 @@ DOGFOOD_WORKFLOW = ROOT / ".github" / "workflows" / "ai-pr-review.yaml"
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yaml"
 LABELS = ROOT / ".github" / "labels.yaml"
 GATE_SCRIPT = ROOT / "scripts" / "fork_review_gate.py"
+CONFIG_LOADER = ROOT / "src" / "config" / "load-config.ts"
 
 REVIEW_STEP = "Review fork PR with the trusted reviewer"
 
@@ -273,6 +274,34 @@ def test_fork_feature_policy_pinned_off(fork_text) -> None:
     for key, want in expected_off.items():
         got = values.get(key)
         assert got == want, f"fork review input {key} must stay {want!r}; found {got!r}"
+
+
+def test_fork_allowlist_empty_binding_denies_every_host(fork_text) -> None:
+    """The pinned ``allowed-source-hosts: ""`` means deny-all, not "the defaults".
+
+    The loader only preserves an explicit ``""`` for inputs registered in
+    ``EMPTY_DISABLING_INPUTS``; without that registration the empty binding is
+    coalesced back to the shipped 12-host default and fork-controlled URLs are
+    fetched with review credentials in play (#1934). This pins the workflow's
+    security intent to the loader's behavior so the two cannot drift apart: the
+    runtime deny itself is covered by ``tests-v3/linked-sources.test.ts`` and the
+    loader value by ``tests-v3/config.test.ts``.
+    """
+    values = _extract_with_block(REVIEW_STEP, fork_text)
+    assert values.get("allowed-source-hosts") == "", (
+        "the fork lane pins the source-host allowlist to the empty string"
+    )
+    loader = CONFIG_LOADER.read_text(encoding="utf-8")
+    block = re.search(
+        r"EMPTY_DISABLING_INPUTS\b[^=]*=\s*new Set\(\[(.*?)\]\)", loader, re.S
+    )
+    assert block, "EMPTY_DISABLING_INPUTS set not found in the loader"
+    entries = re.sub(r"//[^\n]*", "", block.group(1))
+    members = re.findall(r'"([^"]+)"', entries)
+    assert "allowed-source-hosts" in members, (
+        "`allowed-source-hosts` must be registered as an empty-disabling input "
+        "so the fork lane's \"\" stays a deny-all instead of the shipped default"
+    )
 
 
 def test_fork_review_publishes_no_native_approval(fork_text) -> None:
