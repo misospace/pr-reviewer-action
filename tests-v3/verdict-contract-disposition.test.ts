@@ -40,7 +40,6 @@ function parts(overrides: Partial<DispositionEvidenceParts> = {}): DispositionEv
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
     ...overrides,
   };
 }
