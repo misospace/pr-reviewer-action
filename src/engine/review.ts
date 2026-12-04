@@ -3148,11 +3148,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         && traceScopeIds.length > 0
         && !validateVerdictRequirementContract(reviewRecord.requirement_coverage, traceScopeIds).ok),
     // The exact-head CI floor: the CI gate's already-paid conclusion — a
-    // KNOWN failure can never certify an approval; a PENDING one withholds
-    // only when the #1594 head-bound evidence contract proves CI materially
-    // required (#1656 audit delta). No new forge call.
+    // KNOWN failure can never certify an approval. A PENDING conclusion is
+    // not a blanket veto here (#1930): the question that needs the CI
+    // answer carries its own unresolved required-check/obligation row. No
+    // new forge call.
     ciConclusion: traceCiState,
-    ciEvidenceContractActive: ciGateEvidence !== null,
     // #1659: the canonical post-verdict settlement rows (provenance only —
     // never a semantic certification). A cap-released material question is
     // disclosed as a material unknown; a cap-released advisory question

@@ -1632,7 +1632,7 @@ test("#1866: evidence-backed applicability decision does not erase independent d
       completenessChecks: [], obligations: [], findings: [], toolCapabilityFailure: null,
       toolFloorUnmet: false, noEvidenceReason: null, partialCoverageStopReason: null,
       traceUnresolvedMaterial: trace.summary.unresolved_material.length > 0, traceUnmetClaimed: false,
-      mechanicallyProvenUnmetRequirements: 0, ciConclusion: null, ciEvidenceContractActive: false,
+      mechanicallyProvenUnmetRequirements: 0, ciConclusion: null,
     };
     const decide = (extra: Partial<typeof base>, blockingFindingOpen = false) => {
       const built = buildDispositionEvidence({ ...base, ...extra });

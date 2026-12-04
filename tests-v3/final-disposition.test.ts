@@ -332,7 +332,7 @@ test("pin: known-failing required exact-head CI => no APPROVE", () => {
   assert.ok(disposition.recommendation.includes(MATERIAL_CODE_CLAUSES.required_ci_failing));
 });
 
-test("the engine evidence builder maps the exact-head CI floor per the audit delta", () => {
+test("the engine evidence builder maps the exact-head CI floor per #1930", () => {
   const base = {
     completenessChecks: [],
     obligations: [],
@@ -346,19 +346,35 @@ test("the engine evidence builder maps the exact-head CI floor per the audit del
     mechanicallyProvenUnmetRequirements: 0,
   };
   // KNOWN failing: material, always.
-  const failing = buildDispositionEvidence({ ...base, ciConclusion: "failure", ciEvidenceContractActive: false });
+  const failing = buildDispositionEvidence({ ...base, ciConclusion: "failure" });
   assert.deepEqual(failing.evidence.map((entry) => entry.code), ["required_ci_failing"]);
   assert.equal(failing.provenUnmetRequirement, false);
-  // PENDING with the head-bound evidence contract active: materially
-  // required => withholds.
-  const pendingRequired = buildDispositionEvidence({ ...base, ciConclusion: "pending", ciEvidenceContractActive: true });
-  assert.deepEqual(pendingRequired.evidence.map((entry) => entry.code), ["exact_head_evidence_unavailable"]);
-  // PENDING without the contract: NOT a blanket rule — nothing feeds.
-  const pendingOptional = buildDispositionEvidence({ ...base, ciConclusion: "pending", ciEvidenceContractActive: false });
-  assert.deepEqual(pendingOptional.evidence, []);
+  // PENDING is not a disposition input on its own (#1930): a settled review
+  // with unrelated queued CI carries no CI evidence entry — not even a
+  // demoted one.
+  assert.deepEqual(buildDispositionEvidence({ ...base, ciConclusion: "pending" }).evidence, []);
+  // The review question that needs the CI answer withholds through its own
+  // fold row — the test-run ask stays `unresolved` with its `ci-evidence-*`
+  // reason — so pending required evidence still yields exactly one MATERIAL
+  // unknown naming the real condition, never a generic
+  // `exact_head_evidence_unavailable`.
+  const pendingAsk = buildDispositionEvidence({
+    ...base,
+    ciConclusion: "pending",
+    completenessChecks: [{
+      check: "run the full test suite after the change",
+      status: "unresolved",
+      reason: "ci-evidence-test-check-not-success",
+      row_class: "objective",
+    }],
+  });
+  assert.deepEqual(
+    pendingAsk.evidence.map((entry) => [entry.code, entry.materiality, entry.subject]),
+    [["mandatory_requirement_unresolved", "material", "ci-evidence-test-check-not-success: run the full test suite after the change"]],
+  );
   // Success and a gate that never ran contribute nothing.
-  assert.deepEqual(buildDispositionEvidence({ ...base, ciConclusion: "success", ciEvidenceContractActive: true }).evidence, []);
-  assert.deepEqual(buildDispositionEvidence({ ...base, ciConclusion: null, ciEvidenceContractActive: false }).evidence, []);
+  assert.deepEqual(buildDispositionEvidence({ ...base, ciConclusion: "success" }).evidence, []);
+  assert.deepEqual(buildDispositionEvidence({ ...base, ciConclusion: null }).evidence, []);
 });
 
 // ── #1657: trusted row metadata drives materiality on the seam ───────────
@@ -375,7 +391,6 @@ const DISPOSITION_BASE = {
   traceUnmetClaimed: false,
   mechanicallyProvenUnmetRequirements: 0,
   ciConclusion: null as string | null,
-  ciEvidenceContractActive: false,
 };
 
 test("#1657: producer-tagged review-prompt rows are ADVISORY diagnostics on the disposition seam — never material, never proven-unmet", () => {
@@ -465,7 +480,6 @@ test("pin: call-ID bookkeeping identified by trusted reason codes => advisory; t
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   };
   // #1656 audit round 2: the configured COUNT floor is the one engine-fed
   // advisory signal. Unresolved required-check rows — receipt-refusal
@@ -536,7 +550,6 @@ test("the engine evidence builder keeps capability failures material and confirm
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   };
   // A tool CAPABILITY failure is material (an abstention, never a block).
   const capability = buildDispositionEvidence({ ...base, toolCapabilityFailure: "all tool requests failed" });
@@ -992,7 +1005,6 @@ test("pin: must_check `unmet` from the model, no grounded finding/objective refu
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   assert.equal(build.provenUnmetRequirement, false);
   const disposition = computeFinalDisposition(input({ evidence: build.evidence }));
@@ -1015,7 +1027,6 @@ test("pin: trusted-base `unmet` from the model, no grounded finding/objective re
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   assert.equal(build.provenUnmetRequirement, false);
   assert.deepEqual(build.evidence.map((entry) => entry.code), ["mandatory_requirement_unresolved"]);
@@ -1049,7 +1060,6 @@ test("pin: an explicit mechanical proven-unmet input still => REQUEST_CHANGES", 
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 1,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   const fromMechanical = computeFinalDisposition(input({ provenUnmetRequirement: mechanical.provenUnmetRequirement }));
   assert.equal(fromMechanical.kind, "request_changes");
@@ -1076,7 +1086,6 @@ test("pin: a recorded zero-evidence degradation => never APPROVE, in either lane
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   assert.deepEqual(build.evidence.map((entry) => entry.code), ["investigation_unavailable"]);
   assert.deepEqual(build.evidence.map((entry) => entry.materiality), ["material"]);
@@ -1097,7 +1106,6 @@ test("pin: a recorded zero-evidence degradation => never APPROVE, in either lane
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   assert.deepEqual(adequateFallback.evidence.map((entry) => entry.materiality), ["advisory"]);
   const approved = computeFinalDisposition(input({ evidence: adequateFallback.evidence }));
@@ -1229,7 +1237,6 @@ test("#1658 trace summary classes settle the disposition with no second authorit
     partialCoverageStopReason: null,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   } as const;
   // unresolved_material rows: a material unknown withholds approval
   // (INCOMPLETE/COMMENT), never a proven violation.
@@ -1335,7 +1342,6 @@ test("#1645: thread reconciliation is provenance at the seam — an unverifiable
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   } as const;
   const decide = (evidence: ReturnType<typeof buildDispositionEvidence>["evidence"]) => computeFinalDisposition({
     reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
@@ -1478,7 +1484,6 @@ const EVIDENCE_BASE = {
   traceUnmetClaimed: false,
   mechanicallyProvenUnmetRequirements: 0,
   ciConclusion: null,
-  ciEvidenceContractActive: false,
 };
 
 test("#1835 control: a genuine semantic major outside the claim classifier + an unrelated declared unknown => REQUEST_CHANGES", async () => {
@@ -1795,7 +1800,6 @@ test("#1822: an unresolved requirement's material-unknown subject leads with its
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
   const subjects = build.evidence.filter((entry) => entry.code === "mandatory_requirement_unresolved").map((entry) => entry.subject);
   assert.deepEqual(subjects, [
@@ -1975,7 +1979,7 @@ test("#1636 control: failed mandatory checks still withhold approval after a bud
   assert.equal(unresolved.event, "COMMENT");
   const failingCi = await publishRun(
     { verdict: "approve", review_markdown: "## Review\nLooks fine.", material_unknowns: null },
-    { ...budget, ciConclusion: "failure", ciEvidenceContractActive: true },
+    { ...budget, ciConclusion: "failure" },
   );
   assert.deepEqual(failingCi.disposition.materialUnknowns.map((entry) => entry.code), ["required_ci_failing"]);
   assert.equal(failingCi.event, "COMMENT");

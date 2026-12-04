@@ -446,7 +446,6 @@ function dispositionFromTrace(trace: RequirementTraceArtifact): ReturnType<typeo
     traceUnmetClaimed: traceUnmetClaimedInScopeRows(trace).length > 0,
     mechanicallyProvenUnmetRequirements: confirmedUnmetRows(trace).length,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   });
 }
 

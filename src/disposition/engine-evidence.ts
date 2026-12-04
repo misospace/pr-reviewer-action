@@ -19,8 +19,11 @@
  *   obligation, an unverified current-head blocker/major claim, a tool
  *   CAPABILITY failure (planning/execution error, every call failed), a
  *   RECORDED zero-evidence loop degradation (lane-independent — the
- *   harness's own record, never a route/tier name), known-failing
- *   required exact-head CI, and materially-required pending CI.
+ *   harness's own record, never a route/tier name), and known-failing
+ *   required exact-head CI. A PENDING CI conclusion is NOT a material
+ *   entry (#1930): relevance flows through the required-check and
+ *   obligation folds, whose test-run asks stay unresolved with their
+ *   `ci-evidence-*` reasons while CI has not answered.
  * - ADVISORY: the operator-configured min-successful CALL-COUNT floor
  *   only — a count must never define adequacy. No prose/wording matching
  *   exists anywhere in this module: lexical materiality inference is
@@ -129,12 +132,11 @@ export interface DispositionEvidenceParts {
    * `provenUnmetRequirement` (#1656 audit round 3). */
   mechanicallyProvenUnmetRequirements: number;
   /** The CI gate's exact-head conclusion ("success" | "failure" |
-   * "pending" | "none"), or null when the gate did not run. */
+   * "pending" | "none"), or null when the gate did not run. #1930: only a
+   * KNOWN failure is a disposition input here; a PENDING conclusion never
+   * withholds on its own — a review question that needs the CI answer
+   * carries it through the required-check/obligation folds above. */
   ciConclusion: string | null;
-  /** True when the CI gate produced head-bound check evidence (#1594) —
-   * the signal that CI is materially required for this run, so a PENDING
-   * conclusion withholds (#1656 audit delta: never a blanket rule). */
-  ciEvidenceContractActive: boolean;
   /**
    * #1659: the canonical post-verdict settlement rows — the native loop's
    * evidence state (`acquired`/`cap-released`/`open`) JOINED with the fold's
@@ -390,15 +392,18 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
     evidence.push(dispositionEvidence("verdict_contract_incomplete", "deterministic", "material", "verdict-contract:requirement-rows-incomplete"));
   }
 
-  // The exact-head CI floor (#1656 audit delta): a KNOWN failing conclusion
-  // can never certify an approval; a PENDING one withholds only when the
-  // head-bound CI-evidence contract proves CI materially required for this
-  // run — never as a blanket rule. A gate that did not run contributes
-  // nothing.
+  // The exact-head CI floor: a KNOWN failing conclusion can never certify
+  // an approval. A PENDING one is not a disposition input at this seam
+  // (#1930): whether CI still running matters only for a specific review
+  // question, and that question already carries its own entry — a test-run
+  // ask waiting on CI stays `unresolved` in the required-check/obligation
+  // folds with its `ci-evidence-*` reason, and a semantic need the folds
+  // cannot see is the reviewer's declared material unknown. Withholding on
+  // any pending gating check (the old head-bound-evidence-contract rule)
+  // punished settled reviews for unrelated queued CI. A gate that did not
+  // run contributes nothing.
   if (parts.ciConclusion === "failure") {
     evidence.push(dispositionEvidence("required_ci_failing", "deterministic", "material", "ci-status-final=failure"));
-  } else if (parts.ciConclusion === "pending" && parts.ciEvidenceContractActive) {
-    evidence.push(dispositionEvidence("exact_head_evidence_unavailable", "deterministic", "material", "required ci pending"));
   }
 
   // #1659: the canonical post-verdict settlement rows. A cap/budget release, a

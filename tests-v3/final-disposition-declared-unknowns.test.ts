@@ -73,7 +73,6 @@ function reviewChain(raw: Record<string, unknown>) {
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
   };
   return { verdict, build: buildDispositionEvidence(parts) };
 }

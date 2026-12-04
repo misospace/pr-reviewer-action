@@ -1127,7 +1127,6 @@ const EMPTY_DISPOSITION_PARTS: DispositionEvidenceParts = {
   traceUnmetClaimed: false,
   mechanicallyProvenUnmetRequirements: 0,
   ciConclusion: null,
-  ciEvidenceContractActive: false,
 };
 
 const liveListing = (...ids: string[]) => ({

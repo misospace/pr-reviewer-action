@@ -188,8 +188,16 @@ settle a state:
   `investigation_unavailable` unknown — a corrupted record can never read as
   "no gaps";
 - the exact-head CI floor reads the CI gate's already-paid conclusion — a
-  KNOWN failure is always material, a PENDING one withholds only when the
-  #1594 head-bound evidence contract proves CI materially required;
+  KNOWN failure is always material; a PENDING conclusion is NOT a
+  disposition input of its own (#1930 — the old "head-bound evidence
+  contract proves CI materially required" rule conflated "CI is queued" with
+  "CI is required"): the review question that needs the CI answer carries
+  its own entry — a test-run ask waiting on CI stays `unresolved` in the
+  required-check/obligation folds with its `ci-evidence-*` reason, and a
+  semantic need the folds cannot see is the reviewer's declared material
+  unknown — so unrelated pending CI can never blanket-withhold an otherwise
+  settled review, and `exact_head_evidence_unavailable` is now reserved
+  seam vocabulary the engine does not emit;
 - #1835: the reviewer's own declared materially-relevant unresolved
   questions (the parser's fail-closed `material_unknowns` normalization on
   the verdict — the structured counterpart of the Unknowns or Needs

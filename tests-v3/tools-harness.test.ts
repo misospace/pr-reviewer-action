@@ -5557,7 +5557,6 @@ test("#1629: a capped run that stops with the material row unanswered is a named
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
     finalSettlements: finalRows,
   });
   assert.deepEqual(build.evidence.map((entry) => [entry.code, entry.materiality]), [["investigation_unavailable", "material"]]);
