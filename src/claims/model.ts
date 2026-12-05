@@ -14,9 +14,12 @@
 
 import { extractSpecialistJson } from "../specialists/normalize.js";
 import { buildSpecialistPayload, type SpecialistPayload } from "../specialists/payload.js";
+import { buildPrepassUserMessage, changedFileNames, field } from "../specialists/prepass.js";
 import type { SpecialistRequestFn } from "../specialists/runner.js";
 import { extractResponseText } from "../specialists/wire.js";
-import { escapeControlChars, fenced, MAX_FENCE_BYTES, safeFence } from "../context/fence.js";
+// Re-exported on the claims barrel (tests import it here); the definition is
+// the one shared with the derived pre-pass.
+export { changedFileNames };
 import {
   MAX_CHECK_CHARS,
   MAX_CLAIMS,
@@ -30,9 +33,6 @@ import {
   type Claim,
   type ClaimsArtifact,
 } from "./types.js";
-
-const MAX_BODY_CHARS = 4000;
-const MAX_FILE_NAMES = 200;
 
 const USER_PREFIX =
   "Extract the quantified claims and invariants this pull request makes about itself, with the " +
@@ -62,29 +62,6 @@ export const CLAIM_DEPENDENCY_METADATA_INSTRUCTION =
   "version or tag changes, image digests, changed-file counts, automerge, branch-scheduling or " +
   "rebase boilerplate — is deterministic data, not a claim: never emit it as one.";
 
-function fitUtf8(text: string, maxBytes: number): [string, boolean] {
-  const raw = Buffer.from(text, "utf8");
-  if (raw.length <= maxBytes) return [text, false];
-  const clipped = raw.subarray(0, Math.max(maxBytes, 0));
-  const newline = clipped.lastIndexOf(0x0a);
-  const cut = newline > 0 ? clipped.subarray(0, newline) : clipped;
-  return [cut.toString("utf8"), true];
-}
-
-export function changedFileNames(filesPayload: unknown): string[] {
-  const names: string[] = [];
-  const entries = Array.isArray(filesPayload) ? filesPayload : [];
-  for (const entry of entries) {
-    const name =
-      entry && typeof entry === "object" && !Array.isArray(entry)
-        ? ((entry as Record<string, unknown>).filename ?? (entry as Record<string, unknown>).path)
-        : entry;
-    if (typeof name === "string" && name && !names.includes(name)) names.push(name);
-    if (names.length >= MAX_FILE_NAMES) break;
-  }
-  return names;
-}
-
 /** The pre-pass user message and whether the diff was clipped to fit. */
 export function buildClaimsUserMessage(input: {
   title: string;
@@ -93,29 +70,7 @@ export function buildClaimsUserMessage(input: {
   diff: string;
   maxBytes?: number;
 }): [string, boolean] {
-  const maxBytes = input.maxBytes ?? 48000;
-  const head = [
-    USER_PREFIX,
-    "",
-    "PR title: " + escapeControlChars(input.title || ""),
-    "",
-    fenced("PR body:", (input.body || "").slice(0, MAX_BODY_CHARS)),
-    "",
-    fenced("Changed files:", input.files.map((n) => escapeControlChars(n)).join("\n") || "(none)"),
-    "",
-  ];
-  const prefix = head.join("\n");
-  const marker = "\n[diff truncated]";
-  const overhead =
-    Buffer.byteLength(prefix, "utf8") + Buffer.byteLength("PR diff:\n", "utf8") + 2 * (MAX_FENCE_BYTES + 1) + Buffer.byteLength(marker, "utf8") + 1;
-  const [diffText, clipped] = fitUtf8(input.diff || "", Math.max(maxBytes - overhead, 0));
-  const finalDiff = clipped ? diffText + marker : diffText;
-  return [prefix + fenced("PR diff:", finalDiff || "(empty)") + "\n", clipped];
-}
-
-function field(value: unknown, limit: number): string {
-  if (typeof value !== "string") return "";
-  return value.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, limit);
+  return buildPrepassUserMessage(USER_PREFIX, input);
 }
 
 function emptyArtifact(): ClaimsArtifact {
