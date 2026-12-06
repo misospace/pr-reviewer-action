@@ -529,6 +529,55 @@ test("a progress file describing a foreign execution is never applied", async (t
   assert.equal(await storedCheckpoint(store), null);
 });
 
+test("an oversized progress file is ignored by the bounded read (never decoded, never forwarded)", async (t) => {
+  const { store, checkpointWrites } = recordingStore();
+  const h = await start({
+    controlPlane: store,
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    settleFor: () => false,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    h.daemon.abandon();
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    // A valid record padded past the read cap: the guard rejects it on
+    // size before it is ever parsed, so nothing is forwarded.
+    const record = stampCheckpointRecord(request);
+    writeFileSync(request.checkpoint!.progressPath, `${JSON.stringify(record)}${" ".repeat(90_000)}`, "utf8");
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  assert.ok(h.fake.started[0]!.checkpoint, "the context is attached when enabled");
+  await settleFor(3_500);
+  assert.deepEqual(checkpointWrites, []);
+  assert.equal(await storedCheckpoint(store), null);
+});
+
+test("a progress path that is not a regular file is ignored (no hang, no forward)", async (t) => {
+  const { store, checkpointWrites } = recordingStore();
+  const h = await start({
+    controlPlane: store,
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    settleFor: () => false,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    h.daemon.abandon();
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    mkdirSync(request.checkpoint!.progressPath, { recursive: true });
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  assert.ok(h.fake.started[0]!.checkpoint, "the context is attached when enabled");
+  await settleFor(3_500);
+  assert.deepEqual(checkpointWrites, []);
+  assert.equal(await storedCheckpoint(store), null);
+});
+
 test("a restarted daemon resumes the next attempt from the orphaned run's stored checkpoint", async (t) => {
   const h = await start({
     checkpointRecovery: { enabled: true, pollMs: 1_000 },

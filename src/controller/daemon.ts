@@ -72,7 +72,7 @@
 
 import { createServer, type Server } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -1215,14 +1215,21 @@ async function captureCheckpointsForRetiringRuns(runtime: DaemonRuntime): Promis
  * present-but-unparseable file returns its text so the caller can tell
  * "first bad read" from "turned bad"). */
 async function readBoundedCheckpointProgress(path: string): Promise<string | null> {
+  // One open fd for the size check and the read: stat-ing the path then
+  // reading it re-opens the same name and is the TOCTOU CodeQL flags (#1855).
+  let handle: FileHandle | undefined;
   try {
-    const info = await stat(path);
+    handle = await open(path, "r");
+    const info = await handle.stat();
     if (!info.isFile() || info.size > CHECKPOINT_PROGRESS_READ_CAP) return null;
-    const buf = await readFile(path);
-    if (buf.byteLength > CHECKPOINT_PROGRESS_READ_CAP) return null;
-    return buf.toString("utf8");
+    const buf = Buffer.allocUnsafe(CHECKPOINT_PROGRESS_READ_CAP + 1);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    if (bytesRead > CHECKPOINT_PROGRESS_READ_CAP) return null;
+    return buf.subarray(0, bytesRead).toString("utf8");
   } catch {
     return null;
+  } finally {
+    await handle?.close();
   }
 }
 
