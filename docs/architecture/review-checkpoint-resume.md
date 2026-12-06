@@ -104,10 +104,12 @@ live lease it matches). Consequences that fall out of that composition:
   loops, no indefinite parking, and no new scheduler were added. Checkpoint
   recovery only makes the allowed retry cheaper.
 
-Eligibility is everything the store fence needs to vouch for: a plain
-`review` job whose scope is fully bound (head + base SHAs, an
-installation id, and a config fingerprint). A job without one simply never
-gets a checkpoint context.
+Eligibility is everything the store fence needs to vouch for: a plain,
+NON-fork `review` job whose scope is fully bound (head + base SHAs, an
+installation id, and a config fingerprint). Fork jobs are carved out
+unconditionally — checkpointing is a fork feature flag and stays off for
+fork runs whatever the instance switch says. A job without one simply
+never gets a checkpoint context.
 
 ## Bounded by construction
 
