@@ -29,6 +29,13 @@ container images (`/usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES`), and
 the Helm chart. A test runs `scripts/generate-third-party-notices.mjs --check`,
 so a dependency change that is not reflected in the notices fails CI.
 
+Each packaging step is proven by building the artifact, not by reading these
+files. The chart jobs in `.github/workflows/publish-chart.yaml` run `helm package`
+and make sure that the packaged chart contains the file. The image build uses the
+repository root as its build context, so the `COPY` of the root file resolves in
+the release pipeline. `tests-v3/deploy-packaging.test.ts` pins both of those
+contracts.
+
 To refresh the notices after a dependency change:
 
 ```bash
