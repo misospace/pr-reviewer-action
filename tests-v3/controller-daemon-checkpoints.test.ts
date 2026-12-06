@@ -41,6 +41,7 @@ import {
 } from "../src/engine/resume.js";
 
 const HEAD = "aa11bb22cc33dd44ee55ff667788990001122334";
+const NEW_HEAD = "bb22cc33dd44ee55ff6600778899aabbccddeeff";
 const BASE = "dd44ee55ff66aa77bb88cc99001122334455667788";
 const CONFIG_FINGERPRINT = "abcdef12";
 
@@ -239,6 +240,9 @@ interface Harness {
   readonly controlPlane: ControlPlaneStore;
   readonly forgePublishes: Array<{ job: ReviewJob; resultPayload: string }>;
   readonly dirs: { durableStateDir: string; runsRoot: string; workspaceCacheRoot: string };
+  /** The PR head the forge reports, mutable so a test can move the head
+   * between attempts (the publication gate reads it per publish). */
+  readonly head: { sha: string };
   readonly fake: ScriptedExecution;
   daemon: ControllerDaemon;
 }
@@ -249,6 +253,8 @@ async function start(overrides: {
   fake?: ScriptedExecution;
   settleFor?: (request: ExecutionRequest) => boolean;
   checkpointRecovery?: ControllerDaemonOptions["checkpointRecovery"];
+  fork?: boolean;
+  maxAttempts?: number;
 } = {}): Promise<Harness> {
   const dirs = overrides.dirs ?? {
     durableStateDir: mkdtempSync(join(tmpdir(), "prv-cp-state-")),
@@ -259,6 +265,7 @@ async function start(overrides: {
   const forgePublishes: Array<{ job: ReviewJob; resultPayload: string }> = [];
   const fake = overrides.fake ?? new ScriptedExecution();
   if (overrides.settleFor !== undefined) fake.settleFor = overrides.settleFor;
+  const head = { sha: HEAD };
   const daemon = await startControllerDaemon({
     instance: instanceConfig(),
     controlPlane,
@@ -267,8 +274,13 @@ async function start(overrides: {
     workspaceCacheRoot: dirs.workspaceCacheRoot,
     forge: {
       mirrorFor: async () => ({ ensureMirror: async () => undefined }) as unknown as MirrorCache,
-      currentHeadSha: async () => HEAD,
-      readPrIdentity: async () => ({ headSha: HEAD, prId: 4242, baseSha: BASE, fork: false }),
+      currentHeadSha: async () => head.sha,
+      readPrIdentity: async () => ({
+        headSha: head.sha,
+        prId: 4242,
+        baseSha: BASE,
+        fork: overrides.fork === true,
+      }),
       publish: async (input) => {
         forgePublishes.push({ job: input.job, resultPayload: input.resultPayload });
         return { publicationId: "github-comment:99" };
@@ -280,7 +292,7 @@ async function start(overrides: {
     createWorkspace: async (): Promise<WorkspaceHandle> => ({
       info: {
         rootPath: "/srv/workspace-fake",
-        headSha: HEAD,
+        headSha: head.sha,
         mergeBaseSha: BASE,
         platform: "github",
         repoFullName: "owner/repo",
@@ -296,8 +308,9 @@ async function start(overrides: {
     ...(overrides.checkpointRecovery !== undefined
       ? { checkpointRecovery: overrides.checkpointRecovery }
       : {}),
+    ...(overrides.maxAttempts !== undefined ? { maxAttempts: overrides.maxAttempts } : {}),
   });
-  return { controlPlane, forgePublishes, dirs, fake, daemon };
+  return { controlPlane, forgePublishes, dirs, head, fake, daemon };
 }
 
 function cleanup(h: Pick<Harness, "dirs">): void {
@@ -626,4 +639,160 @@ test("a restarted daemon resumes the next attempt from the orphaned run's stored
     await settleFor(50);
   }
   await waitFor(() => h2.forgePublishes.length >= 1);
+});
+
+/** Bounded wait for the store copy to be GONE (a terminal transition
+ * purges it by run id; the mirror rides the daemon's 50ms tick). */
+async function waitForPurged(
+  store: ControlPlaneStore,
+  budgetMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    if (await storedCheckpoint(store) === null) return;
+    if (Date.now() > deadline) {
+      assert.fail("the terminal mirror never purged the store copy");
+    }
+    await settleFor(50);
+  }
+}
+
+test("a fork job never receives the checkpoint context, even when recovery is enabled", async (t) => {
+  const { store, checkpointWrites } = recordingStore();
+  const h = await start({
+    controlPlane: store,
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    fork: true,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  assert.equal(await h.daemon.ingest(event({ fork: true })), "scheduled");
+  await waitFor(() => h.forgePublishes.length >= 1);
+  const first = h.fake.started[0]!;
+  // The fork carve-out is the eligibility gate itself: no context, so
+  // the worker has nothing to stamp and the forwarder has nothing to read.
+  assert.equal(first.checkpoint, undefined);
+  // Longer than any forwarding cadence the enabled path could run on.
+  await settleFor(1_500);
+  assert.deepEqual(checkpointWrites, []);
+  assert.equal(await storedCheckpoint(store), null);
+});
+
+test("a checkpoint captured at one head is never resumed across a changed head", async (t) => {
+  const h = await start({
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    // The new-head generation completes; the old-head attempt hangs
+    // until the head change fails it.
+    settleFor: (request) => request.headSha === NEW_HEAD,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    if (request.headSha !== HEAD) return;
+    const record = stampCheckpointRecord(request);
+    writeFileSync(request.checkpoint!.progressPath, JSON.stringify(record), "utf8");
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  const first = h.fake.started[0]!;
+  const forwarded = await waitForStored(h.controlPlane);
+  assert.notEqual(forwarded, null, "the old-head checkpoint reached the store");
+  // The head moves before the queue can re-dispatch attempt 2: the new
+  // generation supersedes the failing one (expected), and ITS envelope
+  // must not inherit the old head's record.
+  h.fake.fail(first);
+  h.head.sha = NEW_HEAD;
+  assert.equal(await h.daemon.ingest(event({ headSha: NEW_HEAD })), "scheduled");
+  await waitFor(() => h.fake.started.length >= 2);
+  const second = h.fake.started.find((request) => request.headSha === NEW_HEAD)!;
+  assert.ok(second, "the new-head generation dispatched");
+  assert.notEqual(second.jobId, first.jobId);
+  assert.ok(second.checkpoint, "the new-head job is itself checkpoint-eligible");
+  assert.equal(
+    second.checkpoint.resumeCheckpoint,
+    undefined,
+    "a checkpoint captured at another head is never offered as a resume",
+  );
+  await waitFor(() => h.forgePublishes.length >= 1);
+  assert.equal(
+    await storedCheckpoint(h.controlPlane),
+    null,
+    "the old-head scope holds nothing resumable once its run mirrors terminal",
+  );
+});
+
+test("terminal failure at the attempt limit purges the resumable state (no indefinite parking)", async (t) => {
+  const h = await start({
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    settleFor: () => false,
+    maxAttempts: 1,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    if (request.attempt !== 1) return;
+    const record = stampCheckpointRecord(request);
+    writeFileSync(request.checkpoint!.progressPath, JSON.stringify(record), "utf8");
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  const first = h.fake.started[0]!;
+  const forwarded = await waitForStored(h.controlPlane);
+  assert.notEqual(forwarded, null, "attempt 1's checkpoint reached the store");
+  h.fake.fail(first);
+  // attempt >= maxAttempts is a TERMINAL failed settle (no requeue), and
+  // the terminal mirror purges the stored checkpoint with it.
+  await waitForPurged(h.controlPlane);
+  // Comfortably past any retry backoff the failed settle could have armed.
+  await settleFor(1_000);
+  assert.equal(h.fake.started.length, 1, "the attempt limit is terminal, not a park");
+  assert.equal(h.forgePublishes.length, 0);
+});
+
+test("a superseded attempt's forwarded checkpoint is not resurrected for the newer head", async (t) => {
+  const h = await start({
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    // The old-head attempt hangs until the new head cancels it; the
+    // new-head generation completes.
+    settleFor: (request) => request.headSha === NEW_HEAD,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    if (request.headSha !== HEAD) return;
+    const record = stampCheckpointRecord(request);
+    writeFileSync(request.checkpoint!.progressPath, JSON.stringify(record), "utf8");
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  const forwarded = await waitForStored(h.controlPlane);
+  assert.notEqual(forwarded, null, "the running attempt's checkpoint reached the store");
+  // A newer head arrives mid-flight: the queue aborts the live attempt
+  // (cancelled-by-supersession) and schedules the new generation.
+  h.head.sha = NEW_HEAD;
+  assert.equal(await h.daemon.ingest(event({ headSha: NEW_HEAD })), "scheduled");
+  await waitFor(() => h.fake.started.length >= 2);
+  const second = h.fake.started.find((request) => request.headSha === NEW_HEAD)!;
+  assert.ok(second, "the new-head generation dispatched");
+  assert.ok(second.checkpoint);
+  assert.equal(
+    second.checkpoint.resumeCheckpoint,
+    undefined,
+    "a cancelled attempt's forwarded record is never a resume for the superseding head",
+  );
+  // The cancelled attempt's run mirrors terminal, and its scope purges.
+  await waitForPurged(h.controlPlane);
+  await waitFor(() => h.forgePublishes.length >= 1);
 });

@@ -962,13 +962,16 @@ const CHECKPOINT_PROBED_EMPTY_MAX_ENTRIES = 512;
 const CHECKPOINT_FINGERPRINT_SHAPE = /^[0-9a-f]{8,64}$/;
 const CHECKPOINT_INSTALLATION_SHAPE = /^[1-9]\d{0,31}$/;
 
-/** Which runs may checkpoint at all: only a plain review with the FULL
- * checkpoint scope (the store fence refuses any record whose scope the
- * run row cannot vouch for, so an incomplete job could never have its
- * write accepted — the envelope is not composed for one either). */
+/** Which runs may checkpoint at all: only a NON-FORK plain review with
+ * the FULL checkpoint scope (the store fence refuses any record whose
+ * scope the run row cannot vouch for, so an incomplete job could never
+ * have its write accepted — the envelope is not composed for one
+ * either). Fork jobs are carved out: checkpoint capture/replay is a
+ * fork feature flag and stays off by default for fork runs. */
 function checkpointScopeEligible(job: ReviewJob): boolean {
   return (
     job.kind === "review" &&
+    !job.fork &&
     CHECKPOINT_FINGERPRINT_SHAPE.test(job.configFingerprint) &&
     CHECKPOINT_INSTALLATION_SHAPE.test(job.installationId) &&
     job.headSha !== "" &&

@@ -12,7 +12,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -983,6 +983,33 @@ test("a failing progress write never fails the review — it is a lost resume-po
       return { reviewedHeadSha: HEAD };
     });
     assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assertConformingResult(fixture.request, { status: "completed", resultHeadSha: HEAD });
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("a progress publisher never follows a planted symlink at the temp path", async () => {
+  if (process.platform === "win32") return; // symlinks are POSIX-only here
+  const fixture = makeRequest();
+  try {
+    const progressPath = path.join(fixture.request.runDir, "checkpoint-progress.json");
+    // A victim OUTSIDE the run directory, and a symlink at the exact
+    // predictable temp name pointing at it.
+    const victim = path.join(fixture.root, "victim.txt");
+    writeFileSync(victim, "original", "utf8");
+    symlinkSync(victim, `${progressPath}.tmp`);
+    withCheckpoint(fixture, checkpointContextExtras({ progressPath }));
+    const { deps } = fakeRunner(async (_request, dependencies) => {
+      dependencies.checkpoint!.onCheckpoint(hookRecord(dependencies.checkpoint!.context));
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    // The symlink was refused, never followed: the victim is untouched,
+    // no progress file was published, and the review still completed.
+    assert.equal(readFileSync(victim, "utf8"), "original");
+    assert.equal(existsSync(progressPath), false);
     assertConformingResult(fixture.request, { status: "completed", resultHeadSha: HEAD });
   } finally {
     cleanup(fixture);

@@ -66,8 +66,8 @@
  * is untouched.
  */
 
-import { chmodSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { chmod } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { chmod, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { runReviewEngine, type RunReviewResult } from "../engine/review.js";
 import { ENGINE_CHECKPOINT_FINGERPRINT } from "../engine/resume.js";
@@ -548,6 +548,7 @@ export async function workerMain(
   // stays the daemon's (it fences with its live lease). The progress
   // exchange is best-effort by design: a failed write is a lost
   // resume-point, never a failed review.
+  let pendingCheckpointWrites: Promise<void> = Promise.resolve();
   if (request.checkpoint !== undefined) {
     const checkpointCtx = request.checkpoint;
     const progressTmpPath = `${checkpointCtx.progressPath}.tmp`;
@@ -578,17 +579,26 @@ export async function workerMain(
       resume: resumeRecord !== undefined && resumeRecord.expiresAtMs > nowMs() ? resumeRecord : null,
       onCheckpoint: (record) => {
         if (controller.signal.aborted) return;
-        try {
-          // Atomic single-writer publish: temp file + rename, same
-          // directory, so the daemon never reads a torn record.
-          writeFileSync(progressTmpPath, JSON.stringify(record), { mode: checkpointMode });
-          // The write mode is umask-filtered; the explicit chmod makes
-          // the shared-claim group read deterministic (mirrors paths.ts).
-          chmodSync(progressTmpPath, checkpointMode);
-          renameSync(progressTmpPath, checkpointCtx.progressPath);
-        } catch (error) {
-          tail.push(`checkpoint progress write failed: ${errorMessage(error)}`);
-        }
+        // Serialized no-follow publish: the run directory is the only
+        // place a checkpoint file may be created (a planted symlink at
+        // the predictable temp name is REFUSED, never followed), and
+        // each write waits for the previous one so the daemon never
+        // observes a torn or out-of-order record.
+        pendingCheckpointWrites = pendingCheckpointWrites
+          .then(async () => {
+            const proof = await ensureContained(request.runDir, progressTmpPath);
+            if (!proof.contained) {
+              throw new Error(proof.problem || "the progress temp path is not contained in the run directory");
+            }
+            // The write mode is umask-filtered; writeFileNoFollow's fchmod
+            // makes the shared-claim group read deterministic (mirrors
+            // the result-file write below).
+            await writeFileNoFollow(progressTmpPath, JSON.stringify(record), { mode: checkpointMode });
+            await rename(progressTmpPath, checkpointCtx.progressPath);
+          })
+          .catch((error: unknown) => {
+            tail.push(`checkpoint progress write failed: ${errorMessage(error)}`);
+          });
       },
     };
   }
@@ -663,6 +673,11 @@ export async function workerMain(
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
     for (const [signalName, handler] of abortHandlers) process.removeListener(signalName, handler);
   }
+
+  // A last-turn checkpoint must reach the progress file before the
+  // process terminalizes: the daemon's pre-purge capture reads that file
+  // only while this worker is still alive.
+  await pendingCheckpointWrites;
 
   // The summary here lands only in the fallback's diagnostics (a candidate
   // that fails its own contract validation), so it states what the run
