@@ -1956,6 +1956,39 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
       `the ${target} build must pass the resolved SOURCE_SHA as GIT_REVISION`,
     );
   }
+  // #1910 review: wrong build-arg wiring must fail the publish RUN, not only
+  // show up in the summary text — a dedicated step reads the revision label
+  // back out of each freshly pushed image. It runs after every push and
+  // BEFORE the moving-ref writer, and consumes the resolver's per-target
+  // state so a #1741 resume never re-verifies a reused ref it did not push.
+  const labelStep = publish.steps.find((step) => (step.run ?? "").includes("buildx imagetools inspect"));
+  assert.ok(labelStep, "the publish job must verify the revision label of the images it pushed");
+  assert.deepEqual(labelStep.env, {
+    GHCR_OWNER: "${{ env.GHCR_OWNER }}",
+    SOURCE_SHA: "${{ env.SOURCE_SHA }}",
+    CONTROLLER_STATE: "${{ steps.sha_state.outputs.controller_state }}",
+    WORKER_STATE: "${{ steps.sha_state.outputs.worker_state }}",
+  });
+  const labelRun = labelStep.run ?? "";
+  assert.match(
+    labelRun,
+    /--format '\{\{ index \.Image\.Config\.Labels "org\.opencontainers\.image\.revision" \}\}'/,
+    "the label check must read the OCI revision label from the pushed manifest config",
+  );
+  for (const target of ["controller", "worker"]) {
+    assert.match(
+      labelRun,
+      new RegExp(
+        `"ghcr\\.io/\\$\\{GHCR_OWNER\\}/pr-reviewer-${target}:sha-\\$\\{SOURCE_SHA\\}" "\\$${target.toUpperCase()}_STATE"`,
+      ),
+      `the label check must inspect the freshly pushed ${target} sha ref, gated on its resolved state`,
+    );
+  }
+  assert.ok(
+    lastPushIndex < publish.steps.indexOf(labelStep) &&
+      publish.steps.indexOf(labelStep) < publish.steps.indexOf(aliasStep),
+    "the label check must run after every push and before any moving ref is written",
+  );
   // GHA caching: PR builds read but never export; non-PR runs export
   // mode=max so publishing on every PR/commit does not rebuild the world.
   for (const step of publish.steps.filter((candidate) => candidate.with?.["cache-from"] !== undefined)) {

@@ -272,6 +272,35 @@ jobs:
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
+      - name: Verify the pushed images carry the revision label
+        # #1910 review: the publish job must fail the RUN on a wrong
+        # GIT_REVISION wiring, not only describe the binding in the summary.
+        # Read the label back out of each manifest this run just pushed and
+        # compare it to SOURCE_SHA before any moving ref is written. Reused
+        # targets (#1741) are not re-checked: a resume run must still finish a
+        # half-published pair even when the present half predates this check.
+        env:
+          GHCR_OWNER: ${{ env.GHCR_OWNER }}
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          CONTROLLER_STATE: ${{ steps.sha_state.outputs.controller_state }}
+          WORKER_STATE: ${{ steps.sha_state.outputs.worker_state }}
+        run: |
+          set -euo pipefail
+          verify_revision_label() {
+            local target="$1" image="$2" state="$3"
+            [ "$state" = "absent" ] || return 0
+            local revision
+            revision=$(docker buildx imagetools inspect "$image" \
+              --format '{{ index .Image.Config.Labels "org.opencontainers.image.revision" }}')
+            if [ "$revision" != "$SOURCE_SHA" ]; then
+              echo "::error::published ${target} image ${image} revision label '${revision}' does not match the source commit ${SOURCE_SHA}"
+              exit 1
+            fi
+            echo "${target}: ${image} carries org.opencontainers.image.revision=${SOURCE_SHA}"
+          }
+          verify_revision_label controller "ghcr.io/${GHCR_OWNER}/pr-reviewer-controller:sha-${SOURCE_SHA}" "$CONTROLLER_STATE"
+          verify_revision_label worker "ghcr.io/${GHCR_OWNER}/pr-reviewer-worker:sha-${SOURCE_SHA}" "$WORKER_STATE"
+
       - name: Publish moving refs behind the live-coordinate guard
         # #1741 review: gating the build-push steps on the target's sha-tag
         # state also skipped that target's pr-<number>/exact SemVer alias
