@@ -28,6 +28,16 @@ export const BUNDLE_BUILD_OPTIONS = {
   write: false,
 };
 
+// The bundle graph imports generated assets that only these generators write.
+// A standalone notices refresh must produce them when missing — never by
+// clearing the shared directory, which concurrent suites compile against
+// (#1456). Paths live here so scripts/generate-*.mjs stays free of
+// generated-directory knowledge the build-ownership test screens for.
+export const BUNDLE_PREREQUISITES = [
+  { script: 'scripts/generate-v3-contract.mjs', asset: '.v3-generated/contract.generated.ts' },
+  { script: 'scripts/generate-action-source.mjs', asset: '.v3-generated/action-source.generated.ts' },
+];
+
 const LICENSE_FILENAMES = [
   'LICENSE',
   'LICENSE.md',

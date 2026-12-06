@@ -6,7 +6,7 @@
  * `helm dependency build`/`lint`/`template`/kubeconform battery. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -2917,16 +2917,30 @@ test("#1912: the notices are generated from the bundled dependency tree and stay
   assert.match(notices, /pgpass@1\.0\.5[\s\S]{0,2000}Hannes[\s\S]{0,1200}Permission is hereby granted/);
 });
 
-test("#1912 review: the notices generator runs the .v3-generated prerequisites itself", () => {
-  // The bundle graph imports .v3-generated assets that only the generators
-  // write, so the documented standalone refresh command must run them first.
+test("#1912 review: the notices generator produces prerequisites without clearing shared assets", () => {
+  // The bundle graph imports generated assets that only the generators write,
+  // so the standalone refresh command must produce them when missing — but it
+  // must not run the build entry point's directory clear: suites run
+  // generators in the repository root concurrently, and wiping
+  // `.v3-generated/` deletes assets they are compiling against (#1456).
   const gen = read("scripts/generate-third-party-notices.mjs");
-  for (const prereq of [
-    "scripts/clean-generated-assets.mjs",
-    "scripts/generate-v3-contract.mjs",
-    "scripts/generate-action-source.mjs",
-  ]) {
-    assert.ok(gen.includes(`'${prereq}'`), `${prereq} must run before the notices bundle build`);
+  assert.ok(gen.includes("BUNDLE_PREREQUISITES"), "prerequisites must go through the shared list");
+  assert.ok(!gen.includes("clean-generated-assets"), "#1456: the generator must not clear the shared directory");
+  const shared = read("scripts/third-party-notices.mjs");
+  for (const prereq of ["scripts/generate-v3-contract.mjs", "scripts/generate-action-source.mjs"]) {
+    assert.ok(shared.includes(`'${prereq}'`), `${prereq} must run before the notices bundle build`);
+  }
+  const sentinel = ".v3-generated/zz-notices-sibling-sentinel.generated.ts";
+  mkdirSync(".v3-generated", { recursive: true });
+  writeFileSync(sentinel, "// #1912 sentinel: an asset the notices generator does not own.\n");
+  try {
+    const check = spawnSync(process.execPath, ["scripts/generate-third-party-notices.mjs", "--check"], {
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, `third-party notices check failed:\n${check.stderr}`);
+    assert.ok(existsSync(sentinel), "#1456: the notices generator deleted a source asset it does not own");
+  } finally {
+    rmSync(sentinel, { force: true });
   }
 });
 

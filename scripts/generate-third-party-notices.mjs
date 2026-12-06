@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   BUNDLE_BUILD_OPTIONS,
+  BUNDLE_PREREQUISITES,
   generateNoticesText,
 } from './third-party-notices.mjs';
 
@@ -15,15 +16,12 @@ import {
 // `helm package` includes it without a source checkout).
 const OUTPUT_PATHS = ['THIRD-PARTY-NOTICES', 'deploy/charts/pr-reviewer/THIRD-PARTY-NOTICES'];
 
-// The bundle graph imports the `.v3-generated/*` assets that only the
-// generators write, so run the same prerequisites as `npm run build` first:
-// the documented refresh command must work on a fresh checkout.
-for (const script of [
-  'scripts/clean-generated-assets.mjs',
-  'scripts/generate-v3-contract.mjs',
-  'scripts/generate-action-source.mjs',
-]) {
-  execFileSync(process.execPath, [script]);
+// The bundle graph imports generated assets that only the generators write, so
+// the documented refresh command works on a fresh checkout. Generators run only
+// when their asset is missing: clearing the shared directory would delete
+// assets concurrent suites compile against (#1456).
+for (const { script, asset } of BUNDLE_PREREQUISITES) {
+  if (!existsSync(asset)) execFileSync(process.execPath, [script]);
 }
 
 const result = await build({ ...BUNDLE_BUILD_OPTIONS, metafile: true });
