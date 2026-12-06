@@ -54,29 +54,30 @@ function normalizeRepositoryUrl(value) {
   return raw;
 }
 
-// Map a metafile input path (relative to the build cwd) to the package that
-// owns it. Nested node_modules resolve to their nearest owning package.json,
-// so a transitive under another package is attributed to that transitive.
-function owningPackage(inputPath) {
+// Map a metafile input path (relative to the build cwd) to the directory of
+// the package that owns it. The directory is taken from the input path itself,
+// not by resolving the name against the top-level node_modules, so a nested
+// (non-hoisted) transitive is attributed to its real location.
+function owningPackageDir(inputPath) {
   const segments = inputPath.split('/');
   let lastIndex = -1;
   for (let i = 0; i < segments.length; i += 1) {
     if (segments[i] === 'node_modules') lastIndex = i;
   }
-  if (lastIndex === -1) return null;
-  const name = segments[lastIndex + 1]?.startsWith('@')
-    ? `${segments[lastIndex + 1]}/${segments[lastIndex + 2]}`
-    : segments[lastIndex + 1];
-  return name ?? null;
+  if (lastIndex === -1 || !segments[lastIndex + 1]) return null;
+  let end = lastIndex + 2;
+  if (segments[lastIndex + 1].startsWith('@')) end += 1;
+  if (end > segments.length) return null;
+  return segments.slice(0, end).join('/');
 }
 
-export function collectBundledPackages(metafile) {
-  const packages = new Set();
+export function collectBundledPackageDirs(metafile) {
+  const dirs = new Set();
   for (const inputPath of Object.keys(metafile.inputs)) {
-    const name = owningPackage(inputPath);
-    if (name) packages.add(name);
+    const dir = owningPackageDir(inputPath);
+    if (dir) dirs.add(dir);
   }
-  return [...packages].sort();
+  return [...dirs].sort();
 }
 
 function readLicenseFile(packageDir) {
@@ -89,13 +90,69 @@ function readLicenseFile(packageDir) {
   return null;
 }
 
-function describePackage(name, nodeModulesDir) {
-  const packageDir = join(nodeModulesDir, name);
-  const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-  const licenseField = typeof manifest.license === 'string' ? manifest.license : manifest.license?.type;
-  const licenseFile = readLicenseFile(packageDir);
+// Copyleft-permissive licenses such as MIT require the copyright notice and
+// permission text to be reproduced in redistributed copies, so a bare
+// "license": "MIT" declaration in package.json is not enough. When an
+// upstream ships no license text anywhere, the SPDX standard text is
+// supplemented below with the copyright holder taken from the package
+// manifest's own author attribution.
+const LICENSE_TEXT_REQUIRED = /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2.0)([+-]|$)/;
+
+// Upstream state verified 2026-12-06: neither repository publishes a license
+// file and neither npm tarball ships one; the holders are the manifests'
+// declared authors. A bundled package that needs its text reproduced and is
+// not listed here fails the build rather than redistributing a declaration.
+const SUPPLEMENTED_MIT_HOLDERS = {
+  'pg-types': 'Brian M. Carlson',
+  pgpass: 'Hannes Hörl',
+};
+
+function supplementedLicenseText(name, licenseField) {
+  if (!LICENSE_TEXT_REQUIRED.test(licenseField)) return null;
+  const holder = SUPPLEMENTED_MIT_HOLDERS[name];
+  if (!holder) {
+    throw new Error(
+      `bundled package ${name} declares "${licenseField}" but ships no license text; ` +
+        'MIT-family licenses require the notice to be reproduced in redistributed ' +
+        'copies — vendor the upstream text or add the copyright holder to ' +
+        'SUPPLEMENTED_MIT_HOLDERS in scripts/third-party-notices.mjs',
+    );
+  }
   return {
-    name: manifest.name ?? name,
+    filename: 'MIT',
+    note: 'SPDX MIT license text; upstream publishes no license file, ' +
+      'copyright holder from the package manifest',
+    text: `MIT License
+
+Copyright (c) ${holder}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`,
+  };
+}
+
+function describePackage(packageDir) {
+  const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+  const name = manifest.name ?? packageDir.split('/').pop();
+  const licenseField = typeof manifest.license === 'string' ? manifest.license : manifest.license?.type;
+  const licenseFile = readLicenseFile(packageDir) ?? supplementedLicenseText(name, licenseField ?? 'UNKNOWN');
+  return {
+    name,
     version: manifest.version ?? '',
     license: licenseField ?? 'UNKNOWN',
     repository: normalizeRepositoryUrl(manifest.repository) || normalizeRepositoryUrl(manifest.url),
@@ -105,8 +162,16 @@ function describePackage(name, nodeModulesDir) {
 
 const RULE = '-'.repeat(78);
 
-export function renderThirdPartyNotices(bundledPackages, { nodeModulesDir = 'node_modules' } = {}) {
-  const entries = bundledPackages.map((name) => describePackage(name, nodeModulesDir));
+export function renderThirdPartyNotices(packageDirs) {
+  const byPackage = new Map();
+  for (const dir of packageDirs) {
+    const entry = describePackage(dir);
+    const key = `${entry.name}@${entry.version}`;
+    if (!byPackage.has(key)) byPackage.set(key, entry);
+  }
+  const entries = [...byPackage.values()].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
+  );
   const lines = [
     'THIRD-PARTY NOTICES',
     '===================',
@@ -127,7 +192,9 @@ export function renderThirdPartyNotices(bundledPackages, { nodeModulesDir = 'nod
     lines.push(`  License:    ${entry.license}`);
     if (entry.repository) lines.push(`  Source:     ${entry.repository}`);
     if (entry.licenseFile) {
-      lines.push(`  Notice file: ${entry.licenseFile.filename} (reproduced verbatim below)`);
+      lines.push(
+        `  Notice file: ${entry.licenseFile.filename} (${entry.licenseFile.note ?? 'reproduced verbatim below'})`,
+      );
       lines.push('');
       for (const bodyLine of entry.licenseFile.text.split('\n')) {
         lines.push(bodyLine ? `  ${bodyLine}` : '');
@@ -151,6 +218,6 @@ export function noticesAsJsComment(text) {
   return `/*!\n${safe}\n*/\n`;
 }
 
-export function generateNoticesText(buildResultMetafile, options) {
-  return renderThirdPartyNotices(collectBundledPackages(buildResultMetafile), options);
+export function generateNoticesText(buildResultMetafile) {
+  return renderThirdPartyNotices(collectBundledPackageDirs(buildResultMetafile));
 }

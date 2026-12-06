@@ -18,6 +18,11 @@ and license text.
 esbuild keeps a dependency's license only when that dependency writes it into
 its own source. The shipped dependencies do not, so the build embeds the
 notices in the bundle and the same text is published as a standalone file.
+A few upstreams (pg-types, pgpass) publish no license text anywhere; because
+MIT requires the permission notice to be reproduced in redistributed copies,
+the generator supplements the SPDX MIT text with the copyright holder from the
+package manifest, and it refuses the build for any future bundled package in
+that situation instead of emitting a bare declaration.
 
 `THIRD-PARTY-NOTICES` ships with every artifact family: the Action bundle, both
 container images (`/usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES`), and

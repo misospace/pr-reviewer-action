@@ -3,6 +3,7 @@
 //   node scripts/generate-third-party-notices.mjs           # write the committed copies
 //   node scripts/generate-third-party-notices.mjs --check    # fail if a copy is stale
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   BUNDLE_BUILD_OPTIONS,
@@ -13,6 +14,17 @@ import {
 // text: the action bundle (repo root) and the Helm chart (its own copy, so
 // `helm package` includes it without a source checkout).
 const OUTPUT_PATHS = ['THIRD-PARTY-NOTICES', 'deploy/charts/pr-reviewer/THIRD-PARTY-NOTICES'];
+
+// The bundle graph imports the `.v3-generated/*` assets that only the
+// generators write, so run the same prerequisites as `npm run build` first:
+// the documented refresh command must work on a fresh checkout.
+for (const script of [
+  'scripts/clean-generated-assets.mjs',
+  'scripts/generate-v3-contract.mjs',
+  'scripts/generate-action-source.mjs',
+]) {
+  execFileSync(process.execPath, [script]);
+}
 
 const result = await build({ ...BUNDLE_BUILD_OPTIONS, metafile: true });
 const text = generateNoticesText(result.metafile);

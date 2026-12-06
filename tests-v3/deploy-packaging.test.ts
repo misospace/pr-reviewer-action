@@ -6,9 +6,10 @@
  * `helm dependency build`/`lint`/`template`/kubeconform battery. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { parseKubernetesDeploymentDefaults, parseKubernetesSharedVolumes } from "../src/config/instance-config.js";
 
@@ -2909,6 +2910,74 @@ test("#1912: the notices are generated from the bundled dependency tree and stay
   }
   assert.match(notices, /License:\s+MIT/);
   assert.match(notices, /License:\s+ISC/);
+  // #1912 review: MIT-family licenses require the notice to be reproduced in
+  // redistributed copies, so no bundled entry may ship as a bare declaration.
+  assert.ok(!notices.includes("not shipped"), "every bundled package must carry its license text");
+  assert.match(notices, /pg-types@2\.2\.0[\s\S]{0,2000}Brian M\. Carlson[\s\S]{0,1200}Permission is hereby granted/);
+  assert.match(notices, /pgpass@1\.0\.5[\s\S]{0,2000}Hannes[\s\S]{0,1200}Permission is hereby granted/);
+});
+
+test("#1912 review: the notices generator runs the .v3-generated prerequisites itself", () => {
+  // The bundle graph imports .v3-generated assets that only the generators
+  // write, so the documented standalone refresh command must run them first.
+  const gen = read("scripts/generate-third-party-notices.mjs");
+  for (const prereq of [
+    "scripts/clean-generated-assets.mjs",
+    "scripts/generate-v3-contract.mjs",
+    "scripts/generate-action-source.mjs",
+  ]) {
+    assert.ok(gen.includes(`'${prereq}'`), `${prereq} must run before the notices bundle build`);
+  }
+});
+
+test("#1912 review: nested transitive deps resolve from their real location", () => {
+  const root = mkdtempSync(join(tmpdir(), "notices-tree-"));
+  const nested = join(root, "node_modules", "a", "node_modules", "b");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(
+    join(nested, "package.json"),
+    JSON.stringify({ name: "b", version: "1.0.0", license: "MIT" }),
+  );
+  writeFileSync(join(nested, "LICENSE"), "MIT text for b");
+  const unlicensed = join(root, "node_modules", "a", "node_modules", "c");
+  mkdirSync(unlicensed, { recursive: true });
+  writeFileSync(
+    join(unlicensed, "package.json"),
+    JSON.stringify({ name: "c", version: "1.0.0", license: "MIT", author: "Test Author" }),
+  );
+  const script = `
+    import { join } from "node:path";
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(join(process.cwd(), "scripts/third-party-notices.mjs")).href);
+    const dirs = m.collectBundledPackageDirs({
+      inputs: {
+        ${JSON.stringify(join(nested, "index.js"))}: {},
+        ${JSON.stringify(join(unlicensed, "index.js"))}: {},
+        "node_modules/@scope/pkg/index.js": {},
+      },
+    });
+    assert.deepStrictEqual(dirs, [
+      ${JSON.stringify(nested)},
+      ${JSON.stringify(unlicensed)},
+      "node_modules/@scope/pkg",
+    ].sort());
+    const text = m.renderThirdPartyNotices([${JSON.stringify(nested)}]);
+    assert.ok(text.includes("b@1.0.0"), "the nested transitive must be attributed");
+    assert.ok(text.includes("MIT text for b"));
+    // A nested MIT package with no text and no supplement must fail with the
+    // actionable message, never an ENOENT from a top-level-only lookup.
+    assert.throws(
+      () => m.renderThirdPartyNotices([${JSON.stringify(unlicensed)}]),
+      /SUPPLEMENTED_MIT_HOLDERS/,
+    );
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\n${script}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 
 test("#1912: the built bundle carries the third-party notices and stays valid JS", () => {
@@ -2938,6 +3007,11 @@ test("#1912: every artifact family carries the notices — images COPY, chart pa
   // The chart is only delivered once `helm package` includes it, so CI must
   // verify the file is inside the packaged tgz, not just the source tree.
   const publishChart = read(".github/workflows/publish-chart.yaml");
-  const checks = [...publishChart.matchAll(/grep -q 'pr-reviewer\/THIRD-PARTY-NOTICES'/g)].length;
+  const checks = [
+    ...publishChart.matchAll(/grep -F 'pr-reviewer\/THIRD-PARTY-NOTICES' > \/dev\/null/g),
+  ].length;
   assert.ok(checks >= 2, "both the publish and PR-validate chart jobs must verify the packaged notices");
+  // `grep -q` exits early under `set -o pipefail`, so tar can die of SIGPIPE
+  // (141) and fail the check even when the file is packaged (shellcheck SC2337).
+  assert.ok(!publishChart.includes("grep -q 'pr-reviewer/"), "the packaging check must not use grep -q in a pipeline");
 });
