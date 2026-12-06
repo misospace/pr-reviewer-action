@@ -198,6 +198,8 @@ jobs:
           [[ "$TAG" == *-* ]] && MAJOR_TAG=""
           SHA=$(scripts/release/tag-with-dist.sh "$BASE_SHA" "$TAG" "$MAJOR_TAG")
           echo "$TAG${MAJOR_TAG:+, $MAJOR_TAG} -> $SHA"
+          # #1910: record the exact source revision the published tags were built from.
+          echo "::notice::Release ${TAG} was built from source SHA ${BASE_SHA}; ${TAG} points at dist commit ${SHA}."
 
       # Converge the rest idempotently: a stale floating tag moves to the
       # (already smoked) version tag, a missing GitHub Release is created

@@ -240,6 +240,10 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          # #1910: embed the exact source commit in the image's OCI revision
+          # label — the same SOURCE_SHA the immutable tag names.
+          build-args:
+            GIT_REVISION=${{ env.SOURCE_SHA }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-controller:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -260,6 +264,9 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          # #1910: same SOURCE_SHA revision label as the controller target.
+          build-args:
+            GIT_REVISION=${{ env.SOURCE_SHA }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-worker:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -345,6 +352,7 @@ jobs:
             echo "| worker | \`ghcr.io/${GHCR_OWNER}/pr-reviewer-worker@${WORKER_DIGEST}\` |"
             echo
             echo "Immutable SHA refs: \`pr-reviewer-controller:sha-${SOURCE_SHA}\`, \`pr-reviewer-worker:sha-${SOURCE_SHA}\`."
+            echo "Both images carry the OCI label \`org.opencontainers.image.revision=${SOURCE_SHA}\` (#1910)."
             if [ -n "$PR_REF" ]; then
               echo "Moving PR refs: \`pr-reviewer-controller:${PR_REF}\`, \`pr-reviewer-worker:${PR_REF}\`."
             fi
@@ -394,6 +402,10 @@ jobs:
           push: false
           load: true
           provenance: false
+          # #1910: same revision binding as the publish builds, so the
+          # label assertions below exercise the shipped contract.
+          build-args:
+            GIT_REVISION=${{ github.event.pull_request.head.sha }}
           tags: pr-reviewer-controller:ci
           cache-from: type=gha
 
@@ -407,10 +419,15 @@ jobs:
           push: false
           load: true
           provenance: false
+          # #1910: same revision binding as the publish builds.
+          build-args:
+            GIT_REVISION=${{ github.event.pull_request.head.sha }}
           tags: pr-reviewer-worker:ci
           cache-from: type=gha
 
       - name: Validate the built controller image
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           # The runtime contract from deploy/images/Dockerfile: exec-form
@@ -426,10 +443,19 @@ jobs:
             echo "::error::controller cmd drifted from the runtime contract: ${cmd}"
             exit 1
           fi
+          # #1910: the OCI revision label must bind the image to the exact
+          # commit it was built from.
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' pr-reviewer-controller:ci)
+          if [ "$revision" != "$SOURCE_SHA" ]; then
+            echo "::error::controller image revision label '${revision}' does not match the built commit ${SOURCE_SHA}"
+            exit 1
+          fi
           # The runtime node executes inside the built image.
           docker run --rm --entrypoint node pr-reviewer-controller:ci --version
 
       - name: Validate the built worker image
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' pr-reviewer-worker:ci)
@@ -441,6 +467,13 @@ jobs:
           fi
           if [ "$cmd" != '["worker"]' ]; then
             echo "::error::worker cmd drifted from the runtime contract: ${cmd}"
+            exit 1
+          fi
+          # #1910: the OCI revision label must bind the image to the exact
+          # commit it was built from.
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' pr-reviewer-worker:ci)
+          if [ "$revision" != "$SOURCE_SHA" ]; then
+            echo "::error::worker image revision label '${revision}' does not match the built commit ${SOURCE_SHA}"
             exit 1
           fi
           docker run --rm --entrypoint node pr-reviewer-worker:ci --version

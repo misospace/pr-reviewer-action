@@ -1545,6 +1545,11 @@ test("Dockerfile: non-root USER 1000, exec-form entrypoint, worker argv", () => 
   assert.match(dockerfile, /command -v git && command -v pgrep && command -v pkill/);
   assert.match(dockerfile, /test -f \/etc\/ssl\/certs\/ca-certificates\.crt/);
   assert.match(dockerfile, /rm -rf \/var\/lib\/apt\/lists/);
+  // #1910: both published targets inherit the revision label from the shared
+  // runtime stage; the build workflow passes the exact source SHA as
+  // GIT_REVISION so the label binds the image to its built commit.
+  assert.match(dockerfile, /^ARG GIT_REVISION=""$/m);
+  assert.match(dockerfile, /org\.opencontainers\.image\.revision="\$\{GIT_REVISION\}"/);
   // #1584: every external base image stays pinned by sha256 digest, and
   // the whole file builds on ONE base revision. Stage-name FROMs are
   // internal links, not registry references.
@@ -1716,6 +1721,26 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
           step.with?.["load"] === true,
       ),
       `fork PRs must build and locally validate the ${target} target`,
+    );
+    // #1910: the fork builds pin the revision label to the PR head commit,
+    // and the validation steps assert the built image carries it — the
+    // provenance contract is exercised, not just declared.
+    const forkBuild = fork.steps.find(
+      (step) => step.with?.["target"] === target && step.with?.["push"] === false,
+    );
+    assert.equal(
+      forkBuild?.with?.["build-args"],
+      "GIT_REVISION=${{ github.event.pull_request.head.sha }}",
+      `the fork ${target} build must pin GIT_REVISION to the PR head`,
+    );
+    const forkValidation = fork.steps
+      .map((step) => step.run ?? "")
+      .filter((run) => run.includes(`pr-reviewer-${target}:ci`))
+      .join("\n");
+    assert.match(
+      forkValidation,
+      /org\.opencontainers\.image\.revision/,
+      `the fork ${target} validation must check the image revision label`,
     );
   }
   // Fork code never writes the GHA cache the main builds read.
@@ -1918,6 +1943,19 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
     assert.match(workflow, new RegExp(`ghcr\\.io/\\$\\{\\{ env\\.GHCR_OWNER \\}\\}/pr-reviewer-${target}`));
   }
   assert.equal(publish.steps.filter((step) => step.with?.["platforms"] === "linux/amd64").length, 2);
+  // #1910: the OCI revision label inside every published image must name the
+  // same SOURCE_SHA the immutable tag is anchored to.
+  for (const target of ["controller", "worker"]) {
+    const pushStep = publish.steps.find(
+      (step) => step.with?.["target"] === target && step.with?.["push"] === true,
+    );
+    assert.ok(pushStep, `the ${target} target must have a push step`);
+    assert.equal(
+      pushStep.with?.["build-args"],
+      "GIT_REVISION=${{ env.SOURCE_SHA }}",
+      `the ${target} build must pass the resolved SOURCE_SHA as GIT_REVISION`,
+    );
+  }
   // GHA caching: PR builds read but never export; non-PR runs export
   // mode=max so publishing on every PR/commit does not rebuild the world.
   for (const step of publish.steps.filter((candidate) => candidate.with?.["cache-from"] !== undefined)) {
@@ -1971,6 +2009,11 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
   assert.notEqual(summaryBlock, "", "a brace block must be redirected into GITHUB_STEP_SUMMARY");
   assert.match(summaryBlock, /Source commit: \\?`\$\{SOURCE_SHA\}\\?`/);
   assert.match(summaryBlock, /sha-\$\{SOURCE_SHA\}/, "the summary must state the immutable sha refs");
+  assert.match(
+    summaryBlock,
+    /org\.opencontainers\.image\.revision=\$\{SOURCE_SHA\}/,
+    "the summary must state the OCI revision label binding (#1910)",
+  );
   for (const target of ["controller", "worker"]) {
     assert.match(
       summaryBlock,
