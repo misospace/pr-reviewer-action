@@ -72,7 +72,6 @@
 
 import { createServer, type Server } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -120,6 +119,7 @@ import {
   type ExecutionResult,
   type Executor,
 } from "../executor/index.js";
+import { readBoundedFileNoFollow } from "../executor/paths.js";
 import type { CredentialRef } from "../credentials/types.js";
 import { createOperatorHost, type OperatorHost } from "../ingress/operator-host.js";
 import { ingressWebhookPath } from "../ingress/endpoints.js";
@@ -1213,27 +1213,16 @@ async function captureCheckpointsForRetiringRuns(runtime: DaemonRuntime): Promis
   }
 }
 
-/** The progress file read, bounded before parse: returns the text, or
- * null when the file is absent, not a regular file, or oversized (a
- * present-but-unparseable file returns its text so the caller can tell
- * "first bad read" from "turned bad"). */
+/** The progress file read: the shared executor no-follow reader —
+ * `O_NOFOLLOW` (a symlink planted at the worker-controlled path is
+ * refused, never followed) plus `O_NONBLOCK` (a planted FIFO cannot hang
+ * the poll) with the size check on the SAME descriptor the read uses.
+ * Returns the text, or null when the file is absent, refused, or
+ * oversized (a present-but-unparseable regular file returns its text so
+ * the caller can tell "first bad read" from "turned bad"). */
 async function readBoundedCheckpointProgress(path: string): Promise<string | null> {
-  // One open fd for the size check and the read: stat-ing the path then
-  // reading it re-opens the same name and is the TOCTOU CodeQL flags (#1855).
-  let handle: FileHandle | undefined;
-  try {
-    handle = await open(path, "r");
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > CHECKPOINT_PROGRESS_READ_CAP) return null;
-    const buf = Buffer.allocUnsafe(CHECKPOINT_PROGRESS_READ_CAP + 1);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    if (bytesRead > CHECKPOINT_PROGRESS_READ_CAP) return null;
-    return buf.subarray(0, bytesRead).toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    await handle?.close();
-  }
+  const read = await readBoundedFileNoFollow(path, CHECKPOINT_PROGRESS_READ_CAP);
+  return read.kind === "ok" ? read.text : null;
 }
 
 /** Mirror the run's terminal state for one attempt outcome.

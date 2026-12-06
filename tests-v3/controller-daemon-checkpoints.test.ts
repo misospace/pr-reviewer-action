@@ -8,7 +8,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -586,6 +587,62 @@ test("a progress path that is not a regular file is ignored (no hang, no forward
   assert.equal(await h.daemon.ingest(event()), "scheduled");
   await waitFor(() => h.fake.started.length >= 1);
   assert.ok(h.fake.started[0]!.checkpoint, "the context is attached when enabled");
+  await settleFor(3_500);
+  assert.deepEqual(checkpointWrites, []);
+  assert.equal(await storedCheckpoint(store), null);
+});
+
+test("a symlink planted at the progress path is refused, never followed", async (t) => {
+  const { store, checkpointWrites } = recordingStore();
+  const h = await start({
+    controlPlane: store,
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    settleFor: () => false,
+  });
+  const outside = mkdtempSync(join(tmpdir(), "prv-cp-outside-"));
+  t.after(() => {
+    h.fake.dispose();
+    h.daemon.abandon();
+    cleanup(h);
+    rmSync(outside, { recursive: true, force: true });
+  });
+  h.fake.onStart = (request) => {
+    // A VALID record parked OUTSIDE the run directory, reached through a
+    // symlink at the worker-controlled progress name: a following open
+    // would read and forward it.
+    const victim = join(outside, "checkpoint.json");
+    writeFileSync(victim, JSON.stringify(stampCheckpointRecord(request)), "utf8");
+    symlinkSync(victim, request.checkpoint!.progressPath);
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  assert.ok(h.fake.started[0]!.checkpoint, "the context is attached when enabled");
+  await settleFor(3_500);
+  assert.deepEqual(checkpointWrites, []);
+  assert.equal(await storedCheckpoint(store), null);
+});
+
+test("a FIFO at the progress path cannot hang the forwarding poll", async (t) => {
+  const { store, checkpointWrites } = recordingStore();
+  const h = await start({
+    controlPlane: store,
+    checkpointRecovery: { enabled: true, pollMs: 1_000 },
+    settleFor: () => false,
+  });
+  t.after(() => {
+    h.fake.dispose();
+    h.daemon.abandon();
+    cleanup(h);
+  });
+  h.fake.onStart = (request) => {
+    // A FIFO with no writer: a blocking open would park the poll forever;
+    // the nonblocking read refuses it as not-a-regular-file.
+    execFileSync("mkfifo", [request.checkpoint!.progressPath], { stdio: "ignore" });
+  };
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length >= 1);
+  assert.ok(h.fake.started[0]!.checkpoint, "the context is attached when enabled");
+  // Several forwarding passes complete WITHOUT hanging on the FIFO.
   await settleFor(3_500);
   assert.deepEqual(checkpointWrites, []);
   assert.equal(await storedCheckpoint(store), null);
