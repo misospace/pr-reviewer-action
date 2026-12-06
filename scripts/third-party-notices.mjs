@@ -31,11 +31,24 @@ export const BUNDLE_BUILD_OPTIONS = {
 // The bundle graph imports generated assets that only these generators write.
 // A standalone notices refresh must produce them when missing — never by
 // clearing the shared directory, which concurrent suites compile against
-// (#1456). Paths live here so scripts/generate-*.mjs stays free of
-// generated-directory knowledge the build-ownership test screens for.
+// (#1456). Each entry lists EVERY asset its generator owns: a partially
+// populated `.v3-generated/` must still re-run the generator instead of
+// failing at esbuild resolve time. Paths live here so scripts/generate-*.mjs
+// stays free of generated-directory knowledge the build-ownership test
+// screens for.
 export const BUNDLE_PREREQUISITES = [
-  { script: 'scripts/generate-v3-contract.mjs', asset: '.v3-generated/contract.generated.ts' },
-  { script: 'scripts/generate-action-source.mjs', asset: '.v3-generated/action-source.generated.ts' },
+  {
+    script: 'scripts/generate-v3-contract.mjs',
+    assets: [
+      '.v3-generated/contract.generated.ts',
+      '.v3-generated/prompt-assets.generated.ts',
+      '.v3-generated/version.generated.ts',
+    ],
+  },
+  {
+    script: 'scripts/generate-action-source.mjs',
+    assets: ['.v3-generated/action-source.generated.ts'],
+  },
 ];
 
 const LICENSE_FILENAMES = [

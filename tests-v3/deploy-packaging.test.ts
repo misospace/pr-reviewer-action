@@ -6,7 +6,7 @@
  * `helm dependency build`/`lint`/`template`/kubeconform battery. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -2929,6 +2929,23 @@ test("#1912 review: the notices generator produces prerequisites without clearin
   const shared = read("scripts/third-party-notices.mjs");
   for (const prereq of ["scripts/generate-v3-contract.mjs", "scripts/generate-action-source.mjs"]) {
     assert.ok(shared.includes(`'${prereq}'`), `${prereq} must run before the notices bundle build`);
+  }
+  // Every generated asset the bundle graph imports must be a listed
+  // prerequisite: a partially populated `.v3-generated/` must still re-run the
+  // owning generator instead of failing at esbuild resolve time.
+  const listed = new Set(
+    [...shared.matchAll(/'\.v3-generated\/[A-Za-z0-9_.-]+\.generated\.ts'/g)].map((m) => m[0].slice(1, -1)),
+  );
+  const imported = new Set<string>();
+  for (const file of readdirSync("src", { recursive: true })) {
+    if (!String(file).endsWith(".ts")) continue;
+    for (const m of read(join("src", String(file))).matchAll(/\.v3-generated\/([A-Za-z0-9_.-]+\.generated)\.js/g)) {
+      imported.add(`.v3-generated/${m[1]}.ts`);
+    }
+  }
+  assert.ok(imported.size >= 4, `expected the four generated assets to be imported, saw ${imported.size}`);
+  for (const asset of imported) {
+    assert.ok(listed.has(asset), `${asset} is imported by the bundle but not listed in BUNDLE_PREREQUISITES`);
   }
   const sentinel = ".v3-generated/zz-notices-sibling-sentinel.generated.ts";
   mkdirSync(".v3-generated", { recursive: true });

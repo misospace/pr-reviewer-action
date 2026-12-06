@@ -17,11 +17,13 @@ import {
 const OUTPUT_PATHS = ['THIRD-PARTY-NOTICES', 'deploy/charts/pr-reviewer/THIRD-PARTY-NOTICES'];
 
 // The bundle graph imports generated assets that only the generators write, so
-// the documented refresh command works on a fresh checkout. Generators run only
-// when their asset is missing: clearing the shared directory would delete
-// assets concurrent suites compile against (#1456).
-for (const { script, asset } of BUNDLE_PREREQUISITES) {
-  if (!existsSync(asset)) execFileSync(process.execPath, [script]);
+// the documented refresh command works on a fresh checkout. A generator runs
+// when ANY asset it owns is missing — a partial asset set (e.g. only the
+// contract written) would otherwise fail at resolve time. Clearing the shared
+// directory is never an option: it would delete assets concurrent suites
+// compile against (#1456).
+for (const { script, assets } of BUNDLE_PREREQUISITES) {
+  if (assets.some((asset) => !existsSync(asset))) execFileSync(process.execPath, [script]);
 }
 
 const result = await build({ ...BUNDLE_BUILD_OPTIONS, metafile: true });
