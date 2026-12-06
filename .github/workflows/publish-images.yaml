@@ -362,6 +362,13 @@ jobs:
           REUSED=""
           [ "$CONTROLLER_STATE" = "present" ] && REUSED="controller"
           [ "$WORKER_STATE" = "present" ] && REUSED="${REUSED:+$REUSED, }worker"
+          # The readback step verified only the targets this run pushed
+          # (#1741 reuses skip it), so the summary's label claim names only
+          # these — a resume of a pair published before the label existed must
+          # not state a binding this run never verified.
+          VERIFIED=""
+          [ "$CONTROLLER_STATE" = "absent" ] && VERIFIED="controller"
+          [ "$WORKER_STATE" = "absent" ] && VERIFIED="${VERIFIED:+$VERIFIED and }worker"
           # Fail loudly on a missing digest instead of printing a bare
           # image reference in the summary.
           [ -n "$CONTROLLER_DIGEST" ] || { echo "controller digest is empty" >&2; exit 1; }
@@ -381,7 +388,12 @@ jobs:
             echo "| worker | \`ghcr.io/${GHCR_OWNER}/pr-reviewer-worker@${WORKER_DIGEST}\` |"
             echo
             echo "Immutable SHA refs: \`pr-reviewer-controller:sha-${SOURCE_SHA}\`, \`pr-reviewer-worker:sha-${SOURCE_SHA}\`."
-            echo "Both images carry the OCI label \`org.opencontainers.image.revision=${SOURCE_SHA}\` (#1910)."
+            if [ -n "$VERIFIED" ]; then
+              echo "The ${VERIFIED} image(s) this run pushed carry the OCI label \`org.opencontainers.image.revision=${SOURCE_SHA}\`, read back from the pushed manifest (#1910)."
+            fi
+            if [ -n "$REUSED" ]; then
+              echo "Reused ${REUSED} ref(s) were not re-read: this run did not push them, so their revision label was not verified here (#1741)."
+            fi
             if [ -n "$PR_REF" ]; then
               echo "Moving PR refs: \`pr-reviewer-controller:${PR_REF}\`, \`pr-reviewer-worker:${PR_REF}\`."
             fi

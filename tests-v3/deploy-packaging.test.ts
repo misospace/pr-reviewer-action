@@ -2047,6 +2047,23 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
     /org\.opencontainers\.image\.revision=\$\{SOURCE_SHA\}/,
     "the summary must state the OCI revision label binding (#1910)",
   );
+  // #1939 review: the readback skips reused targets, so the label claim must
+  // cover only what this run pushed and verified — never an unconditional
+  // "both images" that a resume run of a legacy pair would overstate.
+  assert.doesNotMatch(summaryBlock, /Both images carry the OCI label/);
+  for (const target of ["CONTROLLER", "WORKER"]) {
+    assert.match(
+      summaryStep,
+      new RegExp(`\\[ "\\$${target}_STATE" = "absent" \\] && VERIFIED=`),
+      `the summary's verified-label list must include ${target.toLowerCase()} only when this run pushed it`,
+    );
+  }
+  assert.match(summaryBlock, /if \[ -n "\$VERIFIED" \]/, "the label claim must fire only for verified targets");
+  assert.match(
+    summaryBlock,
+    /Reused \$\{REUSED\} ref\(s\) were not re-read/,
+    "the summary must disclose reused refs the readback skipped",
+  );
   for (const target of ["controller", "worker"]) {
     assert.match(
       summaryBlock,
@@ -2596,6 +2613,30 @@ test("#1704 image coordinates are documented for PR, main, and release flows", (
     deploymentProse,
     /never starts an image-publication run/,
     "the deployment doc must state the floating major tag never starts an image-publication run",
+  );
+});
+
+test("#1910 documented image rebuild recipes pass the GIT_REVISION build arg", () => {
+  // #1939 review: the revision label binds an image to its commit only when
+  // the builder passes GIT_REVISION, so every documented build command must
+  // carry it — a rebuilder following the docs gets the provenance contract.
+  for (const path of ["deploy/images/README.md", "docs/self-hosted-deployment.md"]) {
+    const doc = read(path);
+    for (const target of ["controller", "worker"]) {
+      assert.match(
+        doc,
+        new RegExp(`--build-arg GIT_REVISION="\\$\\(git rev-parse HEAD\\)"[\\s\\S]{0,120}--target ${target}`),
+        `${path} must build the ${target} target with the revision build arg`,
+      );
+    }
+    assert.match(doc, /label empty/, `${path} must state that a build without the arg leaves the label empty`);
+  }
+  // The provenance section's own rebuild paragraph names the required arg.
+  const licensing = read("docs/licensing.md").replace(/\s+/g, " ");
+  assert.match(
+    licensing,
+    /deploy\/images\/Dockerfile[\s\S]{0,200}--build-arg GIT_REVISION/,
+    "the release provenance rebuild recipe must mention the revision build arg",
   );
 });
 

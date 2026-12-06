@@ -14,9 +14,17 @@ Build from the **repository root** (the build context is the repo, the
 Dockerfile only selects what it copies):
 
 ```sh
-docker build -f deploy/images/Dockerfile --target controller -t <registry>/pr-reviewer-controller:<tag> .
-docker build -f deploy/images/Dockerfile --target worker      -t <registry>/pr-reviewer-worker:<tag> .
+docker build -f deploy/images/Dockerfile \
+  --build-arg GIT_REVISION="$(git rev-parse HEAD)" \
+  --target controller -t <registry>/pr-reviewer-controller:<tag> .
+docker build -f deploy/images/Dockerfile \
+  --build-arg GIT_REVISION="$(git rev-parse HEAD)" \
+  --target worker -t <registry>/pr-reviewer-worker:<tag> .
 ```
+
+`GIT_REVISION` (#1910) embeds the built commit in the image's OCI
+`org.opencontainers.image.revision` label; a build without it leaves that
+label empty.
 
 The dedicated GitHub Actions workflow publishes both images to GHCR from
 one checked-out commit for every publishable revision (#1704):
