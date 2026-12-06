@@ -3011,6 +3011,85 @@ test("#1912 review: nested transitive deps resolve from their real location", ()
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 
+test("#1940 review: a supplemented MIT holder is bound to its upstream attribution", () => {
+  // A bare package-name key would let a future major of pg-types/pgpass that
+  // re-attributes the package (or switches its license) reuse the holder text
+  // under a stale copyright. The generator must fail closed for re-verification.
+  const root = mkdtempSync(join(tmpdir(), "notices-holder-"));
+  const pkg = (author: unknown, license: string, name: string) => {
+    const dir = mkdtempSync(join(root, "p-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "2.2.0", license, author }));
+    return dir;
+  };
+  const env = {
+    ...process.env,
+    DRIFT: pkg("Someone Else", "MIT", "pg-types"),
+    LICENSE_DRIFT: pkg("Brian M. Carlson", "ISC", "pg-types"),
+    MATCH: pkg({ name: "Brian M. Carlson", email: "bmc@example.com", url: "https://example.com" }, "MIT", "pg-types"),
+    MATCH_EMAIL: pkg("Hannes Hörl <hannes@example.com>", "MIT", "pgpass"),
+  };
+  const script = `
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(join(process.cwd(), "scripts/third-party-notices.mjs")).href);
+    for (const dir of [process.env.DRIFT, process.env.LICENSE_DRIFT]) {
+      assert.throws(
+        () => m.renderThirdPartyNotices([dir]),
+        /no longer matches the attribution pinned in SUPPLEMENTED_MIT_HOLDERS/,
+      );
+    }
+    // author email/url decorations are not part of the SPDX holder name.
+    const match = m.renderThirdPartyNotices([process.env.MATCH]);
+    assert.match(match, /Copyright \\(c\\) Brian M\\. Carlson/);
+    assert.match(match, /Permission is hereby granted/);
+    const matchEmail = m.renderThirdPartyNotices([process.env.MATCH_EMAIL]);
+    assert.match(matchEmail, /Copyright \\(c\\) Hannes Hörl/);
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\nimport { join } from "node:path";\n${script}`],
+    { encoding: "utf8", env },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("#1940 review: the .v3-generated generators write each asset atomically", () => {
+  // The notices refresh runs a generator the node suite may invoke at the same
+  // time; a non-atomic write hands the concurrent esbuild build a partial
+  // asset. Both generators go through the shared atomic writer.
+  for (const script of ["scripts/generate-v3-contract.mjs", "scripts/generate-action-source.mjs"]) {
+    const src = read(script);
+    assert.match(
+      src,
+      /writeFileAtomic\s*\([\s\S]*\.v3-generated|writeFileAtomic\(OUTPUT/,
+      `${script} must write its generated assets through the shared atomic writer`,
+    );
+    assert.ok(!/writeFileSync\s*\(/.test(src), `${script} must not write assets with a non-atomic writeFileSync`);
+  }
+  // The helper replaces the target in full and leaves no sibling temp behind.
+  const dir = mkdtempSync(join(tmpdir(), "atomic-write-"));
+  const target = join(dir, "asset.generated.ts");
+  writeFileSync(target, "OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD");
+  const helper = `
+    import { readdirSync, readFileSync } from "node:fs";
+    import { pathToFileURL } from "node:url";
+    const { writeFileAtomic } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/write-atomic.mjs")).href
+    );
+    const target = ${JSON.stringify(target)};
+    writeFileAtomic(target, "NEW\\n");
+    assert.equal(readFileSync(target, "utf8"), "NEW\\n");
+    assert.deepEqual(readdirSync(${JSON.stringify(dir)}).filter((f) => f.endsWith(".tmp")), []);
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\nimport { join } from "node:path";\n${helper}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
 test("#1912: the built bundle carries the third-party notices and stays valid JS", () => {
   const bundle = read("dist/index.js");
   assert.match(bundle, /THIRD-PARTY NOTICES/, "the bundle must embed the third-party notices");

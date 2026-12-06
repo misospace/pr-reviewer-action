@@ -21,7 +21,10 @@ const OUTPUT_PATHS = ['THIRD-PARTY-NOTICES', 'deploy/charts/pr-reviewer/THIRD-PA
 // when ANY asset it owns is missing — a partial asset set (e.g. only the
 // contract written) would otherwise fail at resolve time. Clearing the shared
 // directory is never an option: it would delete assets concurrent suites
-// compile against (#1456).
+// compile against (#1456). A generator that runs here may race the node suite's
+// own invocation of the same script, so each writes its assets atomically
+// (scripts/write-atomic.mjs) and the build below never reads a partial file
+// (#1940 review).
 for (const { script, assets } of BUNDLE_PREREQUISITES) {
   if (assets.some((asset) => !existsSync(asset))) execFileSync(process.execPath, [script]);
 }

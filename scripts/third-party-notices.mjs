@@ -125,20 +125,45 @@ const LICENSE_TEXT_REQUIRED = /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2.0)([
 // file and neither npm tarball ships one; the holders are the manifests'
 // declared authors. A bundled package that needs its text reproduced and is
 // not listed here fails the build rather than redistributing a declaration.
+// Each entry pins the license AND author the holder text was verified against,
+// so a future major that re-attributes the package (or changes its license)
+// fails closed for re-verification instead of silently redistributing the
+// supplemented text under a stale copyright holder (#1940 review).
 const SUPPLEMENTED_MIT_HOLDERS = {
-  'pg-types': 'Brian M. Carlson',
-  pgpass: 'Hannes Hörl',
+  'pg-types': { license: 'MIT', author: 'Brian M. Carlson' },
+  pgpass: { license: 'MIT', author: 'Hannes Hörl' },
 };
 
-function supplementedLicenseText(name, licenseField) {
+// A package.json `author` is a string or `{ name, email, url }`; the SPDX
+// copyright holder is the bare name, so the email/url decorations are dropped.
+function normalizeAuthor(author) {
+  if (!author) return '';
+  const raw = typeof author === 'object' ? author.name ?? '' : author;
+  return String(raw)
+    .replace(/<[^>]*>/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function supplementedLicenseText(name, licenseField, manifestAuthor) {
   if (!LICENSE_TEXT_REQUIRED.test(licenseField)) return null;
-  const holder = SUPPLEMENTED_MIT_HOLDERS[name];
-  if (!holder) {
+  const pinned = SUPPLEMENTED_MIT_HOLDERS[name];
+  if (!pinned) {
     throw new Error(
       `bundled package ${name} declares "${licenseField}" but ships no license text; ` +
         'MIT-family licenses require the notice to be reproduced in redistributed ' +
         'copies — vendor the upstream text or add the copyright holder to ' +
         'SUPPLEMENTED_MIT_HOLDERS in scripts/third-party-notices.mjs',
+    );
+  }
+  if (licenseField !== pinned.license || normalizeAuthor(manifestAuthor) !== normalizeAuthor(pinned.author)) {
+    throw new Error(
+      `bundled package ${name} no longer matches the attribution pinned in ` +
+        `SUPPLEMENTED_MIT_HOLDERS (expected license "${pinned.license}" author ` +
+        `"${pinned.author}"; found license "${licenseField}" author ` +
+        `"${normalizeAuthor(manifestAuthor) || '(none)'}") — re-verify the upstream ` +
+        'license and copyright holder before redistributing the supplemented text',
     );
   }
   return {
@@ -147,7 +172,7 @@ function supplementedLicenseText(name, licenseField) {
       'copyright holder from the package manifest',
     text: `MIT License
 
-Copyright (c) ${holder}
+Copyright (c) ${pinned.author}
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -173,7 +198,8 @@ function describePackage(packageDir) {
   const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const name = manifest.name ?? packageDir.split('/').pop();
   const licenseField = typeof manifest.license === 'string' ? manifest.license : manifest.license?.type;
-  const licenseFile = readLicenseFile(packageDir) ?? supplementedLicenseText(name, licenseField ?? 'UNKNOWN');
+  const licenseFile =
+    readLicenseFile(packageDir) ?? supplementedLicenseText(name, licenseField ?? 'UNKNOWN', manifest.author);
   return {
     name,
     version: manifest.version ?? '',
