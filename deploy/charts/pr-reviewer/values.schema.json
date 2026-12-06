@@ -112,6 +112,7 @@
             }
           }
         },
+        "checkpoints": { "type": "boolean" },
         "reconcile": {
           "type": "object",
           "additionalProperties": false,

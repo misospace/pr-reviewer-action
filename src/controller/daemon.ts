@@ -72,6 +72,7 @@
 
 import { createServer, type Server } from "node:http";
 import { mkdirSync, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -80,9 +81,14 @@ import { decideAdoption } from "../config/adoption.js";
 import type { ForgeIntegration, InstanceConfig } from "../config/instance-config.js";
 import { forgeFamily } from "../config/instance-config.js";
 import {
+  checkpointContentEqual,
+  CHECKPOINT_MAX_ENCODED_BYTES,
+  checkpointScopeKey,
+  decodeReviewCheckpoint,
   StateConflictError,
   type ControlPlaneStore,
   type QueueSnapshotStore,
+  type ReviewCheckpointRecord,
   type RunTransitionPatch,
   type StateMutation,
 } from "../state/index.js";
@@ -108,6 +114,7 @@ import {
   forgeApiUrlProblem,
   validateExecutionRequest,
   validateExecutionResult,
+  type ExecutionCheckpointContext,
   type ExecutionProfiles,
   type ExecutionRequest,
   type ExecutionResult,
@@ -122,6 +129,7 @@ import type { FollowUpConsumerOptions } from "../ingress/followup-host.js";
 import {
   createControllerRequestBuilder,
   createExecutorSelector,
+  executionCheckpointProgressPath,
   executionRequestPath,
   executionRunId,
   type ControllerRequestBuilder,
@@ -388,8 +396,7 @@ export interface ControllerDaemonOptions {
      * be mis-stated. */
     run?(context: ReconcileContext): Promise<void>;
   };
-  /** The operator's configured GitHub App installation identity (#1723).
-   * The reconciliation poll mints its events with it (#1624); the GitHub
+  /** The operator's configured GitHub App installation identity (#1723).   * The reconciliation poll mints its events with it (#1624); the GitHub
    * intake uses the SAME value to repair a delivery that omitted
    * `installation.id`, so webhook and poll converge on one identity. When
    * absent/empty the GitHub intake instead REFUSES a job-minting delivery
@@ -425,6 +432,20 @@ export interface ControllerDaemonOptions {
     >;
     readonly maxBodyBytes?: number;
     readonly rereviewLabel?: string;
+  };
+  /** #1855 exact-head review checkpoint recovery. Off unless `enabled`
+   * is exactly true: the envelope then carries a checkpoint context for
+   * every eligible review execution, the worker's turn-boundary records
+   * are forwarded into the #1854 store via `put-checkpoint` under THIS
+   * daemon's lease, and the captured record rides the NEXT attempt's
+   * envelope for the engine to resume from. `pollMs` is the forwarding
+   * interval (floor 1000); `ttlMs` the requested record lifetime. The
+   * standalone Action lane never composes this — default off is the
+   * byte-identical behavior. */
+  readonly checkpointRecovery?: {
+    readonly enabled?: boolean;
+    readonly pollMs?: number;
+    readonly ttlMs?: number;
   };
   /** Injected clock (epoch ms); defaults to the system clock. */
   readonly now?: () => number;
@@ -749,6 +770,21 @@ interface DaemonRuntime {
   /** The run ids already reconciled against the queue's records, so the
    * reconciliation pass does not re-read a settled run on every tick. */
   readonly settledRuns: Set<string>;
+  /** #1855: checkpoint recovery switches (off by default). */
+  readonly checkpointEnabled: boolean;
+  readonly checkpointPollMs: number;
+  readonly checkpointTtlMs: number;
+  /** The cross-attempt checkpoint handoff: the newest record observed
+   * for each job (forwarded live or captured before a terminal purge),
+   * injected into the next attempt of the SAME job. Insertion-ordered,
+   * capped; a record the queue can no longer use is discarded, never
+   * resurrected. */
+  readonly checkpointHandoff: Map<string, ReviewCheckpointRecord>;
+  /** Scopes probed against the store and found empty (or holding nothing
+   * this job could resume): the pre-tick retiring scan probes each scope
+   * at most once per daemon lifetime instead of re-reading the store on
+   * every tick. Cleared the moment a record is actually remembered. */
+  readonly checkpointProbedEmpty: Set<string>;
 }
 
 /** A recovered worker this daemon ADOPTED: the executor seam proved the
@@ -794,6 +830,9 @@ async function reconcileRunRecords(runtime: DaemonRuntime): Promise<void> {
     for (let attempt = 1; attempt < record.attempt; attempt += 1) {
       const abandoned = executionRunId(record.job.jobId, attempt);
       if (runtime.settledRuns.has(abandoned)) continue;
+      // #1855: the terminal mirror purges the run's checkpoint — capture
+      // it for the next attempt of the same job first.
+      await captureCheckpointBeforeTerminal(runtime, record.job);
       await mirrorRunTransition(runtime.store, abandoned, "failed", {
         nowMs: runtime.now(),
         patch: { failureReason: "attempt-abandoned" },
@@ -806,6 +845,7 @@ async function reconcileRunRecords(runtime: DaemonRuntime): Promise<void> {
     if (runtime.settledRuns.has(runId)) continue;
     const target = retiredRunState(record);
     if (target === null) continue; // still in flight
+    await captureCheckpointBeforeTerminal(runtime, record.job);
     await mirrorRunTransition(runtime.store, runId, target.state, {
       nowMs: runtime.now(),
       patch: target.patch,
@@ -898,6 +938,294 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "";
 }
 
+// ── #1855 exact-head review checkpoint recovery ─────────────────────────
+
+/** The checkpoint progress file is read with a hard cap: the schema's
+ * own encoded-record bound plus slack, so a hostile worker can never
+ * make the daemon parse an unbounded file. */
+const CHECKPOINT_PROGRESS_READ_CAP = CHECKPOINT_MAX_ENCODED_BYTES + 4_096;
+
+/** The handoff map is capped: the newest entries replace the oldest
+ * insertion-order ones (a run that outlived 64 newer captures is not
+ * coming back to use its checkpoint anyway). */
+const CHECKPOINT_HANDOFF_MAX_ENTRIES = 64;
+
+/** The bounded consecutive store failures tolerated before forwarding
+ * gives up on a run (a persistently failing control plane must not
+ * produce a log line per tick). */
+const CHECKPOINT_MAX_CONSECUTIVE_FORWARD_ERRORS = 5;
+
+/** Cap on the negative probe cache (#1855): scopes confirmed to hold no
+ * resumable checkpoint. FIFO, generous for any realistic adoption. */
+const CHECKPOINT_PROBED_EMPTY_MAX_ENTRIES = 512;
+
+const CHECKPOINT_FINGERPRINT_SHAPE = /^[0-9a-f]{8,64}$/;
+const CHECKPOINT_INSTALLATION_SHAPE = /^[1-9]\d{0,31}$/;
+
+/** Which runs may checkpoint at all: only a plain review with the FULL
+ * checkpoint scope (the store fence refuses any record whose scope the
+ * run row cannot vouch for, so an incomplete job could never have its
+ * write accepted — the envelope is not composed for one either). */
+function checkpointScopeEligible(job: ReviewJob): boolean {
+  return (
+    job.kind === "review" &&
+    CHECKPOINT_FINGERPRINT_SHAPE.test(job.configFingerprint) &&
+    CHECKPOINT_INSTALLATION_SHAPE.test(job.installationId) &&
+    job.headSha !== "" &&
+    job.baseSha !== ""
+  );
+}
+
+/** Bounded single-line daemon diagnostic (stderr is diagnostics, never
+ * the result protocol). */
+function checkpointDiagnostic(message: string): void {
+  process.stderr.write(`controller: checkpoint recovery: ${message}\n`);
+}
+
+function rememberCheckpointHandoff(
+  runtime: DaemonRuntime,
+  jobId: string,
+  record: ReviewCheckpointRecord,
+): void {
+  const handoff = runtime.checkpointHandoff;
+  handoff.delete(jobId);
+  handoff.set(jobId, record);
+  // A real record for this scope supersedes any earlier "nothing here"
+  // probe: the next capture must see it.
+  runtime.checkpointProbedEmpty.delete(checkpointScopeKey(record.identity));
+  while (handoff.size > CHECKPOINT_HANDOFF_MAX_ENTRIES) {
+    const oldest = handoff.keys().next();
+    if (oldest.done === true) break;
+    handoff.delete(oldest.value);
+  }
+}
+
+/** Cache for "this scope probed empty (or held nothing resumable)".
+ * Capped FIFO: a probe miss costs one keyed store read per scope per
+ * daemon lifetime, never one per tick. */
+function rememberCheckpointProbedEmpty(runtime: DaemonRuntime, scopeKey: string): void {
+  const probed = runtime.checkpointProbedEmpty;
+  probed.add(scopeKey);
+  while (probed.size > CHECKPOINT_PROBED_EMPTY_MAX_ENTRIES) {
+    const oldest = probed.values().next();
+    if (oldest.done === true) break;
+    probed.delete(oldest.value);
+  }
+}
+
+/** The handoff record the NEXT attempt of this job may resume from:
+ * the same generation, the same exact scope and config fingerprint, and
+ * still unexpired. Anything else is discarded — a resume checkpoint is
+ * an optimization, and a discarded one is a fresh review, never a
+ * poisoned one. */
+function pickCheckpointResume(
+  runtime: DaemonRuntime,
+  job: ReviewJob,
+): ReviewCheckpointRecord | undefined {
+  const entry = runtime.checkpointHandoff.get(job.jobId);
+  if (entry === undefined) return undefined;
+  const identity = entry.identity;
+  const matches =
+    identity.jobId === job.jobId &&
+    identity.platform === job.platform &&
+    identity.installationId === job.installationId &&
+    identity.repoFullName === job.repoFullName &&
+    identity.prNumber === job.prNumber &&
+    identity.headSha === job.headSha &&
+    identity.baseSha === job.baseSha &&
+    identity.configFingerprint === job.configFingerprint &&
+    entry.expiresAtMs > runtime.now();
+  if (!matches) {
+    runtime.checkpointHandoff.delete(job.jobId);
+    return undefined;
+  }
+  return entry;
+}
+
+/** The resume record for a fresh attempt of `job`: the handoff if it
+ * still describes the job's exact scope, else (after a daemon restart,
+ * or when the handoff was discarded) the store copy read lazily at
+ * envelope-build time — before any terminal purge can reach it on this
+ * path, the queue dispatches the next attempt only after the previous
+ * one already settled, and a still-live store copy is by definition
+ * resumable state for the same job. */
+async function resolveCheckpointResume(
+  runtime: DaemonRuntime,
+  job: ReviewJob,
+): Promise<ReviewCheckpointRecord | undefined> {
+  const fromHandoff = pickCheckpointResume(runtime, job);
+  if (fromHandoff !== undefined) return fromHandoff;
+  await captureCheckpointBeforeTerminal(runtime, job);
+  return pickCheckpointResume(runtime, job);
+}
+
+/** Capture the store's checkpoint for a job BEFORE its run mirrors to a
+ * terminal state (the terminal transition purges the store copy) and
+ * before the next attempt's envelope is composed. Idempotent and
+ * best-effort: an existing handoff entry, a previously probed-empty
+ * scope, or any store problem ends the attempt, never the mirror or the
+ * build. Store ERRORS are never negative-cached (a blip must retry next
+ * tick); only a read that genuinely found nothing resumable is cached. */
+async function captureCheckpointBeforeTerminal(
+  runtime: DaemonRuntime,
+  job: ReviewJob,
+): Promise<void> {
+  if (!runtime.checkpointEnabled) return;
+  if (runtime.checkpointHandoff.has(job.jobId)) return;
+  const scope = {
+    platform: job.platform,
+    installationId: job.installationId,
+    repoFullName: job.repoFullName,
+    prNumber: job.prNumber,
+    headSha: job.headSha,
+    baseSha: job.baseSha,
+  };
+  let scopeKey: string;
+  try {
+    scopeKey = checkpointScopeKey(scope);
+  } catch {
+    return; // a scope the store can never key is not resumable state
+  }
+  if (runtime.checkpointProbedEmpty.has(scopeKey)) return;
+  let record: ReviewCheckpointRecord | null;
+  try {
+    record = await runtime.store.getCheckpoint(scope, runtime.now());
+  } catch {
+    return; // a store problem is transient: never a negative-cache entry
+  }
+  if (record === null) {
+    rememberCheckpointProbedEmpty(runtime, scopeKey);
+    return;
+  }
+  if (record.identity.jobId !== job.jobId || record.identity.configFingerprint !== job.configFingerprint) {
+    rememberCheckpointProbedEmpty(runtime, scopeKey);
+    return;
+  }
+  rememberCheckpointHandoff(runtime, job.jobId, record);
+}
+
+/** One run's forwarding state machine: read the worker's bounded
+ * progress file, adopt only records that describe THIS execution, and
+ * present the durable write under this daemon's own lease (the #1854
+ * fence then refuses anything a live run could not vouch for). Every
+ * stop condition is permanent for the run: a file that turns hostile,
+ * a foreign identity, or a fence conflict says "this execution stops
+ * forwarding", never "retry until the store believes the lie". */
+function createCheckpointForwarder(
+  runtime: DaemonRuntime,
+  request: ExecutionRequest,
+): { readonly poll: () => Promise<void> } {
+  let lastForwarded: ReviewCheckpointRecord | null = null;
+  let decodedOnce = false;
+  let stopped = false;
+  let loggedConflict = false;
+  let consecutiveErrors = 0;
+  const poll = async (): Promise<void> => {
+    if (stopped) return;
+    const ctx = request.checkpoint;
+    if (ctx === undefined) {
+      stopped = true;
+      return;
+    }
+    const text = await readBoundedCheckpointProgress(ctx.progressPath);
+    if (text === null) return; // absent (the worker has not published yet)
+    const record = decodeReviewCheckpoint(text);
+    if (record === null) {
+      if (decodedOnce) {
+        stopped = true;
+        checkpointDiagnostic(`run ${request.runId} progress file turned undecodable; forwarding stopped`);
+      }
+      return;
+    }
+    decodedOnce = true;
+    if (
+      record.identity.jobId !== request.jobId
+      || record.identity.runId !== request.runId
+      // A record stamped for a different lease cannot pass this daemon's
+      // fence either; stop at once instead of feeding the fence rejections.
+      || record.identity.leaseOwner !== ctx.leaseOwner
+    ) {
+      stopped = true;
+      checkpointDiagnostic(`run ${request.runId} progress file names a foreign execution; forwarding stopped`);
+      return;
+    }
+    if (record.expiresAtMs <= runtime.now()) return; // expired: skip silently
+    if (
+      lastForwarded !== null &&
+      record.sequence <= lastForwarded.sequence &&
+      checkpointContentEqual(record, lastForwarded)
+    ) {
+      return;
+    }
+    try {
+      await runtime.store.apply([
+        {
+          kind: "put-checkpoint",
+          record,
+          leaseOwner: runtime.instanceId,
+          nowMs: runtime.now(),
+        },
+      ]);
+      lastForwarded = record;
+      consecutiveErrors = 0;
+      rememberCheckpointHandoff(runtime, request.jobId, record);
+    } catch (err) {
+      if (err instanceof StateConflictError) {
+        if (!loggedConflict) {
+          loggedConflict = true;
+          checkpointDiagnostic(`run ${request.runId} checkpoint write refused by the lease fence; forwarding stopped`);
+        }
+        stopped = true;
+        return;
+      }
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= CHECKPOINT_MAX_CONSECUTIVE_FORWARD_ERRORS) {
+        stopped = true;
+        checkpointDiagnostic(`run ${request.runId} checkpoint forwarding failed ${consecutiveErrors} times; forwarding stopped`);
+      }
+    }
+  };
+  return { poll };
+}
+
+/** Capture about-to-be-purged checkpoints BEFORE `controller.tick()`:
+ * the same tick dispatches a retired job's next attempt, and after a
+ * daemon restart this read is the only source for that attempt's
+ * resume. Cheap by construction — jobs with a handoff entry short-
+ * circuit, and eligible-but-empty scopes are a single keyed read. */
+async function captureCheckpointsForRetiringRuns(runtime: DaemonRuntime): Promise<void> {
+  if (!runtime.checkpointEnabled) return;
+  for (const record of runtime.controller.snapshot().records) {
+    if (record.attempt === 0) continue;
+    if (runtime.checkpointHandoff.has(record.job.jobId)) continue;
+    let retiring = false;
+    for (let attempt = 1; attempt < record.attempt && !retiring; attempt += 1) {
+      retiring = !runtime.settledRuns.has(executionRunId(record.job.jobId, attempt));
+    }
+    if (!retiring) {
+      const runId = executionRunId(record.job.jobId, record.attempt);
+      retiring = !runtime.settledRuns.has(runId) && retiredRunState(record) !== null;
+    }
+    if (retiring) await captureCheckpointBeforeTerminal(runtime, record.job);
+  }
+}
+
+/** The progress file read, bounded before parse: returns the text, or
+ * null when the file is absent, not a regular file, or oversized (a
+ * present-but-unparseable file returns its text so the caller can tell
+ * "first bad read" from "turned bad"). */
+async function readBoundedCheckpointProgress(path: string): Promise<string | null> {
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size > CHECKPOINT_PROGRESS_READ_CAP) return null;
+    const buf = await readFile(path);
+    if (buf.byteLength > CHECKPOINT_PROGRESS_READ_CAP) return null;
+    return buf.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** Mirror the run's terminal state for one attempt outcome.
  *
  * The attribution follows the queue's OWN settle rules, so the durable
@@ -927,6 +1255,13 @@ async function settleRunForOutcome(
   },
 ): Promise<void> {
   const nowMs = runtime.now();
+  // #1855: every mirror below except `publishing` is terminal, and a
+  // terminal transition purges the run's stored checkpoint — capture it
+  // for the job's next attempt first (a no-op once the live forwarding
+  // already holds it).
+  if (outcome.status !== "completed") {
+    await captureCheckpointBeforeTerminal(runtime, record.job);
+  }
   const current = runtime.controller.recordFor(record.job.jobId);
   const supersededByJobId =
     current !== null && current.cancelRequested ? current.supersededByJobId : "";
@@ -1039,6 +1374,19 @@ function createDaemonJobExecutor(
           });
         }, renewMs);
         runtime.renewalTimers.add(renewTimer);
+        // #1855: forward the worker's turn-boundary checkpoint records
+        // while the run is live. Its own interval (the daemon may want
+        // a different cadence than the lease renewal); it shares the
+        // renewal timers' cleanup so no per-dispatch interval outlives
+        // the attempt.
+        let checkpointTimer: NodeJS.Timeout | null = null;
+        if (runtime.checkpointEnabled && request.checkpoint !== undefined) {
+          const forwarder = createCheckpointForwarder(runtime, request);
+          checkpointTimer = setInterval(() => {
+            forwarder.poll().catch(() => undefined);
+          }, runtime.checkpointPollMs);
+          runtime.renewalTimers.add(checkpointTimer);
+        }
         // Cancellation fallback: the executors bind the signal themselves;
         // the explicit handle cancel is the contract's belt and braces.
         const onCancel = (): void => {
@@ -1107,6 +1455,10 @@ function createDaemonJobExecutor(
           renewing = false;
           clearInterval(renewTimer);
           runtime.renewalTimers.delete(renewTimer);
+          if (checkpointTimer !== null) {
+            clearInterval(checkpointTimer);
+            runtime.renewalTimers.delete(checkpointTimer);
+          }
           signal.removeEventListener("abort", onCancel);
         }
       } finally {
@@ -1454,6 +1806,10 @@ export async function startControllerDaemon(
 
   // 3. Execution composition: profile selection, the daemon's job
   //    executor, and the durable publication path.
+  // #1855: checkpoint recovery switches (off unless explicitly enabled).
+  const checkpointEnabled = options.checkpointRecovery?.enabled === true;
+  const checkpointPollMs = Math.max(1_000, options.checkpointRecovery?.pollMs ?? 15_000);
+  const checkpointTtlMs = options.checkpointRecovery?.ttlMs ?? 21_600_000;
   const selector = createExecutorSelector({
     instance: options.instance,
     ...(options.kubernetesDeploymentDefaults !== undefined
@@ -1467,6 +1823,11 @@ export async function startControllerDaemon(
       : {}),
     ...(options.executors?.local !== undefined ? { local: options.executors.local } : {}),
   });
+  // The instance identity is needed by the request builder below: the
+  // #1855 checkpoint context names THIS daemon's lease as the write
+  // fence's lease owner (the worker stamps it from the envelope, the
+  // daemon presents it when forwarding).
+  const instanceId = randomUUID();
   const builder = createControllerRequestBuilder({
     runsRoot: options.runsRoot,
     mirrorFor: (job) => options.forge.mirrorFor(job),
@@ -1572,8 +1933,35 @@ export async function startControllerDaemon(
     },
     credentialRefs: (job, runId) => options.credentialRefs(job, runId),
     ...(options.createWorkspace !== undefined ? { createWorkspace: options.createWorkspace } : {}),
+    // #1855: the resume-context resolver. Off ⇒ no callback ⇒ no
+    // envelope field. The eligibility gate mirrors what the store's
+    // write fence can vouch for; the resume record must additionally
+    // still describe THIS job's exact scope and be unexpired (else it
+    // is discarded from the handoff).
+    ...(checkpointEnabled
+      ? {
+          checkpointContext: async (
+            record: JobRecord,
+          ): Promise<ExecutionCheckpointContext | undefined> => {
+            const job = record.job;
+            if (!checkpointScopeEligible(job)) return undefined;
+            const resume = await resolveCheckpointResume(runtime, job);
+            return Object.freeze({
+              leaseOwner: instanceId,
+              configFingerprint: job.configFingerprint,
+              installationId: job.installationId,
+              ttlMs: checkpointTtlMs,
+              progressPath: executionCheckpointProgressPath(
+                options.runsRoot,
+                job.jobId,
+                record.attempt,
+              ),
+              ...(resume === undefined ? {} : { resumeCheckpoint: resume }),
+            });
+          },
+        }
+      : {}),
   });
-  const instanceId = randomUUID();
   const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
   const renewalTimers = new Set<NodeJS.Timeout>();
   const runtime: DaemonRuntime = {
@@ -1588,6 +1976,11 @@ export async function startControllerDaemon(
     leaseTtlMs,
     renewalTimers,
     settledRuns: new Set<string>(),
+    checkpointEnabled,
+    checkpointPollMs,
+    checkpointTtlMs,
+    checkpointHandoff: new Map<string, ReviewCheckpointRecord>(),
+    checkpointProbedEmpty: new Set<string>(),
   };
   const inFlight = new Set<string>();
   const jobExecutor = createDaemonJobExecutor(runtime, selector, inFlight);
@@ -1798,6 +2191,10 @@ export async function startControllerDaemon(
     if (ticking || stopped) return;
     ticking = true;
     try {
+      // #1855: capture checkpoints the run-retirement mirror is about
+      // to purge BEFORE the queue tick (which may dispatch the next
+      // attempt of the same job on this very tick).
+      await captureCheckpointsForRetiringRuns(runtime);
       // The ADOPTED workers keep their lease BEFORE the queue's own expiry
       // pass runs: a record whose worker is provably alive must never fall
       // back to the lease-expiry path — a redispatch would run the same

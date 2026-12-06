@@ -212,6 +212,19 @@ controller:
     # the NetworkPolicy's call. Requires admin.enabled.
     dashboard: false
 
+  # #1855 exact-head review checkpoint recovery
+  # (PR_REVIEWER_CHECKPOINTS). Off by default: the variable stays absent,
+  # which is the controller's OFF state — no checkpoint context is put on
+  # any execution envelope and the review path never writes the durable
+  # checkpoint table. true renders PR_REVIEWER_CHECKPOINTS=true: the
+  # daemon forwards each worker's turn-boundary investigation checkpoint
+  # into the control-plane store under its own run lease, and hands it to
+  # the next attempt of the same job, so a crashed review resumes without
+  # re-paying completed reads. Needs no configuration beyond the
+  # control-plane DSN the controller already has. See
+  # docs/architecture/review-checkpoint-resume.md.
+  checkpoints: false
+
   # Poll configured repositories for open PR heads every 15 minutes by
   # default, independently of webhook delivery. Webhooks are optional,
   # faster hints; both paths deduplicate to the same review generation.

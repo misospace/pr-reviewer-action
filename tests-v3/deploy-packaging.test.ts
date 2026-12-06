@@ -1475,6 +1475,34 @@ test("admin dashboard knob: default off, on renders an accepted spelling, requir
   });
 });
 
+test("#1855 checkpoint knob: default off, on renders an accepted spelling", () => {
+  const values = parse(read("deploy/charts/pr-reviewer/values.yaml")) as {
+    controller: Record<string, unknown>;
+  };
+  assert.equal(values.controller.checkpoints, false, "checkpoint recovery must default off");
+
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // The env entry renders only under its own knob, and OFF stays genuinely
+  // absent: no else branch emits the variable (unset is the controller's OFF).
+  assert.match(
+    helpers,
+    /\{\{- if \$v\.checkpoints \}\}\n\{\{\/\*[\s\S]*?\*\/\}\}\n- name: PR_REVIEWER_CHECKPOINTS\n {2}value: "true"\n\{\{- end \}\}/,
+    "PR_REVIEWER_CHECKPOINTS must render value \"true\" under controller.checkpoints only",
+  );
+  // "true" must stay an accepted ON spelling of the controller's lexical check.
+  const mainSource = read("src/controller/main.ts");
+  const onSpellings = /const FLAG_ON = \[([^\]]+)\]/.exec(mainSource)?.[1] ?? "";
+  assert.ok(
+    onSpellings.includes('"true"'),
+    'src/controller/main.ts must keep "true" an accepted ON spelling of PR_REVIEWER_CHECKPOINTS',
+  );
+  // The controller values schema carries the boolean knob.
+  const schema = JSON.parse(read("deploy/charts/pr-reviewer/values.schema.json")) as {
+    properties: { controller: { properties: Record<string, unknown> } };
+  };
+  assert.deepEqual(schema.properties.controller.properties.checkpoints, { type: "boolean" });
+});
+
 test("worker-executor Role grants the Secret verbs the credential projection path needs", () => {
   const template = read("deploy/charts/pr-reviewer/templates/worker-rbac.yaml");
   // (a) the Job lifecycle verbs, exactly.

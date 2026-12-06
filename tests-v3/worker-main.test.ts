@@ -787,3 +787,236 @@ test("a request carrying sharedGroupId makes the engine's publication artifact g
     cleanup(fixture);
   }
 });
+
+// ── #1855 checkpoint hooks ───────────────────────────────────────────────
+
+import {
+  captureLoopCheckpoint,
+  ENGINE_CHECKPOINT_FINGERPRINT,
+} from "../src/engine/resume.js";
+import type { ReviewCheckpointRecord } from "../src/state/index.js";
+
+/** Rewrite the envelope on disk with a checkpoint context (the worker
+ * validates what it READS, so the envelope file is the seam to edit). */
+function withCheckpoint(fixture: Fixture, checkpoint: Record<string, unknown>): void {
+  writeFileSync(
+    fixture.request.requestPath,
+    JSON.stringify({ ...fixture.request, checkpoint }),
+    "utf8",
+  );
+}
+
+function checkpointContextExtras(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    leaseOwner: "daemon-lease-1",
+    configFingerprint: "abcdef12",
+    installationId: "12345",
+    ttlMs: 600_000,
+    ...overrides,
+  };
+}
+
+/** A turn-boundary record built from the hook's own context — exactly
+ * what the engine hands to `onCheckpoint`. */
+function hookRecord(
+  context: Parameters<typeof captureLoopCheckpoint>[0],
+  nowMs = Date.now(),
+): ReviewCheckpointRecord {
+  const record = captureLoopCheckpoint(
+    context,
+    { rounds: 1, toolCallsConsumed: 2, maxToolCalls: 10, maxRounds: 5, executed: [] },
+    [],
+    null,
+    nowMs,
+  );
+  assert.notEqual(record, null);
+  return record!;
+}
+
+test("a checkpointed envelope maps the context onto the engine hook and publishes records to progressPath", async () => {
+  const fixture = makeRequest();
+  try {
+    const progressPath = path.join(fixture.request.runDir, "checkpoint-progress.json");
+    withCheckpoint(fixture, checkpointContextExtras({ progressPath }));
+    let published: ReviewCheckpointRecord | null = null;
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      const hook = dependencies.checkpoint;
+      assert.ok(hook, "the engine hook must exist when the envelope carries a checkpoint");
+      const context = hook.context;
+      assert.equal(context.platform, "github");
+      assert.equal(context.installationId, "12345");
+      assert.equal(context.repoFullName, "owner/repo");
+      assert.equal(context.prNumber, 7);
+      assert.equal(context.headSha, HEAD);
+      assert.equal(context.baseSha, BASE);
+      assert.equal(context.configFingerprint, "abcdef12");
+      assert.equal(context.engineFingerprint, ENGINE_CHECKPOINT_FINGERPRINT);
+      assert.equal(context.jobId, fixture.request.jobId);
+      assert.equal(context.runId, fixture.request.runId);
+      assert.equal(context.attempt, fixture.request.attempt);
+      assert.equal(context.leaseOwner, "daemon-lease-1");
+      assert.equal(context.route, "review");
+      assert.equal(context.model, "test-model-42");
+      assert.equal(context.wire, "chat-completions");
+      assert.equal(context.ttlMs, 600_000);
+      assert.equal(hook.resume, null);
+      published = hookRecord(context);
+      hook.onCheckpoint(published);
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    const exit = await workerMain([fixture.request.requestPath], {}, deps);
+    assert.equal(exit, 0);
+    assert.equal(run.requests.length, 1);
+    // The record landed at the progress path, byte-equal to what the
+    // engine emitted (the daemon's poll reads exactly these bytes).
+    const written: unknown = JSON.parse(readFileSync(progressPath, "utf8"));
+    assert.deepEqual(written, published);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(progressPath).mode & 0o7777, 0o600);
+    }
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("an anthropic model selection maps the hook wire to messages", async () => {
+  const fixture = makeRequest({
+    modelSelection: Object.freeze({
+      baseUrl: "https://claude.invalid/v1",
+      modelId: "claude-x",
+      apiFormat: "anthropic" as const,
+    }),
+  });
+  try {
+    withCheckpoint(fixture, checkpointContextExtras({
+      progressPath: path.join(fixture.request.runDir, "checkpoint-progress.json"),
+    }));
+    let wire = "";
+    const { deps } = fakeRunner(async (_request, dependencies) => {
+      wire = dependencies.checkpoint!.context.wire;
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(wire, "messages");
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("a fresh resume checkpoint reaches the hook; an expired one is dropped", async () => {
+  const fresh = hookRecord(
+    {
+      platform: "github",
+      installationId: "12345",
+      repoFullName: "owner/repo",
+      prNumber: 7,
+      headSha: HEAD,
+      baseSha: BASE,
+      configFingerprint: "abcdef12",
+      engineFingerprint: ENGINE_CHECKPOINT_FINGERPRINT,
+      jobId: "job-1",
+      runId: "run-1",
+      attempt: 1,
+      leaseOwner: "daemon-lease-1",
+      route: "review",
+      model: "test-model-42",
+      wire: "chat-completions",
+      ttlMs: 600_000,
+    },
+    Date.now(),
+  );
+  const expired = hookRecord(
+    {
+      platform: "github",
+      installationId: "12345",
+      repoFullName: "owner/repo",
+      prNumber: 7,
+      headSha: HEAD,
+      baseSha: BASE,
+      configFingerprint: "abcdef12",
+      engineFingerprint: ENGINE_CHECKPOINT_FINGERPRINT,
+      jobId: "job-1",
+      runId: "run-1",
+      attempt: 1,
+      leaseOwner: "daemon-lease-1",
+      route: "review",
+      model: "test-model-42",
+      wire: "chat-completions",
+      ttlMs: 600_000,
+    },
+    1_000,
+  );
+  for (const [name, resumeRecord, expected] of [
+    ["fresh", fresh, fresh],
+    ["expired", expired, null],
+  ] as const) {
+    const fixture = makeRequest();
+    try {
+      withCheckpoint(fixture, checkpointContextExtras({
+        progressPath: path.join(fixture.request.runDir, "checkpoint-progress.json"),
+        resumeCheckpoint: resumeRecord,
+      }));
+      const { deps } = fakeRunner(async (_request, dependencies) => {
+        assert.deepEqual(dependencies.checkpoint!.resume, expected);
+        writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+        return { reviewedHeadSha: HEAD };
+      });
+      assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0, name);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test("a failing progress write never fails the review — it is a lost resume-point only", async () => {
+  const fixture = makeRequest();
+  try {
+    // A directory that does not exist: the tmp write throws ENOENT every
+    // time; the run must still complete with exit 0.
+    const progressPath = path.join(fixture.request.runDir, "missing-dir", "checkpoint.json");
+    withCheckpoint(fixture, checkpointContextExtras({ progressPath }));
+    const { deps } = fakeRunner(async (_request, dependencies) => {
+      dependencies.checkpoint!.onCheckpoint(hookRecord(dependencies.checkpoint!.context));
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assertConformingResult(fixture.request, { status: "completed", resultHeadSha: HEAD });
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("a shared-claim envelope writes the progress file group-readable (0o640)", async () => {
+  if (process.platform === "win32") return; // mode bits are POSIX-only
+  const fixture = makeRequest({ sharedGroupId: 65532 });
+  try {
+    const progressPath = path.join(fixture.request.runDir, "checkpoint-progress.json");
+    withCheckpoint(fixture, checkpointContextExtras({ progressPath }));
+    const { deps } = fakeRunner(async (_request, dependencies) => {
+      dependencies.checkpoint!.onCheckpoint(hookRecord(dependencies.checkpoint!.context));
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(statSync(progressPath).mode & 0o7777, 0o640);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("no checkpoint context means no engine hook at all (the default lane)", async () => {
+  const fixture = makeRequest();
+  try {
+    const { deps } = fakeRunner(async (_request, dependencies) => {
+      assert.equal(dependencies.checkpoint, undefined);
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+  } finally {
+    cleanup(fixture);
+  }
+});

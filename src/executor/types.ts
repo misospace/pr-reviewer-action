@@ -32,6 +32,7 @@ import type { WorkspaceInfo } from "../acquisition/types.js";
 import { isPlainObject } from "../platform/object.js";
 import { RESOLUTION_REFUSAL_CODES } from "../credentials/types.js";
 import type { ResolutionRefusalCode } from "../credentials/types.js";
+import { validateReviewCheckpoint, type ReviewCheckpointRecord } from "../state/index.js";
 
 /** Credential-reference name: lowercase kebab-case, bounded. */
 export const EXECUTION_CREDENTIAL_NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
@@ -45,6 +46,24 @@ export const EXECUTION_CREDENTIAL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
  * path/filename-safe identity (whitespace-only or control-bearing ids are
  * rejected). */
 export const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** Checkpoint lease-owner grammar (#1855): the checkpoint schema's
+ * `TOKEN_PATTERN` — a lease owner this contract may stamp and the write
+ * fence may name. */
+const EXECUTION_CHECKPOINT_LEASE_OWNER_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** Checkpoint config-fingerprint grammar (#1855): the shared 8–64 hex
+ * digest form (identical to the checkpoint schema's). */
+const EXECUTION_CHECKPOINT_CONFIG_FINGERPRINT_RE = /^[0-9a-f]{8,64}$/;
+
+/** Checkpoint installation-id grammar (#1855): the canonical
+ * installation-id form (`events/normalize`'s `INSTALLATION_ID_PATTERN`). */
+const EXECUTION_CHECKPOINT_INSTALLATION_ID_RE = /^[1-9]\d{0,31}$/;
+
+/** Largest checkpoint TTL the envelope may request: the checkpoint
+ * schema's `CHECKPOINT_MAX_TTL_MS`. An endless checkpoint is not an
+ * option the schema offers, so the envelope refuses beyond it. */
+const EXECUTION_CHECKPOINT_MAX_TTL_MS = 86_400_000;
 
 /** Largest byte length the non-secret forge API base URL may carry in a
  * request envelope. Mirrors instance-config's `MAX_ENDPOINT_BYTES` (and
@@ -220,6 +239,41 @@ export interface ExecutionModelSelection {
   readonly apiFormat: ApiFormat;
 }
 
+/** The #1855 checkpoint-recovery context: present ONLY when the
+ * controller daemon enabled checkpoint recovery for this execution (the
+ * default is absent, and the standalone Action lane never carries it).
+ * The worker stamps every turn-boundary checkpoint record with the
+ * identity composed from this context plus the envelope's own scope, and
+ * writes each record to `progressPath` for the daemon (the lease owner
+ * that fences the durable write) to forward into the #1854 store; a
+ * `resumeCheckpoint` is the durable record captured for THIS job by a
+ * previous attempt. Plain fields only: the envelope is JSON round-tripped. */
+export interface ExecutionCheckpointContext {
+  /** The daemon instance id whose live run lease fences the forwarded
+   * durable write (`checkpointWriteFence`); the same 1–64-char
+   * `[A-Za-z0-9._-]` grammar the checkpoint schema names a lease owner. */
+  readonly leaseOwner: string;
+  /** The run's effective-config fingerprint (the checkpoint identity
+   * dimension the envelope cannot derive from anything else). */
+  readonly configFingerprint: string;
+  /** The job's installation identity (the checkpoint scope dimension). */
+  readonly installationId: string;
+  /** Requested checkpoint lifetime in ms; bounded by the checkpoint
+   * schema's own maximum (the producer clamps, the envelope refuses
+   * beyond it). */
+  readonly ttlMs: number;
+  /** The bounded progress file INSIDE `runDir` where the worker writes
+   * its latest checkpoint record for the daemon to forward (the same
+   * exchange directory as the request/result files, same modes). */
+  readonly progressPath: string;
+  /** A previously captured durable checkpoint of THIS job's exact scope
+   * the engine may resume from (re-asserted by the engine before trust).
+   * Validated at envelope-parse time; expiry is checked at use, never
+   * here — a record expired between build and launch simply resumes
+   * fresh. */
+  readonly resumeCheckpoint?: ReviewCheckpointRecord;
+}
+
 /** The approved profile NAMES an execution runs under. Names only —
  * repository config never carries infrastructure: what these names resolve
  * to (command, image, endpoint, credentials) is operator-side state.
@@ -307,6 +361,10 @@ export interface ExecutionRequest {
    * runAsGroup to the same value; worker pods must never carry fsGroup —
    * #1736). Never credential material. */
   readonly sharedGroupId?: number;
+  /** #1855: optional checkpoint-recovery context (see
+   * `ExecutionCheckpointContext`). Absent by default — no envelope
+   * field, no progress file, byte-identical execution. */
+  readonly checkpoint?: ExecutionCheckpointContext;
 }
 
 /** Lifecycle phase of an in-flight execution. */
@@ -835,6 +893,69 @@ function validateModelSelectionShape(value: unknown, path: string): ExecutionMod
   return Object.freeze({ baseUrl, modelId, apiFormat });
 }
 
+/** Fail-closed check of the optional #1855 checkpoint context. Every
+ * identity field is validated against the checkpoint schema's own
+ * grammars (the fence downstream refuses anything else anyway — refusing
+ * here keeps the failure at the envelope boundary). `resumeCheckpoint`
+ * rides through the ONE record validator (`validateReviewCheckpoint`)
+ * and a malformed record REFUSES the whole envelope; expiry is NOT
+ * checked here (consumers check at use, so a build/use race cannot make
+ * a launch fail). Returns a frozen rebuild. */
+function validateCheckpointContextShape(value: unknown, path: string): ExecutionCheckpointContext {
+  if (!isPlainObject(value)) {
+    throw new ExecutionRequestError(`${path} must be a mapping`);
+  }
+  rejectUnknownFields(
+    value,
+    ["leaseOwner", "configFingerprint", "installationId", "ttlMs", "progressPath", "resumeCheckpoint"],
+    path,
+  );
+  const leaseOwner = requireString(value, "leaseOwner", path, { nonEmpty: true });
+  if (!EXECUTION_CHECKPOINT_LEASE_OWNER_RE.test(leaseOwner)) {
+    throw new ExecutionRequestError(
+      `${path}.leaseOwner must be 1-64 characters of [A-Za-z0-9._-]`,
+    );
+  }
+  const configFingerprint = requireString(value, "configFingerprint", path, { nonEmpty: true });
+  if (!EXECUTION_CHECKPOINT_CONFIG_FINGERPRINT_RE.test(configFingerprint)) {
+    throw new ExecutionRequestError(
+      `${path}.configFingerprint must match ${EXECUTION_CHECKPOINT_CONFIG_FINGERPRINT_RE.source}`,
+    );
+  }
+  const installationId = requireString(value, "installationId", path, { nonEmpty: true });
+  if (!EXECUTION_CHECKPOINT_INSTALLATION_ID_RE.test(installationId)) {
+    throw new ExecutionRequestError(
+      `${path}.installationId must match ${EXECUTION_CHECKPOINT_INSTALLATION_ID_RE.source}`,
+    );
+  }
+  const ttlMs = requireInteger(value, "ttlMs", path, 1);
+  if (ttlMs > EXECUTION_CHECKPOINT_MAX_TTL_MS) {
+    throw new ExecutionRequestError(
+      `${path}.ttlMs must be at most ${EXECUTION_CHECKPOINT_MAX_TTL_MS}`,
+    );
+  }
+  const progressPath = requireString(value, "progressPath", path, { nonEmpty: true });
+  // Expiry is deliberately NOT checked at validation: a record that
+  // expires between build and launch resumes fresh (the engine's own
+  // `planResume` refuses it), it must not fail the launch outright.
+  let resume: ReviewCheckpointRecord | undefined;
+  if (value["resumeCheckpoint"] !== undefined) {
+    const validated = validateReviewCheckpoint(value["resumeCheckpoint"]);
+    if (validated === null) {
+      throw new ExecutionRequestError(`${path}.resumeCheckpoint is not a valid review checkpoint record`);
+    }
+    resume = validated;
+  }
+  return Object.freeze({
+    leaseOwner,
+    configFingerprint,
+    installationId,
+    ttlMs,
+    progressPath,
+    ...(resume === undefined ? {} : { resumeCheckpoint: resume }),
+  });
+}
+
 function validateProfilesShape(value: unknown, path: string): ExecutionProfiles {
   if (!isPlainObject(value)) {
     throw new ExecutionRequestError(`${path} must be a mapping`);
@@ -877,7 +998,7 @@ const REQUEST_KEYS = [
   "jobId", "runId", "attempt", "kind", "platform", "forgeApiUrl", "repoFullName",
   "prNumber", "headSha", "baseSha", "deadlineAtMs", "workspace", "profiles",
   "modelSelection", "credentials", "runDir", "requestPath", "resultPath",
-  "sharedGroupId",
+  "sharedGroupId", "checkpoint",
 ] as const;
 
 /** Fail-closed validation of an execution request — the ONE definition of
@@ -957,6 +1078,14 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
     requestPath: requireString(value, "requestPath", "execution request", { nonEmpty: true }),
     resultPath: requireString(value, "resultPath", "execution request", { nonEmpty: true }),
     ...(sharedGroupId === undefined ? {} : { sharedGroupId }),
+    ...(value["checkpoint"] === undefined
+      ? {}
+      : {
+          checkpoint: validateCheckpointContextShape(
+            value["checkpoint"],
+            "execution request.checkpoint",
+          ),
+        }),
   });
   requireStrictPath(request.runDir, "execution request.runDir");
   requireStrictPath(request.requestPath, "execution request.requestPath");
@@ -964,6 +1093,18 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
   requireForgeApiUrl(platform, request.forgeApiUrl);
   for (const childPath of [request.requestPath, request.resultPath]) {
     const problem = lexicallyInsideProblem(childPath, request.runDir, "execution request envelope path");
+    if (problem !== "") throw new ExecutionRequestError(problem);
+  }
+  if (request.checkpoint !== undefined) {
+    // The progress file is part of the same controller-owned exchange:
+    // it must be a strict path lexically inside runDir, never a
+    // worker-chosen write target elsewhere.
+    requireStrictPath(request.checkpoint.progressPath, "execution request.checkpoint.progressPath");
+    const problem = lexicallyInsideProblem(
+      request.checkpoint.progressPath,
+      request.runDir,
+      "execution request.checkpoint.progressPath",
+    );
     if (problem !== "") throw new ExecutionRequestError(problem);
   }
   return request;

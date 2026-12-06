@@ -66,10 +66,11 @@
  * is untouched.
  */
 
-import { statSync } from "node:fs";
+import { chmodSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { runReviewEngine, type RunReviewResult } from "../engine/review.js";
+import { ENGINE_CHECKPOINT_FINGERPRINT } from "../engine/resume.js";
 import type { ReviewDependencies, ReviewRequest } from "../engine/types.js";
 import { EXECUTION_REQUEST_ENV_KEY } from "./local.js";
 import { ensureContained, readBoundedFileNoFollow, SHARED_CLAIM_DIR_MODE, SHARED_CLAIM_FILE_MODE, writeFileNoFollow } from "./paths.js";
@@ -539,6 +540,58 @@ export async function workerMain(
     },
     annotate: (line) => process.stdout.write(`${line}\n`),
   };
+
+  // #1855 checkpoint recovery: composed ONLY when the daemon put a
+  // checkpoint context on the envelope (absent ⇒ no hook, the engine
+  // behaves byte-identically). The worker stamps every turn-boundary
+  // record from the envelope context + its own scope; the durable write
+  // stays the daemon's (it fences with its live lease). The progress
+  // exchange is best-effort by design: a failed write is a lost
+  // resume-point, never a failed review.
+  if (request.checkpoint !== undefined) {
+    const checkpointCtx = request.checkpoint;
+    const progressTmpPath = `${checkpointCtx.progressPath}.tmp`;
+    const checkpointMode = shared ? SHARED_CLAIM_FILE_MODE : 0o600;
+    const resumeRecord = checkpointCtx.resumeCheckpoint;
+    engineDependencies.checkpoint = {
+      context: {
+        platform: request.platform,
+        installationId: checkpointCtx.installationId,
+        repoFullName: request.repoFullName,
+        prNumber: request.prNumber,
+        headSha: request.headSha,
+        baseSha: request.baseSha,
+        configFingerprint: checkpointCtx.configFingerprint,
+        engineFingerprint: ENGINE_CHECKPOINT_FINGERPRINT,
+        jobId: request.jobId,
+        runId: request.runId,
+        attempt: request.attempt,
+        leaseOwner: checkpointCtx.leaseOwner,
+        route: "review",
+        model: request.modelSelection.modelId,
+        wire: request.modelSelection.apiFormat === "anthropic" ? "messages" : "chat-completions",
+        ttlMs: checkpointCtx.ttlMs,
+      },
+      // An expired resume record is dropped here (the envelope
+      // validator deliberately did not expiry-check): the review runs
+      // fresh rather than trusting a stale ledger.
+      resume: resumeRecord !== undefined && resumeRecord.expiresAtMs > nowMs() ? resumeRecord : null,
+      onCheckpoint: (record) => {
+        if (controller.signal.aborted) return;
+        try {
+          // Atomic single-writer publish: temp file + rename, same
+          // directory, so the daemon never reads a torn record.
+          writeFileSync(progressTmpPath, JSON.stringify(record), { mode: checkpointMode });
+          // The write mode is umask-filtered; the explicit chmod makes
+          // the shared-claim group read deterministic (mirrors paths.ts).
+          chmodSync(progressTmpPath, checkpointMode);
+          renameSync(progressTmpPath, checkpointCtx.progressPath);
+        } catch (error) {
+          tail.push(`checkpoint progress write failed: ${errorMessage(error)}`);
+        }
+      },
+    };
+  }
 
   const context = (summary: string): TerminalContext => ({
     request,
