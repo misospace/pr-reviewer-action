@@ -3029,3 +3029,16 @@ test("#1912: every artifact family carries the notices — images COPY, chart pa
   // (141) and fail the check even when the file is packaged (shellcheck SC2337).
   assert.ok(!publishChart.includes("grep -q 'pr-reviewer/"), "the packaging check must not use grep -q in a pipeline");
 });
+
+test("#1912: image builds use the repository-root context so the notices COPY resolves", () => {
+  const workflow = parse(read(".github/workflows/publish-images.yaml")) as {
+    jobs: Record<string, { steps?: { uses?: string; with?: { context?: string } }[] }>;
+  };
+  const builds = Object.values(workflow.jobs)
+    .flatMap((job) => job.steps ?? [])
+    .filter((step) => step.uses?.startsWith("docker/build-push-action@"));
+  assert.equal(builds.length, 4, "controller and worker must build for amd64 and arm64");
+  for (const step of builds) {
+    assert.equal(step.with?.context, ".", "the notices COPY needs the repository-root build context");
+  }
+});
