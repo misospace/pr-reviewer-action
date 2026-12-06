@@ -7,3 +7,28 @@ Distributors must convey required notices and complete corresponding source unde
 Canonical source: https://github.com/misospace/pr-reviewer-action. Match releases to their exact source revision. Image license metadata describes this project, not every independent OS package or tool packaged with it. The previous MIT notice remains part of the distribution notices. Bundled dependency notices and release artifact source delivery must also be maintained.
 
 Automating version-specific source offers and verifying actual published artifacts are separate follow-up work, not completed by this license declaration.
+
+## Third-party notices
+
+The runtime bundle (`dist/index.js`) is built with esbuild and inlines its npm
+dependencies. Each dependency stays under its own license. `THIRD-PARTY-NOTICES`
+lists the components the bundle actually embeds, with their copyright holders
+and license text.
+
+esbuild keeps a dependency's license only when that dependency writes it into
+its own source. The shipped dependencies do not, so the build embeds the
+notices in the bundle and the same text is published as a standalone file.
+
+`THIRD-PARTY-NOTICES` ships with every artifact family: the Action bundle, both
+container images (`/usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES`), and
+the Helm chart. A test runs `scripts/generate-third-party-notices.mjs --check`,
+so a dependency change that is not reflected in the notices fails CI.
+
+To refresh the notices after a dependency change:
+
+```bash
+node scripts/generate-third-party-notices.mjs
+```
+
+This regenerates the root file and the chart copy from the bundled dependency
+tree. Do not edit them by hand.

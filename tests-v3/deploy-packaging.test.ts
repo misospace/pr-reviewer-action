@@ -2871,3 +2871,73 @@ test("#1708 chart OCI coordinates are documented for release and dev paths", () 
   );
   assert.doesNotMatch(chartReadme, /:latest/);
 });
+
+test("#1912: the runtime build preserves dependency legal comments and embeds notices", () => {
+  const build = read("scripts/build-v3.mjs");
+  assert.ok(
+    !/legalComments\s*:\s*["']none["']/.test(build),
+    "build-v3.mjs must never set legalComments: 'none'",
+  );
+  assert.match(build, /generateNoticesText/, "the build must generate the third-party notices");
+  assert.match(build, /noticesAsJsComment/, "the build must embed the notices in the bundle");
+  // esbuild's build options live in ONE place shared with the notices generator.
+  const shared = read("scripts/third-party-notices.mjs");
+  assert.match(
+    shared,
+    /legalComments:\s*'eof'/,
+    "the bundle build must preserve legal comments (esbuild's bundling default)",
+  );
+});
+
+test("#1912: THIRD-PARTY-NOTICES ships in the action bundle and the chart, identical", () => {
+  const root = read("THIRD-PARTY-NOTICES");
+  const chart = read("deploy/charts/pr-reviewer/THIRD-PARTY-NOTICES");
+  assert.match(root, /^THIRD-PARTY NOTICES$/m);
+  assert.equal(chart, root, "the chart copy must be byte-identical to the root notices");
+});
+
+test("#1912: the notices are generated from the bundled dependency tree and stay fresh", () => {
+  const check = spawnSync(process.execPath, ["scripts/generate-third-party-notices.mjs", "--check"], {
+    encoding: "utf8",
+  });
+  assert.equal(check.status, 0, `third-party notices are stale:\n${check.stderr}`);
+  const notices = read("THIRD-PARTY-NOTICES");
+  // A bundled production dependency (pg) and a bundled dev dependency (yaml)
+  // both appear, so the set is derived from the bundle, not just package.json.
+  for (const name of ["pg@", "yaml@"]) {
+    assert.ok(notices.includes(name), `the notices must list the bundled dependency ${name}`);
+  }
+  assert.match(notices, /License:\s+MIT/);
+  assert.match(notices, /License:\s+ISC/);
+});
+
+test("#1912: the built bundle carries the third-party notices and stays valid JS", () => {
+  const bundle = read("dist/index.js");
+  assert.match(bundle, /THIRD-PARTY NOTICES/, "the bundle must embed the third-party notices");
+  assert.ok(bundle.includes("yaml@"), "the bundle notices must name a bundled dependency");
+  const syntax = spawnSync(process.execPath, ["--check", "dist/index.js"], { encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+});
+
+test("#1912: NOTICE and LICENSES/MIT.txt stay part of the distribution, unchanged", () => {
+  const notice = read("NOTICE");
+  assert.match(notice, /Third-party software retains its own licenses/);
+  assert.match(notice, /LICENSES\/MIT\.txt/);
+  assert.match(read("LICENSES/MIT.txt"), /Permission is hereby granted, free of charge/);
+});
+
+test("#1912: every artifact family carries the notices — images COPY, chart packages, CI checks", () => {
+  // Both image targets inherit the runtime stage, so one COPY there covers them;
+  // pin that the runtime stage actually ships the file.
+  const dockerfile = read("deploy/images/Dockerfile");
+  assert.match(
+    dockerfile,
+    /COPY THIRD-PARTY-NOTICES \/usr\/share\/doc\/pr-reviewer-action\/THIRD-PARTY-NOTICES/,
+    "the Dockerfile runtime stage must COPY the notices into both image targets",
+  );
+  // The chart is only delivered once `helm package` includes it, so CI must
+  // verify the file is inside the packaged tgz, not just the source tree.
+  const publishChart = read(".github/workflows/publish-chart.yaml");
+  const checks = [...publishChart.matchAll(/grep -q 'pr-reviewer\/THIRD-PARTY-NOTICES'/g)].length;
+  assert.ok(checks >= 2, "both the publish and PR-validate chart jobs must verify the packaged notices");
+});

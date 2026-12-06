@@ -1,5 +1,10 @@
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import {
+  BUNDLE_BUILD_OPTIONS,
+  generateNoticesText,
+  noticesAsJsComment,
+} from './third-party-notices.mjs';
 
 // #1456: the generated-asset directory is cleared by the build entry point
 // (scripts/clean-generated-assets.mjs) before the generators run. A compiled
@@ -14,18 +19,18 @@ if (existsSync('.v3-generated')) {
 }
 
 const output = await build({
-  entryPoints: ['src/index.ts'],
-  tsconfig: 'tsconfig.build.json',
-  bundle: true,
-  platform: 'node',
-  target: 'node22',
-  format: 'cjs',
-  outfile: 'dist/index.js',
-  sourcemap: false,
-  legalComments: 'none',
-  minify: true,
-  metafile: false,
-  write: false,
+  ...BUNDLE_BUILD_OPTIONS,
+  metafile: true,
 });
+
+// #1912: esbuild strips license text the dependencies did not write into their
+// own source, so append the generated third-party notices to the bundle. The
+// standalone THIRD-PARTY-NOTICES file (kept fresh by its generator) carries the
+// same text; this keeps the action bundle and images self-documenting.
+const notices = generateNoticesText(output.metafile);
+
 mkdirSync('dist', { recursive: true });
-writeFileSync('dist/index.js', output.outputFiles[0].contents);
+const bundle = output.outputFiles[0].contents;
+const noticeFooter = Buffer.from(noticesAsJsComment(notices), 'utf8');
+writeFileSync('dist/index.js', Buffer.concat([Buffer.from(bundle), noticeFooter]));
+
