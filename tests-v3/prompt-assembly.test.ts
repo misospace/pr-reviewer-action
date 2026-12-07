@@ -659,22 +659,25 @@ test("#1800: the default prompt reconciles discovered counterexamples against th
   // minor/info because the main path worked. The guidance must order the
   // merge contract (linked issue before author non-goals), make the
   // downgrade conditional on contract reconciliation, name the forge
-  // side-effect class (#1798's closing keyword), and keep clean controls
+  // side-effect class (#1798), and keep clean controls
   // approvable — in every route that ships the bundled default.
   const required = [
     "Judge merge readiness against the merge contract, in this order: the linked issue's acceptance criteria",
     "never a linked issue the PR claims to fix or implement",
     "the PR's stated purpose and the failure class it claims to fix",
-    "does it reproduce the failure class the PR exists to eliminate",
-    "let an operator or API success response disagree with a reachable durable outcome",
-    "ask what concrete reachable condition would make this change unsafe or incomplete to merge",
-    "a happy-path invariant is not a lifecycle invariant",
-    "separate the restrictions in the normal call path from the authority the credential, object, or capability itself carries",
-    "Before rating a concrete defect you found as minor or info, reconcile it against the merge contract",
-    "a closing keyword that would close an issue the PR says it does not resolve",
-    "rely on a test shape the production path cannot actually produce",
-    "the main path working is not a reason to downgrade it",
-    "whose relevant invariant you checked and found to hold stays approvable",
+    "reproduces the failure class the PR exists to eliminate",
+    "lets a reported success disagree with a reachable durable outcome",
+    "Try to falsify the change before confirming its main path",
+    "A happy-path invariant is not a lifecycle invariant",
+    "separate what the call path restricts from the authority the credential or capability itself carries",
+    "A defect is major or blocker when",
+    "causes a forge side effect contrary to the PR's stated intent",
+    "is hidden by a test shape production cannot produce",
+    "a working main path does not downgrade it",
+    "an invariant you checked and found to hold stays approvable",
+    // Calibration runs both ways: unshown reachability and speculation do not escalate.
+    "A concern needing a caller or input you cannot show reaches this code is info",
+    "a speculative consequence does not promote a minor or documentation issue",
   ];
   withWorkspace({}, (dir) => {
     const ws = workspaceAt(dir);
@@ -712,11 +715,11 @@ test("#1800: author residual claims need verification and unverified allegations
   // comparison never ran. Both guards ride the assembled default prompt on
   // every route that ships it.
   const required = [
-    "An author's assertion that a defect is an accepted residual, out of scope, or already fixed is not evidence by itself",
+    "An author's statement that a defect is accepted, out of scope, or already fixed is not evidence by itself",
     "check it against the linked acceptance criteria and the current head",
-    "a defect you assert but could not verify",
-    "is not an established finding",
-    "never as a categorical contradiction",
+    "A defect you assert but could not verify",
+    "not an established finding",
+    "never a categorical contradiction",
     // #1835: the disclosed question gets a structured home the disposition
     // consumes — the prose route alone is invisible to deterministic policy.
     "Declare each such unresolved question that materially bears on the verdict",
@@ -745,7 +748,7 @@ test("#1800: author residual claims need verification and unverified allegations
       // hierarchy it names, before the downgrade reconciliation it constrains.
       const hierarchy = text.indexOf("never a linked issue the PR claims to fix or implement");
       const guard = text.indexOf("not evidence by itself");
-      const downgrade = text.indexOf("Before rating a concrete defect you found as minor or info");
+      const downgrade = text.indexOf("A defect is major or blocker when");
       assert.ok(hierarchy >= 0 && hierarchy < guard && guard < downgrade);
     }
   });
