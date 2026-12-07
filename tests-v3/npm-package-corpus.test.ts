@@ -308,7 +308,8 @@ test("the rendered section rides in the corpus body between the provenance secti
 
 // ── #1943: deterministic registry advisory acquisition ────────────────────
 
-const LODASH_SHAPED = { id: 1106913, url: "https://github.com/advisories/GHSA-35jh-r3h4-6jhm", title: "Command Injection", severity: "high", vulnerable_versions: "<26.6.9" };
+// The live bulk-endpoint entry shape: no package name inside the entry; the response key carries it.
+const LODASH_SHAPED = { id: 1106913, url: "https://github.com/advisories/GHSA-35jh-r3h4-6jhm", title: "Command Injection", severity: "high", vulnerable_versions: "<26.6.9", cwe: ["CWE-77", "CWE-94"], cvss: { score: 7.2, vectorString: "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H" } };
 
 test("#1943: one lookup names both exact versions; an authoritative empty answer is recorded as checked, never as safe", async () => {
   const requests: Array<Record<string, string[]>> = [];
@@ -349,6 +350,14 @@ test("#1943: a failed, wrong-package, malformed or partial answer credits nothin
     async () => ({ "@types/node": [{ ...LODASH_SHAPED, vulnerable_versions: `<${"9".repeat(1000)}` }] }),
     async () => ({ "@types/node": [{ ...LODASH_SHAPED, url: `https://github.com/advisories/${"a".repeat(500)}` }] }),
     async () => ({ "@types/node": [{ ...LODASH_SHAPED, title: 7 }] }),
+    // An entry that names a package must name the requested one, exactly.
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: "lodash" }] }),
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: "types/node" }] }),
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: "@types/Node" }] }),
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: "" }] }),
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: null }] }),
+    async () => ({ "@types/node": [{ ...LODASH_SHAPED, name: ["@types/node"] }] }),
+    async () => ({ "@types/node": [LODASH_SHAPED, { ...LODASH_SHAPED, name: "@types/notes" }] }),
     async () => ({ "@types/node": Array.from({ length: 51 }, () => LODASH_SHAPED) }),
   ];
   for (const fetchAdvisories of bad) {
@@ -482,4 +491,12 @@ test("#1943 fork policy: a deny-all allowed-source-hosts from configuration send
   assert.equal(defaultEnv.ALLOWED_SOURCE_HOSTS, contractInputDefault("allowed-source-hosts"));
   assert.deepEqual(await transportFor(defaultEnv).fetchAdvisories({ "@types/node": ["26.6.7", "26.6.10"] }), {});
   assert.deepEqual(reached, ["registry.npmjs.org"]);
+});
+
+test("#1943: an entry without a name (the live contract) or naming the requested scoped package is accepted", async () => {
+  for (const entry of [LODASH_SHAPED, { ...LODASH_SHAPED, name: "@types/node" }]) {
+    const { comparisons } = await renderFixture(async () => ({ "@types/node": [entry] }));
+    assert.equal(comparisons[0]!.advisories!.length, 1);
+    assert.equal(JSON.parse(npmComparisonsArtifactJson(comparisons)).verified[0].advisoriesChecked, true);
+  }
 });

@@ -902,7 +902,9 @@ export function readNpmAdvisoryResponse(raw: unknown, requested: ReadonlySet<str
     const advisories: NpmAdvisory[] = [];
     for (const entry of value) {
       if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
-      const { id, url, title, severity, vulnerable_versions: range } = entry as Record<string, unknown>;
+      const { id, url, title, severity, vulnerable_versions: range, name } = entry as Record<string, unknown>;
+      // The registry binds an advisory to its package by the response key and sends no name; one that is sent must agree.
+      if (name !== undefined && name !== slug) return null;
       if (typeof id !== "number" && typeof id !== "string") return null;
       if (typeof url !== "string" || typeof title !== "string" || typeof severity !== "string" || typeof range !== "string") return null;
       if (range.trim() === "" || range.length > MAX_NPM_ADVISORY_RANGE_CHARS || url.length > MAX_NPM_ADVISORY_URL_CHARS) return null;
