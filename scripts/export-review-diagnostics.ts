@@ -289,7 +289,6 @@ const ROUND_FIELDS: Record<string, Sanitizer> = {
   ...TIMING_FIELDS,
   round: num, tools_requested: num, tools_executed: num, tools_refused: num, tools_deduplicated: num,
   tool_elapsed_sec: num, requests_remaining: num, rounds_remaining: num, wall_clock_remaining_sec: num,
-  completion_confirmation_requested: bool,
   stream_failure: (value) => pick(value, FAILURE_FIELDS),
 };
 
