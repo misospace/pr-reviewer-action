@@ -222,6 +222,13 @@ genuinely absent — an empty value is never emitted (unset is OFF) */}}
   value: "true"
 {{- end }}
 {{- end }}
+{{- if $v.checkpoints }}
+{{/* #1855 checkpoint recovery: same rule as the dashboard knob — the exact
+ON spelling src/controller/main.ts accepts, and OFF stays genuinely absent
+(unset is OFF) */}}
+- name: PR_REVIEWER_CHECKPOINTS
+  value: "true"
+{{- end }}
 {{- if and $v.reconcile.enabled (not (empty $v.reconcile.repos)) }}
 - name: PR_REVIEWER_RECONCILE_INTERVAL_MS
   value: {{ $v.reconcile.intervalMs | quote }}

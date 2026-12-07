@@ -499,7 +499,6 @@ function dispositionParts(overrides: Partial<Parameters<typeof buildDispositionE
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
     ...overrides,
   };
 }

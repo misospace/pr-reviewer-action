@@ -67,6 +67,12 @@ export const INTEGER_INPUTS = new Set([
  * and the raw-environment check rejects the same values the same way. */
 export const API_FORMAT_VALUES: readonly string[] = Object.freeze(["openai", "anthropic"]);
 
+/** #1929: how `allowed-source-hosts` combines with the shipped defaults.
+ * Exported (not just an ENUM_INPUTS entry) so `src/config/source-hosts.ts`
+ * resolves against the SAME vocabulary the loader validates, and a value that
+ * got past the loader can never be one the resolver does not understand. */
+export const ALLOWED_SOURCE_HOSTS_MODE_VALUES: readonly string[] = Object.freeze(["overwrite", "append"]);
+
 export const ENUM_INPUTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "ai-api-format": API_FORMAT_VALUES,
   "ai-fallback-api-format": API_FORMAT_VALUES,
@@ -97,6 +103,10 @@ export const ENUM_INPUTS: Readonly<Record<string, readonly string[]>> = Object.f
   "review-routing-mode": ["off", "auto"],
   "review-triage-routing-mode": ["off", "advisory", "request"],
   "system-prompt-mode": ["replace", "append"],
+  // #1929: the allowlist-combination mode. Closed here so an authoring typo
+  // fails at config load like every other typed input; the resolver treats
+  // anything else as an error rather than guessing a side.
+  "allowed-source-hosts-mode": ALLOWED_SOURCE_HOSTS_MODE_VALUES,
   "review-verbosity": ["normal", "concise"],
   "publish-mode": ["comment", "review_comment", "review_verdict", "review_blockers"],
   "cleanup-previous-native-reviews": ["auto", "true", "false"],

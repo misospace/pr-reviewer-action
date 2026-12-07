@@ -143,7 +143,7 @@ test("the trace carries the ordered investigation: calls, verified read paths an
   assert.equal(primary.tool_calls[1].result_truncated, true);
   assert.equal(primary.tool_calls[2].round, 2);
   assert.equal(primary.tool_calls[9].args.command, "git_diff_stat");
-  assert.equal(primary.loop.rounds[1].completion_confirmation_requested, true);
+  assert.equal("completion_confirmation_requested" in primary.loop.rounds[1], false, "a retired field in an older artifact is not exported");
   assert.equal(primary.loop.rounds[1].tools_refused, 1);
   assert.deepEqual(primary.coverage_gap.unread_files, { total: 3, public_paths: ["docs/guide.md"], withheld: 2 });
   assert.equal(primary.closing_verdict.status, "fallback");

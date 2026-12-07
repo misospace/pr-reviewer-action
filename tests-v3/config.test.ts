@@ -6,7 +6,7 @@ import { AI_MAX_TOKENS_DEFAULT, contractInputDefault, validateContract } from ".
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { EMPTY_DISABLING_INPUTS, loadConfig, REASONING_EFFORT_INPUTS, toCamelCase } from "../src/config/load-config.js";
 import { isSecretValue, redactConfig, toJSON } from "../src/config/types.js";
-import { BOOLEAN_INPUTS, ENUM_INPUTS, FLOAT_INPUTS, INTEGER_INPUTS, SECRET_INPUTS } from "../src/config/schema.js";
+import { ALLOWED_SOURCE_HOSTS_MODE_VALUES, BOOLEAN_INPUTS, ENUM_INPUTS, FLOAT_INPUTS, INTEGER_INPUTS, SECRET_INPUTS } from "../src/config/schema.js";
 import { resolvePlatform } from "../src/platform/resolve.js";
 import { tierReasoningEffort } from "../src/routing/tiers.js";
 import { assertSupportedNode } from "../src/runtime/node-version.js";
@@ -63,11 +63,12 @@ test("current canonical contract validates and maps every input once", () => {
     assert.ok(Object.hasOwn(config, toCamelCase(input.id)), input.id);
     assert.equal(toCamelCase(input.id).includes("_"), false);
   }
-  // #1635 + #1577 + #1821: 181 inputs — tool-max-conversation-tokens sizes
-  // the loop's compaction watermark explicitly, risk-obligations joined the
-  // pre-pass family, and npm-package-budget-sec made the npm comparison's
-  // read deadline a discoverable input.
-  assert.equal(contract.inputs.length, 181);
+  // #1635 + #1577 + #1821 + #1929: 182 inputs — tool-max-conversation-tokens
+  // sizes the loop's compaction watermark explicitly, risk-obligations joined
+  // the pre-pass family, npm-package-budget-sec made the npm comparison's read
+  // deadline a discoverable input, and allowed-source-hosts-mode picks how the
+  // operator's host list combines with the shipped defaults.
+  assert.equal(contract.inputs.length, 182);
   assert.equal(Object.hasOwn(config, "ai_base_url"), false);
 });
 
@@ -133,6 +134,29 @@ test("#1009: per-lane response_format inputs default empty and inherit ai-respon
   assert.equal(onlyPrimary.aiPrimaryResponseFormat, "json_schema");
   assert.equal(onlyPrimary.aiSmartResponseFormat, "json_object");
   assert.equal(onlyPrimary.aiFallbackResponseFormat, "json_schema");
+});
+
+// #1929: the allowlist-combination mode is a closed operator-only enum,
+// mirroring the #1161 publish-mode shape: default declared in the contract,
+// vocabulary pinned, any other value rejected at config load.
+test("#1929: allowed-source-hosts-mode defaults to overwrite, is never repo-configurable, and its enum is closed", () => {
+  const base = { "ai-base-url": "https://primary", "ai-model": "main" };
+  const input = contract.inputs.find((entry) => entry.id === "allowed-source-hosts-mode");
+  assert.ok(input);
+  assert.equal(input.required, false);
+  assert.equal(input.default, "overwrite");
+  assert.equal(input["repo-configurable"], undefined, "a repository config file must never pick the mode");
+  assert.deepEqual(ENUM_INPUTS["allowed-source-hosts-mode"], ["overwrite", "append"]);
+  assert.deepEqual([...ALLOWED_SOURCE_HOSTS_MODE_VALUES], ["overwrite", "append"]);
+  assert.equal(loadConfig(contract, base).allowedSourceHostsMode, "overwrite");
+  assert.equal(loadConfig(contract, { ...base, "allowed-source-hosts-mode": "append" }).allowedSourceHostsMode, "append");
+  for (const bad of ["add", "merge", "OVERWRITE", "overwrite "]) {
+    assert.throws(
+      () => loadConfig(contract, { ...base, "allowed-source-hosts-mode": bad }),
+      /must be one of: overwrite, append/,
+      bad,
+    );
+  }
 });
 
 test("#1161: the publish-mode enum accepts the blockers-only mode and still rejects a bogus value", () => {

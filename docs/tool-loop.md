@@ -51,7 +51,7 @@ retried once non-streamed before the loop gives up on that turn.
 | `run_command` | stdout/stderr of one named command from a fixed allowlist — `git_status_short`, `git_diff_stat`, `git_diff_name_only`. The model supplies only the name; no shell text is ever accepted. | fixed argv catalog |
 | `gh_api` | Structured JSON from a read-only API endpoint (`repos/`, `issues/`, `search/`, `releases/`, `git/` prefixes only; GitHub-REST-shaped paths), for an allowlisted repo. Calls are served through the run's configured forge capability — the same `PlatformAdapter.ghApi` seam every platform read uses — so GitHub runs honor `github-api-url` and non-GitHub forges serve their translated endpoints, refusing unmapped ones in-band. Blob content (`git/blobs`) is refused: this channel has no file path, so it cannot apply the path-aware source masking blob bytes need, and base64-encoded bytes hide credential shapes from the redactor. | `tool-allowed-gh-api-repos`; endpoint allowlist; deny-listed paths (`/actions/secrets`, `/actions/variables`, `/dependabot/secrets`, `/environments/`, `/dispatches`, `/git/blobs/`) |
 | `repo_contents` | Source files or directory listings from an explicitly allowlisted related GitHub repository (file reads go through the blob API and are masked with the path-aware source-safe policy, so a credential in a file never reaches the model in the clear; directories return sorted name/type rows capped at `max_entries`, default 200, max 500). Unsupported on Forgejo. | same allowlist as `gh_api` |
-| `web_fetch` | A URL on an allowlisted host; output capped at ~10 KB of decoded text. Redirects are followed up to 10 hops, each re-validated against the host allowlist. | `allowed-source-hosts` |
+| `web_fetch` | A URL on an allowlisted host; output capped at ~10 KB of decoded text. Redirects are followed up to 10 hops, each re-validated against the host allowlist. | `allowed-source-hosts`, `allowed-source-hosts-mode` |
 | `web_search` | A ranked `{title, url, snippet}` list from the configured search endpoint — advertised only when `search-url` is set. The model supplies only the query; the host is fixed by the input, and the result count is bounded to 1..15 (`tool-max-search-results`). | `search-url` |
 
 `tool-allowed-gh-api-repos` is a comma-separated `owner/repo` list (`*` allows
@@ -307,17 +307,8 @@ in-conversation. Once two or fewer requests remain, the note switches from
 status to direction: stop broad exploration and spend what's left on
 unresolved blocker hypotheses and verdict evidence.
 
-The `[loop coverage]` note is the one non-budget note class (#1729): it rides
-the model-confirmed completion gate's confirmation round (see
-**Stop reasons** below) and asks the model to resolve the cheaply-checkable
-verification questions with the unused budget before confirming completion.
-It rides beside — never replaces — the regular budget note; a scarce round
-still carries exactly one budget note. The confirmation round is a real model
-request: a covered review that still has budget and a round slot spends one
-extra request (the model's no-tool-calls confirmation) before it can stop as
-`investigation-complete`; a covered run with no slot left stops on the
-ordinary exhaustion stop (`tool-call-budget-exhausted` / `max-rounds`) and
-spends nothing extra.
+Coverage never ends the loop and never adds a turn: a covered review keeps
+investigating until the model replies with no tool calls or a budget stops it.
 
 ## Stop reasons and partial coverage
 
@@ -330,7 +321,7 @@ spends nothing extra.
 | `wall-clock-exceeded` | `tool-loop-wall-clock-sec` elapsed. |
 | `wall-clock-verdict-reserve` | Exploration stopped at the verdict reserve (#1464): the remaining wall clock fell to the slice reserved for the closing verdict, so no further exploratory round starts. The round that started before the threshold is clamped to the exploration boundary — its model wait (including the transport's retry and repair hops) and its tool execution cannot spend the reserved slice. |
 | `request-error` | A transport error ended the loop mid-exchange. |
-| `investigation-complete` | Successful completion, **confirmed by the model (#1729)**: after a round with no refused or failed calls, all changed files and file-bound specialist leads covered by successful reads or certified complete corpus diffs, and no outstanding material evidence acquisition, the loop does not stop on the coverage gate alone while budget and a round slot remain — the next round carries the completion-confirmation turn note (`[loop coverage]`: resolve every open verification/"please confirm" question an ordinary repository read or search can answer first, then confirm), and only the model's own no-tool-calls reply on that round selects this stop. The confirmation round's telemetry record carries `completion_confirmation_requested: true`. The gate re-arms after each clean covered round when the model continues; the note is appended once and remains in the transcript, rather than being repeated. A covered round with no confirmation turn left — the round's last call also spent the request budget, or the round ceiling is reached — is **not** a completion and reports the ordinary exhaustion stop instead (`tool-call-budget-exhausted` or `max-rounds`), so this stop only ever means the model confirmed it and an exhausted covered run keeps the partial-coverage honesty machinery. It precedes same-round budget exhaustion and proceeds to the in-conversation verdict; it is not a budget stop and does not produce partial coverage. No-file specialist leads remain advisory reviewer context. |
+| `investigation-complete` | The model replied with no further tool calls directly after a round with no refused or failed calls in which all changed files and file-bound specialist leads were covered by successful reads or certified complete corpus diffs and no material evidence acquisition was outstanding. The driver never selects this stop itself; a covered run that a budget cuts short reports that budget stop. The verdict turn reminds the model that a question an ordinary repository read would answer is not a verification finding. |
 | `obligations-settled` | Legacy stop reason from older runs; current loops do not stop solely on evidence acquisition. |
 
 `max-rounds`, `tool-call-budget-exhausted`, `wall-clock-exceeded`, and

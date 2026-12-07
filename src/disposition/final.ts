@@ -63,10 +63,11 @@ export const MATERIAL_DISPOSITION_CODES = [
   /** A materially affected (e.g. auth/security/trust-boundary) path could
    * not be inspected. */
   "unread_affected_path",
-  /** Required exact-head CI/test evidence is unavailable or pending where
-   * the changed behavior needs it — pending/unavailable CI withholds only
-   * when that CI is materially required (#1656 audit delta), never as a
-   * blanket rule. */
+  /** Required exact-head CI/test evidence is unavailable where the changed
+   * behavior needs it. #1930: pending CI is NOT this entry — the engine
+   * seam no longer feeds it (the question that needs the answer stays
+   * unresolved on its own required-check/obligation row), so the engine
+   * does not emit this code today. Reserved seam vocabulary. */
   "exact_head_evidence_unavailable",
   /** Required exact-head CI is KNOWN failing — an objective current-head
    * gate failure; it can never certify an approval (#1656 audit delta). */

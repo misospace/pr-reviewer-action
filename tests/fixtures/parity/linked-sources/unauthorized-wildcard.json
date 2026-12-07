@@ -5,7 +5,7 @@
     "urls": [
       "https://github.com/any/repo/releases/tag/v1"
     ],
-    "allowed_source_hosts": "",
+    "allowed_source_hosts": "github.com,api.github.com",
     "target_version": "",
     "ghcr_images": [],
     "compare_shas": null,

@@ -17,6 +17,8 @@ import { validateContract } from "../src/config/contract.js";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { engineMain } from "../src/engine/cli.js";
 import type { PlatformReadAdapter } from "../src/platform/types.js";
+import { publishReview } from "../src/publish/publish.js";
+import type { NativeReviewRequest, NativeReviewSurface, PublishPlatformApi } from "../src/platform/publish-api.js";
 import { startMockServer } from "./helpers.js";
 
 function mockPlatform(): PlatformReadAdapter {
@@ -1611,6 +1613,68 @@ test("a configured compaction watermark reaches the admission fingerprint", () =
   assert.notEqual(hashOf(""), hashOf("60000"));
 });
 
+// #1929: the EFFECTIVE source-host authority reaches the same fingerprint
+// through the two workflow inputs. The admission env is what
+// `collectConfigLines` hashes, and `loadConfig` merges the list with the mode
+// before `stageEnvFromConfig` projects it, so an appended or narrowed
+// allowlist invalidates a cached review instead of replaying one that could
+// read a different set of hosts. The repository config file cannot set either
+// input, so there is no second source that could miss the fingerprint.
+test("the allowed source-host list and its mode reach the admission fingerprint", () => {
+  const contract = validateContract(V3_CONTRACT);
+  const workspace = "/checkouts/pr";
+  const env: NodeJS.ProcessEnv = {
+    "INPUT_GITHUB-TOKEN": "tok",
+    "INPUT_REPO": "o/r",
+    "INPUT_PR-NUMBER": "7",
+    "INPUT_AI-BASE-URL": "https://model.invalid",
+    "INPUT_AI-MODEL": "m",
+    "INPUT_AI-API-KEY": "k",
+    GITHUB_REPOSITORY: "o/r",
+    GITHUB_WORKSPACE: workspace,
+  };
+  const request: ReviewRequest = {
+    repository: env.GITHUB_REPOSITORY ?? "",
+    prNumber: env.PR_NUMBER ?? "",
+    headSha: "",
+    baseRef: "",
+    isForkPr: "",
+    platform: "github",
+    forgejoApiUrl: "",
+    ciChecksFile: "",
+    inputs: rawInputsFromEnv(contract, env),
+    ambient: env,
+    triggerReason: "push",
+    forceRereview: false,
+  };
+  const linesOf = (extra: Record<string, string>) => collectConfigLines(admissionStageEnv(contract, {
+    ...request,
+    inputs: rawInputsFromEnv(contract, { ...env, ...extra }),
+  }, workspace));
+  // The untouched configuration states no deviation, so it contributes nothing.
+  assert.deepEqual(linesOf({}).filter((line) => line.startsWith("ALLOWED_SOURCE_HOSTS=")), []);
+  const hashOf = (extra: Record<string, string>) => computeConfigHash(linesOf(extra));
+  // An extension and a narrowing are each a different authority from the default.
+  const appended = { "INPUT_ALLOWED-SOURCE-HOSTS": "mirror.internal.example", "INPUT_ALLOWED-SOURCE-HOSTS-MODE": "append" };
+  const narrowed = { "INPUT_ALLOWED-SOURCE-HOSTS": "mirror.internal.example" };
+  assert.notEqual(hashOf(appended), hashOf({}));
+  assert.notEqual(hashOf(narrowed), hashOf({}));
+  assert.notEqual(hashOf(appended), hashOf(narrowed));
+  // The line an append produces carries BOTH the added host and the defaults it
+  // kept, which is the whole point of the mode.
+  const appendedLine = linesOf(appended).find((line) => line.startsWith("ALLOWED_SOURCE_HOSTS=")) ?? "";
+  for (const host of ["mirror.internal.example", "github.com", "quay.io"]) {
+    assert.ok(appendedLine.includes(host), host);
+  }
+  // An append with nothing to add is not a change of authority, and the same
+  // authority spelled in another order is not one either.
+  assert.equal(hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS-MODE": "append" }), hashOf({}));
+  assert.equal(
+    hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS": "quay.io,github.com" }),
+    hashOf({ "INPUT_ALLOWED-SOURCE-HOSTS": " GitHub.com ,,quay.io " }),
+  );
+});
+
 test("review-request.json records the folded admission identity on an Action-path request", async () => {
   const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
   const f = fixture();
@@ -2212,5 +2276,141 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
       await run.close();
       run.cleanup();
     }
+  }
+});
+
+test("#1930: pending head-bound CI is inert at the engine seam — the pin-bump replay certifies native APPROVE; a KNOWN failure still withholds", async () => {
+  // Replay of the observed #1930 state through the REAL engine → disposition
+  // → native-event seam (no provider): a one-line workflow pin bump, the
+  // review settled, and the CI gate's head-bound contract still PENDING
+  // (queued platform jobs among green ones). Pre-#1930 the pending contract
+  // fed a material `exact_head_evidence_unavailable` (INCOMPLETE/COMMENT);
+  // now the gate's `traceCiState` still reaches the builder — and is inert
+  // there — while a KNOWN failing conclusion still certifies nothing, which
+  // is what proves the wiring carries the CI state rather than dropping it.
+  class CapturingPublishApi implements PublishPlatformApi {
+    readonly platform = "github" as const;
+    readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+    submitted: NativeReviewRequest[] = [];
+    comments: string[] = [];
+    constructor(private readonly head: string) {}
+    async getHeadSha() { return this.head; }
+    async listIssueComments() { return []; }
+    async upsertStickyComment(_marker: string, body: string) { this.comments.push(body); return { ok: true, created: true }; }
+    async listReviews() { return []; }
+    async listManagedInlineComments() { return { supported: true, complete: true, comments: [] }; }
+    async retireInlineComment() { return true; }
+    async createReview(request: NativeReviewRequest) { this.submitted.push(request); return { ok: true }; }
+    async dismissReview() { return true; }
+    async minimizedReviewIds() { return []; }
+    async minimizeReview() { return true; }
+    async unresolvedSupersededThreads() { return { ok: true, threads: [], hasNextPage: false }; }
+    async resolveThread() { return true; }
+    async removeLabel() { return true; }
+    async requestReviewers(): ReturnType<PublishPlatformApi["requestReviewers"]> {
+      return { ok: true, supported: true, requestedUsers: [], requestedTeams: [], alreadyRequestedUsers: [], alreadyRequestedTeams: [] };
+    }
+  }
+
+  async function pinBumpRunWithCi(checksState: "pending" | "failure"): Promise<{
+    result: Awaited<ReturnType<typeof runReviewEngine>>;
+    runDir: string;
+    cleanup: () => void;
+    close: () => Promise<void>;
+    publishedEvents: () => NativeReviewRequest["event"][];
+  }> {
+    const server = await startMockServer((_req, _body, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ id: "c1", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ verdict: "approve", review_markdown: "Single-line pin bump; nothing else changed.\n", smart_review_requested: false, smart_review_reason: null, findings: [], requirement_coverage: null, required_check_dispositions: [] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 } }));
+    });
+    const f = fixture();
+    const result = await runReviewEngine(
+      { ...request(server.url, f.runDir), inputs: { ...inputs, "ai-base-url": server.url, "ci-status-check": "true", "publish-mode": "review_verdict" } },
+      engineDeps(f.root, f.runDir, {
+        adapter: {
+          ...mockPlatform(),
+          getPr: async () => ({ number: 7, title: "chore(ci): bump the reviewer action pin", body: "", state: "open", draft: false, head: { sha: "a".repeat(40), ref: "pin-bump" }, base: { ref: "main" }, user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 1 }),
+          getPrDiff: async () => "diff --git a/.github/workflows/review.yaml b/.github/workflows/review.yaml\n--- a/.github/workflows/review.yaml\n+++ b/.github/workflows/review.yaml\n@@ -10,7 +10,7 @@\n jobs:\n   review:\n-    uses: some-org/reusable-workflow/.github/workflows/review.yml@3333333333333333333333333333333333333333 # v2.1.0\n+    uses: some-org/reusable-workflow/.github/workflows/review.yml@4444444444444444444444444444444444444444 # v2.2.0\n",
+          listPrFiles: async () => ({ ok: true, data: [{ filename: ".github/workflows/review.yaml", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
+          externalChecks: async () => checksState === "pending"
+            ? [
+              { name: "test (ubuntu-latest)", state: "success", conclusion: "success", origin: "check" },
+              { name: "test (macos-15)", state: "pending", conclusion: "pending", origin: "check" },
+            ]
+            : [{ name: "test (ubuntu-latest)", state: "failure", conclusion: "failure", origin: "check" }],
+        } as unknown as PlatformReadAdapter,
+        // The CI gate branch reports its timed-out pending / known-failing
+        // final line exactly as the real gate child writes it (the
+        // underscore whitelist line the engine reads after the join).
+        ciGate: {
+          file: "",
+          envAllowlist: [],
+          workload: async (_signal: AbortSignal) => {
+            writeFileSync(join(f.runDir, "ci-gate-outputs.txt"), `ci_status_final=${checksState}\nci_status_skipped=false\n`);
+            return 0;
+          },
+        },
+      }),
+    );
+    // Publish through the real publication boundary: it submits the
+    // disposition's native event and nothing else (#1656).
+    const api = new CapturingPublishApi("a".repeat(40));
+    await publishReview(
+      {
+        mode: "review_verdict",
+        reviewMarkdown: result.outputs.reviewMarkdown,
+        verdict: result.outputs.verdict,
+        verdictPolicy: result.verdictPolicy,
+        ...(result.finalDisposition !== undefined ? { finalDisposition: result.finalDisposition } : {}),
+        analysisEngine: result.outputs.analysisEngine,
+        baseSha: "b".repeat(40),
+        headSha: "a".repeat(40),
+        prNumber: "7",
+        commentMarker: "<!-- ai-pr-review -->",
+        requiredChecks: result.outputs.requiredChecks,
+        reviewRoute: result.outputs.reviewRoute,
+        escalationReason: result.outputs.escalationReason,
+        cacheHitRatio: result.outputs.cacheHitRatio,
+        inlineFindings: false,
+        inlineFindingsMax: 5,
+        findings: JSON.parse(result.outputs.findings),
+        cleanupPreviousNativeReviews: "false",
+        allowApprove: true,
+        approveForks: false,
+        isForkPr: false,
+        upstreamLinkMode: "inert",
+        conditionalPresence: { linkedIssue: false, evidenceProvider: false, standards: false, toolHarnessFindings: false, toolHarnessResults: false },
+        forgejoPositions: false,
+      },
+      api,
+      { diffText: "" },
+    );
+    return { result, runDir: f.runDir, cleanup: f.cleanup, close: (): Promise<void> => server.close(), publishedEvents: (): NativeReviewRequest["event"][] => api.submitted.map((review) => review.event) };
+  }
+
+  const pending = await pinBumpRunWithCi("pending");
+  try {
+    const disposition = JSON.parse(readFileSync(join(pending.runDir, "final-disposition.json"), "utf8"));
+    assert.equal(disposition.kind, "approve");
+    assert.equal(disposition.nativeEvent, "APPROVE");
+    assert.deepEqual(disposition.materialUnknowns, []);
+    assert.equal(pending.result.outputs.verdict, "approve");
+    assert.deepEqual(pending.publishedEvents(), ["APPROVE"]);
+  } finally {
+    await pending.close();
+    pending.cleanup();
+  }
+
+  // The failure control keeps the SAME engine wiring live: the gate's
+  // conclusion reaches the builder, and a KNOWN failure still withholds.
+  const failing = await pinBumpRunWithCi("failure");
+  try {
+    const disposition = JSON.parse(readFileSync(join(failing.runDir, "final-disposition.json"), "utf8"));
+    assert.equal(disposition.kind, "incomplete");
+    assert.equal(disposition.nativeEvent, "COMMENT");
+    assert.deepEqual(disposition.materialUnknowns.map((entry: { code: string }) => entry.code), ["required_ci_failing"]);
+  } finally {
+    await failing.close();
+    failing.cleanup();
   }
 });

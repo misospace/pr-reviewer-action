@@ -149,6 +149,7 @@
       "image-digest-budget-sec",
       "npm-package-budget-sec",
       "allowed-source-hosts",
+      "allowed-source-hosts-mode",
       "related-code-context",
       "related-code-max-bytes",
       "syntax-context",

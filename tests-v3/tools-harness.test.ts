@@ -1868,7 +1868,7 @@ test("#1464: verdict findings body keeps the interrupted-investigation honesty n
   assert.match(body, /Treat paths you could not verify as/);
 });
 
-test("#1729: verdict findings body carries the unavailable-vs-uninvestigated verification discipline on an investigation-complete stop", () => {
+test("verdict findings body carries the unavailable-vs-uninvestigated verification discipline on an investigation-complete stop", () => {
   const outcome = {
     executed: [{ tool: "read_file", args: { path: "a.ts" }, result: { status: "ok", result: {} } }],
     rounds: 2,
@@ -1876,18 +1876,13 @@ test("#1729: verdict findings body carries the unavailable-vs-uninvestigated ver
     stopReason: STOP_INVESTIGATION_COMPLETE,
   } as unknown as LoopOutcome;
   const body = verdictHarnessFindingsBody(outcome);
-  // The stop is model-confirmed by construction (#1729): an exhausted covered
-  // round reports `tool-call-budget-exhausted` / `max-rounds` instead, so the
-  // claim below is true whenever it is emitted. The verdict must therefore
-  // keep the issue's distinction — genuinely unverifiable questions are
-  // legitimate to surface, questions an ordinary repository read or search
-  // would answer are not verification findings.
-  assert.match(body, /stopped as complete only after the model confirmed/);
+  // Only the model's own stop selects this reason, so the claim is true whenever it is emitted.
+  assert.match(body, /ended the investigation yourself/);
   assert.match(body, /cannot settle it/);
   assert.match(body, /not investigated/);
 });
 
-test("#1729: an exhausted covered run never claims the model confirmed completion", () => {
+test("an exhausted covered run never claims the model ended the investigation", () => {
   const outcome = {
     executed: [{ tool: "read_file", args: { path: "a.ts" }, result: { status: "ok", result: {} } }],
     rounds: 1,
@@ -1895,7 +1890,7 @@ test("#1729: an exhausted covered run never claims the model confirmed completio
     stopReason: STOP_BUDGET,
   } as unknown as LoopOutcome;
   const body = verdictHarnessFindingsBody(outcome);
-  assert.doesNotMatch(body, /confirmed/);
+  assert.doesNotMatch(body, /ended the investigation yourself/);
 });
 
 test("#1094: reusableVerdictEnvelope keeps the finish reason where the parser reads it, and drops a numeric secret's echo", () => {
@@ -5557,7 +5552,6 @@ test("#1629: a capped run that stops with the material row unanswered is a named
     traceUnmetClaimed: false,
     mechanicallyProvenUnmetRequirements: 0,
     ciConclusion: null,
-    ciEvidenceContractActive: false,
     finalSettlements: finalRows,
   });
   assert.deepEqual(build.evidence.map((entry) => [entry.code, entry.materiality]), [["investigation_unavailable", "material"]]);
@@ -5921,27 +5915,14 @@ test("#1688: certified seven-file coverage completes optional investigation befo
   }));
   assert.equal(result.stop_reason, "investigation-complete");
   assert.equal((result.tool_calls as unknown[]).length, 1);
-  // #1729: the loop spent one extra turn asking the model to confirm
-  // completion (the coverage gate armed with 39 requests unused), and the
-  // model's no-tool-calls reply is what selected the stop.
+  // Investigation turn, the model's own stop, then the closing verdict: coverage adds no note.
   assert.equal(turns, 3);
-  assert.match(JSON.stringify(requests[1]), /\[loop coverage\]/,
-    "the second request carries the completion-confirmation note");
+  assert.doesNotMatch(JSON.stringify(requests[1]), /\[loop coverage\]/);
   assert.equal(result.native_loop_verdict_produced, true);
   assert.equal(result.partial_coverage, undefined);
   assert.match(JSON.stringify(requests[2]), /Suite pending/);
   assert.deepEqual(result.corpus_diff_covered_files, files);
   assert.match(fs.readFileSync(path.join(root, "specialist-correctness.json"), "utf8"), /Suite pending/);
-  // #1729: the confirmation fact reaches the PERSISTED artifact. The harness
-  // writes `tool_loop_telemetry` from the loop's round records unchanged, so
-  // the documented field is observable in the artifact — not just on the
-  // in-process round callback.
-  const telemetry = result.tool_loop_telemetry as { rounds: Array<Record<string, unknown>> };
-  assert.deepEqual(
-    telemetry.rounds.map((round) => round.completion_confirmation_requested),
-    [false, true],
-    "the confirmation round is visible in tool_loop_telemetry.rounds",
-  );
 });
 
 test("coverage completion fails closed on uncovered or truncated manifests", async () => {
@@ -5965,9 +5946,7 @@ test("coverage completion fails closed on uncovered or truncated manifests", asy
 });
 
 test("coverage completion requires certified deleted-file diffs", async () => {
-  // #1729: the certified case needs a confirmation turn, so it gets a second
-  // request; the uncertified case never completes coverage and reads as the
-  // exhaustion stop it is.
+  // The certified case needs a request left for the model's own stop; the uncertified case exhausts.
   for (const scenario of [
     { certified: false, maxRequests: "1", expect: "tool-call-budget-exhausted" },
     { certified: true, maxRequests: "2", expect: "investigation-complete" },
