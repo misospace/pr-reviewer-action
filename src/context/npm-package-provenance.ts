@@ -225,18 +225,22 @@ function scopeNormalizedSlug(raw: string): string {
  * cleanly (an empty half, an unexpected segment, an out-of-charset character)
  * yields `null` — never a decoded-guessed URL. */
 export function registryEncodedName(slug: string): string | null {
-  const clean = slug.trim().toLowerCase();
-  if (clean === "" || clean.includes("@")) return null;
-  if (!/^[a-z0-9._~-]+(?:\/[a-z0-9._~-]+)?$/.test(clean)) return null;
-  if (!clean.includes("/")) return clean;
-  const [scope, name] = clean.split("/");
-  if (scope === undefined || name === undefined || scope === "" || name === "") return null;
-  return `@${scope}%2F${name}`;
+  const parts = registryNameParts(slug);
+  if (parts === null) return null;
+  return parts.scope === null ? parts.name : `@${parts.scope}%2F${parts.name}`;
 }
 
 /** The registry's own package name for a slug (`types/node` → `@types/node`); null when the grammar refuses it. */
 export function registryPackageName(slug: string): string | null {
-  return registryEncodedName(slug)?.replace("%2F", "/") ?? null;
+  const parts = registryNameParts(slug);
+  if (parts === null) return null;
+  return parts.scope === null ? parts.name : `@${parts.scope}/${parts.name}`;
+}
+
+function registryNameParts(slug: string): { scope: string | null; name: string } | null {
+  const match = /^(?:([a-z0-9._~-]+)\/)?([a-z0-9._~-]+)$/.exec(slug.trim().toLowerCase());
+  if (match === null) return null;
+  return { scope: match[1] ?? null, name: match[2]! };
 }
 
 /** The exact-version document URL for a slug at a version. Returns `null` for

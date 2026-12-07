@@ -18,6 +18,11 @@ import {
 import { createNpmFetches } from "../src/context/index.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence } from "../src/enforcement/evidence-receipts.js";
 import type { ExchangeRequest, ExchangeResponse } from "../src/platform/safe-fetch.js";
+import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
+import { contractInputDefault, validateContract } from "../src/config/contract.js";
+import { loadConfig } from "../src/config/load-config.js";
+import { parseAllowedHosts } from "../src/context/enrichment.js";
+import { stageEnvFromConfig } from "../src/run/env.js";
 import { runNpmPackageProvenancePhase } from "../src/run/stages.js";
 import { parseDependencyScope } from "../src/classification/classify.js";
 import { RunWorkspace } from "../src/run/workspace.js";
@@ -443,4 +448,38 @@ test("#1943 end to end controls: an empty answer settles as acquired; a failed l
     assert.match(failed.markdown, /\*\*not checked\*\*/);
     assert.ok(failed.state === "receipt-absent" || failed.state === "receipt-mismatch", `must not settle, got ${failed.state}`);
   }
+});
+
+// The fork lane pins `allowed-source-hosts: ""`. Config → stage env → the
+// phase's own allowlist parse → transport must reach nothing.
+test("#1943 fork policy: a deny-all allowed-source-hosts from configuration sends no advisory request and credits nothing", async () => {
+  const contract = validateContract(V3_CONTRACT);
+  const base = { "repo": "o/r", "pr-number": "7", "ai-base-url": "http://m/v1", "ai-model": "m" };
+  const forkEnv = stageEnvFromConfig(loadConfig(contract, { ...base, "allowed-source-hosts": "" }));
+  assert.equal(forkEnv.ALLOWED_SOURCE_HOSTS, "");
+
+  const reached: string[] = [];
+  const transportFor = (env: typeof forkEnv) => createNpmFetches({
+    allowedHosts: parseAllowedHosts(env.ALLOWED_SOURCE_HOSTS ?? ""),
+    resolver: async (host) => {
+      reached.push(host);
+      return ["93.184.216.34"];
+    },
+    exchange: async () => ({ status: 200, headers: {}, body: Buffer.from("{}") }),
+  });
+  await assert.rejects(transportFor(forkEnv).fetchAdvisories({ "@types/node": ["26.6.7", "26.6.10"] }), /registry host not allowlisted/);
+  assert.deepEqual(reached, [], "deny-all refuses before any lookup or connection");
+
+  // The shipped phase under the same environment: nothing verified, nothing credited.
+  const ws = new RunWorkspace("/run-dir-not-used", false);
+  const markdown = await runNpmPackageProvenancePhase(ws, LOCKFILE_DIFF, forkEnv, undefined, [{ slug: "types/node", oldVersion: "26.6.7", newVersion: "26.6.10" }]);
+  assert.match(markdown, /\*\*unresolved\*\*/);
+  assert.doesNotMatch(markdown, /Registry advisories/);
+  assert.deepEqual(JSON.parse(ws.readText("npm-package-comparisons.json")!).verified, []);
+
+  // Control: the default configuration allowlists the registry, so the same path is permitted.
+  const defaultEnv = stageEnvFromConfig(loadConfig(contract, base));
+  assert.equal(defaultEnv.ALLOWED_SOURCE_HOSTS, contractInputDefault("allowed-source-hosts"));
+  assert.deepEqual(await transportFor(defaultEnv).fetchAdvisories({ "@types/node": ["26.6.7", "26.6.10"] }), {});
+  assert.deepEqual(reached, ["registry.npmjs.org"]);
 });
