@@ -169,7 +169,8 @@ unique scope keys).
 ## Out of scope (deliberate)
 
 Resume/retry policy, checkpoint-write scheduling, engine plumbing, and
-diagnostics surfaces belong to #1855; cross-head evidence reuse to
-#1830. No new model calls, budget changes, proof gates, or
-Dispatch/Courier dependencies. The standalone Action without a store is
-unchanged, and nothing here is enabled by default.
+diagnostics surfaces shipped with #1855 — see
+[`review-checkpoint-resume.md`](review-checkpoint-resume.md); cross-head
+evidence reuse remains out of scope (#1830). No new model calls, budget
+changes, proof gates, or Dispatch/Courier dependencies. The standalone
+Action without a store is unchanged, and nothing here is enabled by default.

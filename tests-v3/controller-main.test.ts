@@ -948,6 +948,29 @@ test("an invalid PR_REVIEWER_ADMIN_DASHBOARD value: exit 2 (a typo is refused, n
   }
 });
 
+test("an invalid PR_REVIEWER_CHECKPOINTS value: exit 2 (a typo is refused, not silently disabled)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctl-ckpt-typo-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, FORGEJO_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  env.FORGEJO_TOKEN = "forgejo-token";
+  env.PR_REVIEWER_CHECKPOINTS = "ture";
+  try {
+    const stderr = captureStderr();
+    stderr.attach();
+    try {
+      const code = await controllerMain([], env);
+      assert.equal(code, 2);
+      assert.match(stderr.lines().join(""), /PR_REVIEWER_CHECKPOINTS/);
+    } finally {
+      stderr.detach();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  }
+});
+
 // ── the env → createAdminHost wiring for the #742 dashboard flag ──────────
 
 /** Boot a minimal composition with the admin listener on an ephemeral port

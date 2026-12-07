@@ -340,6 +340,9 @@ interface StartupConfig {
   readonly followUpModel: string;
   readonly followUpMentions: readonly string[];
   readonly modelCredentialMaterial: ReadonlyMap<string, string>;
+  /** #1855: `PR_REVIEWER_CHECKPOINTS` enables exact-head checkpoint
+   * recovery on the daemon (off unless the flag says on). */
+  readonly checkpoints: boolean;
 }
 
 function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): StartupConfig {
@@ -670,6 +673,22 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
     );
   }
 
+  // ── #1855 checkpoint recovery. Same lexical convention as the admin
+  //    dashboard flag: OFF = unset, `0`, `false`, `off`, `no`,
+  //    `disabled`; ON = `1`, `true`, `enabled`, `on`, `yes` (trimmed,
+  //    case-insensitive); any other value is a refusal, never a silent
+  //    disable. Startup stays boring: no new required variables.
+  const FLAG_OFF = ["0", "false", "off", "no", "disabled"] as const;
+  const FLAG_ON = ["1", "true", "enabled", "on", "yes"] as const;
+  const checkpointsRaw = (env.PR_REVIEWER_CHECKPOINTS ?? "").trim().toLowerCase();
+  if (checkpointsRaw !== "" && !FLAG_OFF.includes(checkpointsRaw as (typeof FLAG_OFF)[number]) && !FLAG_ON.includes(checkpointsRaw as (typeof FLAG_ON)[number])) {
+    throw new StartupRefusal(
+      "PR_REVIEWER_CHECKPOINTS must be unset or one of 0/false/off/no/disabled (off) or 1/true/enabled/on/yes (on) — any other value is refused, not silently disabled",
+      2,
+    );
+  }
+  const checkpoints = FLAG_ON.includes(checkpointsRaw as (typeof FLAG_ON)[number]);
+
   return {
     instance,
     kubernetesDeploymentDefaults,
@@ -694,6 +713,7 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
       .map((entry) => entry.trim())
       .filter((entry) => entry !== ""),
     modelCredentialMaterial,
+    checkpoints,
   };
 }
 
@@ -1690,6 +1710,7 @@ export async function controllerMain(
         : {}),
       ...(webhook !== undefined ? { webhook } : {}),
       ...(reconcile !== undefined ? { reconcile } : {}),
+      ...(startup.checkpoints ? { checkpointRecovery: { enabled: true } } : {}),
       now,
     });
   } catch (error) {
