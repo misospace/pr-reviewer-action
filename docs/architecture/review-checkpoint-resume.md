@@ -156,11 +156,12 @@ cleanup).
   model reads files, capture records through the hooks, a resumed attempt
   replays the verified reads without re-issuing them, in fewer model
   requests, and produces its verdict; head moved → honest zero-verified cut
-  with the spend still carried; an empty ledger (mutable-only attempt 1) →
-  no replay turn and no fresh budget; budgets carry so the resumed loop
-  refuses at the carried total; identity mismatch and expiry → `invalidated`;
-  capture dispositions (secret-shaped
-  args cut the ledger, unbound tools skip).
+  with the spend still carried; an empty ledger (attempt 1 spent only on
+  calls that can never be ledger entries) → no replay turn and no fresh
+  budget; budgets carry so the resumed loop refuses at the carried total
+  and clamps to the stored remaining even when the retry's configured
+  envelope is wider; identity mismatch and expiry → `invalidated`; capture
+  dispositions (secret-shaped args cut the ledger, unbound tools skip).
 - `tests-v3/tools-loop.test.ts`: replay seeds dedup/rows/budgets exactly
   once; the turn-boundary hook fires per completed round (including the
   budget stop), never on the transport-error stop, and a throwing consumer

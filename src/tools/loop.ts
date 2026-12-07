@@ -1109,7 +1109,8 @@ export interface DriveToolLoopOptions {
    * dedup/row/receipt bookkeeping as a live round. The consumed budgets are
    * SEEDED from the checkpoint (prior spend carries, no reset), so replayed
    * calls never double-count against `callsExecuted`. Unset (every
-   * standalone run) replays nothing.
+   * standalone run) replays nothing. An EMPTY `turns` array is a
+   * spend-only carry: the consumed counters seed, no turn is synthesized.
    */
   resume?: {
     turns: Array<{ calls: ToolCallRecord[]; results: ReadonlyArray<Record<string, unknown>> }>;

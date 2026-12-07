@@ -311,6 +311,38 @@ test("#1855: a zero-read checkpoint still carries spend — an empty ledger cann
   assert.equal(second.result.executed_request_count, 1, "carried 1 + one new spend the total of 2");
 });
 
+test("#1855: a resume clamps to the stored remaining, never the grown configured total", async () => {
+  const repo = gitRepo();
+  fs.writeFileSync(path.join(repo.root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const ctx = checkpointContext(repo.headSha, repo.baseSha);
+
+  // Attempt 1 runs on the narrow envelope: total 4, one failed read spent,
+  // so the record names remaining 3 and nothing replayable.
+  const captured: ReviewCheckpointRecord[] = [];
+  await drive(repo.root, [
+    openAiCalls([readCall("c1", "missing.ts")]),
+    openAiText("nothing readable"),
+    openAiVerdict(),
+  ], { context: ctx, onCheckpoint: (record) => { captured.push(record); } }, 4);
+  const last = captured.at(-1)!;
+  assert.equal(last.budgets.toolCallsConsumed, 1);
+  assert.equal(last.budgets.toolCallsRemaining, 3);
+
+  // The retry's configured envelope is far wider. The adopted checkpoint
+  // still caps the loop at consumed + stored remaining: a resume can never
+  // launder the wider total.
+  const second = await drive(repo.root, [
+    openAiCalls([readCall("c2", "a.ts")]),
+    openAiCalls([readCall("c3", "b.ts")]),
+    openAiCalls([readCall("c4", "c.ts")]),
+    openAiCalls([readCall("c5", "base.md")]),
+    openAiVerdict(),
+  ], { context: ctx, resume: last, onCheckpoint: () => {} }, 24);
+  assert.equal(checkpointField(second.result).outcome, "resumed");
+  assert.equal(second.result.stop_reason, "tool-call-budget-exhausted");
+  assert.equal(second.result.executed_request_count, 3, "carried 1 + stored remaining 3 is the ceiling, not 24");
+});
+
 test("#1855: budgets carry — the resumed run refuses at the carried total, not at a fresh budget", async () => {
   const repo = gitRepo();
   fs.writeFileSync(path.join(repo.root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
