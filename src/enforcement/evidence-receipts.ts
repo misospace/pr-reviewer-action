@@ -1040,7 +1040,8 @@ export function buildEvidenceLedger(input: EvidenceLedgerInput): EvidenceLedger 
   // slug — attributed `release_delta` because the CODE (not a lexical URL
   // guess) established the compared old→new pair. Failed, mismatched, or
   // partial comparisons are absent from the artifact and credit nothing;
-  // `security_advisory` is never attributed (no advisory was checked).
+  // `security_advisory` is attributed only when the code's own registry
+  // advisory lookup completed for that comparison.
   for (const receipt of derivedNpm) {
     if (receipts.some((existing) => existing.id === receipt.id)) continue;
     if (receipts.length >= MAX_EXECUTED_CALL_INDEX + MAX_CORPUS_DIFF_RECEIPTS + MAX_CI_RECEIPTS + MAX_NPM_COMPARISON_RECEIPTS) break;
@@ -1080,8 +1081,10 @@ function npmComparisonReceipts(value: unknown): EvidenceReceipt[] {
   for (const raw of verified) {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
     const entry = raw as Record<string, unknown>;
-    const entryKeys = Object.keys(entry).every((key) => key === "slug" || key === "oldVersion" || key === "newVersion");
+    const entryKeys = Object.keys(entry).every((key) => key === "slug" || key === "oldVersion" || key === "newVersion" || key === "advisoriesChecked");
     if (!entryKeys) continue;
+    if ("advisoriesChecked" in entry && entry.advisoriesChecked !== true) continue;
+    const advisoriesChecked = entry.advisoriesChecked === true;
     // Reject, never fold: the producer writes canonical lowercase identity
     // fields, so an uppercase or padded field is not this runtime's record.
     // Case-folding here would credit a receipt for the folded version — a
@@ -1118,7 +1121,7 @@ function npmComparisonReceipts(value: unknown): EvidenceReceipt[] {
         // exact-head acquisition — the same freshness every web receipt has.
         freshness: "unbound",
         trust: "web",
-        subject: { url, obligations: ["provenance", "release_delta"] },
+        subject: { url, obligations: advisoriesChecked ? ["provenance", "release_delta", "security_advisory"] : ["provenance", "release_delta"] },
       });
     }
   }

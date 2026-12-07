@@ -135,6 +135,9 @@ export interface ExchangeRequest {
   /** Validated addresses the connection is pinned to. */
   addresses: string[];
   headers: Record<string, string>;
+  /** Absent means GET. */
+  method?: "POST" | undefined;
+  body?: Uint8Array | undefined;
   timeoutMs: number;
   maxBytes: number;
   signal?: AbortSignal | undefined;
@@ -169,7 +172,7 @@ export function createNodeExchange(isAllowed: AddressPolicy = isPublicAddress): 
       hostname: req.host,
       port: req.port ?? (isHttps ? 443 : 80),
       path: req.path,
-      method: "GET",
+      method: req.method ?? "GET",
       headers: req.headers,
       agent: false,
       lookup: pinnedLookup(req.host, req.addresses, isAllowed),
@@ -215,7 +218,7 @@ export function createNodeExchange(isAllowed: AddressPolicy = isPublicAddress): 
     });
     request.on("timeout", () => request.destroy(new SourceFetchError(`timed out after ${req.timeoutMs} ms`)));
     request.on("error", (error) => done(error));
-    request.end();
+    request.end(req.method === "POST" ? req.body : undefined);
   });
 }
 
@@ -414,6 +417,8 @@ export interface SafeFetchLikeOptions {
    * closed); a caller that genuinely needs a permissive connect must also
    * pass a matching `createNodeExchange(policy)` as `exchange`. */
   addressPolicy?: AddressPolicy | undefined;
+  /** Permits a POST with a string body; every other caller stays GET-only. */
+  allowPost?: boolean | undefined;
 }
 
 /** Cap for Forgejo enrichment API JSON (compare payloads carry patches). */
@@ -431,11 +436,14 @@ export function safeFetchLike(options: SafeFetchLikeOptions = {}): (input: strin
     const url = new URL(String(input));
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new SourceFetchError(`scheme ${url.protocol} not allowed`);
     if (url.username !== "" || url.password !== "") throw new SourceFetchError("credentials in URL not allowed");
-    if ((init?.method ?? "GET").toUpperCase() !== "GET") throw new SourceFetchError("only GET is allowed");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const post = options.allowPost === true && method === "POST" && typeof init?.body === "string";
+    if (method !== "GET" && !post) throw new SourceFetchError("only GET is allowed");
     const host = url.hostname.replace(/^\[|\]$/g, "");
     const addresses = await resolvePublicAddresses(host, resolver, policy);
     if (addresses === null) throw new SourceFetchError(`host ${host} does not resolve to public addresses only`);
     const response = await exchange({
+      ...(post ? { method: "POST" as const, body: Buffer.from(init!.body as string, "utf8") } : {}),
       url: url.href,
       protocol: url.protocol,
       host,

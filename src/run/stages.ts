@@ -390,7 +390,7 @@ export async function runNpmPackageProvenancePhase(ws: RunWorkspace, diffText: s
   // starting new reads past it, and the transport additionally clamps every
   // in-flight read to the time left under it.
   const deadline = npmPackageDeadline(env as NodeJS.ProcessEnv);
-  const { fetchJson, fetchBytes } = createNpmFetches({
+  const { fetchJson, fetchBytes, fetchAdvisories } = createNpmFetches({
     allowedHosts,
     deadline,
     ...(signal !== undefined ? { signal } : {}),
@@ -398,6 +398,7 @@ export async function runNpmPackageProvenancePhase(ws: RunWorkspace, diffText: s
   const { markdown, comparisons } = await buildNpmPackageProvenance(changes, {
     fetchJson,
     fetchBytes,
+    fetchAdvisories,
     deadline,
   }, skipped);
   // #1821 AC1: the structured comparison FACT rides its own artifact so the
