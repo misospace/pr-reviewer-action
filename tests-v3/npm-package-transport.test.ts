@@ -318,7 +318,7 @@ test("npmPackageDeadline parses like imageDigestDeadline (default 60, <=0 disabl
 
 // ── #1943: the bulk advisory lookup rides the same fence ──────────────────
 
-const ADVISORY_REQUEST = { "fast-wrap-ansi": ["0.2.2", "0.2.4"] };
+const ADVISORY_REQUEST = { "fast-wrap-ansi": ["0.2.2", "0.2.4"], "@types/node": ["26.6.7", "26.6.10"] };
 
 test("#1943: the advisory lookup is one credential-free POST to the fixed registry endpoint", async () => {
   const harness = npmHarness(() => ({ status: 200, headers: {}, body: Buffer.from("{}") }));

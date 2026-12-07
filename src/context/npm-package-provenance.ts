@@ -57,8 +57,8 @@ export type NpmFetchJson = (url: string) => Promise<unknown>;
  * (host not allowlisted, SSRF, oversize, transport error). */
 export type NpmFetchBytes = (url: string) => Promise<Uint8Array | null>;
 
-/** One bulk advisory lookup for exact versions keyed by package; throws on any refusal or failure. */
-export type NpmFetchAdvisories = (versionsBySlug: Record<string, string[]>) => Promise<unknown>;
+/** One bulk advisory lookup for exact versions keyed by registry package name; throws on any refusal or failure. */
+export type NpmFetchAdvisories = (versionsByPackage: Record<string, string[]>) => Promise<unknown>;
 
 /** The npm package-document host. The transport additionally requires this
  * host to be in the operator's `allowed-source-hosts`; the document-content
@@ -67,6 +67,9 @@ export type NpmFetchAdvisories = (versionsBySlug: Record<string, string[]>) => P
 export const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
 export const NPM_ADVISORIES_URL = `${NPM_REGISTRY_ORIGIN}/-/npm/v1/security/advisories/bulk`;
 export const MAX_NPM_ADVISORIES_PER_PACKAGE = 50;
+/** Bounds past which an advisory field is off-contract, so it is never rendered clipped. */
+const MAX_NPM_ADVISORY_RANGE_CHARS = 1000;
+const MAX_NPM_ADVISORY_URL_CHARS = 500;
 
 /** Hard bounds on a published-package read + unpack. A scoped type package is
  * tens of kilobytes; these caps bound the worst case far above any real npm
@@ -229,6 +232,11 @@ export function registryEncodedName(slug: string): string | null {
   const [scope, name] = clean.split("/");
   if (scope === undefined || name === undefined || scope === "" || name === "") return null;
   return `@${scope}%2F${name}`;
+}
+
+/** The registry's own package name for a slug (`types/node` → `@types/node`); null when the grammar refuses it. */
+export function registryPackageName(slug: string): string | null {
+  return registryEncodedName(slug)?.replace("%2F", "/") ?? null;
 }
 
 /** The exact-version document URL for a slug at a version. Returns `null` for
@@ -779,7 +787,7 @@ function renderAdvisories(comparison: NpmPackageComparison): string[] {
   }
   const lines = [`- Registry advisories matching ${versions} (${comparison.advisories.length}); check each range against the NEW version and assess applicability:`];
   for (const advisory of comparison.advisories) {
-    lines.push(`  - ${safeInline(advisory.severity, 20)}: ${safeInline(advisory.title)} — affects \`${safeInline(advisory.vulnerableVersions, 80)}\` (${safeInline(advisory.url)})`);
+    lines.push(`  - ${safeInline(advisory.severity, 20)}: ${safeInline(advisory.title)} — affects \`${safeInline(advisory.vulnerableVersions, MAX_NPM_ADVISORY_RANGE_CHARS)}\` (${safeInline(advisory.url, MAX_NPM_ADVISORY_URL_CHARS)})`);
   }
   return lines;
 }
@@ -815,7 +823,16 @@ export function renderNpmPackageProvenance(
   comparisons: readonly NpmPackageComparison[],
   skipped: readonly { slug: string; oldVersion: string; newVersion: string }[] = [],
 ): string {
-  if (comparisons.length === 0 && skipped.length === 0) return "";
+  return renderSection(comparisons, skipped).markdown;
+}
+
+/** The section plus which comparisons were rendered whole (false once the byte cap cut into or before one). */
+function renderSection(
+  comparisons: readonly NpmPackageComparison[],
+  skipped: readonly { slug: string; oldVersion: string; newVersion: string }[],
+): { markdown: string; shownWhole: boolean[] } {
+  if (comparisons.length === 0 && skipped.length === 0) return { markdown: "", shownWhole: [] };
+  const blockEnds: number[] = [];
   const lines: string[] = [];
   lines.push("# Published npm Package Comparison");
   lines.push("");
@@ -825,6 +842,7 @@ export function renderNpmPackageProvenance(
   lines.push("");
   for (const comparison of comparisons) {
     lines.push(...renderComparison(comparison));
+    blockEnds.push(lines.length);
     lines.push("");
   }
   if (skipped.length > 0) {
@@ -835,17 +853,18 @@ export function renderNpmPackageProvenance(
     }
     lines.push("");
   }
-  return capSection(lines);
+  const capped = capSection(lines);
+  return { markdown: capped.text, shownWhole: blockEnds.map((end) => end <= capped.kept) };
 }
 
 /** Join the section and, if it exceeds the byte cap, drop trailing rows on a
  * line boundary and disclose the truncation (never leave a half-row). */
-function capSection(lines: readonly string[]): string {
+function capSection(lines: readonly string[]): { text: string; kept: number } {
   let out = `${lines.join("\n")}\n`;
-  if (Buffer.byteLength(out, "utf8") <= MAX_NPM_SECTION_BYTES) return out;
+  if (Buffer.byteLength(out, "utf8") <= MAX_NPM_SECTION_BYTES) return { text: out, kept: lines.length };
   const kept: string[] = [];
   let bytes = 0;
-  const tail = `\n- (+section truncated at its ${MAX_NPM_SECTION_BYTES}-byte cap; consult the registry directly for the remainder)\n`;
+  const tail = `\n- (+section truncated at its ${MAX_NPM_SECTION_BYTES}-byte cap; consult the registry directly for the remainder; registry advisories for any bump not shown whole above are not credited as checked)\n`;
   const limit = MAX_NPM_SECTION_BYTES - Buffer.byteLength(tail, "utf8");
   for (const line of lines) {
     const size = Buffer.byteLength(`${line}\n`, "utf8");
@@ -853,7 +872,7 @@ function capSection(lines: readonly string[]): string {
     kept.push(line);
     bytes += size;
   }
-  return `${kept.join("\n")}${tail}`;
+  return { text: `${kept.join("\n")}${tail}`, kept: kept.length };
 }
 
 export interface BuildNpmPackageProvenanceResult {
@@ -870,7 +889,7 @@ function comparisonVerified(comparison: NpmPackageComparison): boolean {
   return comparison.delta !== null && comparison.failures.length === 0;
 }
 
-/** Strictly read one bulk advisory response for the requested packages; null when anything is off-contract. */
+/** Strictly read one bulk advisory response keyed by the requested registry package names; null when anything is off-contract. */
 export function readNpmAdvisoryResponse(raw: unknown, requested: ReadonlySet<string>): Map<string, NpmAdvisory[]> | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out = new Map<string, NpmAdvisory[]>();
@@ -882,6 +901,7 @@ export function readNpmAdvisoryResponse(raw: unknown, requested: ReadonlySet<str
       const { id, url, title, severity, vulnerable_versions: range } = entry as Record<string, unknown>;
       if (typeof id !== "number" && typeof id !== "string") return null;
       if (typeof url !== "string" || typeof title !== "string" || typeof severity !== "string" || typeof range !== "string") return null;
+      if (range.trim() === "" || range.length > MAX_NPM_ADVISORY_RANGE_CHARS || url.length > MAX_NPM_ADVISORY_URL_CHARS) return null;
       advisories.push({ id: String(id), url, title, severity, vulnerableVersions: range });
     }
     out.set(slug, advisories);
@@ -895,9 +915,14 @@ async function attachNpmAdvisories(comparisons: NpmPackageComparison[], fetchAdv
   const verified = comparisons.filter(comparisonVerified);
   if (verified.length === 0) return;
   const request: Record<string, string[]> = {};
+  const named: Array<[NpmPackageComparison, string]> = [];
   for (const comparison of verified) {
-    request[comparison.slug] = [...new Set([...(request[comparison.slug] ?? []), comparison.oldVersion, comparison.newVersion])];
+    const name = registryPackageName(comparison.slug);
+    if (name === null) continue;
+    named.push([comparison, name]);
+    request[name] = [...new Set([...(request[name] ?? []), comparison.oldVersion, comparison.newVersion])];
   }
+  if (named.length === 0) return;
   let result: Map<string, NpmAdvisory[]> | null;
   try {
     result = readNpmAdvisoryResponse(await fetchAdvisories(request), new Set(Object.keys(request)));
@@ -905,7 +930,7 @@ async function attachNpmAdvisories(comparisons: NpmPackageComparison[], fetchAdv
     return;
   }
   if (result === null) return;
-  for (const comparison of verified) comparison.advisories = result.get(comparison.slug) ?? [];
+  for (const [comparison, name] of named) comparison.advisories = result.get(name) ?? [];
 }
 
 export async function buildNpmPackageProvenance(
@@ -918,7 +943,12 @@ export async function buildNpmPackageProvenance(
     comparisons.push(await compareNpmPackage(change.slug, change.oldVersion, change.newVersion, options));
   }
   await attachNpmAdvisories(comparisons, options.fetchAdvisories);
-  return { markdown: renderNpmPackageProvenance(comparisons, skipped), comparisons };
+  const { markdown, shownWhole } = renderSection(comparisons, skipped);
+  // An advisory answer the reviewer was not shown whole earns no receipt.
+  comparisons.forEach((comparison, index) => {
+    if (shownWhole[index] !== true) delete comparison.advisories;
+  });
+  return { markdown, comparisons };
 }
 
 // ---------------------------------------------------------------------------
