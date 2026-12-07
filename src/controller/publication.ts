@@ -154,8 +154,18 @@ export interface ForgeWriteCapability {
     readonly retry: boolean;
   }): Promise<{
     readonly publicationId: string;
+    /** The verdict review landed through the body-only fallback (#1249):
+     * no commit binding, so the record carries the disclosure instead of
+     * silently reading as a head-bound native verdict. */
+    readonly nativeUnbound?: true;
   }>;
 }
+
+/** #1941 review: what a disclosed unbound landing says in the durable
+ * record — fixed, single-line, bounded (a fixed phrase can never carry
+ * hostile content into durable state). */
+const UNBOUND_NATIVE_DISCLOSURE =
+  "published with disclosure: the native review landed unbound (body-only fallback); head binding unconfirmed";
 
 export interface DurablePublisherDeps {
   readonly store: ControlPlaneStore;
@@ -1033,6 +1043,9 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
               ...recordToPersist,
               publicationState: "published",
               publicationId: boundedDetail(written.publicationId, 256),
+              // An unbound landing is disclosed, never hidden: `lastError`
+              // is the record's visible bounded-diagnostic channel.
+              ...(written.nativeUnbound === true ? { lastError: UNBOUND_NATIVE_DISCLOSURE } : {}),
               attempt: attemptNo + 1,
               updatedAtMs: deps.now(),
             };

@@ -189,7 +189,16 @@ const GITLAB_REVIEW_PUBLICATION_PREFIX = "gitlab-review:";
  * Every failure THROWS: the durable publisher records the attempt and
  * retries from the same payload (a superseded head throws too — the gate
  * settles it terminally on the next pass, and the envelope never re-binds
- * to a moved head). */
+ * to a moved head).
+ *
+ * The receipt names the landed write exactly: a success whose response
+ * carried no review id is confirmed through the same probe (never recorded
+ * as an `<prefix>unknown` id the durable record cannot locate), and an
+ * id still unconfirmable DEFERS — the next pass reconciles. A review that
+ * landed through the body-only fallback (#1249) carries
+ * `nativeUnbound: true`: the event has no commit binding, and the durable
+ * record must disclose that rather than silently claim a head-bound
+ * verdict (the Action path's attestation demotes the same landing). */
 async function publishVerdictPayload(
   envelope: PublicationEnvelope,
   api: PublishPlatformApi,
@@ -202,7 +211,7 @@ async function publishVerdictPayload(
     readonly reviewIdPrefix: string;
     readIdentity(): Promise<{ readonly baseSha: string; readonly fork: boolean } | null>;
   },
-): Promise<{ readonly publicationId: string }> {
+): Promise<{ readonly publicationId: string; readonly nativeUnbound?: true }> {
   if (options.retry) {
     const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
     if (probe.kind === "landed") {
@@ -239,8 +248,23 @@ async function publishVerdictPayload(
   if (result.status !== "published") {
     throw new Error(`verdict publication failed: ${result.error ?? "unknown error"}`);
   }
+  const nativeUnbound = result.native?.fellBack === true;
+  if (result.nativeReviewId === undefined) {
+    const confirm = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    if (confirm.kind !== "landed") {
+      throw new Error(
+        "verdict publication deferred: the forge reported no review id and the landed-write probe"
+        + ` could not confirm it (${confirm.kind === "unknown" ? confirm.reason : "proven absent"})`,
+      );
+    }
+    return {
+      publicationId: `${options.reviewIdPrefix}${confirm.review.id}`,
+      ...(nativeUnbound ? { nativeUnbound: true as const } : {}),
+    };
+  }
   return {
-    publicationId: `${options.reviewIdPrefix}${result.nativeReviewId ?? "unknown"}`,
+    publicationId: `${options.reviewIdPrefix}${result.nativeReviewId}`,
+    ...(nativeUnbound ? { nativeUnbound: true as const } : {}),
   };
 }
 
@@ -520,6 +544,7 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
       readonly retry: boolean;
     }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
       const classified = classifyPublicationPayload(input_.resultPayload);
       if (classified.kind === "invalid") {
@@ -806,6 +831,7 @@ function composeForgejo(input: ForgeCompositionInput): ComposedForge {
       readonly retry: boolean;
     }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
       const api = new ForgejoPublishApi({
         repo: input_.job.repoFullName,
@@ -1083,6 +1109,7 @@ function composeGitLab(input: ForgeCompositionInput): ComposedForge {
       readonly retry: boolean;
     }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
       const api = publishApiFor(input_.job.repoFullName, String(input_.job.prNumber));
       const classified = classifyPublicationPayload(input_.resultPayload);

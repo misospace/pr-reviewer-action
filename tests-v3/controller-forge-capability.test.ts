@@ -981,6 +981,41 @@ test("#1926: a review_verdict request publishes a native review end to end", asy
   );
 });
 
+test("#1941: the durable record discloses an unbound landing instead of a clean publication", async (t) => {
+  let reviewPosts = 0;
+  const { fetchImpl } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.url.includes("/reviews") && call.method === "POST") {
+      reviewPosts += 1;
+      return reviewPosts === 1
+        ? { status: 422, body: { message: "Unprocessable Entity" } }
+        : { status: 201, body: { id: 778 } };
+    }
+    return { status: 201, body: { id: 901 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const runsRoot = mkdtempSync(join(tmpdir(), "prv-unbound-"));
+  t.after(() => rmSync(runsRoot, { recursive: true, force: true }));
+  const jobId = "job-1";
+  verdictRunDir(runsRoot, jobId, 1, verdictExecutionRequest(runsRoot, jobId, 1));
+  const store = new InMemoryControlPlaneStore();
+  const publisher = createDurablePublisher({
+    store,
+    forge: composed.capability,
+    currentHeadSha: (headJob) => composed.capability.currentHeadSha(headJob),
+    runsRoot,
+    now: () => 5000,
+  });
+
+  assert.equal((await publisher.publish(publishingJobRecord(jobId))).kind, "published");
+  const publication = await store.getPublication(jobId);
+  assert.equal(publication!.publicationId, "github-review:778");
+  assert.match(publication!.lastError, /landed unbound \(body-only fallback\); head binding unconfirmed/);
+});
+
 test("#1926: a request without the mode field keeps the sticky path", async (t) => {
   const { fetchImpl } = makeGitHubFetch((call) => {
     if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
@@ -1386,6 +1421,88 @@ test("#1941: incomplete and unavailable dispositions never produce an APPROVE ev
       `a ${disposition.kind}/${disposition.reason} disposition withholds the native approval`,
     );
   }
+});
+
+test("#1941: a body-only fallback landing is disclosed as unbound, not recorded head-bound", async () => {
+  // The commit-bound POST is rejected outright (422), the probe proves
+  // absence (complete listing, authenticated identity), and the body-only
+  // fallback lands. The Action path demotes exactly this landing in its
+  // attestation (#1249/#1580); the controller route discloses it on the
+  // receipt instead of silently recording a head-bound native verdict.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.url.includes("/reviews") && call.method === "POST") {
+      return REVIEW_WRITES(calls).length === 1
+        ? { status: 422, body: { message: "Unprocessable Entity" } }
+        : { status: 201, body: { id: 777 } };
+    }
+    return { status: 201, body: { id: 900 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "github-review:777");
+  assert.equal(published.nativeUnbound, true, "the unbound landing rides the receipt to the durable publisher");
+  const writes = REVIEW_WRITES(calls);
+  assert.equal(writes.length, 2, "one rejected bound attempt, one landed fallback");
+  const fallback = JSON.parse(writes[1]!.body!) as Record<string, unknown>;
+  assert.equal(fallback.event, "APPROVE");
+  assert.ok(!("commit_id" in fallback), "the disclosed landing is the body-only fallback");
+});
+
+test("#1941: a success whose response carried no id names the landed review through the probe", async () => {
+  // A createReview the forge ACCEPTED but answered without an id: the
+  // durable record must still name the write — or defer — never persist a
+  // `<platform>-review:unknown` reference it cannot locate.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [{ id: 450, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: {} };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "github-review:450");
+  assert.equal(REVIEW_WRITES(calls).length, 1, "the write was never re-submitted to fish for an id");
+});
+
+test("#1941: an id the confirmation probe cannot name defers — no unlocatable id is ever recorded", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: {} };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    }),
+    /reported no review id and the landed-write probe could not confirm it \(proven absent\)/,
+  );
+  assert.equal(REVIEW_WRITES(calls).length, 1, "one write, then a deferral for the reconciling retry pass");
 });
 
 // ── #1941: the same verdict route on the Forgejo family (shared publisher) ─

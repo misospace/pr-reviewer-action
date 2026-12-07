@@ -12,6 +12,7 @@
  * pass. One definition, one anti-abuse rule.
  */
 import { handoffMatchesHead, parseReviewHandoffBlock } from "./handoff.js";
+import { resolvePublishTrustedOwner } from "./cleanup.js";
 import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
 import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-api.js";
 
@@ -69,17 +70,15 @@ export async function probePublishedNativeReview(
   } catch {
     return { kind: "unknown", reason: "the review listing is unreadable or incomplete" };
   }
-  let login: string | null = null;
-  try {
-    login = typeof api.authenticatedIdentity === "function"
-      ? await api.authenticatedIdentity()
-      : null;
-  } catch {
-    login = null;
-  }
-  if (login === null || login.trim() === "") {
+  // #1941 review: the identity is resolved through the seam's OWN
+  // trusted-owner resolver (login proof, or the Forgejo Authorized
+  // Integration user-id proof when no login resolves) — a hand-built
+  // login-kind identity never adopts a review the forge reports under a
+  // non-login owner, turning a real landed write into a permanent defer.
+  const { owner } = await resolvePublishTrustedOwner(api);
+  if (owner === null) {
     return { kind: "unknown", reason: "the publisher identity could not be authenticated" };
   }
-  const landed = findPublishedNativeReview(reviews, reviewId, headSha, { kind: "login", login });
+  const landed = findPublishedNativeReview(reviews, reviewId, headSha, owner);
   return landed !== null ? { kind: "landed", review: landed } : { kind: "absent" };
 }

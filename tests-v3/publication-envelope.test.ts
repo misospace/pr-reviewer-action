@@ -410,6 +410,28 @@ test("#1941: the probe reads are fail-closed — unknown is neither landed nor a
   assert.equal(absent.kind, "absent", "a complete listing under a proven identity proves absence");
 });
 
+test("#1941 review: the probe resolves its identity through the seam, not a login-only guess", async () => {
+  // The Forgejo Authorized Integration case (#1093): the account may be
+  // provable ONLY as a user id, with no login to resolve. A hand-built
+  // login identity would never adopt the owned review, turning a landed
+  // write into a permanent defer.
+  const landed = { id: 90, body: handoffBody("abcd1234", "aaaa1111"), user: { id: 7 } };
+  const probe = await probePublishedNativeReview({
+    listReviews: async () => [landed],
+    authenticatedIdentity: async () => null,
+    resolveTrustedOwner: async () => ({ identity: { kind: "userId", userId: "7" }, reason: "authorized-integration" }),
+  } as unknown as PublishPlatformApi, "abcd1234", "aaaa1111");
+  assert.equal(probe.kind, "landed", "the user-id proof adopts the review it owns");
+  // When the seam's own resolution proves nothing, no login fallback is
+  // re-invented behind it: unproven identity stays UNKNOWN, never absent.
+  const unknown = await probePublishedNativeReview({
+    listReviews: async () => [landed],
+    authenticatedIdentity: async () => "acme-reviewer[bot]",
+    resolveTrustedOwner: async () => ({ identity: null, reason: "unavailable" }),
+  } as unknown as PublishPlatformApi, "abcd1234", "aaaa1111");
+  assert.equal(unknown.kind, "unknown");
+});
+
 test("#1926: the verdict publish input is fork-fail-closed and inline-free", async () => {
   const runDir = makeRunDir({
     "analysis_engine.txt": "test-model\n",
