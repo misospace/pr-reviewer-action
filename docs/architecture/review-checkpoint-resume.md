@@ -39,17 +39,23 @@ result carries bound (`committed_source`/`sanitized_source`) provenance.
 Every other tool — `gh_api`, `web_fetch`, `web_search`, `run_command`,
 `read_skill`, `git_log`, failed calls, and any bound read whose exact call
 arguments cannot survive the sanitizer round trip — ends or skips its ledger
-entry; the ledger is always the faithful prefix through the first
-unrecordable bound read. Mutable evidence (CI status, PR threads, issue
-state, advisories, publication state) is deliberately never cached: the
-resumed run re-derives it from the forge exactly like any other attempt, and
-the existing exact-head publication gate stays the only publication guard.
+entry; through the first unrecordable bound read the ledger is a faithful
+prefix. A record over the 64 KiB cap sheds its oldest entries first, so the
+stored ledger can be the newest suffix of that prefix; replay digest-checks
+every entry it receives regardless. Mutable evidence (CI status, PR threads,
+issue state, advisories, publication state) is deliberately never cached:
+the resumed run re-derives it from the forge exactly like any other attempt,
+and the existing exact-head publication gate stays the only publication
+guard.
 
 Budgets carry forward. The record names consumed and remaining model calls
 and tool calls, and the resumed loop starts with those counters seeded: a
 resume inherits the honest remainder, so repeated crashes can never launder
-a fresh budget. Wall clock does NOT carry — every attempt gets its own
-configured loop envelope, which is today's retry behavior.
+a fresh budget. The carry does not depend on replay reusing a read: even
+when the ledger is empty or nothing re-derives, the resumed loop seeds the
+consumed counters and can spend at most the stored remaining. Wall clock
+does NOT carry — every attempt gets its own configured loop envelope, which
+is today's retry behavior.
 
 ## What a resume may trust
 
@@ -64,15 +70,15 @@ Before replaying anything, the engine re-asserts, fail closed:
   equal the recorded digest.
 
 Replay stops at the first entry that fails verification and keeps the
-verified prefix. Zero verified reads means zero replay: the run is honest
-fresh and the attempt reports `invalidated` (`replay_empty`). The replayed
-entries become one synthesized assistant tool-calls turn in the fresh
-conversation, with the same dedup keys, evidence-row receipts, and
-`call-<n>` bookkeeping a live round would have produced, so the model that
-resumes simply continues where the interrupted one stopped. A checkpoint
-whose head, base, config, or engine schema moved cannot be adopted at all —
-cross-head reuse is structurally impossible at the store seam and asserted
-again here.
+verified prefix. Zero verified reads means no replay turn: the attempt
+reports `resumed` with `saved_reads: 0` and reason `replay_empty`, carrying
+the spend but reusing no evidence. The replayed entries become one
+synthesized assistant tool-calls turn in the fresh conversation, with the
+same dedup keys, evidence-row receipts, and `call-<n>` bookkeeping a live
+round would have produced, so the model that resumes simply continues where
+the interrupted one stopped. A checkpoint whose head, base, config, or
+engine schema moved cannot be adopted at all — cross-head reuse is
+structurally impossible at the store seam and asserted again here.
 
 ## Composing with the lease and retry machinery
 
@@ -125,9 +131,10 @@ unreachable store costs a resume point, never a review.
 
 The harness artifact gains one `checkpoint` block when ( and only when ) the
 hooks are wired: `outcome` is exactly `resumed`, `fresh`, or `invalidated`;
-plus `reason` (the invalidation vocabulary), `saved_reads` (replayed ledger
-entries the model does not re-issue), and `stopped_at` when replay stopped
-early. One `native_loop: checkpoint …` log line per attempt says the same
+plus `reason` (the invalidation vocabulary, plus `replay_empty` on a
+spend-only resume), `saved_reads` (replayed ledger entries the model does not
+re-issue), and `stopped_at` when replay stopped early. One
+`native_loop: checkpoint …` log line per attempt says the same
 on stdout, and the daemon writes `controller: checkpoint recovery: …`
 diagnostics for forwards and stops. APPROVE/INCOMPLETE/UNAVAILABLE verdict
 semantics, calls per uninterrupted review, and proof machinery are
@@ -148,9 +155,11 @@ cleanup).
   executors, temp git repos): the two-attempt acceptance story — scripted
   model reads files, capture records through the hooks, a resumed attempt
   replays the verified reads without re-issuing them, in fewer model
-  requests, and produces its verdict; head moved → honest zero-verified cut;
-  budgets carry so the resumed loop refuses at the carried total; identity
-  mismatch and expiry → `invalidated`; capture dispositions (secret-shaped
+  requests, and produces its verdict; head moved → honest zero-verified cut
+  with the spend still carried; an empty ledger (mutable-only attempt 1) →
+  no replay turn and no fresh budget; budgets carry so the resumed loop
+  refuses at the carried total; identity mismatch and expiry → `invalidated`;
+  capture dispositions (secret-shaped
   args cut the ledger, unbound tools skip).
 - `tests-v3/tools-loop.test.ts`: replay seeds dedup/rows/budgets exactly
   once; the turn-boundary hook fires per completed round (including the

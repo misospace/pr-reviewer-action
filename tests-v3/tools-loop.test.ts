@@ -3906,6 +3906,31 @@ test("#1855: resume replay seeds the ledger, dedup, and budgets without double-c
     "the replayed tool result is in the conversation the next request renders");
 });
 
+test("#1855: an empty-turn resume seeds only the spend — no replayed turn, no fresh budget", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const payloads: Record<string, unknown>[] = [];
+  let responseIndex = 0;
+  const responses = [openAiCall("c1", "read_file", '{"path":"a.ts"}'), openAiText("done")];
+  const outcome = await driveToolLoop(
+    conversation,
+    async (payload) => { payloads.push(payload); return responses[responseIndex++]; },
+    async (name) => ({ tool: name, status: "ok", result: { content: "fresh" } }),
+    {
+      apiFormat: "openai",
+      model: "m",
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: { turns: [], modelCallsConsumed: 2, toolCallsConsumed: 3 },
+    },
+  );
+  assert.ok(!JSON.stringify(payloads[0]).includes("tool_calls"),
+    "an empty ledger must not synthesize a replay turn into the first request");
+  assert.equal(outcome.toolCallsIssued, 1, "only this attempt's call is issued");
+  assert.equal(outcome.rounds, 3, "2 seeded rounds plus this attempt's single loop round (the next round is refused)");
+  assert.equal(outcome.stopReason, STOP_BUDGET, "3 carried + 1 new exhausts the total of 4");
+  assert.equal(outcome.requestsRemaining, 0);
+});
+
 test("#1855: onTurnBoundary fires after every completed round including the budget-stop round", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");

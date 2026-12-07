@@ -239,7 +239,7 @@ test("#1855: capture grows a monotonic ledger; the resume rides the FIRST model 
   assert.deepEqual(resumedCaptured.at(-1)!.completedReads.map((read) => read.path), ["a.ts", "b.ts"]);
 });
 
-test("#1855: head content moved — every revision-bound read fails re-derivation, so the resume falls back to fresh", async () => {
+test("#1855: head content moved — every revision-bound read fails re-derivation: zero replay, carried spend", async () => {
   const repo = gitRepo();
   fs.writeFileSync(path.join(repo.root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
   const ctx = checkpointContext(repo.headSha, repo.baseSha);
@@ -248,7 +248,9 @@ test("#1855: head content moved — every revision-bound read fails re-derivatio
 
   // Any new commit moves the revision every read is bound to, so the whole
   // ledger re-derives differently — replay verifies nothing (honest cut),
-  // and the run continues fresh rather than trusting moved content.
+  // and the run keeps its evidence fresh rather than trusting moved content.
+  // The spent counters still carry: identity was re-asserted, so the prior
+  // spend is this job's own budget, not a launderable balance.
   fs.writeFileSync(path.join(repo.root, "b.ts"), "MUTATED-BETA\n");
   commitAll(repo.root, "move the head");
 
@@ -259,14 +261,54 @@ test("#1855: head content moved — every revision-bound read fails re-derivatio
     openAiVerdict(),
   ], { context: ctx, resume: last, onCheckpoint: () => {} });
   const cp = checkpointField(second.result);
-  assert.equal(cp.outcome, "invalidated");
+  assert.equal(cp.outcome, "resumed");
+  assert.equal(cp.saved_reads, 0);
   assert.equal(cp.reason, "replay_empty");
   assert.equal(cp.stopped_at, 0);
-  assert.ok(second.logs.some((line) => line.includes("checkpoint invalidated (replay_empty")));
+  assert.ok(second.logs.some((line) => line.includes("checkpoint spend carried, replay empty")));
   assert.ok(second.logs.some((line) => line.includes("digest_mismatch at 0")));
   const messages = second.payloads[0]!.messages as Array<Record<string, unknown>>;
   assert.equal(messages.filter((message) => Array.isArray(message.tool_calls)).length, 0,
     "nothing verified: no synthesized replay turn");
+  assert.equal(second.result.rounds, 6, "the carried spend (3 prior rounds) plus this run's three loop rounds");
+});
+
+test("#1855: a zero-read checkpoint still carries spend — an empty ledger cannot launder a fresh budget", async () => {
+  const repo = gitRepo();
+  fs.writeFileSync(path.join(repo.root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const ctx = checkpointContext(repo.headSha, repo.baseSha);
+
+  // Attempt 1 spends only on calls that can never be ledger entries: a
+  // failed read skips capture, so the last record has an EMPTY completedReads
+  // ledger with positive consumed counters.
+  const captured: ReviewCheckpointRecord[] = [];
+  await drive(repo.root, [
+    openAiCalls([readCall("c1", "missing.ts")]),
+    openAiText("nothing readable"),
+    openAiVerdict(),
+  ], { context: ctx, onCheckpoint: (record) => { captured.push(record); } });
+  const last = captured.at(-1)!;
+  assert.equal(last.completedReads.length, 0);
+  assert.equal(last.budgets.toolCallsConsumed, 1);
+  assert.equal(last.budgets.modelCallsConsumed, 2);
+
+  // The retry sees the compatible checkpoint, replay finds nothing, and the
+  // carried spend still holds: total 2, carried 1 → exactly ONE new call.
+  const second = await drive(repo.root, [
+    openAiCalls([readCall("c2", "a.ts")]),
+    openAiCalls([readCall("c3", "b.ts")]),
+    openAiVerdict(),
+  ], { context: ctx, resume: last, onCheckpoint: () => {} }, 2);
+  const cp = checkpointField(second.result);
+  assert.equal(cp.outcome, "resumed");
+  assert.equal(cp.saved_reads, 0);
+  assert.equal(cp.reason, "replay_empty");
+  assert.ok(second.logs.some((line) => line.includes("checkpoint spend carried, replay empty")));
+  const messages = second.payloads[0]!.messages as Array<Record<string, unknown>>;
+  assert.equal(messages.filter((message) => Array.isArray(message.tool_calls)).length, 0,
+    "an empty ledger must not synthesize a replay turn");
+  assert.equal(second.result.stop_reason, "tool-call-budget-exhausted");
+  assert.equal(second.result.executed_request_count, 1, "carried 1 + one new spend the total of 2");
 });
 
 test("#1855: budgets carry — the resumed run refuses at the carried total, not at a fresh budget", async () => {

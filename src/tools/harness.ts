@@ -4256,6 +4256,10 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
   let checkpointReason = "";
   let checkpointSavedReads: number | null = null;
   let checkpointStoppedAt: number | null = null;
+  // Adopted checkpoints may narrow the loop ceilings to the stored
+  // remaining; without one (or with an invalidated one) the configured
+  // budgets stand.
+  let loopBudgets = budgets;
   if (deps.checkpoint !== undefined) {
     const emitCheckpoint = deps.checkpoint.onCheckpoint;
     const ctx: CheckpointProducerContext = {
@@ -4274,21 +4278,32 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
         log(`  native_loop: checkpoint invalidated (${decision.reason}) — running fresh`);
       } else {
         const plan = await buildReplayPlan(stored, (tool, args) => Promise.resolve(loopExecuteFn(tool, args)));
+        // Spend restoration is SEPARATE from replay adoption: planResume has
+        // re-asserted identity/expiry/job above, so the record's consumed
+        // counters are run-wide spend truth even when no recorded read can
+        // re-derive anymore. An empty replay drops the EVIDENCE, never the
+        // already-paid spend (the #1855 cumulative-budget invariant).
+        checkpointOutcome = "resumed";
+        checkpointSavedReads = plan.savedReads;
+        checkpointStoppedAt = plan.stoppedAtIndex;
+        resumeRecord = stored;
+        checkpointResume = {
+          turns: plan.savedReads === 0 ? [] : [{ calls: plan.turn.calls, results: plan.turn.results }],
+          modelCallsConsumed: stored.budgets.modelCallsConsumed,
+          toolCallsConsumed: stored.budgets.toolCallsConsumed,
+        };
+        // Respect the stored remaining: a resume can never spend more than
+        // consumed + remaining of what the checkpoint records, even if this
+        // attempt's configured totals grew since capture.
+        loopBudgets = {
+          ...budgets,
+          maxRounds: Math.min(budgets.maxRounds, stored.budgets.modelCallsConsumed + stored.budgets.modelCallsRemaining),
+          maxToolCalls: Math.min(budgets.maxToolCalls, stored.budgets.toolCallsConsumed + stored.budgets.toolCallsRemaining),
+        };
         if (plan.savedReads === 0) {
-          checkpointOutcome = "invalidated";
           checkpointReason = "replay_empty";
-          checkpointStoppedAt = plan.stoppedAtIndex;
-          log(`  native_loop: checkpoint invalidated (replay_empty${plan.stoppedReason !== "" ? `: ${plan.stoppedReason} at ${plan.stoppedAtIndex}` : ""}) — running fresh`);
+          log(`  native_loop: checkpoint spend carried, replay empty${plan.stoppedReason !== "" ? ` (${plan.stoppedReason} at ${plan.stoppedAtIndex})` : ""} — 0 read(s) reused`);
         } else {
-          checkpointOutcome = "resumed";
-          checkpointSavedReads = plan.savedReads;
-          checkpointStoppedAt = plan.stoppedAtIndex;
-          resumeRecord = stored;
-          checkpointResume = {
-            turns: [{ calls: plan.turn.calls, results: plan.turn.results }],
-            modelCallsConsumed: stored.budgets.modelCallsConsumed,
-            toolCallsConsumed: stored.budgets.toolCallsConsumed,
-          };
           log(
             `  native_loop: checkpoint resumed — ${plan.savedReads} read(s) reused` +
               (plan.stoppedReason !== "" ? ` (${plan.stoppedReason} at ${plan.stoppedAtIndex})` : ""),
@@ -4333,7 +4348,7 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     {
       apiFormat: input.apiFormat,
       model: input.model,
-      budgets,
+      budgets: loopBudgets,
       coverageComplete: (state) => manifestValid && completionRemoved.every((file) => completionCorpus.has(file)) && coverageGaps(state, { changedFiles: completionFiles, leads: completionLeads, corpusDiffCoveredFiles: completionCorpus }) === null,
       ...(input.reserveForRequiredEvidence !== undefined ? { reserveForRequiredEvidence: input.reserveForRequiredEvidence } : {}),
       ...(input.requiredEvidence !== undefined ? { requiredEvidence: input.requiredEvidence } : {}),
