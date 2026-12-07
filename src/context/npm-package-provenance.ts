@@ -57,11 +57,16 @@ export type NpmFetchJson = (url: string) => Promise<unknown>;
  * (host not allowlisted, SSRF, oversize, transport error). */
 export type NpmFetchBytes = (url: string) => Promise<Uint8Array | null>;
 
+/** One bulk advisory lookup for exact versions keyed by package; throws on any refusal or failure. */
+export type NpmFetchAdvisories = (versionsBySlug: Record<string, string[]>) => Promise<unknown>;
+
 /** The npm package-document host. The transport additionally requires this
  * host to be in the operator's `allowed-source-hosts`; the document-content
  * identity check below is the real authority, so a wrong host can never bind
  * an identity even if it answered. */
 export const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
+export const NPM_ADVISORIES_URL = `${NPM_REGISTRY_ORIGIN}/-/npm/v1/security/advisories/bulk`;
+export const MAX_NPM_ADVISORIES_PER_PACKAGE = 50;
 
 /** Hard bounds on a published-package read + unpack. A scoped type package is
  * tens of kilobytes; these caps bound the worst case far above any real npm
@@ -167,6 +172,16 @@ export interface NpmPackageComparison {
   newSourceRepository: string | null;
   /** Per-version failures (old first, then new); empty when both succeeded. */
   failures: NpmPackageFailure[];
+  /** Registry advisories matching either exact version; absent when the lookup did not complete. */
+  advisories?: NpmAdvisory[];
+}
+
+export interface NpmAdvisory {
+  id: string;
+  url: string;
+  title: string;
+  severity: string;
+  vulnerableVersions: string;
 }
 
 /** A version document's identity fields, read after the registry answered. */
@@ -613,6 +628,8 @@ export interface CompareNpmPackagesOptions {
   /** A `Date.now()`-milliseconds deadline; past it, reads stop and the change
    * is reported unresolved. `null` disables the bound. */
   deadline?: number | null;
+  /** Absent skips the advisory lookup. */
+  fetchAdvisories?: NpmFetchAdvisories;
 }
 
 /** Compare one npm package's exact published old→new versions. Never throws: a
@@ -752,6 +769,21 @@ function renderSourceRepositories(comparison: NpmPackageComparison): string[] {
   return lines;
 }
 
+function renderAdvisories(comparison: NpmPackageComparison): string[] {
+  const versions = `\`${safeInline(comparison.oldVersion)}\` and \`${safeInline(comparison.newVersion)}\``;
+  if (comparison.advisories === undefined) {
+    return [`- Registry advisories for ${versions}: **not checked** (the lookup did not complete; this is not a clean result).`];
+  }
+  if (comparison.advisories.length === 0) {
+    return [`- Registry advisories for ${versions}: the npm registry's advisory lookup returned none for these exact versions; do not repeat the lookup with tools. This is an acquisition fact, not proof the package is safe.`];
+  }
+  const lines = [`- Registry advisories matching ${versions} (${comparison.advisories.length}); check each range against the NEW version and assess applicability:`];
+  for (const advisory of comparison.advisories) {
+    lines.push(`  - ${safeInline(advisory.severity, 20)}: ${safeInline(advisory.title)} — affects \`${safeInline(advisory.vulnerableVersions, 80)}\` (${safeInline(advisory.url)})`);
+  }
+  return lines;
+}
+
 function renderComparison(comparison: NpmPackageComparison): string[] {
   const slugLabel = safeInline(comparison.slug);
   const lines: string[] = [];
@@ -769,6 +801,7 @@ function renderComparison(comparison: NpmPackageComparison): string[] {
   if (comparison.delta !== null) {
     lines.push("- Comparison method: **exact published package contents** (the Git version tag is not required and was not used).");
     lines.push(...renderDelta(comparison.delta));
+    lines.push(...renderAdvisories(comparison));
     if (comparison.dependencyDelta !== null) lines.push(...renderDependencyDelta(comparison.dependencyDelta));
     lines.push("- File paths and declarations are the limit of what was compared: **no source content was semantically reviewed**. This is a **package-version delta**, not a source-commit delta — it names no Git revision and asserts no semantic verdict about the upstream API.");
   }
@@ -833,6 +866,48 @@ export interface BuildNpmPackageProvenanceResult {
  * registry and renders. `skipped` carries the caller-capped remainder and is
  * disclosed unfetched. Empty markdown when there is nothing to compare or
  * disclose. */
+function comparisonVerified(comparison: NpmPackageComparison): boolean {
+  return comparison.delta !== null && comparison.failures.length === 0;
+}
+
+/** Strictly read one bulk advisory response for the requested packages; null when anything is off-contract. */
+export function readNpmAdvisoryResponse(raw: unknown, requested: ReadonlySet<string>): Map<string, NpmAdvisory[]> | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = new Map<string, NpmAdvisory[]>();
+  for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!requested.has(slug) || !Array.isArray(value) || value.length > MAX_NPM_ADVISORIES_PER_PACKAGE) return null;
+    const advisories: NpmAdvisory[] = [];
+    for (const entry of value) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
+      const { id, url, title, severity, vulnerable_versions: range } = entry as Record<string, unknown>;
+      if (typeof id !== "number" && typeof id !== "string") return null;
+      if (typeof url !== "string" || typeof title !== "string" || typeof severity !== "string" || typeof range !== "string") return null;
+      advisories.push({ id: String(id), url, title, severity, vulnerableVersions: range });
+    }
+    out.set(slug, advisories);
+  }
+  return out;
+}
+
+/** One bounded lookup for every verified comparison; any failure leaves all of them unchecked. */
+async function attachNpmAdvisories(comparisons: NpmPackageComparison[], fetchAdvisories: NpmFetchAdvisories | undefined): Promise<void> {
+  if (fetchAdvisories === undefined) return;
+  const verified = comparisons.filter(comparisonVerified);
+  if (verified.length === 0) return;
+  const request: Record<string, string[]> = {};
+  for (const comparison of verified) {
+    request[comparison.slug] = [...new Set([...(request[comparison.slug] ?? []), comparison.oldVersion, comparison.newVersion])];
+  }
+  let result: Map<string, NpmAdvisory[]> | null;
+  try {
+    result = readNpmAdvisoryResponse(await fetchAdvisories(request), new Set(Object.keys(request)));
+  } catch {
+    return;
+  }
+  if (result === null) return;
+  for (const comparison of verified) comparison.advisories = result.get(comparison.slug) ?? [];
+}
+
 export async function buildNpmPackageProvenance(
   changes: readonly { slug: string; oldVersion: string; newVersion: string }[],
   options: CompareNpmPackagesOptions,
@@ -842,6 +917,7 @@ export async function buildNpmPackageProvenance(
   for (const change of changes) {
     comparisons.push(await compareNpmPackage(change.slug, change.oldVersion, change.newVersion, options));
   }
+  await attachNpmAdvisories(comparisons, options.fetchAdvisories);
   return { markdown: renderNpmPackageProvenance(comparisons, skipped), comparisons };
 }
 
@@ -863,6 +939,8 @@ export interface NpmVerifiedComparisonEntry {
   slug: string;
   oldVersion: string;
   newVersion: string;
+  /** Present only when the registry advisory lookup completed for both versions. */
+  advisoriesChecked?: true;
 }
 
 /** The artifact JSON the phase writes; `""` means "nothing verified this
@@ -870,11 +948,12 @@ export interface NpmVerifiedComparisonEntry {
 export function npmComparisonsArtifactJson(comparisons: readonly NpmPackageComparison[]): string {
   const verified: NpmVerifiedComparisonEntry[] = [];
   for (const comparison of comparisons) {
-    if (comparison.delta === null || comparison.failures.length !== 0) continue;
+    if (!comparisonVerified(comparison)) continue;
     verified.push({
       slug: comparison.slug,
       oldVersion: comparison.oldVersion,
       newVersion: comparison.newVersion,
+      ...(comparison.advisories !== undefined ? { advisoriesChecked: true as const } : {}),
     });
   }
   return `${JSON.stringify({ schema: NPM_COMPARISONS_ARTIFACT_SCHEMA, verified })}\n`;
