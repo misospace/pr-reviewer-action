@@ -517,6 +517,17 @@ should keep two coupled settings in mind:
 - a durable claim left behind is released, not sticky: a failed enqueue
   re-mints on the next delivery.
 
+### Checkpoint recovery (#1855)
+
+`PR_REVIEWER_CHECKPOINTS=1` (chart `controller.checkpoints: true`) enables
+exact-head review recovery: the daemon forwards each worker's turn-boundary
+investigation checkpoint into the control-plane checkpoint table under its
+own run lease, and hands it to the next attempt of the same job, so a
+crashed review resumes without repeating completed repository reads. It is
+off unless the flag is set; it adds no service, no credential, and no
+migration beyond what the controller already runs. See
+[`docs/architecture/review-checkpoint-resume.md`](architecture/review-checkpoint-resume.md).
+
 ## Forge credentials
 
 One controller instance serves exactly one forge platform. The instance

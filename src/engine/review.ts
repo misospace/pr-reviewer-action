@@ -2358,7 +2358,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       // The tier names the first-pass artifact slot; the loop limits follow
       // the tier (loopLimitsProfile).
       env.TOOL_HARNESS_TIER = "primary";
-      await runToolHarnessPhase(ws, env, workspace, log, cancellation.scope.signal, adapter.ghApi.bind(adapter), undefined, undefined, dependencies.toolIo);
+      await runToolHarnessPhase(ws, env, workspace, log, cancellation.scope.signal, adapter.ghApi.bind(adapter), undefined, undefined, dependencies.toolIo, dependencies.checkpoint);
       checkpoint();
     }
     corpusResult = assembleCorpus(ws, env, budgets, profileKey, "primary", generatedPaths, standards);

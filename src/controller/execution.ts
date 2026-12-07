@@ -50,6 +50,7 @@ import {
   EXECUTION_ID_RE,
   validateExecutionRequest,
   type ExecutionCredentialRef,
+  type ExecutionCheckpointContext,
   type ExecutionModelSelection,
   type ExecutionProfiles,
   type ExecutionRequest,
@@ -68,6 +69,11 @@ export const EXECUTION_REQUEST_FILENAME = "request.json";
 
 /** The fixed worker-result file name inside an attempt's run dir. */
 export const EXECUTION_RESULT_FILENAME = "result.json";
+
+/** The fixed #1855 checkpoint-progress file name inside an attempt's
+ * run dir (the bounded worker→daemon exchange hop, same directory and
+ * mode rules as the request/result files). */
+export const EXECUTION_CHECKPOINT_PROGRESS_FILENAME = "checkpoint-progress.json";
 
 function requireAbsoluteRoot(value: string, label: string): void {
   if (typeof value !== "string" || value === "" || !isAbsolute(value)) {
@@ -111,6 +117,13 @@ export function executionRequestPath(runsRoot: string, jobId: string, attempt: n
  * is the no-rerun publish contract. */
 export function executionResultPath(runsRoot: string, jobId: string, attempt: number): string {
   return join(executionRunDir(runsRoot, jobId, attempt), EXECUTION_RESULT_FILENAME);
+}
+
+/** The #1855 checkpoint-progress coordinate inside one attempt's run
+ * dir: where the worker publishes its latest turn-boundary record and
+ * where the daemon's forwarding poll reads from. */
+export function executionCheckpointProgressPath(runsRoot: string, jobId: string, attempt: number): string {
+  return join(executionRunDir(runsRoot, jobId, attempt), EXECUTION_CHECKPOINT_PROGRESS_FILENAME);
 }
 
 /** Correlation identity for ONE attempt of a job generation: the job's
@@ -160,6 +173,15 @@ export interface RequestBuilderDeps {
     mirror: MirrorCache,
     request: WorkspaceRequest,
   ) => Promise<WorkspaceHandle>;
+  /** #1855: optional checkpoint-context resolver (may await the durable
+   * read). When it returns a context it rides the envelope; the builder
+   * owns no policy of its own — the daemon decides eligibility, the
+   * resume record, and the lease owner, and the envelope validator
+   * fails a malformed context closed like any other composition
+   * error. */
+  checkpointContext?: (
+    record: JobRecord,
+  ) => ExecutionCheckpointContext | Promise<ExecutionCheckpointContext | undefined> | undefined;
 }
 
 /** The builder the daemon hands to `toQueueJobExecutor`, plus the
@@ -251,6 +273,7 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         });
         return credential;
       });
+      const checkpoint = await deps.checkpointContext?.(record);
       const request: ExecutionRequest = Object.freeze({
         jobId: job.jobId,
         runId,
@@ -275,6 +298,7 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         requestPath,
         resultPath,
         ...(deps.reviewDeliveryMode === undefined ? {} : { reviewDeliveryMode: deps.reviewDeliveryMode }),
+        ...(checkpoint === undefined ? {} : { checkpoint }),
       });
       // Fail closed at the boundary: a malformed composition is a builder
       // rejection (the scheduler's failed-outcome path), never a launch.

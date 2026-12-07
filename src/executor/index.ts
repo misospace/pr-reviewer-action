@@ -44,6 +44,7 @@ export {
 export type {
   ExecutionCancelFailureReason,
   ExecutionCancelOutcome,
+  ExecutionCheckpointContext,
   ExecutionCredentialRef,
   ExecutionFailureCategory,
   ExecutionHandle,

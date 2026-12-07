@@ -56,6 +56,9 @@ import {
   type LoopEvidenceSettlement,
   type SettlementObligationSource,
 } from "../enforcement/settlement.js";
+// #1855: type-only — the loop driver stays I/O-free and must not pull the
+// checkpoint producer in at runtime; the harness owns the seam.
+import type { LoopTurnSnapshot } from "../engine/resume.js";
 
 // Stop reasons (LoopOutcome.stopReason)
 export const STOP_MODEL_DONE = "model-stopped";
@@ -1098,6 +1101,30 @@ export interface DriveToolLoopOptions {
    * byte-identical to the pre-#1595-review loop.
    */
   requiredEvidenceLeadClaim?: boolean;
+  /**
+   * #1855: verified checkpoint resume replay. The harness re-derived the
+   * recorded immutable reads from the repository and verified every digest
+   * (engine/resume.ts `buildReplayPlan`); each turn here is ONE synthesized
+   * assistant tool-calls turn plus its results, applied with the same
+   * dedup/row/receipt bookkeeping as a live round. The consumed budgets are
+   * SEEDED from the checkpoint (prior spend carries, no reset), so replayed
+   * calls never double-count against `callsExecuted`. Unset (every
+   * standalone run) replays nothing. An EMPTY `turns` array is a
+   * spend-only carry: the consumed counters seed, no turn is synthesized.
+   */
+  resume?: {
+    turns: Array<{ calls: ToolCallRecord[]; results: ReadonlyArray<Record<string, unknown>> }>;
+    modelCallsConsumed: number;
+    toolCallsConsumed: number;
+  };
+  /**
+   * #1855: synchronous turn-boundary hook exposing the loop state a
+   * checkpoint producer needs, called after each completed round's results
+   * are applied and its telemetry emitted (including the budget-stop
+   * round). A throwing consumer is swallowed — capture must never break a
+   * review. Unset (no checkpoint wiring) keeps every path byte-identical.
+   */
+  onTurnBoundary?: (snapshot: LoopTurnSnapshot) => void;
 }
 
 /**
@@ -1285,6 +1312,76 @@ export async function driveToolLoop(
   const rowAdmittingCalls = new Map<string, string[]>();
   const rowSuccessfulCalls = new Map<string, string[]>();
   const seenKeys = new Set<string>();
+  // #1659: the ONE receipt-bookkeeping implementation, shared by the live
+  // apply stage and the #1855 resume replay so the two can never drift.
+  const recordRowReceipts = (rowIds: readonly string[], receipt: string, succeeded: boolean): void => {
+    for (const rowId of rowIds) {
+      const admitted = rowAdmittingCalls.get(rowId);
+      if (admitted === undefined) rowAdmittingCalls.set(rowId, [receipt]);
+      else admitted.push(receipt);
+      if (succeeded) {
+        const succeededCalls = rowSuccessfulCalls.get(rowId);
+        if (succeededCalls === undefined) rowSuccessfulCalls.set(rowId, [receipt]);
+        else succeededCalls.push(receipt);
+      }
+    }
+  };
+
+  // #1855: replay the harness-verified checkpoint reads BEFORE the first
+  // model round. Each entry was re-derived from the repository and
+  // digest-checked by the caller, so it re-earns trust from content, never
+  // from persisted prose. Bookkeeping mirrors a live disposition + apply
+  // pass exactly (dedup keys, row discharge, `call-<n>` receipts, byte
+  // telemetry, answered open calls); replayed calls do NOT spend
+  // `callsExecuted` — the prior run already paid for them, and the seeded
+  // `toolCallsConsumed` is the run-wide truth.
+  if (options.resume !== undefined) {
+    for (const turn of options.resume.turns) {
+      conversation.addAssistantToolCalls(turn.calls);
+      outcome.toolCallsIssued += turn.calls.length;
+      for (const [idx, call] of turn.calls.entries()) {
+        const result = turn.results[idx];
+        // A gap here means the producer built a non-parallel turn; stop at
+        // the faithful prefix (same rule as an unparseable call below).
+        if (result === undefined) break;
+        let args: unknown;
+        try {
+          args = call.arguments ? JSON.parse(call.arguments) : {};
+          if (args === null || typeof args !== "object" || Array.isArray(args)) {
+            throw new Error("arguments must be a JSON object");
+          }
+        } catch {
+          // The replay is sound only up to the first call that cannot be
+          // reconstructed; everything after it stays untrusted and unasked.
+          break;
+        }
+        const callArgs = args as Record<string, unknown>;
+        seenKeys.add(requestKey(call.name, callArgs));
+        if (isDependencyEvidenceChannelCall(call.name, callArgs)) evidenceAttempts++;
+        const replayedRows = pendingRows
+          .filter((row) => !discharged.has(row.id) && rowAdmittedByCall(row, call.name, callArgs))
+          .map((row) => row.id);
+        for (const rowId of replayedRows) discharged.add(rowId);
+        recordRowReceipts(replayedRows, executedCallId(outcome.executed.length + 1), result.status === "ok");
+        outcome.executed.push({ tool: call.name, args: callArgs, result });
+        try {
+          outcome.toolResultBytes += Buffer.byteLength(
+            pyDumps((result.result ?? {}) as unknown),
+            "utf8",
+          );
+        } catch {
+          // never let telemetry break the loop
+        }
+        conversation.addToolResult(call.id, result.result ?? {}, {
+          isError: result.status !== "ok",
+          tool: call.name,
+          provenance: (result as { provenance?: EvidenceProvenance }).provenance,
+        });
+      }
+    }
+    callsExecuted = Math.max(0, Math.floor(options.resume.toolCallsConsumed));
+    outcome.rounds = Math.max(0, Math.floor(options.resume.modelCallsConsumed));
+  }
 
   // #1199: emit one bounded telemetry record per model turn. Called from both
   // turn-ending paths (the no-tool-call stop and after tool execution) and
@@ -1364,6 +1461,24 @@ export async function driveToolLoop(
     });
   };
 
+  // #1855: expose the completed-turn state to the checkpoint producer. A
+  // throwing consumer must never break a review, so the whole invocation is
+  // swallowed — capture is best-effort evidence, not loop authority.
+  const notifyTurnBoundary = (): void => {
+    if (options.onTurnBoundary === undefined) return;
+    try {
+      options.onTurnBoundary({
+        rounds: outcome.rounds,
+        toolCallsConsumed: callsExecuted,
+        maxToolCalls: budgets.maxToolCalls,
+        maxRounds: budgets.maxRounds,
+        executed: outcome.executed,
+      });
+    } catch {
+      // capture never breaks the review
+    }
+  };
+
   // Python while-else: the else clause (STOP_MAX_ROUNDS) runs only when the
   // loop condition expires naturally — never after a break.
   let broke = false;
@@ -1391,6 +1506,15 @@ export async function driveToolLoop(
   // model-stopped/no-tool-calls meaning.
   let completionConfirmationPending = false;
   let completionConfirmationDelivered = false;
+  // #1855: a resume can START with the tool budget already spent, because the
+  // checkpoint's last recorded boundary may be the budget-stop round. The
+  // in-loop budget check runs only after a round completes, so without this
+  // the first thing a zero-remaining resume does is pay for an exploratory
+  // request whose every call would then be refused. Only a resume can be
+  // exhausted at entry — a live loop starts at zero spend — so this stays
+  // inert for every non-resume run.
+  const resumedWithToolBudgetSpent =
+    options.resume !== undefined && callsExecuted >= budgets.maxToolCalls;
   loop: while (outcome.rounds < roundCeiling) {
     let carriedConfirmationNote = false;
     if (
@@ -1422,6 +1546,17 @@ export async function driveToolLoop(
         broke = true;
         break;
       }
+    }
+
+    // #1855: a resume carried past its tool budget takes the ordinary budget
+    // stop here, BEFORE the request is built. Placed after the wall-clock
+    // checks so a deadline already reached keeps reporting the more specific
+    // `wall-clock-exceeded`, and before the compaction/note work so a run
+    // that can spend nothing mutates the transcript no further.
+    if (resumedWithToolBudgetSpent) {
+      outcome.stopReason = STOP_BUDGET;
+      broke = true;
+      break loop;
     }
 
     // Keep the next request within the advisory context budget by compacting
@@ -1707,6 +1842,7 @@ export async function driveToolLoop(
         finishReason,
         confirmationNote: carriedConfirmationNote,
       });
+      notifyTurnBoundary();
       broke = true;
       break;
     }
@@ -1938,16 +2074,7 @@ export async function driveToolLoop(
       // failed call never backs a satisfied row's receipt.
       const admittedRows = execRowTargets.get(disposition.data);
       if (admittedRows !== undefined) {
-        for (const rowId of admittedRows) {
-          const admitted = rowAdmittingCalls.get(rowId);
-          if (admitted === undefined) rowAdmittingCalls.set(rowId, [executedCallReceipt]);
-          else admitted.push(executedCallReceipt);
-          if (result.status === "ok") {
-            const succeeded = rowSuccessfulCalls.get(rowId);
-            if (succeeded === undefined) rowSuccessfulCalls.set(rowId, [executedCallReceipt]);
-            else succeeded.push(executedCallReceipt);
-          }
-        }
+        recordRowReceipts(admittedRows, executedCallReceipt, result.status === "ok");
       }
       try {
         outcome.toolResultBytes += Buffer.byteLength(
@@ -1994,6 +2121,7 @@ export async function driveToolLoop(
       finishReason,
       confirmationNote: carriedConfirmationNote,
     });
+    notifyTurnBoundary();
 
     // #1388; #1396: round-ceiling extension for the reserved window.
     // Extension is earned ONLY at the (current) ceiling and only on
