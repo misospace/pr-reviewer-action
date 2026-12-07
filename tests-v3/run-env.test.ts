@@ -392,6 +392,12 @@ test("#1934: the source-host allowlist drives the config fingerprint only when i
   assert.ok(denyAllLines.includes("ALLOWED_SOURCE_HOSTS="), "the deny-all binding contributes a line");
   assert.notEqual(computeConfigHash(denyAllLines), computeConfigHash(defaultLines), "deny-all invalidates a review cached on the default");
 
+  // 'append' keeps the shipped defaults even when the addition is explicitly
+  // empty, so that mode stays byte-identical to an unset installation.
+  const appendEmpty = stageEnvFromConfig(loadConfig(contract, { ...base, "allowed-source-hosts": "", "allowed-source-hosts-mode": "append" }));
+  assert.equal(appendEmpty.ALLOWED_SOURCE_HOSTS, contractInputDefault("allowed-source-hosts"));
+  assert.deepEqual(collectConfigLines(appendEmpty), defaultLines);
+
   const narrowed = collectConfigLines(stageEnvFromConfig(loadConfig(contract, { ...base, "allowed-source-hosts": "registry.npmjs.org" })));
   assert.ok(narrowed.includes("ALLOWED_SOURCE_HOSTS=registry.npmjs.org"));
   assert.notEqual(computeConfigHash(narrowed), computeConfigHash(defaultLines));
