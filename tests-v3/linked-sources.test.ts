@@ -141,6 +141,65 @@ test("renderLinkedSources fetches under the configured ALLOWED_SOURCE_HOSTS for 
   assert.equal(await renderLinkedSources({ urls: [], allowedHosts: new Set(), targetVersion: "", ghcrImages: [], compareShas: null }, deps()), "");
 });
 
+// #1934: an empty allowlist denies every host. The fork lane pins
+// `allowed-source-hosts: ""`, so a fork-controlled URL must never reach
+// fetchSource when nothing is allowlisted — even a host that would otherwise be
+// fetched, and even when the fetch itself would succeed. This pins the
+// render-layer half of that deny-all (the loader half lives in config.test.ts).
+test("an empty ALLOWED_SOURCE_HOSTS fetches nothing (#1934)", async () => {
+  const fetched: string[] = [];
+  const md = await renderLinkedSources(
+    { urls: ["https://artifacthub.io/p", "https://registry.npmjs.org/pkg"], allowedHosts: new Set(), targetVersion: "", ghcrImages: [], compareShas: null },
+    deps({ fetchSource: async (url) => { fetched.push(url); return Buffer.from("must not be fetched"); } }),
+  );
+  assert.deepEqual(fetched, [], "no host is fetched when the allowlist is empty");
+  assert.doesNotMatch(md, /must not be fetched/);
+  assert.match(md, /non-allowlisted or non-fetchable hosts: artifacthub\.io, registry\.npmjs\.org/);
+});
+
+// #1934 review: the loader alone was not enough. A same-repository GitHub
+// release/compare URL still derived credentialed api.github.com reads (prewarm,
+// structured metadata, releases/tag fallback, ghcr lookup) even under the
+// deny-all. With `githubAuthorization` in play that is a fork privilege
+// boundary, so the stage must make zero network acquisitions and disclose the
+// refusal. A non-empty list that omits the source host is the same authority
+// question and must also refuse.
+test("GitHub URL-derived enrichment is denied when the source host is not allowlisted (#1934)", async () => {
+  for (const allowedHosts of [new Set<string>(), new Set(["artifacthub.io"])]) {
+    const githubCalls: string[] = [];
+    const fetches: string[] = [];
+    const forgejoCalls: string[] = [];
+    const md = await renderLinkedSources(
+      {
+        urls: ["https://github.com/o/r/releases/tag/v1.2.3", "https://github.com/o/r/compare/v1.2.2...v1.2.3"],
+        allowedHosts,
+        targetVersion: "1.2.3",
+        // The ghcr fallback is diff-derived, not URL-derived: include it only
+        // in the empty deny-all case, which suppresses it too.
+        ghcrImages: allowedHosts.size === 0 ? ["o/r"] : [],
+        compareShas: allowedHosts.size === 0 ? ["a", "b"] : null,
+        currentRepo: "o/r",
+        allowedRepos: new Set(["o/r", "o/*"]),
+      },
+      deps({
+        github: {
+          get: async (endpoint) => { githubCalls.push(endpoint); return { tag_name: "v1.2.3" }; },
+        },
+        forgejo: {
+          release: async (...args: [string, string, string]) => { forgejoCalls.push(args.join(" ")); return null; },
+          compare: async (...args: [string, string, string]) => { forgejoCalls.push(args.join(" ")); return null; },
+        },
+        fetchSource: async (url) => { fetches.push(url); return Buffer.from("must not be fetched"); },
+      }),
+    );
+    assert.deepEqual(githubCalls, [], `no credentialed GitHub API read for ${[...allowedHosts].join(",") || "<empty>"}`);
+    assert.deepEqual(fetches, [], "no raw source fetch");
+    assert.deepEqual(forgejoCalls, [], "no Forgejo enrichment");
+    assert.match(md, /non-allowlisted or non-fetchable hosts: github\.com/);
+    assert.doesNotMatch(md, /GitHub (Release|Compare) Metadata|GitHub Releases Enrichment|Release Lookup via ghcr/);
+  }
+});
+
 const FIXTURE_DIR = join(process.cwd(), "tests", "fixtures", "parity", "linked-sources");
 
 test("every linked-sources fixture renders its pinned v3 output (v3_golden where v3 diverges, else the v2 golden)", async () => {
@@ -196,7 +255,7 @@ test("hostile backtick runs in fetched text cannot close the fence and swallow t
 
 test("an unparseable URL or malformed entry drops only itself", async () => {
   const md = await renderLinkedSources(
-    { urls: ["https://[oops/x", "https://github.com/o/r/releases/tag/v1"], allowedHosts: new Set(), targetVersion: "", ghcrImages: [], compareShas: null, currentRepo: "o/r" },
+    { urls: ["https://[oops/x", "https://github.com/o/r/releases/tag/v1"], allowedHosts: new Set(["github.com"]), targetVersion: "", ghcrImages: [], compareShas: null, currentRepo: "o/r" },
     deps({
       github: {
         get: async (endpoint) => (endpoint.endsWith("releases?per_page=30") ? [null, 5, { tag_name: "v1" }] : { tag_name: "v1" }),
