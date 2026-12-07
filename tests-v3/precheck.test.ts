@@ -2809,11 +2809,14 @@ test("#1929: ALLOWED_SOURCE_HOSTS contributes one canonical line only when the a
   const declared = contractInputDefault("allowed-source-hosts")!;
   const sourceLines = (lines: string[]) => lines.filter((line) => line.startsWith("ALLOWED_SOURCE_HOSTS="));
 
-  // Unset or blank states no authority: no line, unchanged hash.
-  for (const value of [undefined, "", "   "]) {
-    const lines = collectConfigLines(value === undefined ? base : { ...base, ALLOWED_SOURCE_HOSTS: value });
-    assert.deepEqual(sourceLines(lines), [], JSON.stringify(value));
-    assert.equal(computeConfigHash(lines), computeConfigHash(collectConfigLines(base)), JSON.stringify(value));
+  // Unset states no authority: no line, unchanged hash. A blank binding is
+  // #1934's deny-all, which is an authority and must invalidate a review
+  // cached on the defaults.
+  assert.deepEqual(sourceLines(collectConfigLines(base)), []);
+  for (const value of ["", "   "]) {
+    const lines = collectConfigLines({ ...base, ALLOWED_SOURCE_HOSTS: value });
+    assert.deepEqual(sourceLines(lines), ["ALLOWED_SOURCE_HOSTS="], JSON.stringify(value));
+    assert.notEqual(computeConfigHash(lines), computeConfigHash(collectConfigLines(base)), JSON.stringify(value));
   }
 
   // The shipped defaults (in declared order or any reordering) are not a

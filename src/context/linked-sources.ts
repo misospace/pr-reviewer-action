@@ -381,6 +381,15 @@ async function allowed(ctx: Ctx, url: string): Promise<boolean> {
   return hostAllowed(url, ctx.input.allowedHosts, ctx.deps.resolver);
 }
 
+/** Host-authority check without DNS: URL-derived GitHub enrichment reads
+ * `api.github.com` through the pinned client, so it is gated on whether the
+ * source URL's host is in the effective allowlist, not on public resolution
+ * of that source host. */
+function hostListed(ctx: Ctx, url: string): boolean {
+  const host = safeHost(url);
+  return host !== null && ctx.input.allowedHosts.has(host);
+}
+
 function classify(url: string): UrlClassification | null {
   if (safeHost(url) === null) return null;
   return classifyUrl(url, pyUrlHost);
@@ -429,10 +438,14 @@ async function fetchSections(ctx: Ctx): Promise<Map<number, Uint8Array | null>> 
 
 function collectPrewarmEndpoints(ctx: Ctx): string[] {
   const { input, api } = ctx;
+  // #1934: an empty allowlist is a deny-all, including the credentialed
+  // api.github.com reads derived from PR-controlled URLs. Refused-repo
+  // reporting stays active (it is disclosure, not a read).
+  const readsEnabled = input.allowedHosts.size > 0;
   const endpoints: string[] = [];
   const seen = new Set<string>();
   const ghRepoKeys = new Set<string>();
-  const queue = (endpoint: string): void => {
+  const queue = (endpoint: string, enqueue: boolean): void => {
     const match = ENDPOINT_REPO_RE.exec(endpoint);
     if (match && !repoAllowed(match[1]!, match[2]!, input.currentRepo, input.allowedRepos)) {
       const key = `${match[1]}/${match[2]}`.toLowerCase();
@@ -441,6 +454,7 @@ function collectPrewarmEndpoints(ctx: Ctx): string[] {
       api.blockedRepos.set(key, list);
       return;
     }
+    if (!enqueue) return;
     if (!seen.has(endpoint)) {
       seen.add(endpoint);
       endpoints.push(endpoint);
@@ -448,26 +462,28 @@ function collectPrewarmEndpoints(ctx: Ctx): string[] {
   };
   for (const url of input.urls.slice(0, MAX_URLS)) {
     const normalized = normalizeUrl(url);
+    // Only a URL whose own host is allowlisted may derive credentialed reads.
+    const listed = readsEnabled && hostListed(ctx, normalized);
     const cls = classify(normalized);
     if (cls?.type === "github_release") {
-      queue(`repos/${cls.owner}/${cls.repo}/releases/tags/${cls.tag}`);
-      queue(`repos/${cls.owner}/${cls.repo}/releases?per_page=30`);
+      queue(`repos/${cls.owner}/${cls.repo}/releases/tags/${cls.tag}`, listed);
+      queue(`repos/${cls.owner}/${cls.repo}/releases?per_page=30`, listed);
     } else if (cls?.type === "github_compare") {
-      queue(`repos/${cls.owner}/${cls.repo}/compare/${cls.compareSpec}`);
+      queue(`repos/${cls.owner}/${cls.repo}/compare/${cls.compareSpec}`, listed);
     }
     const repoKey = githubRepoKey(normalized);
     if (repoKey) {
       ghRepoKeys.add(repoKey);
-      queue(`repos/${repoKey}/releases?per_page=30`);
+      queue(`repos/${repoKey}/releases?per_page=30`, listed);
     }
   }
-  if (input.targetVersion) {
+  if (readsEnabled && input.targetVersion) {
     for (const imgRepo of input.ghcrImages) {
       if (ghRepoKeys.has(imgRepo)) continue;
       const owner = imgRepo.split("/")[0]!;
       const repo = imgRepo.slice(imgRepo.lastIndexOf("/") + 1);
       if (!owner || !repo || owner === imgRepo) continue;
-      for (const tag of [`v${input.targetVersion}`, input.targetVersion]) queue(`repos/${owner}/${repo}/releases/tags/${tag}`);
+      for (const tag of [`v${input.targetVersion}`, input.targetVersion]) queue(`repos/${owner}/${repo}/releases/tags/${tag}`, readsEnabled);
     }
   }
   return endpoints;
@@ -601,6 +617,8 @@ interface Section {
   isSkip: boolean;
   enrichStart: number;
   repoKey: string | null;
+  /** The URL's own host passed the allowlist gate (host membership only). */
+  listed: boolean;
 }
 
 async function renderSourceSection(ctx: Ctx, i: number, url: string, fetched: Map<number, Uint8Array | null>): Promise<Section> {
@@ -612,16 +630,23 @@ async function renderSourceSection(ctx: Ctx, i: number, url: string, fetched: Ma
   const isSkip = await renderFetchedContent(ctx, lines, normalized, host, i, fetched);
   const enrichStart = lines.length;
   const cls = classify(normalized);
-  await renderGithubReleaseMetadata(ctx, cls, lines);
-  await renderGithubCompareMetadata(ctx, cls, lines);
+  const listed = hostListed(ctx, normalized);
+  // #1934: URL-derived structured enrichment (and its prewarm/releases
+  // fallbacks) reads api.github.com with the review credential, so it runs only
+  // for a source whose own host is allowlisted. An empty list denies all.
+  if (listed) {
+    await renderGithubReleaseMetadata(ctx, cls, lines);
+    await renderGithubCompareMetadata(ctx, cls, lines);
+  }
   if (cls && host !== "github.com" && (await allowed(ctx, normalized))) {
     await renderForgejoMetadata(ctx, cls, lines);
   }
-  return { lines, host, isSkip, enrichStart, repoKey: githubRepoKey(normalized) };
+  return { lines, host, isSkip, enrichStart, repoKey: githubRepoKey(normalized), listed };
 }
 
 async function renderReleasesEnrichment(ctx: Ctx, repoCandidates: string[], lines: string[]): Promise<void> {
   const { api, budget, input } = ctx;
+  if (input.allowedHosts.size === 0) return;
   const target = input.targetVersion;
   for (const repoKey of repoCandidates) {
     if (!budget.ok()) break;
@@ -664,6 +689,9 @@ async function renderReleasesEnrichment(ctx: Ctx, repoCandidates: string[], line
 
 async function renderGhcrLookup(ctx: Ctx, seenRepos: Set<string>, lines: string[]): Promise<void> {
   const { api, budget, input } = ctx;
+  // #1934: the ghcr fallback also reads api.github.com with the review
+  // credential, so it is part of the deny-all.
+  if (input.allowedHosts.size === 0) return;
   if (!(input.ghcrImages.length > 0 && budget.ok())) return;
   const target = input.targetVersion;
   for (const imgRepo of input.ghcrImages) {
@@ -746,7 +774,7 @@ export async function renderLinkedSources(input: LinkedSourcesInput, deps: Linke
   for (const [index, url] of input.urls.slice(0, MAX_URLS).entries()) {
     if (!ctx.budget.ok()) break;
     const section = await renderSourceSection(ctx, index + 1, url, fetched);
-    if (section.repoKey && !seenRepos.has(section.repoKey)) {
+    if (section.listed && section.repoKey && !seenRepos.has(section.repoKey)) {
       seenRepos.add(section.repoKey);
       repoCandidates.push(section.repoKey);
     }
