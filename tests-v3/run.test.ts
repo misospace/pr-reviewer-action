@@ -2169,10 +2169,8 @@ test("#969: native_loop + smart_review_requested escalates through a working sma
         (smartHarness.tool_results ?? []).some((call) => (call.result?.content ?? "").includes("SMART-CORPUS-969 evidence marker")),
         "the smart harness must actually have read the changed file",
       );
-      // #1729: the investigation round, the model-confirmed completion round
-      // (the coverage gate armed with budget remaining), and the closing
-      // verdict.
-      assert.equal(primaryServer.requests.length, 3, "the primary endpoint serves the investigation, the completion confirmation, and the closing verdict");
+      // The investigation round, the model's own stop, and the closing verdict.
+      assert.equal(primaryServer.requests.length, 3, "the primary endpoint serves the investigation, the model's own stop, and the closing verdict");
       assert.ok(primaryServer.requests.every((request) => request.headers.authorization === "Bearer primary-key"));
       assert.ok(smartServer.requests.length >= 2);
       assert.ok(smartServer.requests.every((request) => request.headers.authorization === "Bearer smart-key"));
@@ -4026,9 +4024,8 @@ test("#930: primary review grants corpus-diff credit through the primary artifac
   // slot (review-corpus.truncated.md), and the initial harness runs at
   // TOOL_HARNESS_TIER=primary. A tiny diff sits in the corpus whole; the
   // loop spends its one request on discovery, the budget stops, and the
-  // credit completes coverage with no gap record at all — and per #1729 a
-  // covered run with no confirmation turn left reports that exhaustion stop,
-  // not a completion nobody confirmed.
+  // credit completes coverage with no gap record at all — and a covered run
+  // the budget cut short reports that exhaustion stop, not a completion.
   //
   // The mock discriminates by request shape, not call order: loop turns
   // carry a `tools` array and get the scripted tool call; specialist and
@@ -4740,8 +4737,7 @@ test("#824: every tool loop turn clamps the same way and the review still publis
     // turn and the verdict turn alike.
     assert.deepEqual(requested, [16384, 8192, 16384, 8192]);
     const harness = JSON.parse(readFileSync(join(runDir, "tool-harness.json"), "utf8")) as { stop_reason: string; tool_results: Array<{ tool: string; status: string }> };
-    // #1729: the single allowed request is spent on the tool turn, so no
-    // confirmation turn exists and the stop is the exhaustion stop.
+    // The single allowed request is spent on the tool turn, so the stop is the exhaustion stop.
     assert.equal(harness.stop_reason, "tool-call-budget-exhausted");
     assert.equal(harness.tool_results[0]!.tool, "read_file");
     assert.equal(harness.tool_results[0]!.status, "ok");
@@ -7094,11 +7090,8 @@ test("#1688: covered app-code investigation reaches a native approval", async ()
     calls++;
     res.setHeader("Content-Type", "application/json");
     const parsed = JSON.parse(String(body)) as { tools?: unknown[] };
-    // #1729: exactly one investigation turn answers with the read; the
-    // completion-confirmation turn (the coverage gate armed with budget
-    // remaining) and the closing verdict both get the no-tool-calls verdict
-    // body — the model's own no-tool-calls reply on the armed round is what
-    // selects `investigation-complete`.
+    // One investigation turn answers with the read; the model's own stop and the closing
+    // verdict both get the no-tool-calls verdict body.
     if (calls === 1 && Array.isArray(parsed.tools) && parsed.tools.length > 0) {
       res.end(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [{ id: "c", type: "function", function: { name: "find_files", arguments: '{"pattern":"*.ts"}' } }] } }] }));
     } else res.end(verdictBody(baseVerdict()));
@@ -7120,7 +7113,7 @@ test("#1688: covered app-code investigation reaches a native approval", async ()
     assert.equal(harness.executed_request_count, 1);
     assert.equal(harness.native_loop_verdict_produced, true);
     assert.equal(harness.partial_coverage, undefined);
-    assert.equal(calls, 3, "#1729: investigation, model-confirmed completion, and the warm verdict — no separate review call");
+    assert.equal(calls, 3, "investigation, the model's own stop, and the warm verdict — no separate review call");
     const api = await publishRunHandoff(result);
     assert.equal(api.submitted[0]!.event, "APPROVE", JSON.stringify({ disposition: result.finalDisposition, body: api.submitted[0]!.body }));
   } finally { await server.close(); cleanup(); }
