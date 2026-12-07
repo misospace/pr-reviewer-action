@@ -17,12 +17,14 @@ import {
   findPublishedNativeReview,
   newPublicationReviewId,
   parsePublicationEnvelope,
+  probePublishedNativeReview,
   serializePublicationEnvelope,
   PUBLICATION_ENVELOPE_SCHEMA,
 } from "../src/controller/publication-envelope.js";
 import { REVIEW_HANDOFF_ANCHOR } from "../src/metadata/markers.js";
+import { renderReviewHandoffBlock, REVIEW_HANDOFF_SCHEMA } from "../src/publish/handoff.js";
 import { PUBLICATION_ENVELOPE_MAX_CHARS } from "../src/state/index.js";
-import type { PublishReviewRef } from "../src/platform/publish-api.js";
+import type { PublishPlatformApi, PublishReviewRef } from "../src/platform/publish-api.js";
 
 const APPROVE_DISPOSITION = {
   kind: "approve",
@@ -230,19 +232,183 @@ test("#1926: parsePublicationEnvelope rejects incoherent envelopes", () => {
   );
 });
 
-test("#1926: the duplicate-write probe matches only its own review at its own head", () => {
-  const body = [
-    REVIEW_HANDOFF_ANCHOR,
-    JSON.stringify({ review_id: "abcd1234", head_sha: "aaaa1111" }),
-  ].join("\n");
-  const hit: PublishReviewRef = { id: 77, body };
+/** A real published handoff container: the anchor, the fence, and the
+ * single-line `review-handoff/v1` document the publisher renders. */
+function handoffBody(reviewId: string, headSha: string): string {
+  return renderReviewHandoffBlock(JSON.stringify({
+    schema: REVIEW_HANDOFF_SCHEMA,
+    review_id: reviewId,
+    head_sha: headSha,
+    verdict: "approve",
+    review_result: "clean",
+    required_checks: "none",
+    items: [],
+    items_total: 0,
+    items_truncated: false,
+    unresolved_requirement_ids: [],
+    unresolved_required_checks: [],
+  }));
+}
+
+const PUBLISHER = { kind: "login", login: "acme-reviewer[bot]" } as const;
+
+test("#1941: an off-vocabulary verdict_policy is a corrupt envelope, refused", () => {
+  const base = {
+    schema: PUBLICATION_ENVELOPE_SCHEMA,
+    review_id: "abcd1234",
+    review: REVIEW,
+    analysis_engine: "",
+    fields: { required_checks: "none", incomplete_reason: "none", verdict_policy: "strict" },
+  };
+  assert.ok(parsePublicationEnvelope(base) !== null);
+  assert.equal(
+    parsePublicationEnvelope({ ...base, fields: { ...base.fields, verdict_policy: "model" } })?.fields.verdictPolicy,
+    "model",
+    "the contract's other vocabularies are legal members",
+  );
+  assert.equal(
+    parsePublicationEnvelope({ ...base, fields: { ...base.fields, verdict_policy: "strict-ish" } }),
+    null,
+  );
+  assert.equal(
+    parsePublicationEnvelope({ ...base, fields: { ...base.fields, verdict_policy: 1 } }),
+    null,
+  );
+});
+
+test("#1941: compose carries the engine's verdict policy from its provenance artifact", async () => {
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "review-request.json": JSON.stringify({
+      schema_version: "1",
+      repository: "acme/widgets",
+      verdict_policy: "findings_severity_gated",
+    }),
+  });
+  try {
+    const composed = await composePublicationEnvelope({ runDir, review: REVIEW, reviewId: "abcd1234" });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.equal(composed.envelope.fields.verdictPolicy, "findings_severity_gated");
+    const wire = JSON.parse(composed.payload) as { fields: Record<string, unknown> };
+    assert.equal(wire.fields.verdict_policy, "findings_severity_gated");
+    const replay = classifyPublicationPayload(composed.payload);
+    if (replay.kind !== "envelope") assert.fail("expected envelope");
+    assert.equal(
+      buildVerdictPublishInput(replay.envelope, target()).verdictPolicy,
+      "findings_severity_gated",
+      "the replay renders under the policy the run resolved",
+    );
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("#1941: an undisclosed policy composes empty and publishes at the contract default", async () => {
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    // No review-request.json at all — the provenance read reports ABSENT.
+  });
+  try {
+    const composed = await composePublicationEnvelope({ runDir, review: REVIEW, reviewId: "abcd1234" });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.equal(composed.envelope.fields.verdictPolicy, undefined);
+    const wire = JSON.parse(composed.payload) as { fields: Record<string, unknown> };
+    assert.ok(!("verdict_policy" in wire.fields));
+    // The default is the shipped v3 contract default, never the legacy
+    // opt-out that would drop the body's findings table.
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).verdictPolicy, "strict");
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("#1941: a model-authored verdict_policy in the review artifact never reaches the input", async () => {
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "review-request.json": JSON.stringify({ schema_version: "1", verdict_policy: "model" }),
+  });
+  try {
+    // The artifact's extras are model-controlled passthrough: the policy is
+    // read from the ENGINE's provenance artifact only.
+    const composed = await composePublicationEnvelope({
+      runDir,
+      review: { ...REVIEW, verdict_policy: "strict" },
+      reviewId: "abcd1234",
+    });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.equal(
+      buildVerdictPublishInput(composed.envelope, target()).verdictPolicy,
+      "model",
+      "the run's own provenance wins over anything the artifact carries",
+    );
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("#1941: the duplicate-write probe matches only its own owned handoff at its own head", () => {
+  const hit: PublishReviewRef = {
+    id: 77,
+    body: handoffBody("abcd1234", "aaaa1111"),
+    user: { login: "acme-reviewer[bot]" },
+  };
+  assert.equal(findPublishedNativeReview([hit], "abcd1234", "aaaa1111", PUBLISHER)?.id, 77);
+  assert.equal(
+    findPublishedNativeReview([{ ...hit, user: { login: "ACME-Reviewer[bot]" } }], "abcd1234", "aaaa1111", PUBLISHER)?.id,
+    77,
+    "the login comparison is the owner-match's own (case-insensitive)",
+  );
   const miss: readonly PublishReviewRef[] = [
-    { id: 1, body: "unrelated review" },
-    { id: 2, body: body.replace("aaaa1111", "bbbb2222") },
-    { id: 3, body: body.replace("abcd1234", "ffff9999") },
+    { id: 1, body: "unrelated review", user: { login: "acme-reviewer[bot]" } },
+    { id: 2, body: handoffBody("abcd1234", "bbbb2222"), user: { login: "acme-reviewer[bot]" } },
+    { id: 3, body: handoffBody("ffff9999", "aaaa1111"), user: { login: "acme-reviewer[bot]" } },
+    { id: 4, body: handoffBody("abcd1234", "aaaa1111"), user: { login: "squatter" } },
+    { id: 5, body: handoffBody("abcd1234", "aaaa1111"), user: null },
+    { id: 6, body: handoffBody("abcd1234", "aaaa1111") },
+    {
+      id: 7,
+      body: [REVIEW_HANDOFF_ANCHOR, JSON.stringify({ review_id: "abcd1234", head_sha: "aaaa1111" })].join("\n"),
+      user: { login: "acme-reviewer[bot]" },
+    },
   ];
-  assert.equal(findPublishedNativeReview([hit], "abcd1234", "aaaa1111")?.id, 77);
-  assert.equal(findPublishedNativeReview(miss, "abcd1234", "aaaa1111"), null);
+  assert.equal(findPublishedNativeReview(miss, "abcd1234", "aaaa1111", PUBLISHER), null);
+  // A wrong-OWNER look-alike is not adopted, and neither is a body that only
+  // carries the handoff tokens WITHOUT the fenced container (a loose
+  // substring is not this publication); an unattributable root is not ours.
+});
+
+test("#1941: the probe reads are fail-closed — unknown is neither landed nor absent", async () => {
+  const landed = {
+    id: 88,
+    body: handoffBody("abcd1234", "aaaa1111"),
+    user: { login: "acme-reviewer[bot]" },
+  };
+  const api = (overrides: Partial<PublishPlatformApi>): PublishPlatformApi =>
+    ({
+      listReviews: async () => [landed],
+      authenticatedIdentity: async () => "acme-reviewer[bot]",
+      ...overrides,
+    }) as unknown as PublishPlatformApi;
+
+  assert.equal((await probePublishedNativeReview(api({}), "abcd1234", "aaaa1111")).kind, "landed");
+  assert.equal((await probePublishedNativeReview(api({
+    listReviews: async () => { throw new Error("Incomplete review listing"); },
+  }), "abcd1234", "aaaa1111")).kind, "unknown");
+  assert.equal((await probePublishedNativeReview(api({
+    authenticatedIdentity: async () => { throw new Error("identity read failed"); },
+  }), "abcd1234", "aaaa1111")).kind, "unknown");
+  assert.equal((await probePublishedNativeReview(api({
+    authenticatedIdentity: async () => null,
+  }), "abcd1234", "aaaa1111")).kind, "unknown");
+  const absent = await probePublishedNativeReview(api({
+    listReviews: async () => [
+      { id: 5, body: "someone else's review", user: { login: "human" } },
+    ],
+  }), "abcd1234", "aaaa1111");
+  assert.equal(absent.kind, "absent", "a complete listing under a proven identity proves absence");
 });
 
 test("#1926: the verdict publish input is fork-fail-closed and inline-free", async () => {

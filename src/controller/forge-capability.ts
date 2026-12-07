@@ -48,11 +48,10 @@ import {
   ForgejoPublishApi,
   GitLabPublishApi,
   type PublishPlatformApi,
-  type PublishReviewRef,
 } from "../platform/publish-api.js";
 import {
   classifyPublicationPayload,
-  findPublishedNativeReview,
+  probePublishedNativeReview,
   publishVerdictThroughSharedPath,
   type PublicationEnvelope,
 } from "./publication-envelope.js";
@@ -178,10 +177,14 @@ const GITLAB_REVIEW_PUBLICATION_PREFIX = "gitlab-review:";
  * `retry` (the publisher's later pass over a still-pending record) probes
  * for THIS publication's own already-landed review first: the ambiguous
  * write — accepted createReview, lost response — must not become two
- * native reviews. An unreadable/incomplete probe listing is NOT proof of
- * absence, and resubmitting is still the conservative move (a duplicate
- * comment is recoverable; a verdict the record then settled terminally
- * lost is not) — so a failed probe proceeds, it never pretends absence.
+ * native reviews. The probe adopts only a review whose parsed handoff
+ * names this publication AND whose forge-reported author is the
+ * authenticated publisher; a review it cannot prove its own is not its
+ * own. An unreadable/incomplete listing or an unresolvable publisher
+ * identity is UNKNOWN, not absence: the pass then THROWS instead of
+ * submitting again, and the durable publisher's own bounded
+ * attempt/terminal policy decides what happens next — a blind resubmit on
+ * an unknown probe is how one ambiguous write becomes two native reviews.
  *
  * Every failure THROWS: the durable publisher records the attempt and
  * retries from the same payload (a superseded head throws too — the gate
@@ -201,15 +204,12 @@ async function publishVerdictPayload(
   },
 ): Promise<{ readonly publicationId: string }> {
   if (options.retry) {
-    let reviews: readonly PublishReviewRef[] = [];
-    try {
-      reviews = await api.listReviews();
-    } catch {
-      reviews = [];
+    const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    if (probe.kind === "landed") {
+      return { publicationId: `${options.reviewIdPrefix}${probe.review.id}` };
     }
-    const landed = findPublishedNativeReview(reviews, envelope.reviewId, options.resultHeadSha);
-    if (landed !== null) {
-      return { publicationId: `${options.reviewIdPrefix}${landed.id}` };
+    if (probe.kind === "unknown") {
+      throw new Error(`verdict publication retry deferred: ${probe.reason}`);
     }
   }
   const identity = await options.readIdentity();

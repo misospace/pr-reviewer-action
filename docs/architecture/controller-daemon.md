@@ -141,9 +141,15 @@ a forge-specific CLI.
   ceiling in `validatePublication` unlocks ONLY for the top-level schema
   tag). A tagged payload that fails strict parsing is a terminal refusal,
   never a re-guess; a retry of a pending record first probes the PR's
-  reviews for this envelope's own handoff (review id + head sha) so an
-  ambiguous landed write is adopted instead of duplicated; a superseded
-  head throws so the gate settles it terminally on the next pass.
+  reviews, adopting one only when its PARSED handoff names this envelope
+  (review id + head sha) AND the forge attributes it to the authenticated
+  publisher identity — an unreadable listing or an unproven identity is
+  UNKNOWN and defers the pass (throw, bounded retry) instead of resubmitting
+  into a possible duplicate; a superseded head throws so the gate settles it
+  terminally on the next pass. The envelope carries the engine's effective
+  `verdict_policy` (from its `review-request.json` provenance), so the
+  replay renders under the policy the run ran under and the body keeps the
+  findings table that is the findings' only channel without inline comments.
 - **The durable-result comment never exceeds the forge comment ceiling
   (#1558).** The forge-capability renderer wraps the payload in the sticky
   marker and a fence, and the forge REFUSES (never trims) a body over its

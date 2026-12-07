@@ -1255,7 +1255,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // effective Forgejo URL) — on the Action path the raw request fields for
   // head/base/fork arrive empty and admission resolves them, so recording
   // the request verbatim would persist unset/stale values.
-  ws.write("review-request.json", Buffer.from(JSON.stringify({ schema_version: "1", repository: request.repository, pr_number: prNumber, head_sha: headSha, base_ref: baseRef, is_fork_pr: context.isForkPr, platform: context.platform, forgejo_api_url: pre.effective_forgejo_api_url, trigger_reason: request.triggerReason, force_rereview: request.forceRereview }, null, 2) + "\n", "utf8"));
+  // #1941: `verdict_policy` records the policy the pipeline actually resolved
+  // (the same expression the verdict stage reads) so a durable replay — the
+  // controller's verdict-publication envelope — renders under the policy the
+  // run ran under, without trusting any model-authored surface.
+  ws.write("review-request.json", Buffer.from(JSON.stringify({ schema_version: "1", repository: request.repository, pr_number: prNumber, head_sha: headSha, base_ref: baseRef, is_fork_pr: context.isForkPr, platform: context.platform, forgejo_api_url: pre.effective_forgejo_api_url, trigger_reason: request.triggerReason, force_rereview: request.forceRereview, verdict_policy: env.VERDICT_POLICY ?? "strict" }, null, 2) + "\n", "utf8"));
   // #726: platform reads are cancellable too. The adapter was constructed and
   // preflighted by the admission stage above and is shared with every later
   // stage; a host that injects its own adapter binds the request signal at

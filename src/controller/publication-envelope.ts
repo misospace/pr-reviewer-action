@@ -45,7 +45,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { join } from "node:path";
 import { parseFinalDisposition, type FinalDisposition } from "../disposition/final.js";
 import { reviewObligationsFromArtifact, type ReviewObligation } from "../enforcement/review-obligations.js";
-import { REVIEW_HANDOFF_ANCHOR } from "../metadata/markers.js";
+import { handoffMatchesHead, parseReviewHandoffBlock } from "../publish/handoff.js";
+import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
 import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-api.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import {
@@ -53,6 +54,7 @@ import {
   type RunDirArtifactReader,
 } from "../run/entrypoints.js";
 import { containsSecretShapedContent } from "../context/redact.js";
+import { ENUM_INPUTS } from "../config/schema.js";
 import { parseInlineFindingsMax } from "../publish/inline-findings.js";
 import {
   publishReview,
@@ -72,6 +74,13 @@ export { PUBLICATION_ENVELOPE_SCHEMA };
 export interface EnvelopePublicationFields {
   readonly requiredChecks: string;
   readonly incompleteReason: string;
+  /** The engine's EFFECTIVE verdict policy, read from the run directory's
+   * own provenance artifact (`review-request.json`, written by the engine
+   * from its resolved stage env). The shared publisher's strict rendering
+   * (#811: findings table + the derived review_result) is a function of
+   * this value — without it the body silently loses the structured
+   * findings on a native surface, where nothing else publishes them. */
+  readonly verdictPolicy?: string;
   readonly derivedObligationState?: string;
   readonly requiredEvidenceState?: string;
   readonly partialCoverage?: PartialCoverage;
@@ -233,10 +242,22 @@ export async function composePublicationEnvelope(input: {
   const reader = createContainedRunDirReader(runDir);
   const derived = runDirPublicationFields({ PR_REVIEWER_RUN_DIR: runDir }, reader);
   const { finalDisposition, finalDispositionRefused, ...fields } = derived;
+  // The engine records its EFFECTIVE verdict policy in its own provenance
+  // artifact (folded with repository config, before any model call). An
+  // unreadable or off-vocabulary value stays undisclosed — the publisher
+  // then uses the v3 contract default (see `buildVerdictPublishInput`),
+  // never a guessed legacy opt-out.
+  const provenance = reader.readJson(join(runDir, "review-request.json"));
+  const reportedPolicy = provenance?.verdict_policy;
+  const verdictPolicy = typeof reportedPolicy === "string"
+    && (ENUM_INPUTS["verdict-policy"] as readonly string[]).includes(reportedPolicy)
+    ? reportedPolicy
+    : undefined;
   const carriedFields: { -readonly [K in keyof EnvelopePublicationFields]: EnvelopePublicationFields[K] } = {
     requiredChecks: fields.requiredChecks,
     incompleteReason: fields.incompleteReason,
   };
+  if (verdictPolicy !== undefined) carriedFields.verdictPolicy = verdictPolicy;
   if (typeof fields.derivedObligationState === "string") {
     carriedFields.derivedObligationState = fields.derivedObligationState;
   }
@@ -317,6 +338,7 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
   return {
     required_checks: fields.requiredChecks,
     incomplete_reason: fields.incompleteReason,
+    ...(fields.verdictPolicy !== undefined ? { verdict_policy: fields.verdictPolicy } : {}),
     ...(fields.derivedObligationState !== undefined
       ? { derived_obligation_state: fields.derivedObligationState } : {}),
     ...(fields.requiredEvidenceState !== undefined
@@ -446,7 +468,7 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
 function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicationFields | null {
   for (const key of Object.keys(value)) {
     if (![
-      "required_checks", "incomplete_reason", "derived_obligation_state",
+      "required_checks", "incomplete_reason", "verdict_policy", "derived_obligation_state",
       "required_evidence_state", "partial_coverage", "coverage_unknown",
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
@@ -455,6 +477,14 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
   }
   if (typeof value.required_checks !== "string") return null;
   if (typeof value.incomplete_reason !== "string") return null;
+  // The policy is a closed vocabulary: a member outside the contract's enum
+  // is a corrupt (or forgeable) payload, refused like every other incoherent
+  // envelope member — never published with a guessed interpretation.
+  if (value.verdict_policy !== undefined
+    && (typeof value.verdict_policy !== "string"
+      || !(ENUM_INPUTS["verdict-policy"] as readonly string[]).includes(value.verdict_policy))) {
+    return null;
+  }
   for (const key of ["derived_obligation_state", "required_evidence_state"] as const) {
     if (value[key] !== undefined && typeof value[key] !== "string") return null;
   }
@@ -463,6 +493,7 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
     requiredChecks: value.required_checks,
     incompleteReason: value.incomplete_reason,
   };
+  if (value.verdict_policy !== undefined) fields.verdictPolicy = value.verdict_policy as string;
   if (value.derived_obligation_state !== undefined) {
     fields.derivedObligationState = value.derived_obligation_state as string;
   }
@@ -513,9 +544,10 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
  * transport), inline anchors (the controller publishes no inline comments in
  * this first verdict route: the reviewed diff does not ride the payload, and
  * a boundary that holds no diff publishes no inline comment — the findings
- * stay in the body, which every mode renders), and `rerunLabel` (the label
- * lifecycle is not part of verdict publication). Fork policy is FAIL CLOSED
- * here: `approveForks: false` always — the operator route never opts into
+ * therefore reach the reader ONLY through the body's structured table, which
+ * the strict policy renders), and `rerunLabel` (the label lifecycle is not
+ * part of verdict publication). Fork policy is FAIL CLOSED here:
+ * `approveForks: false` always — the operator route never opts into
  * cross-repository approval, and an unknown fork state reads as a fork. */
 export function buildVerdictPublishInput(
   envelope: PublicationEnvelope,
@@ -531,6 +563,14 @@ export function buildVerdictPublishInput(
     mode: "review_verdict",
     reviewMarkdown,
     verdict,
+    // The policy the RUN resolved (engine provenance), or the v3 contract
+    // default when the run directory could not disclose it. This route has
+    // no input channel that could steer the engine to a different policy —
+    // the execution request carries no override and the worker's stage env
+    // resolves to this same shipped default — so an undisclosed policy can
+    // only mean the default, never a legacy opt-out that would drop the
+    // findings table this body is the findings' only channel through.
+    verdictPolicy: fields.verdictPolicy ?? "strict",
     analysisEngine: envelope.analysisEngine,
     baseSha: target.baseSha,
     headSha: target.headSha,
@@ -581,33 +621,73 @@ export function buildVerdictPublishInput(
   };
 }
 
-/** The ambiguous-write probe (#1926 AC: "ambiguous write results handled
- * explicitly"): a createReview request whose RESPONSE was lost may still have
- * LANDED a native review. Before a retry submits again, this scans the PR's
- * reviews for one whose body carries this publication's own handoff block —
- * the managed anchor plus this envelope's frozen review id and head sha. A
- * hit proves an earlier attempt published THIS review (the id is generated
- * once per envelope), so the retry reports it instead of duplicating.
- * A read failure or an incomplete list is NOT proof of absence — the caller
- * must treat null as "unknown", and submitting again stays the conservative
- * move (a duplicate advisory/comment is recoverable; a never-published verdict
- * is not what the queue's terminal settlement can fix). */
+/** Outcome of the ambiguous-write probe: `landed` names the review this
+ * publication already wrote; `absent` is a PROVEN absence (a complete
+ * listing, read under an authenticated publisher identity, carrying no
+ * review of ours for this head); `unknown` is everything else — an
+ * unreadable/incomplete listing or an unresolvable publisher identity —
+ * which is NOT proof of anything and must never be read as absence. */
+export type NativeWriteProbe =
+  | { readonly kind: "landed"; readonly review: PublishReviewRef }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+/** Select the review this publication already landed: a review is adopted
+ * ONLY when (a) its body's FIRST anchored handoff block strictly parses and
+ * names exactly this review id at exactly this head (the parsed document,
+ * never body substrings — a look-alike substring is not this publication),
+ * AND (b) the forge attributes it to the authenticated publisher identity
+ * (the same owner-provenance rule the sticky-comment upsert and the
+ * #1116 carry-marker authority apply — content the publisher cannot prove
+ * its own is never adopted as its own). */
 export function findPublishedNativeReview(
   reviews: readonly PublishReviewRef[],
   reviewId: string,
   headSha: string,
+  owner: TrustedOwnerIdentity,
 ): PublishReviewRef | null {
-  const reviewIdToken = `"review_id":"${reviewId}"`;
-  const headToken = `"head_sha":"${headSha}"`;
   for (const review of reviews) {
     if (typeof review.body !== "string") continue;
-    if (review.body.includes(REVIEW_HANDOFF_ANCHOR)
-      && review.body.includes(reviewIdToken)
-      && review.body.includes(headToken)) {
-      return review;
-    }
+    const handoff = parseReviewHandoffBlock(review.body);
+    if (handoff === null) continue;
+    if (handoff.review_id !== reviewId) continue;
+    if (!handoffMatchesHead(handoff, headSha)) continue;
+    if (!ownerMatchesIdentity(review.user, owner)) continue;
+    return review;
   }
   return null;
+}
+
+/** Run the ambiguous-write probe against the forge. Both reads are
+ * fail-closed: `listReviews` throws unless the listing is COMPLETE (its own
+ * contract), and the publisher identity is proven through the platform
+ * seam's authenticated read — a failed or missing identity read yields
+ * `unknown`, never a login-kind guess. Only a completed listing AND a
+ * proven identity together produce `absent`. */
+export async function probePublishedNativeReview(
+  api: PublishPlatformApi,
+  reviewId: string,
+  headSha: string,
+): Promise<NativeWriteProbe> {
+  let reviews: PublishReviewRef[];
+  try {
+    reviews = await api.listReviews();
+  } catch {
+    return { kind: "unknown", reason: "the review listing is unreadable or incomplete" };
+  }
+  let login: string | null = null;
+  try {
+    login = typeof api.authenticatedIdentity === "function"
+      ? await api.authenticatedIdentity()
+      : null;
+  } catch {
+    login = null;
+  }
+  if (login === null || login.trim() === "") {
+    return { kind: "unknown", reason: "the publisher identity could not be authenticated" };
+  }
+  const landed = findPublishedNativeReview(reviews, reviewId, headSha, { kind: "login", login });
+  return landed !== null ? { kind: "landed", review: landed } : { kind: "absent" };
 }
 
 /** One verdict publication through the SHARED publisher. The capability owns

@@ -31,7 +31,7 @@ import {
   executionRunId,
 } from "../src/controller/execution.js";
 import { PUBLICATION_ENVELOPE_SCHEMA } from "../src/controller/publication-envelope.js";
-import { REVIEW_HANDOFF_ANCHOR } from "../src/metadata/markers.js";
+import { renderReviewHandoffBlock, REVIEW_HANDOFF_SCHEMA } from "../src/publish/handoff.js";
 import { InMemoryControlPlaneStore } from "../src/state/index.js";
 import { newJobRecord, withState } from "../src/queue/index.js";
 import type { JobRecord } from "../src/queue/types.js";
@@ -982,7 +982,7 @@ test("#1926: a review_verdict request publishes a native review end to end", asy
 });
 
 test("#1926: a request without the mode field keeps the sticky path", async (t) => {
-  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+  const { fetchImpl } = makeGitHubFetch((call) => {
     if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
     if (call.method === "GET") return { status: 200, body: [] };
@@ -1011,14 +1011,46 @@ test("#1926: a request without the mode field keeps the sticky path", async (t) 
   assert.ok(!publication!.resultPayload.startsWith(`{"schema":"${PUBLICATION_ENVELOPE_SCHEMA}"`));
 });
 
+/** The publisher's authenticated login, as the App identity reads report it. */
+const GITHUB_PUBLISHER_LOGIN = "acme-reviewer[bot]";
+
+/** Rule serving the probe's authenticated-identity read (GraphQL viewer). */
+function publisherIdentity(call: { readonly url: string }): { status: number; body: unknown } | null {
+  return call.url === `${GITHUB_API_BASE}/graphql`
+    ? { status: 200, body: { data: { viewer: { login: GITHUB_PUBLISHER_LOGIN } } } }
+    : null;
+}
+
+/** What a landed verdict publication's body actually looks like: the managed
+ * marker preamble and the fenced `review-handoff/v1` container. */
+function landedHandoffBody(reviewId = "abcd1234", headSha = GITHUB_HEAD_SHA): string {
+  return `${CONTROLLER_STICKY_MARKER}\n\n${renderReviewHandoffBlock(JSON.stringify({
+    schema: REVIEW_HANDOFF_SCHEMA,
+    review_id: reviewId,
+    head_sha: headSha,
+    verdict: "approve",
+    review_result: "clean",
+    required_checks: "none",
+    items: [],
+    items_total: 0,
+    items_truncated: false,
+    unresolved_requirement_ids: [],
+    unresolved_required_checks: [],
+  }))}`;
+}
+
+const REVIEW_WRITES = (calls: readonly GitHubCall[]) =>
+  calls.filter((call) => call.method === "POST" && call.url.includes("/reviews"));
+
 test("#1926: an ambiguous retry adopts the already-landed review instead of duplicating", async () => {
-  const landedBody = [
-    REVIEW_HANDOFF_ANCHOR,
-    JSON.stringify({ review_id: "abcd1234", head_sha: GITHUB_HEAD_SHA }),
-  ].join("\n");
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
     if (call.url.includes("/reviews") && call.method === "GET") {
-      return { status: 200, body: [{ id: 321, body: landedBody }] };
+      return {
+        status: 200,
+        body: [{ id: 321, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
     }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
     return { status: 201, body: { id: 555 } };
@@ -1032,15 +1064,44 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
   });
   assert.equal(published.publicationId, "github-review:321");
   assert.equal(
-    calls.filter((call) => call.method === "POST" && call.url.includes("/reviews")).length,
+    REVIEW_WRITES(calls).length,
     0,
     "the probe found the landed write; nothing was submitted again",
   );
+  assert.ok(
+    calls.some((call) => call.url === `${GITHUB_API_BASE}/graphql`),
+    "the adoption was earned through the authenticated publisher-identity read",
+  );
 });
 
-test("#1926: a retry whose probe finds nothing still submits (unknown is not absence)", async () => {
+test("#1941: a loose handoff substring is not a landed write — a wrong owner is not adopted either", async () => {
+  // One look-alike body WITHOUT the fenced container, one fenced container
+  // authored by someone else: neither is this publication, and neither may
+  // the retry adopt. With the listing COMPLETE and the identity PROVEN, the
+  // absence of our own review is proven, so the fresh submit is correct.
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
-    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [
+          {
+            id: 322,
+            body: [
+              CONTROLLER_STICKY_MARKER,
+              JSON.stringify({ review_id: "abcd1234", head_sha: GITHUB_HEAD_SHA }),
+            ].join("\n"),
+            user: { login: GITHUB_PUBLISHER_LOGIN },
+          },
+          {
+            id: 323,
+            body: landedHandoffBody(),
+            user: { login: "copycat" },
+          },
+        ],
+      };
+    }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
     return { status: 201, body: { id: 557 } };
   });
@@ -1052,6 +1113,53 @@ test("#1926: a retry whose probe finds nothing still submits (unknown is not abs
     retry: true,
   });
   assert.equal(published.publicationId, "github-review:557");
+  assert.equal(REVIEW_WRITES(calls).length, 1, "the review was written once, as its own publication");
+});
+
+test("#1941: a retry whose listing is unreadable or incomplete defers — it never resubmits blind", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return { status: 500, body: { message: "server error" } };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 561 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: true,
+    }),
+    /retry deferred: the review listing is unreadable or incomplete/,
+  );
+  assert.equal(
+    REVIEW_WRITES(calls).length,
+    0,
+    "an unknown probe is not absence: the durable publisher retries the whole pass later",
+  );
+});
+
+test("#1941: a retry whose publisher identity is unreadable defers — an unproven owner proves nothing", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url === `${GITHUB_API_BASE}/graphql`) return { status: 200, body: { data: {} } };
+    if (call.url === `${GITHUB_API_BASE}/user`) return { status: 401, body: { message: "Bad credentials" } };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 562 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: true,
+    }),
+    /retry deferred: the publisher identity could not be authenticated/,
+  );
+  assert.equal(REVIEW_WRITES(calls).length, 0);
 });
 
 test("#1926: a fork run publishes its withheld approval as COMMENT (engine disposition)", async () => {
@@ -1146,4 +1254,207 @@ test("#1926: a moved head supersedes the verdict write and stays retryable", asy
     }),
     /superseded/,
   );
+});
+
+test("#1941: a request_changes verdict publishes its structured findings in the review body", async () => {
+  // The controller route publishes no inline comments (no diff rides the
+  // envelope), so the body's strict findings table is the ONLY channel the
+  // structured findings have on a native surface — the engine's recorded
+  // verdict policy must keep it rendered.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 564 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire({
+      review: {
+        verdict: "request_changes",
+        review_markdown: "Do not ship this.\n",
+        findings: [{ severity: "blocker", message: "Trusts the unauthenticated header", path: "src/handler.ts", line: 42 }],
+      },
+      final_disposition: {
+        kind: "request_changes",
+        reason: "blocker_proven",
+        nativeEvent: "REQUEST_CHANGES",
+        blockerProven: true,
+        approvalCertified: false,
+        materialUnknowns: [],
+        advisoryDiagnostics: [],
+        recommendation: "rec",
+        statement: "stmt",
+      },
+    }),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "github-review:564");
+  const post = REVIEW_WRITES(calls)[0]!;
+  const body = JSON.parse(post.body!) as Record<string, unknown>;
+  assert.equal(body.event, "REQUEST_CHANGES");
+  const reviewBody = String(body.body);
+  assert.ok(reviewBody.includes("### Findings"), "the strict state block renders the findings table");
+  assert.ok(reviewBody.includes("Trusts the unauthenticated header"));
+  assert.deepEqual(body.comments ?? [], [], "the verdict route still publishes no inline comments");
+});
+
+test("#1941: incomplete and unavailable dispositions never produce an APPROVE event", async () => {
+  const withheldDispositions = [
+    {
+      kind: "incomplete",
+      reason: "material_unknown",
+      nativeEvent: "COMMENT",
+      blockerProven: false,
+      approvalCertified: false,
+      materialUnknowns: [{
+        code: "unverified_blocking_claim",
+        ruledBy: "deterministic",
+        materiality: "material",
+        subject: "model-verdict",
+      }],
+      advisoryDiagnostics: [],
+      recommendation: "rec",
+      statement: "stmt",
+    },
+    {
+      kind: "unavailable",
+      reason: "review_failed",
+      nativeEvent: "COMMENT",
+      blockerProven: false,
+      approvalCertified: false,
+      materialUnknowns: [],
+      advisoryDiagnostics: [],
+      recommendation: "rec",
+      statement: "stmt",
+    },
+  ] as const;
+  for (const disposition of withheldDispositions) {
+    const { fetchImpl, calls } = makeGitHubFetch((call) => {
+      if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+      if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+      return { status: 201, body: { id: 565 } };
+    });
+    const composed = githubCompose(fetchImpl);
+    await composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire({
+        review: { verdict: "approve", review_markdown: "Looks fine.\n", findings: [] },
+        final_disposition: disposition,
+      }),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    });
+    const post = REVIEW_WRITES(calls)[0]!;
+    const body = JSON.parse(post.body!) as Record<string, unknown>;
+    assert.equal(
+      body.event,
+      "COMMENT",
+      `a ${disposition.kind}/${disposition.reason} disposition withholds the native approval`,
+    );
+  }
+});
+
+// ── #1941: the same verdict route on the Forgejo family (shared publisher) ─
+
+const FORGEJO_BASE = "https://forgejo.example";
+const FORGEJO_HEAD_SHA = GITHUB_HEAD_SHA;
+const forgejoPrBody = {
+  id: 55,
+  number: 7,
+  head: { sha: FORGEJO_HEAD_SHA, repo: { full_name: "acme/widgets" } },
+  base: { sha: "ffff0000ffff0000ffff0000ffff0000ffff0000", repo: { full_name: "acme/widgets" } },
+};
+
+function makeForgejoCompose(fetchImpl: FetchLike) {
+  return composeForgeCapability({
+    platform: "forgejo",
+    endpoint: FORGEJO_BASE,
+    workspaceCacheRoot: "/tmp/unused-cache",
+    forgejoToken: "forgejo-token-value",
+    fetchImpl,
+  });
+}
+
+function forgejoJob(): ReviewJob {
+  return {
+    repoFullName: "acme/widgets",
+    prNumber: 7,
+    installationId: "",
+  } as unknown as ReviewJob;
+}
+
+test("#1941: the Forgejo verdict route renders the same strict body as the shared publisher", async () => {
+  const reviewWrites: { body: string; event: string }[] = [];
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/v1/user") {
+      return Response.json({ login: "review-bot" });
+    }
+    if (url.pathname === "/api/v1/repos/acme/widgets/pulls/7") return Response.json(forgejoPrBody);
+    if (url.pathname.endsWith("/reviews") && (init?.method ?? "GET") === "GET") return Response.json([]);
+    if ((init?.method ?? "GET") === "GET") return Response.json([]);
+    const payload = JSON.parse(String(init?.body)) as { body?: string; event?: string };
+    reviewWrites.push({ body: payload.body ?? "", event: payload.event ?? "" });
+    return Response.json({ id: 801 }, { status: 201 });
+  };
+  const composed = makeForgejoCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: forgejoJob(),
+    resultPayload: verdictEnvelopeWire({
+      review: {
+        verdict: "request_changes",
+        review_markdown: "Do not ship this.\n",
+        findings: [{ severity: "major", message: "Unbounded retry on the forge write", path: "src/a.ts", line: 3 }],
+      },
+      final_disposition: {
+        kind: "request_changes",
+        reason: "blocker_proven",
+        nativeEvent: "REQUEST_CHANGES",
+        blockerProven: true,
+        approvalCertified: false,
+        materialUnknowns: [],
+        advisoryDiagnostics: [],
+        recommendation: "rec",
+        statement: "stmt",
+      },
+    }),
+    resultHeadSha: FORGEJO_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "forgejo-review:801");
+  const written = reviewWrites[0]!;
+  assert.equal(written.event, "REQUEST_CHANGES");
+  assert.ok(
+    written.body.includes("### Findings"),
+    "the same shared publisher renders the structured findings table on the Gitea family too",
+  );
+  assert.ok(written.body.includes("Unbounded retry on the forge write"));
+});
+
+test("#1941: the Forgejo retry probe adopts its own landed review via the /user identity", async () => {
+  const writes: string[] = [];
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    if (url.pathname === "/api/v1/user") return Response.json({ login: "review-bot" });
+    if (url.pathname === "/api/v1/repos/acme/widgets/pulls/7") return Response.json(forgejoPrBody);
+    if (url.pathname.endsWith("/reviews") && method === "GET") {
+      return Response.json([
+        { id: 810, body: landedHandoffBody(), user: { login: "review-bot" }, state: "COMMENT" },
+      ]);
+    }
+    if (method !== "GET") writes.push(`${method} ${url.pathname}`);
+    return Response.json({ id: 811 }, { status: 201 });
+  };
+  const composed = makeForgejoCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: forgejoJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: FORGEJO_HEAD_SHA,
+    retry: true,
+  });
+  assert.equal(published.publicationId, "forgejo-review:810");
+  assert.deepEqual(writes, [], "the landed write was adopted; nothing was submitted again");
 });

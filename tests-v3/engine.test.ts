@@ -1698,6 +1698,7 @@ test("review-request.json records the folded admission identity on an Action-pat
     assert.equal(provenance.is_fork_pr, "false", "the fork flag is the admission-derived one, not the empty request value");
     assert.equal(provenance.platform, "github", "the platform is the admission-resolved one, not the empty request value");
     assert.equal(provenance.forgejo_api_url, "", "the Forgejo URL is admission's effective value");
+    assert.equal(provenance.verdict_policy, "strict", "#1941: the artifact records the EFFECTIVE policy (here the contract default)");
   } finally { await server.close(); f.cleanup(); }
 });
 
