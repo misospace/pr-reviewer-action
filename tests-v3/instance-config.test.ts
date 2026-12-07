@@ -651,6 +651,19 @@ test("unknown-profile-policy is explicit and bounded", () => {
   expectError({ ...baseInstance(), "unknown-profile-policy": "invent" }, "must be 'reject' or 'fallback_default'");
 });
 
+test("#1926: review-delivery-mode is a closed set and defaults to sticky_comment", () => {
+  assert.equal(validate(baseInstance()).reviewDeliveryMode, "sticky_comment");
+  assert.equal(
+    validate({ ...baseInstance(), "review-delivery-mode": "review_verdict" }).reviewDeliveryMode,
+    "review_verdict",
+  );
+  expectError(
+    { ...baseInstance(), "review-delivery-mode": "invent" },
+    "must be 'sticky_comment' or 'review_verdict'",
+  );
+  expectError({ ...baseInstance(), "review-delivery-mode": true }, "must be 'sticky_comment' or 'review_verdict'");
+});
+
 test("reviewer defaults may only set the repo-configurable envelope, with contract-valid values", () => {
   const ok = validate({ ...baseInstance(), "reviewer-defaults": { "inline-findings-max": 5, "review-verbosity": "concise" } });
   assert.deepEqual({ ...ok.reviewerDefaults }, { "inline-findings-max": "5", "review-verbosity": "concise" });

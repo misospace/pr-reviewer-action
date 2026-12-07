@@ -41,6 +41,7 @@
  */
 
 import { parse as parseYaml } from "yaml";
+import type { ReviewDeliveryMode } from "../executor/types.js";
 import { parseGitLabProjectPath } from "../platform/repo-ref.js";
 import { normalizeGitLabProjectPath } from "../platform/repo-identity.js";
 import { forgeWireFamily, isForgeId, type ForgeId } from "../platform/resolve.js";
@@ -292,6 +293,11 @@ export interface InstanceConfig {
   readonly allowRepoPolicyOverrides: boolean;
   readonly queue: InstanceQueue;
   readonly storage: InstanceStorage;
+  /** How completed reviews are delivered (#1926): the fenced sticky
+   * comment (default) or the review's own verdict as a native forge
+   * review event. Stamped onto every execution request this instance
+   * builds; already-queued generations keep the mode they were built with. */
+  readonly reviewDeliveryMode: ReviewDeliveryMode;
 }
 
 function fail(path: string, why: string): never {
@@ -814,6 +820,7 @@ export function validateInstanceConfig(value: unknown, contract: ActionContract)
       "executor-profiles", "default-executor-profile", "evidence-profiles", "default-evidence-profile",
       "namespace-policies",
       "adoption", "reviewer-defaults", "allow-repo-policy-overrides", "queue", "storage",
+      "review-delivery-mode",
     ],
     "instance config",
   );
@@ -822,6 +829,14 @@ export function validateInstanceConfig(value: unknown, contract: ActionContract)
   if (unknownProfilePolicy !== "reject" && unknownProfilePolicy !== "fallback_default") {
     fail("instance config.unknown-profile-policy", "must be 'reject' or 'fallback_default'");
   }
+  // #1926: how completed reviews reach the forge. It becomes the durable
+  // execution request's `reviewDeliveryMode` at build time, so a flip
+  // affects only reviews queued after it (see `readExecutionDeliveryMode`).
+  const reviewDeliveryModeRaw = root["review-delivery-mode"] ?? "sticky_comment";
+  if (reviewDeliveryModeRaw !== "sticky_comment" && reviewDeliveryModeRaw !== "review_verdict") {
+    fail("instance config.review-delivery-mode", "must be 'sticky_comment' or 'review_verdict'");
+  }
+  const reviewDeliveryMode = reviewDeliveryModeRaw as ReviewDeliveryMode;
   const modelProfilesRaw = root["model-profiles"] === undefined ? undefined : root["model-profiles"];
   if (!Array.isArray(modelProfilesRaw) || modelProfilesRaw.length === 0) {
     fail("instance config.model-profiles", "must be a non-empty list — operator mode always needs at least one model profile");
@@ -896,6 +911,7 @@ export function validateInstanceConfig(value: unknown, contract: ActionContract)
     allowRepoPolicyOverrides: root["allow-repo-policy-overrides"] === undefined ? false : booleanAt(root["allow-repo-policy-overrides"], "instance config.allow-repo-policy-overrides"),
     queue,
     storage,
+    reviewDeliveryMode,
   });
 }
 

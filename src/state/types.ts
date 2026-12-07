@@ -85,8 +85,22 @@ export const PUBLICATION_HISTORY_CAP = 32;
 /** Maximum length of a publication record's durable result payload.
  * Bounded by the forge write it replays (a GitHub issue comment body is
  * capped at 65536 characters), so a payload the publisher could never
- * send is never persisted. */
+ * send is never persisted. The ONE exception is the self-describing
+ * verdict-publication envelope (#1926, `PUBLICATION_ENVELOPE_SCHEMA`):
+ * its replay renders through the shared publisher (a native review whose
+ * body has its own boundary, #1554), never inside one comment, so the
+ * comment ceiling cannot bind it — it gets its own explicit ceiling,
+ * bounded so a payload stays an auditable row rather than a blob store. */
 export const PUBLICATION_PAYLOAD_MAX_CHARS = 65536;
+
+/** The schema tag of the verdict-publication envelope (#1926) whose payload
+ * may use `PUBLICATION_ENVELOPE_MAX_CHARS`. Defined here (next to the rule
+ * it unlocks) and re-exported by `src/controller/publication-envelope.ts`,
+ * which owns the document. */
+export const PUBLICATION_ENVELOPE_SCHEMA = "pr-reviewer-publication/v1";
+
+/** Maximum length of a verdict-publication envelope payload (#1926). */
+export const PUBLICATION_ENVELOPE_MAX_CHARS = 262_144;
 
 function isBoundedString(value: unknown, max: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max;
@@ -697,7 +711,7 @@ export function validatePublication(value: unknown): PublicationRecord | null {
   if (lastError === null) return null;
   const resultHeadSha = shaOrEmpty(value["resultHeadSha"]);
   if (resultHeadSha === null) return null;
-  const resultPayload = identifier(value["resultPayload"], PUBLICATION_PAYLOAD_MAX_CHARS);
+  const resultPayload = identifier(value["resultPayload"], PUBLICATION_ENVELOPE_MAX_CHARS);
   if (resultPayload === null) return null;
   // The payload is the CANONICAL JSON encoding of the normalized review
   // result — parseability is part of the contract, not an optimization, and
@@ -712,6 +726,17 @@ export function validatePublication(value: unknown): PublicationRecord | null {
     return null;
   }
   if (!isPlainObject(parsedPayload)) return null;
+  // #1926: the ceiling is decided on the PARSED schema tag, not on the raw
+  // length: only the self-describing verdict-publication envelope (whose
+  // replay renders through the shared publisher, never as one fenced
+  // comment) may exceed the comment ceiling. Everything else — including a
+  // document that merely mentions the tag — keeps `PUBLICATION_PAYLOAD_MAX_CHARS`
+  // exactly as before, so a sticky-replay payload can never grow past the
+  // comment the publisher renders around it.
+  if (parsedPayload["schema"] !== PUBLICATION_ENVELOPE_SCHEMA
+    && resultPayload.length > PUBLICATION_PAYLOAD_MAX_CHARS) {
+    return null;
+  }
   // Canonical-encoding requirement (structural): the durable bytes must be
   // EXACTLY the canonical JSON encoding of the object parsed from them (the
   // one definition shared with the secret-shape detector). The parse is lossy

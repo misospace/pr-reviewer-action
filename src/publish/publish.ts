@@ -260,6 +260,11 @@ export interface PublishResult {
    * a commit_id, so head binding rests on the pre-submission exact-head
    * guard plus the consumer's own head comparison. */
   native?: { event: NativeReviewEvent; submitted: boolean; fellBack?: true };
+  /** #1926: the forge-assigned id of the native review this publication
+   * created (verdict submission or inline-findings review), when the forge
+   * reported one. The operator controller records it as the durable
+   * publication id; comment-only publications leave it absent. */
+  nativeReviewId?: number | string;
 }
 
 /** (#1161) The only two verdicts that can carry a native review event. A
@@ -3147,5 +3152,9 @@ export async function publishReview(
     ...(outcomes !== undefined ? { outcomes } : {}),
     // #1576: the verdict-bearing native submission record, when one landed.
     ...(nativeSubmission !== undefined ? { native: nativeSubmission } : {}),
+    // #1926: the replacement-checkpoint review id, surfaced for callers
+    // that record the forge publication id (it exists exactly when a
+    // native review carrying this body landed).
+    ...(nativeReviewId !== undefined ? { nativeReviewId } : {}),
   };
 }

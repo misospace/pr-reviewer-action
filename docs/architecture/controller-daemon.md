@@ -126,6 +126,24 @@ a forge-specific CLI.
   JSON. The `result.json` file beside it is the execution wrapper, and
   the publisher never publishes it. A payload that is not canonical JSON,
   or that carries a secret shape, is refused.
+- **Verdict delivery is a durable, self-describing payload (#1926).** When
+  the instance config selects `review-delivery-mode: review_verdict`, the
+  execution request envelope carries that mode AND the minting event's fork
+  derivation; the worker gives the engine `publish-mode: review_verdict` so
+  the run directory holds a verdict-bearing disposition, and the publisher
+  composes a `pr-reviewer-publication/v1` envelope (review artifact + the
+  Action's own `runDirPublicationFields` derivation read through a
+  containment-proving no-follow reader + strict disposition + a frozen
+  review id). The payload is self-describing: the capability renders a
+  tagged envelope through the shared publisher as a native review bound to
+  the exact head, and an untagged legacy payload keeps the sticky comment
+  exactly as before (including its comment-ceiling rules — the envelope
+  ceiling in `validatePublication` unlocks ONLY for the top-level schema
+  tag). A tagged payload that fails strict parsing is a terminal refusal,
+  never a re-guess; a retry of a pending record first probes the PR's
+  reviews for this envelope's own handoff (review id + head sha) so an
+  ambiguous landed write is adopted instead of duplicated; a superseded
+  head throws so the gate settles it terminally on the next pass.
 - **The durable-result comment never exceeds the forge comment ceiling
   (#1558).** The forge-capability renderer wraps the payload in the sticky
   marker and a fence, and the forge REFUSES (never trims) a body over its

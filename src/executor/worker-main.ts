@@ -446,6 +446,19 @@ export async function workerMain(
   if (modelCredentialMaterial !== "") {
     engineInputs["ai-api-key"] = modelCredentialMaterial;
   }
+  // #1926: a verdict-delivery request makes the engine compute the
+  // verdict-bearing final disposition (head-bound publication, native
+  // event, certification) for the controller's publication envelope to
+  // carry. Like the model selection above, the decision travels on the
+  // durable envelope — publication re-reads the same request file, so a
+  // config flip can never split one run's engine half from its publish
+  // half. Sticky mode sets nothing: the engine default IS the sticky
+  // scalar behavior. The worker still never publishes (that stays
+  // controller-side); the mode only changes WHAT the run-dir artifacts
+  // prove.
+  if (request.reviewDeliveryMode === "review_verdict") {
+    engineInputs["publish-mode"] = "review_verdict";
+  }
 
   // The forge-read ambient (#1484): the engine performs the review's forge
   // READS (admission-stage env validation, the authentication and
@@ -498,7 +511,12 @@ export async function workerMain(
     prNumber: String(request.prNumber),
     headSha: request.headSha,
     baseRef: request.baseSha,
-    isForkPr: "",
+    // #1926: the envelope's fork derivation reaches the engine's own
+    // ambient here (the Action supplies it as `IS_FORK_PR` from the event;
+    // the worker has no forge ambient). Absent fails closed AS a fork
+    // inside the engine — a review can then never certify a cross-
+    // repository approval, which is the conservative answer.
+    isForkPr: request.forkPr === undefined ? "" : request.forkPr ? "true" : "false",
     platform: request.platform,
     // The envelope carries the non-secret forge API base (#1433/#1348): "" is
     // the GitHub default and the engine's admission applies `||`, so the

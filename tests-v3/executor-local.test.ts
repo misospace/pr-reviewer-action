@@ -1452,6 +1452,40 @@ test("validateExecutionRequest accepts profiles.evidence \"\" — 'no providers'
   );
 });
 
+test("#1926: validateExecutionRequest carries an optional boolean forkPr", () => {
+  const { request } = makeRequest();
+  const valid = JSON.parse(JSON.stringify(request));
+  assert.equal("forkPr" in validateExecutionRequest(valid), false);
+  assert.equal(validateExecutionRequest({ ...valid, forkPr: true }).forkPr, true);
+  assert.equal(validateExecutionRequest({ ...valid, forkPr: false }).forkPr, false);
+  for (const bad of ["true", "false", 1, 0, null]) {
+    assert.throws(
+      () => validateExecutionRequest({ ...valid, forkPr: bad }),
+      /forkPr/,
+    );
+  }
+});
+
+test("#1926: validateExecutionRequest carries an optional reviewDeliveryMode", () => {
+  const { request } = makeRequest();
+  const valid = JSON.parse(JSON.stringify(request));
+  assert.equal("reviewDeliveryMode" in validateExecutionRequest(valid), false);
+  assert.equal(
+    validateExecutionRequest({ ...valid, reviewDeliveryMode: "review_verdict" }).reviewDeliveryMode,
+    "review_verdict",
+  );
+  assert.equal(
+    validateExecutionRequest({ ...valid, reviewDeliveryMode: "sticky_comment" }).reviewDeliveryMode,
+    "sticky_comment",
+  );
+  for (const bad of ["verdict", "", null, 1, true]) {
+    assert.throws(
+      () => validateExecutionRequest({ ...valid, reviewDeliveryMode: bad }),
+      /reviewDeliveryMode/,
+    );
+  }
+});
+
 test("validateExecutionRequest accepts an optional valid sharedGroupId and refuses malformed ones (#1631)", () => {
   const { request } = makeRequest();
   const valid = JSON.parse(JSON.stringify(request));

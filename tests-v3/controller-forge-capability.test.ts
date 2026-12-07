@@ -25,10 +25,13 @@ import { buildGitLabCloneCredential } from "../src/ingress/clone-credentials.js"
 import { mirrorDirName } from "../src/acquisition/mirror.js";
 import { createDurablePublisher } from "../src/controller/publication.js";
 import {
+  executionRequestPath,
   executionResultPath,
   executionRunDir,
   executionRunId,
 } from "../src/controller/execution.js";
+import { PUBLICATION_ENVELOPE_SCHEMA } from "../src/controller/publication-envelope.js";
+import { REVIEW_HANDOFF_ANCHOR } from "../src/metadata/markers.js";
 import { InMemoryControlPlaneStore } from "../src/state/index.js";
 import { newJobRecord, withState } from "../src/queue/index.js";
 import type { JobRecord } from "../src/queue/types.js";
@@ -199,7 +202,11 @@ function githubJob(overrides: Record<string, unknown> = {}): ReviewJob {
   } as unknown as ReviewJob;
 }
 
-const prBody = { id: 991, head: { sha: GITHUB_HEAD_SHA }, base: { sha: "ffff0000ffff0000ffff0000ffff0000ffff0000" } };
+const prBody = {
+  id: 991,
+  head: { sha: GITHUB_HEAD_SHA, repo: { full_name: "acme/private-thing" } },
+  base: { sha: "ffff0000ffff0000ffff0000ffff0000ffff0000", repo: { full_name: "acme/private-thing" } },
+};
 
 test("the GitHub currentHeadSha reads with the installation credential, not unauthenticated (#1780)", async () => {
   const { fetchImpl, calls, prCalls } = makeGitHubFetch(() => ({ status: 200, body: prBody }));
@@ -355,7 +362,7 @@ test("GitHub follow-up reads fail closed without a valid fixed installation", as
 test("the durable publisher publishes a private repository's head through the composed capability (#1780 review)", async (t) => {
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
     if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
-    if (call.url.includes("/pulls/")) return { status: 200, body: prBody };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
     if (call.method === "GET") return { status: 200, body: [] };
     return { status: 201, body: { id: 555 } };
   });
@@ -646,6 +653,8 @@ test("the GitLab durable result is published as one sticky merge-request note (#
   const published = await composed.capability.publish({
     job: gitlabJob(),
     resultPayload: JSON.stringify({ verdict: "issues" }),
+    resultHeadSha: GITLAB_HEAD_SHA,
+    retry: false,
   });
 
   assert.equal(published.publicationId, "gitlab-comment:4242");
@@ -797,5 +806,344 @@ test("the GitLab follow-up reads one note's body (#1677)", async () => {
   assert.ok(
     calls.some((call) => call.url.includes("/merge_requests/7/notes")),
     "the note is read through its merge request",
+  );
+});
+
+// ── #1926: verdict delivery through the shared publisher ─────────────────
+
+const APPROVE_DISPOSITION_BODY = {
+  kind: "approve",
+  reason: "approval_certified",
+  nativeEvent: "APPROVE",
+  blockerProven: false,
+  approvalCertified: true,
+  materialUnknowns: [],
+  advisoryDiagnostics: [],
+  recommendation: "rec",
+  statement: "stmt",
+};
+
+function verdictEnvelopeWire(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    schema: PUBLICATION_ENVELOPE_SCHEMA,
+    review_id: "abcd1234",
+    review: { verdict: "approve", review_markdown: "Ship it.\n", findings: [] },
+    final_disposition: APPROVE_DISPOSITION_BODY,
+    analysis_engine: "test-model",
+    fields: { required_checks: "none", incomplete_reason: "none" },
+    ...overrides,
+  });
+}
+
+function verdictRunDir(runsRoot: string, jobId: string, attempt: number, request: Record<string, unknown>): void {
+  const runDir = executionRunDir(runsRoot, jobId, attempt);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "review.json"), JSON.stringify({
+    verdict: "approve",
+    review_markdown: "Ship it.\n",
+    findings: [],
+  }), "utf8");
+  writeFileSync(join(runDir, "analysis_engine.txt"), "test-model\n", "utf8");
+  writeFileSync(join(runDir, "final-disposition.json"), JSON.stringify(APPROVE_DISPOSITION_BODY), "utf8");
+  writeFileSync(join(runDir, "review-coverage.json"), JSON.stringify({
+    version: 1,
+    tool_loop_ran: false,
+    required_checks: "none",
+    incomplete_reason: "none",
+  }), "utf8");
+  writeFileSync(executionResultPath(runsRoot, jobId, attempt), JSON.stringify({
+    status: "completed",
+    runId: executionRunId(jobId, attempt),
+    jobId,
+    resultHeadSha: GITHUB_HEAD_SHA,
+    failureCategory: "",
+    failureMessage: "",
+    resultArtifactPath: join(runDir, "review.json"),
+    diagnostics: "",
+    artifactPaths: [],
+    resourceMs: 12,
+    observedAtMs: 4000,
+  }), "utf8");
+  writeFileSync(executionRequestPath(runsRoot, jobId, attempt), JSON.stringify(request), "utf8");
+}
+
+function verdictExecutionRequest(runsRoot: string, jobId: string, attempt: number): Record<string, unknown> {
+  const runDir = executionRunDir(runsRoot, jobId, attempt);
+  return {
+    jobId,
+    runId: executionRunId(jobId, attempt),
+    attempt,
+    kind: "review",
+    platform: "github",
+    forgeApiUrl: GITHUB_API_BASE,
+    repoFullName: "acme/private-thing",
+    prNumber: 7,
+    headSha: GITHUB_HEAD_SHA,
+    baseSha: prBody.base.sha,
+    deadlineAtMs: 0,
+    workspace: {
+      rootPath: "/tmp/unused-workspace",
+      headSha: GITHUB_HEAD_SHA,
+      mergeBaseSha: prBody.base.sha,
+      platform: "github",
+      repoFullName: "acme/private-thing",
+      createdAtMs: 0,
+    },
+    profiles: { executor: "default", model: "m", evidence: "default" },
+    modelSelection: { baseUrl: "https://model.invalid/v1", modelId: "wire-model", apiFormat: "openai" },
+    credentials: [],
+    runDir,
+    requestPath: executionRequestPath(runsRoot, jobId, attempt),
+    resultPath: executionResultPath(runsRoot, jobId, attempt),
+    reviewDeliveryMode: "review_verdict",
+  };
+}
+
+function publishingJobRecord(jobId: string): JobRecord {
+  const job: ReviewJob = Object.freeze({
+    jobId,
+    kind: "review",
+    trigger: "webhook",
+    reason: "synchronize",
+    platform: "github",
+    installationId: GITHUB_INSTALLATION,
+    repoFullName: "acme/private-thing",
+    prNumber: 7,
+    prId: 991,
+    headSha: GITHUB_HEAD_SHA,
+    baseSha: prBody.base.sha,
+    configFingerprint: "ecfg-v1-0123456789abcdef",
+    nonce: "",
+    adoptionEpoch: "",
+    eventReference: "",
+    forgeIntegration: "",
+    fork: false,
+    deadlineAtMs: 0,
+    runId: "",
+  });
+  const started = {
+    ...withState(
+      withState(newJobRecord(job, 1000, 0), "starting", 1000),
+      "running",
+      1000,
+    ),
+    attempt: 1,
+  };
+  return { ...withState(started, "publishing", 2000), resultHeadSha: GITHUB_HEAD_SHA };
+}
+
+test("#1926: a review_verdict request publishes a native review end to end", async (t) => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.method === "GET") return { status: 200, body: [] };
+    return { status: 201, body: { id: 555 } };
+  });
+  const composed = githubCompose(fetchImpl);
+
+  const runsRoot = mkdtempSync(join(tmpdir(), "prv-verdict-"));
+  t.after(() => rmSync(runsRoot, { recursive: true, force: true }));
+  const jobId = "job-1";
+  verdictRunDir(runsRoot, jobId, 1, verdictExecutionRequest(runsRoot, jobId, 1));
+
+  const store = new InMemoryControlPlaneStore();
+  const publisher = createDurablePublisher({
+    store,
+    forge: composed.capability,
+    currentHeadSha: (headJob) => composed.capability.currentHeadSha(headJob),
+    runsRoot,
+    now: () => 5000,
+  });
+
+  assert.equal((await publisher.publish(publishingJobRecord(jobId))).kind, "published");
+
+  const publication = await store.getPublication(jobId);
+  assert.notEqual(publication, null);
+  assert.equal(publication!.publicationState, "published");
+  assert.ok(
+    publication!.resultPayload.startsWith(`{"schema":"${PUBLICATION_ENVELOPE_SCHEMA}"`),
+    "the durable payload is the self-describing envelope, not the bare artifact",
+  );
+  assert.equal(publication!.publicationId, "github-review:555");
+
+  const nativeWrites = calls.filter(
+    (call) => call.method === "POST" && call.url.endsWith("/repos/acme/private-thing/pulls/7/reviews"),
+  );
+  assert.equal(nativeWrites.length, 1, "one native review write reached the forge");
+  const body = JSON.parse(nativeWrites[0]!.body!) as Record<string, unknown>;
+  assert.equal(body.event, "APPROVE", "the certified disposition becomes the native event");
+  assert.equal(body.commit_id, GITHUB_HEAD_SHA, "the review binds the exact reviewed head");
+  assert.equal(
+    calls.filter((call) => call.method === "POST" && call.url.includes("/issues/7/comments")).length,
+    0,
+    "no sticky comment was written in verdict mode",
+  );
+});
+
+test("#1926: a request without the mode field keeps the sticky path", async (t) => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.method === "GET") return { status: 200, body: [] };
+    return { status: 201, body: { id: 556 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const runsRoot = mkdtempSync(join(tmpdir(), "prv-sticky-mode-"));
+  t.after(() => rmSync(runsRoot, { recursive: true, force: true }));
+  const jobId = "job-1";
+  const request = verdictExecutionRequest(runsRoot, jobId, 1);
+  delete request.reviewDeliveryMode;
+  verdictRunDir(runsRoot, jobId, 1, request);
+
+  const store = new InMemoryControlPlaneStore();
+  const publisher = createDurablePublisher({
+    store,
+    forge: composed.capability,
+    currentHeadSha: (headJob) => composed.capability.currentHeadSha(headJob),
+    runsRoot,
+    now: () => 5000,
+  });
+  assert.equal((await publisher.publish(publishingJobRecord(jobId))).kind, "published");
+
+  const publication = await store.getPublication(jobId);
+  assert.equal(publication!.publicationId, "github-comment:556");
+  assert.ok(!publication!.resultPayload.startsWith(`{"schema":"${PUBLICATION_ENVELOPE_SCHEMA}"`));
+});
+
+test("#1926: an ambiguous retry adopts the already-landed review instead of duplicating", async () => {
+  const landedBody = [
+    REVIEW_HANDOFF_ANCHOR,
+    JSON.stringify({ review_id: "abcd1234", head_sha: GITHUB_HEAD_SHA }),
+  ].join("\n");
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return { status: 200, body: [{ id: 321, body: landedBody }] };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 555 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: true,
+  });
+  assert.equal(published.publicationId, "github-review:321");
+  assert.equal(
+    calls.filter((call) => call.method === "POST" && call.url.includes("/reviews")).length,
+    0,
+    "the probe found the landed write; nothing was submitted again",
+  );
+});
+
+test("#1926: a retry whose probe finds nothing still submits (unknown is not absence)", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 557 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: true,
+  });
+  assert.equal(published.publicationId, "github-review:557");
+});
+
+test("#1926: a fork run publishes its withheld approval as COMMENT (engine disposition)", async () => {
+  // The engine cannot certify an approval on a fork, so the envelope it
+  // produces carries the approval_withheld abstention — the native event
+  // follows the disposition, and the fork never receives an APPROVE.
+  const forkPrBody = {
+    ...prBody,
+    head: { sha: GITHUB_HEAD_SHA, repo: { full_name: "contributor/private-thing" } },
+    base: { sha: prBody.base.sha, repo: { full_name: "acme/private-thing" } },
+  };
+  const withheld = {
+    kind: "incomplete",
+    reason: "approval_withheld",
+    nativeEvent: "COMMENT",
+    blockerProven: false,
+    approvalCertified: false,
+    materialUnknowns: [],
+    advisoryDiagnostics: [],
+    recommendation: "rec",
+    statement: "stmt",
+  };
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: forkPrBody };
+    return { status: 201, body: { id: 558 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire({ final_disposition: withheld }),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "github-review:558");
+  const post = calls.find((call) => call.method === "POST" && call.url.includes("/reviews"))!;
+  const body = JSON.parse(post.body!) as Record<string, unknown>;
+  assert.equal(body.event, "COMMENT");
+});
+
+test("#1926: a certified approval contradicted by the publish-time fork read is refused", async () => {
+  const forkPrBody = {
+    ...prBody,
+    head: { sha: GITHUB_HEAD_SHA, repo: { full_name: "contributor/private-thing" } },
+    base: { sha: prBody.base.sha, repo: { full_name: "acme/private-thing" } },
+  };
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: forkPrBody };
+    return { status: 201, body: { id: 560 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    }),
+    /certified approval contradicts the current fork identity/,
+  );
+  assert.equal(calls.filter((call) => call.method === "POST" && call.url.includes("/reviews")).length, 0);
+});
+
+test("#1926: a corrupt tagged payload is refused, never rendered", async () => {
+  const { fetchImpl } = makeGitHubFetch(() => ({ status: 200, body: prBody }));
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: `{"schema":"${PUBLICATION_ENVELOPE_SCHEMA}","junk":1}`,
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    }),
+    /corrupt verdict-publication envelope/,
+  );
+});
+
+test("#1926: a moved head supersedes the verdict write and stays retryable", async () => {
+  const movedBody = { ...prBody, head: { sha: "9".repeat(40), repo: { full_name: "acme/private-thing" } } };
+  const { fetchImpl } = makeGitHubFetch((call) => {
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/")) return { status: 200, body: movedBody };
+    return { status: 201, body: { id: 559 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    }),
+    /superseded/,
   );
 });

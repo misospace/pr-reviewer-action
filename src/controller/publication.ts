@@ -20,7 +20,12 @@
  * REVIEW artifact — the coordinate the executor's own result contract
  * names (`ExecutionResult.resultArtifactPath`: "path of the worker's
  * structured review-result artifact; the publication layer consumes
- * this, not stdout"). The `result.json` envelope beside it is the
+ * this, not stdout"). Under `review-delivery-mode: review_verdict`
+ * (#1926, decided by the durable REQUEST envelope, not the live config)
+ * the durable payload instead wraps that artifact in the self-describing
+ * `pr-reviewer-publication/v1` envelope (`publication-envelope.ts`) so
+ * the capability can replay it through the SHARED publisher as a native
+ * verdict; untagged payloads keep this historical sticky rendering. The `result.json` envelope beside it is the
  * EXECUTION wrapper (status, correlation identity, artifact path), never
  * the review itself: publishing the wrapper would persist execution
  * metadata where the review belongs. The envelope is therefore READ and
@@ -94,6 +99,7 @@ import type { JobPublisher, PublishDisposition } from "../queue/scheduler.js";
 import type { JobRecord } from "../queue/types.js";
 import { containsSecretShapedContent } from "../context/redact.js";
 import {
+  PUBLICATION_ENVELOPE_MAX_CHARS,
   PUBLICATION_PAYLOAD_MAX_CHARS,
   StateRecordValidationError,
   validatePublication,
@@ -108,23 +114,45 @@ import { proveContained, readBoundedFileNoFollow } from "../executor/paths.js";
 import { durableResultPayloadFitsCeiling } from "./forge-capability.js";
 import {
   MAX_EXECUTION_RESULT_FILE_BYTES,
+  validateExecutionRequest,
   validateExecutionResult,
   type ExecutionResult,
+  type ReviewDeliveryMode,
 } from "../executor/index.js";
 import {
   executionResultPath,
   executionRunId,
   executionRunDir,
+  executionRequestPath,
 } from "./execution.js";
 import { mirrorRunTransition } from "./run-lifecycle.js";
 import { isPlainObject } from "../platform/object.js";
+import {
+  classifyPublicationPayload,
+  composePublicationEnvelope,
+  newPublicationReviewId,
+} from "./publication-envelope.js";
 
 /** The forge write seam the daemon binds from the platform capability.
  * The payload is the durable canonical JSON the record persisted; the
  * capability renders it onto the forge and reports the forge-confirmed
- * publication id. */
+ * publication id.
+ *
+ * #1926: a verdict-publication envelope payload renders through the SHARED
+ * publisher as a native review instead of the fenced sticky comment. The
+ * write therefore needs the exact head the durable result belongs to (the
+ * native review binds `commit_id`), and it needs to know this is NOT the
+ * first pass over a pending record (`retry`): an ambiguous earlier write
+ * (sent, response lost) is resolved by probing for this publication's own
+ * already-landed review BEFORE submitting again — the durable record must
+ * never duplicate a native review, and never clean one up by accident. */
 export interface ForgeWriteCapability {
-  publish(input: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+  publish(input: {
+    readonly job: ReviewJob;
+    readonly resultPayload: string;
+    readonly resultHeadSha: string;
+    readonly retry: boolean;
+  }): Promise<{
     readonly publicationId: string;
   }>;
 }
@@ -185,6 +213,41 @@ type EnvelopeOutcome =
   | { readonly kind: "ok"; readonly result: ExecutionResult }
   | { readonly kind: "transient"; readonly reason: string }
   | { readonly kind: "refused"; readonly reason: string };
+
+/** Convert one I/O-class run-directory read failure (envelope or request
+ * file) into its disposition under the shared consecutive-failure bound
+ * (#1560's contract, generalized to the second controller-owned file the
+ * publish path reads): retry-later while the streak has room, terminal
+ * once it proves the failure will not heal. */
+async function decideRunDirReadFailure(
+  store: ControlPlaneStore,
+  failures: Map<string, number>,
+  runId: string,
+  subject: string,
+  reason: string,
+): Promise<ArtifactOutcome> {
+  const admission = await noteEnvelopeReadFailure(store, failures, runId);
+  if (admission.state === "saturated") {
+    return {
+      kind: "unavailable",
+      reason: boundedDetail(
+        `${subject} is unreadable and read-failure tracking is at its ${String(MAX_TRACKED_ENVELOPE_READ_FAILURES)}-run capacity (last: ${reason})`,
+        256,
+      ),
+    };
+  }
+  if (admission.streak >= MAX_ENVELOPE_READ_ATTEMPTS) {
+    failures.delete(runId);
+    return {
+      kind: "refused",
+      reason: boundedDetail(
+        `${subject} remained unreadable after ${String(MAX_ENVELOPE_READ_ATTEMPTS)} publication attempts (last: ${reason})`,
+        256,
+      ),
+    };
+  }
+  return { kind: "unavailable", reason };
+}
 
 /** Consecutive I/O-class envelope-read failures tolerated for one run
  * before the publication settles terminally (#1560). Generous enough to
@@ -346,6 +409,69 @@ async function readExecutionEnvelope(
   return { kind: "ok", result };
 }
 
+/** Read the delivery mode from the DURABLE execution request envelope
+ * (#1926). The mode is decided at request-build time and rides the
+ * envelope precisely so the publication half of a job agrees with the
+ * engine inputs the worker already ran with: an instance-config flip
+ * between queueing and publishing must not split one generation's two
+ * halves (a `review_verdict` engine run must never publish its
+ * verdict-bearing disposition as a legacy sticky comment, or vice versa).
+ * Absent field = `sticky_comment` — pre-feature request files keep their
+ * exact behavior. The failure taxonomy is #1560's: the controller wrote
+ * this file before launching the worker and never rewrites it, so a
+ * content failure on a fully read file is provably permanent (terminal),
+ * while I/O outcomes join the bounded consecutive-failure streak. */
+async function readExecutionDeliveryMode(
+  runsRoot: string,
+  jobId: string,
+  attempt: number,
+): Promise<
+  | { readonly kind: "ok"; readonly mode: ReviewDeliveryMode }
+  | { readonly kind: "transient"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string }
+> {
+  const runDir = executionRunDir(runsRoot, jobId, attempt);
+  const requestPath = executionRequestPath(runsRoot, jobId, attempt);
+  const proof = await proveContained(runDir, requestPath);
+  if (!proof.contained) {
+    return { kind: "transient", reason: "execution request envelope is not provably contained" };
+  }
+  const read = await readBoundedFileNoFollow(requestPath, MAX_EXECUTION_RESULT_FILE_BYTES);
+  if (read.kind === "missing") {
+    // Absent request envelope reads as `sticky_comment` — the same reading
+    // an absent FIELD has, and never a wider authority: the sticky shape
+    // is the only one that exists without the tag. A GC'd run directory
+    // fails the result-envelope read (which comes first and is bounded)
+    // long before this line; making THIS transient instead would strand a
+    // record whose missing file can never heal. A verdict run that ends up
+    // rendering sticky because its request file vanished is an availability
+    // downgrade, disclosed nowhere else than in the payload it persisted.
+    return { kind: "ok", mode: "sticky_comment" };
+  }
+  if (read.kind === "too-large") {
+    return { kind: "transient", reason: "execution request envelope is too large" };
+  }
+  if (read.kind === "invalid") {
+    return { kind: "transient", reason: "execution request envelope is unreadable" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch {
+    return { kind: "refused", reason: "execution request envelope is not JSON" };
+  }
+  let request: ReturnType<typeof validateExecutionRequest>;
+  try {
+    request = validateExecutionRequest(parsed);
+  } catch {
+    return { kind: "refused", reason: "execution request envelope is invalid" };
+  }
+  if (request.jobId !== jobId || request.runId !== executionRunId(jobId, attempt)) {
+    return { kind: "refused", reason: "execution request envelope belongs to another run" };
+  }
+  return { kind: "ok", mode: request.reviewDeliveryMode ?? "sticky_comment" };
+}
+
 /** Read the worker's structured REVIEW artifact — the coordinate the
  * validated execution result names — and canonicalize it into the
  * durable payload.
@@ -366,13 +492,22 @@ async function readReviewArtifact(
   artifactPath: string,
   runId: string,
   nowMs: number,
+  deliveryMode: ReviewDeliveryMode,
+  reviewId: string,
 ): Promise<ArtifactOutcome> {
   const runDir = executionRunDir(runsRoot, jobId, attempt);
   const proof = await proveContained(runDir, artifactPath);
   if (!proof.contained) {
     return { kind: "unavailable", reason: "review artifact path is not provably contained" };
   }
-  const read = await readBoundedFileNoFollow(artifactPath, PUBLICATION_PAYLOAD_MAX_CHARS);
+  // #1926: in verdict mode the artifact renders through the shared
+  // publisher, never fenced inside one comment, so the read cap is the
+  // envelope ceiling (the composed envelope gets its own exact check
+  // below); sticky mode keeps the comment-derived cap unchanged.
+  const readCap = deliveryMode === "review_verdict"
+    ? PUBLICATION_ENVELOPE_MAX_CHARS
+    : PUBLICATION_PAYLOAD_MAX_CHARS;
+  const read = await readBoundedFileNoFollow(artifactPath, readCap);
   if (read.kind === "missing") {
     return { kind: "unavailable", reason: "worker review artifact is missing" };
   }
@@ -398,6 +533,38 @@ async function readReviewArtifact(
   }
   if (!isPlainObject(parsed)) {
     return { kind: "unavailable", reason: "worker review artifact is not a JSON object" };
+  }
+  if (deliveryMode === "review_verdict") {
+    // #1926: the durable payload is the self-describing verdict-publication
+    // envelope — the review artifact plus the run-dir-derived disposition
+    // and gating fields (the SAME `runDirPublicationFields` the Action
+    // reads) plus the review id that binds the native-write probe. The
+    // comment ceiling, the marker fences, and the sticky-thread lookup
+    // never apply to it; the envelope's own ceiling is enforced inside
+    // `composePublicationEnvelope` on the exact canonical bytes. Terminal
+    // for the same #1558 reason: the worker completed, the bytes are
+    // final, and no retry shrinks them.
+    const composed = await composePublicationEnvelope({ runDir, review: parsed, reviewId });
+    if (composed.kind === "too-large") {
+      return {
+        kind: "refused",
+        reason: "worker review artifact is too large to publish (verdict-publication envelope exceeds its ceiling)",
+      };
+    }
+    if (composed.kind === "invalid") {
+      return {
+        kind: "refused",
+        reason: "verdict-publication envelope could not be composed from the worker run directory",
+      };
+    }
+    if (containsSecretShapedContent(composed.payload)) {
+      return { kind: "unavailable", reason: "worker review artifact carries secret-shaped content" };
+    }
+    const verdictUsage = usageRecordsFrom(parsed, runId, nowMs);
+    if (verdictUsage === null) {
+      return { kind: "unavailable", reason: "worker review artifact carries an invalid usage entry" };
+    }
+    return { kind: "ok", payload: composed.payload, usage: verdictUsage };
   }
   const canonical = JSON.stringify(parsed);
   // The payload contract, pinned directly at the payload (not only at
@@ -481,35 +648,36 @@ async function readPublicationArtifact(
     return { kind: "refused", reason: envelope.reason };
   }
   if (envelope.kind === "transient") {
-    const admission = await noteEnvelopeReadFailure(store, envelopeReadFailures, runId);
-    if (admission.state === "saturated") {
-      // Every slot holds an active, unresettable streak: this failure is
-      // honestly retry-later, and the wait is bounded because each
-      // tracked streak reaches its own terminal bound and frees its slot.
-      return {
-        kind: "unavailable",
-        reason: boundedDetail(
-          `worker execution result envelope is unreadable and envelope-failure tracking is at its ${String(MAX_TRACKED_ENVELOPE_READ_FAILURES)}-run capacity (last: ${envelope.reason})`,
-          256,
-        ),
-      };
-    }
-    if (admission.streak >= MAX_ENVELOPE_READ_ATTEMPTS) {
-      envelopeReadFailures.delete(runId);
-      return {
-        kind: "refused",
-        reason: boundedDetail(
-          `worker execution result envelope remained unreadable after ${String(MAX_ENVELOPE_READ_ATTEMPTS)} publication attempts (last: ${envelope.reason})`,
-          256,
-        ),
-      };
-    }
-    return { kind: "unavailable", reason: envelope.reason };
+    return decideRunDirReadFailure(
+      store,
+      envelopeReadFailures,
+      runId,
+      "worker execution result envelope",
+      envelope.reason,
+    );
   }
-  envelopeReadFailures.delete(runId);
   if (envelope.result.resultHeadSha !== resultHeadSha) {
     return { kind: "refused", reason: "execution result envelope head disagrees with the queue record" };
   }
+  // #1926: the delivery mode rides the durable request envelope. It is
+  // read AFTER the result envelope (whose failure is the stronger signal)
+  // and its I/O failures join the same bounded streak — one successful
+  // read clears it, so a healthy run converges either way.
+  const delivery = await readExecutionDeliveryMode(runsRoot, jobId, attempt);
+  if (delivery.kind === "refused") {
+    envelopeReadFailures.delete(runId);
+    return { kind: "refused", reason: delivery.reason };
+  }
+  if (delivery.kind === "transient") {
+    return decideRunDirReadFailure(
+      store,
+      envelopeReadFailures,
+      runId,
+      "execution request envelope",
+      delivery.reason,
+    );
+  }
+  envelopeReadFailures.delete(runId);
   return readReviewArtifact(
     runsRoot,
     jobId,
@@ -517,6 +685,8 @@ async function readPublicationArtifact(
     envelope.result.resultArtifactPath,
     envelope.result.runId,
     nowMs,
+    delivery.mode,
+    newPublicationReviewId(),
   );
 }
 
@@ -692,7 +862,34 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         // too: the durable record closes as failed with the bounded
         // reason and the run's account closes with it — the same
         // terminal-refusal contract as the stale/expired outcomes below.
-        if (!durableResultPayloadFitsCeiling(existing.resultPayload)) {
+        // #1926 generalizes the classification: a payload that CLAIMS the
+        // verdict-envelope tag but fails its strict parse can never render
+        // on either path and is terminal like the size overflow; a legacy
+        // payload keeps the comment-ceiling check exactly as before; only
+        // a well-formed envelope skips it (it renders through the shared
+        // publisher, not inside a comment).
+        const replayShape = classifyPublicationPayload(existing.resultPayload);
+        if (replayShape.kind === "invalid") {
+          const detail =
+            "persisted result payload is tagged as a verdict-publication envelope but fails its strict parse";
+          await deps.store.apply([
+            {
+              kind: "record-publication-attempt",
+              jobId,
+              atMs: deps.now(),
+              outcome: "failed",
+              detail,
+            },
+          ]);
+          await mirrorRunTransition(
+            deps.store,
+            executionRunId(jobId, record.attempt),
+            "failed",
+            { nowMs: deps.now(), patch: { failureReason: detail } },
+          );
+          return { kind: "refused", reason: detail };
+        }
+        if (replayShape.kind !== "envelope" && !durableResultPayloadFitsCeiling(existing.resultPayload)) {
           const detail =
             "persisted result payload does not fit the comment ceiling it would publish inside";
           await deps.store.apply([
@@ -822,7 +1019,16 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
           resultHeadSha: record.resultHeadSha,
           fetchCurrentHeadSha: async () => currentHead,
           publish: async () => {
-            const written = await deps.forge.publish({ job: record.job, resultPayload: payload });
+            // `retry`: this pass follows an earlier pass that left the
+            // record pending — possibly AFTER the forge write landed with
+            // its response lost — so the verdict capability probes for its
+            // own already-landed review before submitting another.
+            const written = await deps.forge.publish({
+              job: record.job,
+              resultPayload: payload,
+              resultHeadSha: record.resultHeadSha,
+              retry: existing !== null,
+            });
             const publishedRecord: PublicationRecord = {
               ...recordToPersist,
               publicationState: "published",

@@ -101,12 +101,29 @@ reviewer-defaults:                    # the envelope repository config may narro
   inline-findings-max: 20
   review-verbosity: concise
 allow-repo-policy-overrides: false    # operator-mode equivalent of the Action input
+review-delivery-mode: sticky_comment  # sticky_comment (default) | review_verdict (#1926)
 queue:
   max-concurrent-reviews: 4
 storage:                              # optional operator-owned paths
   state-path: /var/lib/pr-reviewer
   workspace-cache-path: /var/cache/pr-reviewer
 ```
+
+`review-delivery-mode` (#1926) decides how a completed review reaches the
+forge: `sticky_comment` (default, the historical fenced sticky comment) or
+`review_verdict`, where the controller publishes the review's OWN verdict as
+a native review event through the shared publisher (`publishReview` in
+`review_verdict` mode — the same code the Action runs, so certified
+APPROVE, proven REQUEST_CHANGES, INCOMPLETE and UNAVAILABLE follow the
+Action's rules exactly). The decision is stamped onto each execution
+request envelope and re-read from THAT at publication, so flipping the
+config only affects reviews queued after the flip — one generation's engine
+half and publication half never disagree. Fork pull requests never receive
+a native approval: the worker's disposition cannot certify one (the fork
+derivation rides the envelope; unknown fails closed AS a fork) and the
+publication cross-checks the certified-approval claim against the
+publish-time fork read and refuses on contradiction. The mode is
+instance-level; there is no repository override.
 
 The `forges[].kind` closed set is `github | forgejo | gitea` (#1682).
 `gitea` is the **identity** of the Gitea wire family served by the
