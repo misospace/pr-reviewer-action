@@ -1506,6 +1506,15 @@ export async function driveToolLoop(
   // model-stopped/no-tool-calls meaning.
   let completionConfirmationPending = false;
   let completionConfirmationDelivered = false;
+  // #1855: a resume can START with the tool budget already spent, because the
+  // checkpoint's last recorded boundary may be the budget-stop round. The
+  // in-loop budget check runs only after a round completes, so without this
+  // the first thing a zero-remaining resume does is pay for an exploratory
+  // request whose every call would then be refused. Only a resume can be
+  // exhausted at entry — a live loop starts at zero spend — so this stays
+  // inert for every non-resume run.
+  const resumedWithToolBudgetSpent =
+    options.resume !== undefined && callsExecuted >= budgets.maxToolCalls;
   loop: while (outcome.rounds < roundCeiling) {
     let carriedConfirmationNote = false;
     if (
@@ -1537,6 +1546,17 @@ export async function driveToolLoop(
         broke = true;
         break;
       }
+    }
+
+    // #1855: a resume carried past its tool budget takes the ordinary budget
+    // stop here, BEFORE the request is built. Placed after the wall-clock
+    // checks so a deadline already reached keeps reporting the more specific
+    // `wall-clock-exceeded`, and before the compaction/note work so a run
+    // that can spend nothing mutates the transcript no further.
+    if (resumedWithToolBudgetSpent) {
+      outcome.stopReason = STOP_BUDGET;
+      broke = true;
+      break loop;
     }
 
     // Keep the next request within the advisory context budget by compacting

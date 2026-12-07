@@ -53,7 +53,11 @@ and tool calls, and the resumed loop starts with those counters seeded: a
 resume inherits the honest remainder, so repeated crashes can never launder
 a fresh budget. The carry does not depend on replay reusing a read: even
 when the ledger is empty or nothing re-derives, the resumed loop seeds the
-consumed counters and can spend at most the stored remaining. Wall clock
+consumed counters and can spend at most the stored remaining. A resume that
+carries the tool budget already exhausted (the checkpoint's last recorded
+boundary was the budget-stop round) takes the ordinary
+`tool-call-budget-exhausted` stop at the loop entry instead of paying for one
+exploratory request whose every call would then be refused. Wall clock
 does NOT carry — every attempt gets its own configured loop envelope, which
 is today's retry behavior.
 
@@ -155,17 +159,20 @@ cleanup).
   executors, temp git repos): the two-attempt acceptance story — scripted
   model reads files, capture records through the hooks, a resumed attempt
   replays the verified reads without re-issuing them, in fewer model
-  requests, and produces its verdict; head moved → honest zero-verified cut
-  with the spend still carried; an empty ledger (attempt 1 spent only on
+  requests, and produces its verdict; an interrupted attempt (a scripted
+  transport failure after completed turns) leaves the checkpoint its retry
+  replays; head moved → honest zero-verified cut with the spend still
+  carried; an empty ledger (attempt 1 spent only on
   calls that can never be ledger entries) → no replay turn and no fresh
   budget; budgets carry so the resumed loop refuses at the carried total
   and clamps to the stored remaining even when the retry's configured
   envelope is wider; identity mismatch and expiry → `invalidated`; capture
   dispositions (secret-shaped args cut the ledger, unbound tools skip).
 - `tests-v3/tools-loop.test.ts`: replay seeds dedup/rows/budgets exactly
-  once; the turn-boundary hook fires per completed round (including the
-  budget stop), never on the transport-error stop, and a throwing consumer
-  cannot break the loop.
+  once; a resume carrying a fully-spent tool budget stops at the budget
+  without issuing a transport call; the turn-boundary hook fires per
+  completed round (including the budget stop), never on the transport-error
+  stop, and a throwing consumer cannot break the loop.
 - `tests-v3/executor-checkpoint-context.test.ts`: the optional envelope
   context is fail-closed (grammars, path-inside-runDir, nested unknown
   fields, record validation).

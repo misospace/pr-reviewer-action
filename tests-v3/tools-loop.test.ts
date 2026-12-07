@@ -3931,6 +3931,71 @@ test("#1855: an empty-turn resume seeds only the spend — no replayed turn, no 
   assert.equal(outcome.requestsRemaining, 0);
 });
 
+test("#1855: a resume carrying a fully-spent tool budget stops at the entry guard, never paying for an exploratory request", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let transportCalls = 0;
+  let executorCalls = 0;
+  const outcome = await driveToolLoop(
+    conversation,
+    async () => {
+      transportCalls++;
+      return openAiCall("c1", "read_file", '{"path":"a.ts"}');
+    },
+    async (name) => {
+      executorCalls++;
+      return { tool: name, status: "ok", result: { content: "fresh" } };
+    },
+    {
+      apiFormat: "openai",
+      model: "m",
+      // 6 rounds remain at the seeded 2, so ONLY the carried tool budget can
+      // stop this run — exactly the shape the in-loop budget check misses.
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: { turns: [], modelCallsConsumed: 2, toolCallsConsumed: 4 },
+    },
+  );
+  assert.equal(transportCalls, 0, "an exhausted carried budget must not buy an exploratory model request");
+  assert.equal(executorCalls, 0);
+  assert.equal(outcome.stopReason, STOP_BUDGET);
+  assert.equal(outcome.rounds, 2, "the seeded round count carries; no exploratory round was added");
+  assert.equal(outcome.requestsRemaining, 0);
+  assert.equal(outcome.executed.length, 0);
+});
+
+test("#1855: a zero-remaining resume keeps its replayed evidence while spending nothing", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let transportCalls = 0;
+  const outcome = await driveToolLoop(
+    conversation,
+    async () => {
+      transportCalls++;
+      return openAiText("done");
+    },
+    async (name) => ({ tool: name, status: "ok", result: { content: "fresh" } }),
+    {
+      apiFormat: "openai",
+      model: "m",
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: {
+        turns: [{
+          calls: [{ id: "resume-1", name: "read_file", arguments: '{"path":"a.ts"}' }],
+          results: [{ tool: "read_file", status: "ok", result: { content: "a body" } }],
+        }],
+        modelCallsConsumed: 2,
+        toolCallsConsumed: 4,
+      },
+    },
+  );
+  assert.equal(transportCalls, 0, "the replayed evidence is already paid for");
+  assert.equal(outcome.stopReason, STOP_BUDGET);
+  assert.equal(outcome.executed.length, 1, "the verified read survives the budget stop");
+  assert.equal(outcome.toolCallsIssued, 1,
+    "the replayed call counts as issued, so the harness keeps its in-conversation verdict path");
+  assert.ok(JSON.stringify(conversation.toRequestPayload("openai", "m", {})).includes("a body"));
+});
+
 test("#1855: onTurnBoundary fires after every completed round including the budget-stop round", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");

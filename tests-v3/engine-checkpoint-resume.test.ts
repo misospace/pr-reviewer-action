@@ -76,6 +76,10 @@ const readCall = (id: string, p: string) => [id, "read_file", JSON.stringify({ p
 const openAiVerdict = () => openAiText(
   JSON.stringify({ verdict: "approve", review_markdown: "## Review\nlooks fine", findings: [] }),
 );
+/** The wire dies here and stays down: every later transport call fails the
+ * same way, so a test models an outage without scripting each internal
+ * retry the harness makes. */
+const transportDown = (reason: string) => ({ raise: reason, sticky: true });
 
 const freshResult = (): HarnessResult => ({
   mode: "off",
@@ -119,6 +123,7 @@ async function drive(
   const payloads: Record<string, unknown>[] = [];
   const logs: string[] = [];
   let index = 0;
+  let downReason: string | null = null;
   const deps: HarnessDeps = {
     // PATH must ride the stage env: the harness's revision probe and the
     // committed-file reads shell out to git through the allowlisted child env.
@@ -136,8 +141,14 @@ async function drive(
     deleteArtifact: (name) => fs.rmSync(path.join(root, name), { force: true }),
     transport: async (_baseUrl: string, _apiFormat: string, payload: Record<string, unknown>) => {
       payloads.push(payload);
+      if (downReason !== null) throw new Error(downReason);
       const next = script[index++];
       if (next === undefined) throw new Error(`scripted transport overran after ${index - 1} call(s)`);
+      if (next !== null && typeof next === "object" && "raise" in (next as Record<string, unknown>)) {
+        const entry = next as Record<string, unknown>;
+        if (entry.sticky === true) downReason = String(entry.raise);
+        throw new Error(String(entry.raise));
+      }
       return next;
     },
     timeFn: () => 0,
@@ -237,6 +248,52 @@ test("#1855: capture grows a monotonic ledger; the resume rides the FIRST model 
   assert.equal(resumedCaptured[0]!.sequence, last.sequence + 1);
   assert.equal(resumedCaptured[0]!.createdAtMs, last.createdAtMs, "the ledger's creation time carries");
   assert.deepEqual(resumedCaptured.at(-1)!.completedReads.map((read) => read.path), ["a.ts", "b.ts"]);
+});
+
+test("#1855: an attempt interrupted by a transport failure leaves the checkpoint its retry replays", async () => {
+  const repo = gitRepo();
+  fs.writeFileSync(path.join(repo.root, "review-corpus.truncated.md"), "# PR Diff\n+ change\n");
+  const ctx = checkpointContext(repo.headSha, repo.baseSha);
+
+  // Attempt 1 completes two read turns, then the wire dies mid-investigation.
+  // The errored turn records no boundary, so the ledger holds exactly the
+  // completed reads — and the run never reaches its closing verdict, which is
+  // precisely why the retry needs the checkpoint instead of a rerun.
+  const captured: ReviewCheckpointRecord[] = [];
+  const first = await drive(repo.root, [
+    openAiCalls([readCall("c1", "a.ts")]),
+    openAiCalls([readCall("c2", "b.ts")]),
+    transportDown("connection reset"),
+  ], { context: ctx, onCheckpoint: (record) => { captured.push(record); } });
+  assert.equal(first.result.stop_reason, "request-error");
+  assert.equal(first.result.native_loop_verdict_status, "fallback",
+    "the interrupted attempt never produced a verdict");
+  assert.ok(first.logs.some((line) => line.includes("the standard review call will synthesize the verdict")),
+    "the closing turn that died on the same wire defers to the standard review");
+  assert.deepEqual(captured.map((record) => record.sequence), [1, 2],
+    "the errored turn records no checkpoint boundary");
+  const last = captured.at(-1)!;
+  assert.deepEqual(last.completedReads.map((read) => read.path), ["a.ts", "b.ts"]);
+  assert.equal(last.budgets.toolCallsConsumed, 2);
+  assert.equal(last.budgets.modelCallsConsumed, 2);
+
+  // The retry adopts that record: both reads re-derive from the repository
+  // and ride the FIRST request, so the model stops after one turn instead of
+  // gathering the same evidence again, and closes with its verdict.
+  const second = await drive(repo.root, [
+    openAiText("no further reads needed"),
+    openAiVerdict(),
+  ], { context: ctx, resume: last, onCheckpoint: () => {} });
+  const cp = checkpointField(second.result);
+  assert.equal(cp.outcome, "resumed");
+  assert.equal(cp.saved_reads, 2);
+  const wire = JSON.stringify(second.payloads[0]!.messages as Array<Record<string, unknown>>);
+  assert.ok(wire.includes("ALPHA-CONTENT") && wire.includes("BETA-CONTENT"),
+    "the interrupted attempt's verified reads carry into the retry");
+  assert.equal(second.payloads.length, 2, "one stop turn plus the closing verdict");
+  assert.ok(second.payloads.length < first.payloads.length,
+    `the retry spends fewer requests than the interrupted attempt: ${second.payloads.length} vs ${first.payloads.length}`);
+  assert.equal(second.result.native_loop_verdict_produced, true);
 });
 
 test("#1855: head content moved — every revision-bound read fails re-derivation: zero replay, carried spend", async () => {
