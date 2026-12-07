@@ -673,7 +673,11 @@ test("#1800: the default prompt reconciles discovered counterexamples against th
     "A defect is major or blocker when",
     "causes a forge side effect contrary to the PR's stated intent",
     "is hidden by a test shape production cannot produce",
-    "a working main path does not downgrade it",
+    "A working main path does not downgrade it",
+    "unless you can give a concrete contract-based reason the PR remains complete despite it, which you must state in review_markdown",
+    "weakens unrelated security or correctness coverage through a workaround",
+    "you can show a material consequence",
+    "Fitting one of these categories without a demonstrated consequence does not escalate a finding",
     "an invariant you checked and found to hold stays approvable",
     // Calibration runs both ways: unshown reachability and speculation do not escalate.
     "A concern needing a caller or input you cannot show reaches this code is info",
