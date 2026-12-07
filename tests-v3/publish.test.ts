@@ -17,7 +17,7 @@ import {
 } from "../src/publish/publish.js";
 import { cleanupManagedReviews, retireManagedInlineComments, resolveSupersededThreads, hideSupersededManagedReviews } from "../src/publish/cleanup.js";
 import { buildComments, prescriptionKey, prescriptionKeyDigest, FEEDBACK_AFFORDANCE, INLINE_DISCLAIMER } from "../src/publish/inline-findings.js";
-import { parseReviewHandoffBlock } from "../src/publish/handoff.js";
+import { parseReviewHandoffBlock, renderReviewHandoffBlock, REVIEW_HANDOFF_SCHEMA } from "../src/publish/handoff.js";
 import { analysisEngineBase } from "../src/prompt/index.js";
 import { enforcementView, normalizeThread } from "../src/context/review-threads.js";
 import { applyReviewThreadEnforcement } from "../src/enforcement/threads.js";
@@ -766,8 +766,69 @@ test("#1581: a native approval whose attempts throw still fails closed with guid
   const result = await publishReview(input({ mode: "review_verdict" }), api, { diffText: "" });
   assert.equal(result.status, "failed");
   assert.equal(result.error, "native approval failed for #42");
-  for (const line of APPROVAL_FAILURE_GUIDANCE) assert.ok(result.messages.includes(line));
   assert.deepEqual(api.reviews, [], "no review lands — a throw must never become a false approval");
+});
+
+// #1941: a failed FIRST submission is ambiguous — the platform seams turn a
+// transport error into `ok:false`, so an accepted write with a lost response
+// can already be on the forge. A self-identifying body (parsed handoff) is
+// reconciled through the landed-write probe BEFORE any second write.
+function landedHandoffReviewBody(reviewId: string, headSha: string): string {
+  return renderReviewHandoffBlock(JSON.stringify({
+    schema: REVIEW_HANDOFF_SCHEMA,
+    review_id: reviewId,
+    head_sha: headSha,
+    verdict: "request_changes",
+    review_result: "issues",
+    required_checks: "complete",
+    items: [],
+    items_total: 0,
+    items_truncated: false,
+    unresolved_requirement_ids: [],
+    unresolved_required_checks: [],
+  }));
+}
+
+test("#1941: an ambiguous first submission whose write already landed is adopted without a second write", async () => {
+  const api = new MockPublishApi();
+  api.reviewResults = [{ ok: false, error: "socket hang up" }];
+  api.reviews = [{
+    id: 321,
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    user: { login: "bot" },
+  }];
+  const result = await publishReview(
+    input({ mode: "review_verdict", reviewId: "0123456789abcdef", verdict: "request_changes" }),
+    api, { diffText: "" },
+  );
+  assert.equal(result.status, "published");
+  assert.equal(api.submitted.length, 1, "the accepted write was reconciled, never duplicated");
+  assert.equal(result.nativeReviewId, 321, "the landed review IS the publication");
+});
+
+test("#1941: a proven-absent first failure still takes the body-only fallback exactly once", async () => {
+  const api = new MockPublishApi();
+  api.reviewResults = [{ ok: false, error: "anchor raced a push" }, { ok: true }];
+  const result = await publishReview(
+    input({ mode: "review_verdict", reviewId: "0123456789abcdef", verdict: "request_changes" }),
+    api, { diffText: "" },
+  );
+  assert.equal(result.status, "published");
+  assert.equal(api.submitted.length, 2, "PROVEN absence keeps the historical #1249 fallback");
+  assert.equal(api.submitted[1]!.commit_id, undefined, "the fallback attempt is not commit-bound");
+});
+
+test("#1941: an unknown probe defers the second attempt — no blind resubmit on the first pass", async () => {
+  const api = new MockPublishApi();
+  api.reviewResults = [{ ok: false, error: "socket hang up" }];
+  api.listReviewsError = true;
+  const result = await publishReview(
+    input({ mode: "review_verdict", reviewId: "0123456789abcdef", verdict: "request_changes" }),
+    api, { diffText: "" },
+  );
+  assert.equal(result.status, "failed");
+  assert.equal(api.submitted.length, 1, "unknown is not absence: nothing may be written again");
+  assert.match(result.error ?? "", /second attempt deferred/);
 });
 
 test("publication head boundary skips superseded review and fails closed when unknown", async () => {

@@ -51,10 +51,10 @@ import {
 } from "../platform/publish-api.js";
 import {
   classifyPublicationPayload,
-  probePublishedNativeReview,
   publishVerdictThroughSharedPath,
   type PublicationEnvelope,
 } from "./publication-envelope.js";
+import { probePublishedNativeReview } from "../publish/native-write-probe.js";
 import { GitHubAppAuthenticator, isValidInstallationId } from "../ingress/github-app-auth.js";
 import { GitHubAppCapabilityClient } from "../ingress/github-app-client.js";
 import { ForgejoIngressClient } from "../ingress/api-client.js";

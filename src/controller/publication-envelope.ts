@@ -45,9 +45,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { join } from "node:path";
 import { parseFinalDisposition, type FinalDisposition } from "../disposition/final.js";
 import { reviewObligationsFromArtifact, type ReviewObligation } from "../enforcement/review-obligations.js";
-import { handoffMatchesHead, parseReviewHandoffBlock } from "../publish/handoff.js";
-import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
-import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-api.js";
+import type { PublishPlatformApi } from "../platform/publish-api.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import {
   runDirPublicationFields,
@@ -619,75 +617,6 @@ export function buildVerdictPublishInput(
     reviewId: envelope.reviewId,
     forgejoPositions: target.platform === "forgejo",
   };
-}
-
-/** Outcome of the ambiguous-write probe: `landed` names the review this
- * publication already wrote; `absent` is a PROVEN absence (a complete
- * listing, read under an authenticated publisher identity, carrying no
- * review of ours for this head); `unknown` is everything else — an
- * unreadable/incomplete listing or an unresolvable publisher identity —
- * which is NOT proof of anything and must never be read as absence. */
-export type NativeWriteProbe =
-  | { readonly kind: "landed"; readonly review: PublishReviewRef }
-  | { readonly kind: "absent" }
-  | { readonly kind: "unknown"; readonly reason: string };
-
-/** Select the review this publication already landed: a review is adopted
- * ONLY when (a) its body's FIRST anchored handoff block strictly parses and
- * names exactly this review id at exactly this head (the parsed document,
- * never body substrings — a look-alike substring is not this publication),
- * AND (b) the forge attributes it to the authenticated publisher identity
- * (the same owner-provenance rule the sticky-comment upsert and the
- * #1116 carry-marker authority apply — content the publisher cannot prove
- * its own is never adopted as its own). */
-export function findPublishedNativeReview(
-  reviews: readonly PublishReviewRef[],
-  reviewId: string,
-  headSha: string,
-  owner: TrustedOwnerIdentity,
-): PublishReviewRef | null {
-  for (const review of reviews) {
-    if (typeof review.body !== "string") continue;
-    const handoff = parseReviewHandoffBlock(review.body);
-    if (handoff === null) continue;
-    if (handoff.review_id !== reviewId) continue;
-    if (!handoffMatchesHead(handoff, headSha)) continue;
-    if (!ownerMatchesIdentity(review.user, owner)) continue;
-    return review;
-  }
-  return null;
-}
-
-/** Run the ambiguous-write probe against the forge. Both reads are
- * fail-closed: `listReviews` throws unless the listing is COMPLETE (its own
- * contract), and the publisher identity is proven through the platform
- * seam's authenticated read — a failed or missing identity read yields
- * `unknown`, never a login-kind guess. Only a completed listing AND a
- * proven identity together produce `absent`. */
-export async function probePublishedNativeReview(
-  api: PublishPlatformApi,
-  reviewId: string,
-  headSha: string,
-): Promise<NativeWriteProbe> {
-  let reviews: PublishReviewRef[];
-  try {
-    reviews = await api.listReviews();
-  } catch {
-    return { kind: "unknown", reason: "the review listing is unreadable or incomplete" };
-  }
-  let login: string | null = null;
-  try {
-    login = typeof api.authenticatedIdentity === "function"
-      ? await api.authenticatedIdentity()
-      : null;
-  } catch {
-    login = null;
-  }
-  if (login === null || login.trim() === "") {
-    return { kind: "unknown", reason: "the publisher identity could not be authenticated" };
-  }
-  const landed = findPublishedNativeReview(reviews, reviewId, headSha, { kind: "login", login });
-  return landed !== null ? { kind: "landed", review: landed } : { kind: "absent" };
 }
 
 /** One verdict publication through the SHARED publisher. The capability owns

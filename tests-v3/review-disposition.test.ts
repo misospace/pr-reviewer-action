@@ -36,6 +36,7 @@ class MockPublishApi implements PublishPlatformApi {
   async listIssueComments() { return this.comments; }
   async upsertStickyComment(marker: string, body: string) { this.sticky.push({ marker, body }); return { ok: true, created: true }; }
   async listReviews() { return this.reviews; }
+  async authenticatedIdentity(): Promise<string | null> { return "bot"; }
   async listManagedInlineComments() { return { supported: true, complete: true, comments: [] }; }
   async retireInlineComment() { return true; }
   async createReview(request: Parameters<PublishPlatformApi["createReview"]>[0]) { this.submitted.push(request); return { ok: true }; }

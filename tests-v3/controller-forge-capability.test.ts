@@ -1116,6 +1116,38 @@ test("#1941: a loose handoff substring is not a landed write — a wrong owner i
   assert.equal(REVIEW_WRITES(calls).length, 1, "the review was written once, as its own publication");
 });
 
+test("#1941: an ambiguous FIRST attempt whose write landed is reconciled before any second write", async () => {
+  // The double-submit window lives in the shared publisher's first pass:
+  // a createReview that reports failure (here a 502 the seam turns into
+  // `ok:false`) may hide an ACCEPTED review. The submitted body names the
+  // publication, so the publisher probes BEFORE falling back: the landed
+  // write is adopted, and the forge never sees a second review POST.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [{ id: 330, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.url.includes("/reviews") && call.method === "POST") {
+      return { status: 502, body: { message: "bad gateway" } };
+    }
+    return { status: 201, body: { id: 558 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: false,
+  });
+  assert.equal(published.publicationId, "github-review:330");
+  assert.equal(REVIEW_WRITES(calls).length, 1, "the accepted write was reconciled, never duplicated");
+});
+
 test("#1941: a retry whose listing is unreadable or incomplete defers — it never resubmits blind", async () => {
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
     if (call.url.includes("/reviews") && call.method === "GET") {

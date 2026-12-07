@@ -14,13 +14,12 @@ import {
   classifyPublicationPayload,
   composePublicationEnvelope,
   createContainedRunDirReader,
-  findPublishedNativeReview,
   newPublicationReviewId,
   parsePublicationEnvelope,
-  probePublishedNativeReview,
   serializePublicationEnvelope,
   PUBLICATION_ENVELOPE_SCHEMA,
 } from "../src/controller/publication-envelope.js";
+import { findPublishedNativeReview, probePublishedNativeReview } from "../src/publish/native-write-probe.js";
 import { REVIEW_HANDOFF_ANCHOR } from "../src/metadata/markers.js";
 import { renderReviewHandoffBlock, REVIEW_HANDOFF_SCHEMA } from "../src/publish/handoff.js";
 import { PUBLICATION_ENVELOPE_MAX_CHARS } from "../src/state/index.js";

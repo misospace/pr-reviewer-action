@@ -21,7 +21,8 @@ import {
 } from "./inline-findings.js";
 import { redactText } from "../context/redact.js";
 import { escapeCodeSpan } from "../context/fence.js";
-import { buildReviewHandoff, renderReviewHandoffBlock } from "./handoff.js";
+import { buildReviewHandoff, parseReviewHandoffBlock, renderReviewHandoffBlock } from "./handoff.js";
+import { probePublishedNativeReview } from "./native-write-probe.js";
 import { computeReviewDisposition, normalizePublishedRecommendation } from "./disposition.js";
 import { MATERIAL_CODE_CLAUSES, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
 import { buildReviewObligations, renderReviewObligationsBlock, REVIEW_OBLIGATIONS_MAX_BYTES, type ReviewObligationsInput } from "./obligations.js";
@@ -1809,7 +1810,11 @@ export function evaluateApprovalGuardrails(options: {
  * The caller supplies the compensated body only when the findings are not
  * already in `body` (strict renders them itself), so no policy duplicates the
  * findings table; the summary is the same bounded renderer the body uses
- * (at most 50 rows, capped messages).
+ * (at most 50 rows, capped messages). #1941: a failed first submission is
+ * AMBIGUOUS, not a proven non-write — when the submitted body names this
+ * publication (its parsed handoff), the shared landed-write probe reconciles
+ * before any second write: adopted on `landed`, the fallback runs only on
+ * PROVEN `absent`, and `unknown` defers the attempt without resubmitting.
  */
 export async function submitNativeReview(
   api: PublishPlatformApi,
@@ -1844,10 +1849,15 @@ export async function submitNativeReview(
   // flag, and the caller's event-aware failure reporting — must run for it
   // too; letting the throw escape into publishReview's outer catch would
   // skip the fallback attempt and lose the attempted-event context.
-  // "Failed submission" is only what the client knows: a transport error can
-  // also arrive AFTER the server accepted the primary review, so the retry
-  // carries the same double-submit window as the existing `ok: false` retry
-  // semantics — no dedup is introduced here.
+  // #1941: "failed submission" is what the CLIENT knows — every platform
+  // seam turns a transport error into `ok:false`, so a lost response can
+  // hide an ALREADY-ACCEPTED review, and a second write would publish the
+  // verdict twice. When the submitted body names this publication (its
+  // parsed handoff), reconcile through the ambiguous-write probe BEFORE any
+  // second write: a landed review is adopted, the body-only fallback runs
+  // only on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and
+  // the caller's bounded retry policy (the controller's own landed-write
+  // probe on the next pass) settles it.
   let created: { ok: boolean; error?: string; reviewId?: number | string };
   try {
     created = await api.createReview(request);
@@ -1856,6 +1866,25 @@ export async function submitNativeReview(
   }
   if (created.ok) {
     return { ok: true, inlineCount, fellBack: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
+  }
+  const submittedHandoff = parseReviewHandoffBlock(options.body);
+  if (submittedHandoff !== null) {
+    const probe = await probePublishedNativeReview(
+      api,
+      submittedHandoff.review_id,
+      options.commitId !== "" ? options.commitId : submittedHandoff.head_sha,
+    );
+    if (probe.kind === "landed") {
+      return { ok: true, inlineCount, fellBack: false, reviewId: probe.review.id };
+    }
+    if (probe.kind === "unknown") {
+      return {
+        ok: false,
+        inlineCount,
+        fellBack: false,
+        error: `${created.error ?? "native review submission failed"}; second attempt deferred: ${probe.reason}`,
+      };
+    }
   }
   let plain: { ok: boolean; error?: string; reviewId?: number | string };
   try {
