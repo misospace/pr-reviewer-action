@@ -111,9 +111,29 @@ jobs:
           # push and dispatch events.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      # #1913: stop the image publish when a required AGPL compliance element is missing.
+      # #1913: stop the image publish when a required AGPL compliance element
+      # is missing. A pull_request checkout is untrusted for this decision —
+      # the same head being published could weaken the gate or add exception
+      # markers — so PR runs execute the gate AND the exceptions registry from
+      # the trusted base ref while still checking the PR head working tree.
+      - name: Fetch the trusted compliance gate
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: agpl-gate-base
+          persist-credentials: false
       - name: Verify AGPL compliance
-        run: bash scripts/verify-agpl.sh
+        run: |
+          set -euo pipefail
+          if [ -f agpl-gate-base/scripts/verify-agpl.sh ]; then
+            AGPL_DOC=agpl-gate-base/docs/licensing.md bash agpl-gate-base/scripts/verify-agpl.sh
+          else
+            bash scripts/verify-agpl.sh
+          fi
+      - name: Remove the trusted gate checkout
+        if: github.event_name == 'pull_request' && always()
+        run: rm -rf agpl-gate-base
 
       - name: Normalize the GHCR image owner
         # GHCR image paths must be lowercase; build the tags from the

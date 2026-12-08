@@ -11,7 +11,9 @@
 # workflows do. The checked tree is the current working directory.
 set -euo pipefail
 
-DOC="docs/licensing.md"
+# Trusted callers may override the registry path so an untrusted checkout can
+# never grant itself exceptions (the pull_request path of publish-images.yaml).
+DOC="${AGPL_DOC:-docs/licensing.md}"
 
 if [ ! -f "$DOC" ]; then
   echo "verify-agpl: $DOC not found; run from the repository root" >&2
@@ -47,12 +49,12 @@ require_file_or_exception() { # <id> <description> <path>
 
 # A required string inside a file. No exception is accepted for these.
 require_text() { # <description> <needle> <file>
-  if [ -f "$3" ] && grep -q "$2" "$3"; then ok "$1"; else fail "$1"; fi
+  if [ -f "$3" ] && grep -Eq "$2" "$3"; then ok "$1"; else fail "$1"; fi
 }
 
 # A required string inside a file, or a documented exception.
 require_text_or_exception() { # <id> <description> <needle> <file>
-  if [ -f "$4" ] && grep -q "$3" "$4"; then ok "$2"
+  if [ -f "$4" ] && grep -Eq "$3" "$4"; then ok "$2"
   elif excepted "$1"; then note "$2"
   else fail "$2, and no exception documents it"; fi
 }
@@ -64,9 +66,11 @@ require_dir_nonempty LICENSES
 require_text \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' "$DOC"
+# Anchored: the key must sit on an instruction or continuation line, so a
+# commented-out LABEL does not satisfy the provenance contract.
 require_text \
   "container images label org.opencontainers.image.revision" \
-  'org\.opencontainers\.image\.revision' deploy/images/Dockerfile
+  '^[[:space:]]*([^#[:space:]].*)?org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
 # #1911's settled design ships the offer as a controller config field read from

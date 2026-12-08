@@ -150,6 +150,43 @@ test("the dockerfile revision element cannot be granted by an exception marker",
   }
 });
 
+test("a commented-out revision label does not satisfy the provenance contract", () => {
+  const dir = makeFixture();
+  try {
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      '# LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+    );
+    const { status, output } = runGate(dir);
+    const failures = failedLines(output);
+    assert.notEqual(status, 0, "a commented-out revision label must fail the gate");
+    assert.equal(failures.length, 1, `only the revision element must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /org\.opencontainers\.image\.revision/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an untrusted licensing.md cannot grant exceptions when AGPL_DOC pins the trusted copy", () => {
+  const dir = makeFixture();
+  try {
+    // The untrusted tree doc carries markers; the pinned trusted doc carries none.
+    mkdirSync(join(dir, "trusted"), { recursive: true });
+    writeFileSync(join(dir, "trusted", "licensing.md"), "# Licensing\n\n## Release provenance\n");
+    const pinned = spawnSync("bash", [GATE], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, AGPL_DOC: "trusted/licensing.md" },
+    });
+    const output = (pinned.stdout ?? "") + (pinned.stderr ?? "");
+    assert.notEqual(pinned.status, 0, "markers in the untrusted doc must not count once AGPL_DOC pins another");
+    assert.match(output, /section 13 source offer/);
+    assert.match(output, /THIRD-PARTY-NOTICES/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an exception marker must name the exact element id", () => {
   const dir = makeFixture();
   try {
@@ -375,6 +412,20 @@ for (const { file, job, publishStep } of WORKFLOWS) {
     assert.ok(gate < publish, `the gate must run before "${publishStep}" in ${file}`);
   });
 }
+
+test("publish-images runs the gate from the trusted base ref on pull_request events", () => {
+  const source = read(".github/workflows/publish-images.yaml");
+  assert.match(
+    source,
+    /if: github\.event_name == 'pull_request'[\s\S]*?ref: \$\{\{ github\.base_ref \}\}/,
+    "the gate checkout must pin the base ref for pull_request events",
+  );
+  assert.match(
+    source,
+    /AGPL_DOC=agpl-gate-base\/docs\/licensing\.md bash agpl-gate-base\/scripts\/verify-agpl\.sh/,
+    "PR runs must execute the gate and registry from the trusted checkout",
+  );
+});
 
 test("the Makefile exposes a verify-agpl target that runs the gate", () => {
   const makefile = read("Makefile");
