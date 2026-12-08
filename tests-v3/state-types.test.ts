@@ -6,6 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  PUBLICATION_ENVELOPE_MAX_CHARS,
+  PUBLICATION_ENVELOPE_SCHEMA,
   PUBLICATION_HISTORY_CAP,
   PUBLICATION_PAYLOAD_MAX_CHARS,
   newRunRecord,
@@ -343,6 +345,39 @@ test("publication payload is required, bounded, and control-char-free", () => {
   });
   assert.ok(atCap !== null);
   assert.equal(atCap!.resultPayload.length, PUBLICATION_PAYLOAD_MAX_CHARS);
+});
+
+test("#1926: only the schema-TAGGED verdict envelope gets the envelope ceiling", () => {
+  const envelopePayload = JSON.stringify({
+    schema: PUBLICATION_ENVELOPE_SCHEMA,
+    review_id: "abcd1234",
+    review: { note: "y".repeat(PUBLICATION_ENVELOPE_MAX_CHARS - 200) },
+    analysis_engine: "",
+    fields: { required_checks: "none", incomplete_reason: "none" },
+  });
+  assert.ok(envelopePayload.length > PUBLICATION_PAYLOAD_MAX_CHARS);
+  assert.ok(envelopePayload.length <= PUBLICATION_ENVELOPE_MAX_CHARS);
+  const accepted = validatePublication({ ...validPublication(), resultPayload: envelopePayload });
+  assert.ok(accepted !== null, "a well-formed envelope within its own ceiling persists");
+  assert.equal(
+    validatePublication({
+      ...validPublication(),
+      resultPayload: JSON.stringify({
+        schema: PUBLICATION_ENVELOPE_SCHEMA,
+        blob: "z".repeat(PUBLICATION_ENVELOPE_MAX_CHARS + 1),
+      }),
+    }),
+    null,
+    "the envelope ceiling is still a ceiling",
+  );
+  // A legacy document that merely MENTIONS the tag (inside some prose
+  // string, not at the top-level `schema` position) must not inherit the
+  // envelope ceiling: its replay renders inside one fenced comment.
+  const mention = JSON.stringify({
+    note: `"schema":"${PUBLICATION_ENVELOPE_SCHEMA}"` + "x".repeat(PUBLICATION_PAYLOAD_MAX_CHARS),
+  });
+  assert.ok(mention.length > PUBLICATION_PAYLOAD_MAX_CHARS);
+  assert.equal(validatePublication({ ...validPublication(), resultPayload: mention }), null);
 });
 
 test("publication payload boundary refuses secret-shaped content (fail closed)", () => {

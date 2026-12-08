@@ -212,6 +212,11 @@ class FakeExecution implements Executor {
     this.started.push(request);
     const reviewPath = join(request.runDir, "ai-output.json");
     mkdirSync(request.runDir, { recursive: true });
+    // #1941: the real executors (local/kubernetes) write the durable request
+    // envelope BEFORE launching the worker, and the publisher now fails closed
+    // on a run whose request file is missing. Model that contract so this
+    // end-to-end intake run carries the request it was launched with.
+    writeFileSync(request.requestPath, JSON.stringify(request), "utf8");
     writeFileSync(
       reviewPath,
       JSON.stringify({ verdict: "issues", summary: "a fake finding", headSha: request.headSha }),

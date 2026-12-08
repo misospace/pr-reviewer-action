@@ -242,6 +242,22 @@ function isFileNonEmpty(env: NodeJS.ProcessEnv, name: string): boolean {
   }
 }
 
+/**
+ * #1926: the file-reading seam the run-dir publication readers use. The
+ * Action/standalone-CLI default is the historical plain `readFileSync` (the
+ * run dir is that process's own output). The operator controller injects a
+ * bounded, no-follow, containment-proving reader instead: its run dir was
+ * written ACROSS the worker boundary, so a planted symlink there is refused,
+ * never followed. A reader that refuses a file reports it ABSENT (null /
+ * false) — the readers already fail closed on absence, so an unreadable
+ * artifact degrades to the same abstentions as a missing one.
+ */
+export interface RunDirArtifactReader {
+  readJson(path: string): Record<string, unknown> | null;
+  readText(path: string): string | null;
+  hasFile(path: string): boolean;
+}
+
 function readJsonObject(path: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -252,6 +268,20 @@ function readJsonObject(path: string): Record<string, unknown> | null {
     return null;
   }
 }
+
+/** The historical filesystem reader (the Action and the standalone `publish`
+ * CLI default, #1926). */
+export const FS_RUN_DIR_ARTIFACT_READER: RunDirArtifactReader = {
+  readJson: readJsonObject,
+  readText: (path) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  },
+  hasFile: (path) => existsSync(path),
+};
 
 /** The result of resolving #810's coverage-gap record for the `publish` CLI
  * path. `unknown: true` (no explicit run dir, an unreadable/unrecognizable
@@ -336,10 +366,13 @@ const ENFORCEMENT_HARNESS_NAMES: ReadonlySet<string> = new Set(["tool-harness.js
  *   named file must exist and parse (missing/unparseable also resolves
  *   UNKNOWN, never "must have been clean"). Only a harness that reads
  *   cleanly settles the question, either way. */
-function partialCoverageFromRunDir(env: NodeJS.ProcessEnv): CoverageResolution {
+function partialCoverageFromRunDir(
+  env: NodeJS.ProcessEnv,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): CoverageResolution {
   const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
   if (runDir === undefined) return { partialCoverage: undefined, unknown: true, requiredChecks: "none", incompleteReason: "none" };
-  const artifact = readJsonObject(join(runDir, "review-coverage.json"));
+  const artifact = reader.readJson(join(runDir, "review-coverage.json"));
   if (artifact === null || artifact.version !== 1 || typeof artifact.tool_loop_ran !== "boolean") {
     return { partialCoverage: undefined, unknown: true, requiredChecks: "none", incompleteReason: "none" };
   }
@@ -367,7 +400,7 @@ function partialCoverageFromRunDir(env: NodeJS.ProcessEnv): CoverageResolution {
     ? artifact.enforcement_harness
     : undefined;
   if (harnessName === undefined) return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
-  const harness = readJsonObject(join(runDir, harnessName));
+  const harness = reader.readJson(join(runDir, harnessName));
   if (harness === null) return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
   return { partialCoverage: partialCoverageOf(harness), unknown: false, requiredChecks, incompleteReason };
 }
@@ -399,10 +432,11 @@ function gateStateFromRunDir(
   field: string,
   sentinelFile: string,
   settledStates: ReadonlySet<string>,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
 ): string | undefined {
   const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
   if (runDir === undefined) return undefined;
-  const record = readJsonObject(join(runDir, "review-coverage.json"));
+  const record = reader.readJson(join(runDir, "review-coverage.json"));
   const state = record === null ? undefined : record[field];
   if (typeof state === "string" && settledStates.has(state)) {
     return state;
@@ -410,27 +444,35 @@ function gateStateFromRunDir(
   // Fail closed when the run says the feature was on but the state cannot
   // be read — unknown feature coverage must never certify an approval. The
   // sentinel exists only in a feature-on run.
-  const featureEnabled = existsSync(join(runDir, sentinelFile));
+  const featureEnabled = reader.hasFile(join(runDir, sentinelFile));
   return featureEnabled ? "unavailable" : undefined;
 }
 
 /** #1449: the run's derived-obligation state (see `gateStateFromRunDir`). */
-function derivedObligationStateFromRunDir(env: NodeJS.ProcessEnv): string | undefined {
+function derivedObligationStateFromRunDir(
+  env: NodeJS.ProcessEnv,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): string | undefined {
   return gateStateFromRunDir(
     env,
     "derived_obligation_state",
     "derived-obligation-state.json",
     new Set(["complete", "unresolved", "unavailable"]),
+    reader,
   );
 }
 
 /** #1505: the run's required-evidence state (see `gateStateFromRunDir`). */
-function requiredEvidenceStateFromRunDir(env: NodeJS.ProcessEnv): string | undefined {
+function requiredEvidenceStateFromRunDir(
+  env: NodeJS.ProcessEnv,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): string | undefined {
   return gateStateFromRunDir(
     env,
     "required_evidence_state",
     "required-evidence-state.json",
     new Set(["complete", "unresolved"]),
+    reader,
   );
 }
 
@@ -450,8 +492,11 @@ const REQUIRED_CHECK_ROW_STATUSES: ReadonlySet<string> = new Set(["satisfied", "
  * in the row vocabulary, a `string | null` rationale, and a non-empty
  * reason.
  */
-function readReconciledRequiredCheckCoverage(path: string): { status: string; checks: Array<{ check: string; status: string; rowClass: RequiredEvidenceRowClass }> } | null {
-  const record = readJsonObject(path);
+function readReconciledRequiredCheckCoverage(
+  path: string,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): { status: string; checks: Array<{ check: string; status: string; rowClass: RequiredEvidenceRowClass }> } | null {
+  const record = reader.readJson(path);
   if (record === null || record.version !== 1) return null;
   if (typeof record.status !== "string" || !REQUIRED_CHECKS_VALUES.has(record.status)) return null;
   if (!Array.isArray(record.checks)) return null;
@@ -555,22 +600,21 @@ const REQUIRED_CHECK_ROW_CLASSES: ReadonlySet<string> = new Set(["attention", "o
  * review tail; a run dir without a readable one has no merge-gating state to
  * read back (the admission-skip path writes none of these artifacts).
  */
-function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInput> {
+function mergeGatingFieldsFromRunDir(
+  env: NodeJS.ProcessEnv,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): Partial<PublishInput> {
   const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
   if (runDir === undefined) return {};
-  let engine: string;
-  try {
-    engine = readFileSync(join(runDir, "analysis_engine.txt"), "utf8").trim();
-  } catch {
-    return {};
-  }
-  if (engine === MODEL_UNAVAILABLE_ENGINE) return {};
+  const engine = reader.readText(join(runDir, "analysis_engine.txt"));
+  if (engine === null) return {};
+  if (engine.trim() === MODEL_UNAVAILABLE_ENGINE) return {};
   const fields: Partial<PublishInput> = {};
 
-  const obligations = reviewObligationsFromArtifact(readJsonObject(join(runDir, "review-obligations.json")));
+  const obligations = reviewObligationsFromArtifact(reader.readJson(join(runDir, "review-obligations.json")));
   if (obligations !== null) fields.unresolvedReviewObligations = blockingReviewObligations(obligations);
 
-  const trace = readJsonObject(join(runDir, "requirement-trace.json"));
+  const trace = reader.readJson(join(runDir, "requirement-trace.json"));
   if (trace !== null && Array.isArray(trace.rows)
     && trace.rows.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))) {
     // #1541: this path publishes the ids WITHOUT a shared-cap count: the
@@ -580,7 +624,7 @@ function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInp
     fields.unresolvedRequirementIds = unresolvedTraceRequirementIds(trace as never).ids;
   }
 
-  const coverageRecord = readJsonObject(join(runDir, "review-coverage.json"));
+  const coverageRecord = reader.readJson(join(runDir, "review-coverage.json"));
   const requiredChecks = coverageRecord === null ? undefined : validateRequiredChecks(coverageRecord.required_checks);
   const incompleteReason = coverageRecord !== null && isIncompleteReason(coverageRecord.incomplete_reason)
     ? coverageRecord.incomplete_reason
@@ -612,7 +656,7 @@ function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInp
     // re-fold alone would re-list a CI-discharged row as unresolved and
     // omit a contradicted one. An absent or unrecognizable artifact (every
     // pre-#1594 run dir) keeps the raw re-fold below EXACTLY as before.
-    const reconciled = readReconciledRequiredCheckCoverage(join(runDir, "required-check-coverage.json"));
+    const reconciled = readReconciledRequiredCheckCoverage(join(runDir, "required-check-coverage.json"), reader);
     if (reconciled !== null) {
       if (reconciled.status === rawFoldStatus) {
         fields.unresolvedRequiredChecks = boundedIdList(
@@ -628,8 +672,8 @@ function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInp
         );
       }
     } else {
-      const classification = readJsonObject(join(runDir, "classification.json"));
-      const output = readJsonObject(join(runDir, "ai-output.json"));
+      const classification = reader.readJson(join(runDir, "classification.json"));
+      const output = reader.readJson(join(runDir, "ai-output.json"));
       if (classification !== null && output !== null) {
         const mustCheck = Array.isArray(classification.must_check)
           ? classification.must_check.filter((item): item is string => typeof item === "string")
@@ -655,8 +699,8 @@ function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInp
         const receiptsPath = join(runDir, "evidence-receipts.json");
         let ledger: EvidenceLedger | undefined;
         let ledgerMalformed = false;
-        if (existsSync(receiptsPath)) {
-          const persisted = evidenceLedgerFromArtifact(readJsonObject(receiptsPath));
+        if (reader.hasFile(receiptsPath)) {
+          const persisted = evidenceLedgerFromArtifact(reader.readJson(receiptsPath));
           if (persisted === null) {
             // Fail closed: omit the uncertain disclosure entirely — never a
             // guessed reconstructed evidence story.
@@ -688,11 +732,53 @@ function mergeGatingFieldsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInp
   // (unavailable) instead of re-deriving an approval from the scalars.
   // Only a caller with NO run directory (a direct publish invocation) may
   // use the legacy scalar derivation.
-  const dispositionRecord = readJsonObject(join(runDir, "final-disposition.json"));
+  const dispositionRecord = reader.readJson(join(runDir, "final-disposition.json"));
   const finalDisposition = parseFinalDisposition(dispositionRecord);
   if (finalDisposition !== null) fields.finalDisposition = finalDisposition;
   else fields.finalDispositionRefused = true;
   return fields;
+}
+
+/**
+ * #1926: the COMPLETE run-directory-derived publish state in ONE call — the
+ * #873 coverage resolution, the #1449/#1505 gate-as-disclosure feature states,
+ * the #1537 merge-gating members, and the #1656 authoritative-disposition
+ * read-back (including its refusal). The Action's `publish` entry feeds this
+ * from `PR_REVIEWER_RUN_DIR`; the operator controller composes its durable
+ * publication envelope through the SAME function so the two feeders can never
+ * derive different publication state from the same run directory. The result
+ * is a `Partial<PublishInput>` the caller layers beneath its own mode and
+ * identity fields.
+ */
+export type RunDirPublicationFields = Partial<Omit<PublishInput, "requiredChecks" | "incompleteReason">>
+  & { requiredChecks: string; incompleteReason: string };
+
+export function runDirPublicationFields(
+  env: NodeJS.ProcessEnv,
+  reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
+): RunDirPublicationFields {
+  const coverage = partialCoverageFromRunDir(env, reader);
+  const derivedObligationState = derivedObligationStateFromRunDir(env, reader);
+  const requiredEvidenceState = requiredEvidenceStateFromRunDir(env, reader);
+  return {
+    requiredChecks: coverage.requiredChecks,
+    incompleteReason: coverage.incompleteReason,
+    // #1449: a GATE as well as disclosure — the publish boundary refuses a
+    // native approval while the state is not `complete`. Absent when off.
+    ...(derivedObligationState !== undefined ? { derivedObligationState } : {}),
+    // #1505: a GATE as well as disclosure — the publish boundary refuses a
+    // native approval while required review evidence stayed unresolved.
+    // Absent when the contract was inactive.
+    ...(requiredEvidenceState !== undefined ? { requiredEvidenceState } : {}),
+    // #873: the coverage-gap record read back from the run's own authoritative
+    // artifact so a partial-coverage run can never publish APPROVE. `unknown`
+    // (no explicit run dir, or an unreadable/unrecognizable artifact) fails
+    // closed the same way: publish must never read "I couldn't check" as
+    // "it was clean".
+    ...(coverage.partialCoverage ? { partialCoverage: coverage.partialCoverage } : {}),
+    ...(coverage.unknown ? { coverageUnknown: true } : {}),
+    ...mergeGatingFieldsFromRunDir(env, reader),
+  };
 }
 
 /** #1005: read the persisted reviewer-routing plan from the run dir (never
@@ -915,11 +1001,9 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
   // authoritative artifact — never from ambient `REQUIRED_CHECKS` stage
   // env, which (like `TOOL_MODE`/`REVIEW_ROUTE` before it) can be omitted
   // or stale for the run actually being published.
-  const coverage = partialCoverageFromRunDir(env);
+  const runFields = runDirPublicationFields(env);
   const reviewRouting = reviewRoutingFromRunDir(env);
   const confidenceTelemetry = confidenceTelemetryFromRunDir(env);
-  const derivedObligationState = derivedObligationStateFromRunDir(env);
-  const requiredEvidenceState = requiredEvidenceStateFromRunDir(env);
   return {
     mode: publishMode(env.PUBLISH_MODE),
     reviewMarkdown: env.REVIEW_MARKDOWN ?? "",
@@ -931,8 +1015,6 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
     prNumber: env.PR_NUMBER ?? "",
     commentMarker: env.COMMENT_MARKER ?? "",
     ...(env.BROAD_FINGERPRINT !== undefined ? { broadFingerprint: env.BROAD_FINGERPRINT } : {}),
-    requiredChecks: coverage.requiredChecks,
-    incompleteReason: coverage.incompleteReason,
     reviewRoute: env.REVIEW_ROUTE ?? "",
     escalationReason: env.ESCALATION_REASON ?? "",
     cacheHitRatio: env.CACHE_HIT_RATIO ?? "",
@@ -1017,37 +1099,15 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
     // artifact so the standalone `publish` CLI publishes the SAME values the
     // composite action does. Absent when the run measured none of them.
     ...(confidenceTelemetry !== undefined ? { confidenceTelemetry } : {}),
-    // #1449: the run's derived-obligation state, read back from the run
-    // dir's own artifact so the standalone `publish` CLI publishes the SAME
-    // record the composite action does. It is a GATE as well as disclosure:
-    // the publish boundary refuses a native approval while the state is not
-    // `complete`, and an unreadable state in a feature-on run reads
-    // `unavailable` (fail closed) so a coverage gap can never certify an
-    // approval. Absent when the feature was off.
-    ...(derivedObligationState !== undefined ? { derivedObligationState } : {}),
-    // #1505: the run's required-evidence state, the same gate-as-disclosure
-    // seam as the derived state above (unreadable over an active-contract
-    // sentinel fails closed to `unavailable`). Absent when the contract was
-    // off.
-    ...(requiredEvidenceState !== undefined ? { requiredEvidenceState } : {}),
     // #1005: the deterministic reviewer-routing plan the review step persisted
     // (read from the run dir, never cwd). Absent when routing did not run.
     ...(reviewRouting ? { reviewRouting } : {}),
-    // #873: the same coverage-gap record `run` computed, read back from its
-    // persisted artifact so a partial-coverage run can never publish
-    // APPROVE through the standalone `publish` CLI path either. `unknown`
-    // (no explicit run dir, or an unreadable/unrecognizable artifact)
-    // fails closed the same way: publish must never read "I couldn't check"
-    // as "it was clean".
-    ...(coverage.partialCoverage ? { partialCoverage: coverage.partialCoverage } : {}),
-    ...(coverage.unknown ? { coverageUnknown: true } : {}),
-    // #1537: the merge-gating members the Action path derives in memory —
-    // the blocking obligation rows, the open requirement ids, and the
-    // unresolved required-check ids — read back from the run's own artifacts,
-    // so a standalone `publish` of an obligation-blocked review names what
-    // blocked it instead of claiming the empty lists did. Unreadable members
-    // stay absent, never guessed (see `mergeGatingFieldsFromRunDir`).
-    ...mergeGatingFieldsFromRunDir(env),
+    // #1926: the run-dir-derived publication state (#873 coverage resolution,
+    // the #1449/#1505 gate states, the #1537 merge-gating members, and the
+    // #1656 disposition read-back) comes from `runDirPublicationFields` — the
+    // same function the operator controller feeds at envelope composition, so
+    // the two feeders derive one publication state from one run directory.
+    ...runFields,
     forgejoPositions: platform === "forgejo",
   };
 }

@@ -345,6 +345,7 @@ function instanceWith(profiles: InstanceConfig["executorProfiles"]): InstanceCon
     allowRepoPolicyOverrides: false,
     queue: { maxConcurrentReviews: null },
     storage: { statePath: null, workspaceCachePath: null },
+    reviewDeliveryMode: "sticky_comment",
   } as InstanceConfig;
 }
 

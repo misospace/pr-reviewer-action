@@ -788,6 +788,61 @@ test("a request carrying sharedGroupId makes the engine's publication artifact g
   }
 });
 
+test("#1926: a review_verdict request stamps the publish-mode engine input; sticky sets nothing", async () => {
+  const fixture = makeRequest({ reviewDeliveryMode: "review_verdict" });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    const exit = await workerMain([fixture.request.requestPath], {}, deps);
+    assert.equal(exit, 0);
+    assert.equal(run.requests[0]?.inputs["publish-mode"], "review_verdict");
+    // No fork derivation on this envelope: the engine gets "" and fails
+    // closed AS a fork inside its disposition.
+    assert.equal(run.requests[0]?.isForkPr, "");
+  } finally {
+    cleanup(fixture);
+  }
+  const sameRepo = makeRequest({ reviewDeliveryMode: "review_verdict", forkPr: false });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    const exit = await workerMain([sameRepo.request.requestPath], {}, deps);
+    assert.equal(exit, 0);
+    assert.equal(run.requests[0]?.isForkPr, "false");
+  } finally {
+    cleanup(sameRepo);
+  }
+  const forked = makeRequest({ forkPr: true });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    const exit = await workerMain([forked.request.requestPath], {}, deps);
+    assert.equal(exit, 0);
+    assert.equal(run.requests[0]?.isForkPr, "true");
+    assert.equal("publish-mode" in (run.requests[0]?.inputs ?? {}), false);
+  } finally {
+    cleanup(forked);
+  }
+  const sticky = makeRequest();
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    const exit = await workerMain([sticky.request.requestPath], {}, deps);
+    assert.equal(exit, 0);
+    assert.equal("publish-mode" in (run.requests[0]?.inputs ?? {}), false);
+  } finally {
+    cleanup(sticky);
+  }
+});
+
 // ── #1855 checkpoint hooks ───────────────────────────────────────────────
 
 import {

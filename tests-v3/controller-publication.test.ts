@@ -50,8 +50,9 @@ import {
   MAX_TRACKED_ENVELOPE_READ_FAILURES,
   type ForgeWriteCapability,
 } from "../src/controller/publication.js";
-import { durableResultPayloadFitsCeiling } from "../src/controller/forge-capability.js";
+import { durableResultPayloadFitsCeiling, UnreconcilableVerdictPublication } from "../src/controller/forge-capability.js";
 import {
+  executionRequestPath,
   executionResultPath,
   executionRunDir,
   executionRunId,
@@ -127,6 +128,45 @@ function executionEnvelope(
   };
 }
 
+/** The DURABLE EXECUTION REQUEST the executor writes before launch (#1926):
+ * the delivery mode rides it, and a run with a readable result but a MISSING
+ * request file now fails closed. These tests exercise the artifact/gate/retry
+ * behavior in STICKY mode, so the request carries `sticky_comment`. */
+function executionRequest(
+  runsRoot: string,
+  jobId: string,
+  runDir: string,
+): Record<string, unknown> {
+  return {
+    jobId,
+    runId: executionRunId(jobId, 1),
+    attempt: 1,
+    kind: "review",
+    platform: "github",
+    forgeApiUrl: "https://api.github.com",
+    repoFullName: "owner/repo",
+    prNumber: 7,
+    headSha: HEAD,
+    baseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+    deadlineAtMs: 0,
+    workspace: {
+      rootPath: "/tmp/unused-workspace",
+      headSha: HEAD,
+      mergeBaseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+      platform: "github",
+      repoFullName: "owner/repo",
+      createdAtMs: 0,
+    },
+    profiles: { executor: "default", model: "m", evidence: "default" },
+    modelSelection: { baseUrl: "https://model.invalid/v1", modelId: "wire-model", apiFormat: "openai" },
+    credentials: [],
+    runDir,
+    requestPath: executionRequestPath(runsRoot, jobId, 1),
+    resultPath: executionResultPath(runsRoot, jobId, 1),
+    reviewDeliveryMode: "sticky_comment",
+  };
+}
+
 interface ArtifactPaths {
   readonly envelopePath: string;
   readonly reviewPath: string;
@@ -144,6 +184,8 @@ function writeArtifacts(
     readonly symlinkReview?: boolean;
     /** Plant the ENVELOPE as a symlink. */
     readonly symlinkEnvelope?: boolean;
+    /** Omit the durable request envelope (the #1941 missing-request case). */
+    readonly noRequest?: boolean;
   } = {},
 ): ArtifactPaths {
   const runDir = executionRunDir(runsRoot, jobId, 1);
@@ -161,6 +203,9 @@ function writeArtifacts(
     ...(options.envelope ?? {}),
   });
   writeFileSync(envelopePath, JSON.stringify(envelope), "utf8");
+  if (options.noRequest !== true) {
+    writeFileSync(executionRequestPath(runsRoot, jobId, 1), JSON.stringify(executionRequest(runsRoot, jobId, runDir)), "utf8");
+  }
   if (options.symlinkReview === true) {
     // #252: a symlink planted at the artifact coordinate must never be
     // followed into attacker-chosen bytes.
@@ -184,9 +229,25 @@ interface ForgeCall {
 class FakeForge implements ForgeWriteCapability {
   readonly calls: ForgeCall[] = [];
   private failNext = false;
+  private unreconcilableNext = false;
+  private refuseOnRetry = false;
 
-  async publish(input: { job: ReviewJob; resultPayload: string }): Promise<{ publicationId: string }> {
+  async publish(input: { job: ReviewJob; resultPayload: string; retry: boolean }): Promise<{ publicationId: string }> {
     this.calls.push({ job: input.job, resultPayload: input.resultPayload });
+    // A GitLab-like capability: a RETRY pass probes for an already-landed
+    // write, gets a PERMANENT unknown, and refuses terminally. A first pass
+    // (no probe) writes.
+    if (this.refuseOnRetry && input.retry) {
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the review listing does not project review bodies",
+      );
+    }
+    if (this.unreconcilableNext) {
+      this.unreconcilableNext = false;
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the review listing does not project review bodies",
+      );
+    }
     if (this.failNext) {
       this.failNext = false;
       throw new Error("forge write failed");
@@ -196,6 +257,14 @@ class FakeForge implements ForgeWriteCapability {
 
   failOnce(): void {
     this.failNext = true;
+  }
+
+  unreconcilableOnce(): void {
+    this.unreconcilableNext = true;
+  }
+
+  refuseRetryPasses(): void {
+    this.refuseOnRetry = true;
   }
 }
 
@@ -415,8 +484,37 @@ test("an unreadable current head fails closed: no write, retry later", async (t)
   const ok = await h.publish(makePublishingRecord("job-1"));
   assert.equal(ok.kind, "retry");
   assert.equal(h.forge.calls.length, 0);
+  // #1941: the pending record is persisted only once the pass is committed
+  // to the write, so a transient PRE-WRITE current-head failure leaves NO
+  // record — the next pass is a first pass (`retry: false`), never a probe
+  // of (and terminal refusal against) a write that was never attempted.
   const record = await h.store.getPublication("job-1");
-  assert.equal(record!.publicationState, "pending");
+  assert.equal(record, null, "a pre-write transient failure leaves no pending record");
+});
+
+test("#1941: a transient current-head failure never makes the next pass refuse a write that was never attempted", async (t) => {
+  const h = setup({ heads: [null, HEAD] });
+  t.after(() => cleanup(h));
+  writeArtifacts(h.runsRoot, "job-1");
+  // A GitLab-like capability: a RETRY pass (which probes for an already-
+  // landed ambiguous write) gets a PERMANENT unknown and refuses; a first
+  // pass writes. The transient current-head failure below must NOT turn the
+  // next pass into a retry of a write that was never attempted.
+  h.forge.refuseRetryPasses();
+  // First pass: the current-head read fails transiently — no write, retry.
+  const first = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(first.kind, "retry");
+  assert.equal(h.forge.calls.length, 0, "the transient current-head failure attempted no write");
+  // Second pass: the head is readable. The write was NEVER attempted, so
+  // this pass is a FIRST pass (`retry: false`) — it writes; the refuse-on-
+  // retry capability does not fire. (Pre-fix the first pass left a pending
+  // record, so this pass passed `retry: true`, probed, and the GitLab-like
+  // capability permanently refused a write that never existed.)
+  const second = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(second.kind, "published", "the never-attempted publication publishes, not refuses");
+  assert.equal(h.forge.calls.length, 1, "the write was attempted exactly once, on the readable-head pass");
+  const published = await h.store.getPublication("job-1");
+  assert.equal(published!.publicationState, "published");
 });
 
 test("usage entries are recorded with stable ids and an identical replay does not double-count", async (t) => {
@@ -630,6 +728,14 @@ test("a successful envelope read restarts the transient failure streak (#1560)",
   writeFileSync(envelopePath, JSON.stringify(executionEnvelope("job-1", {
     resultArtifactPath: reviewPath,
   })), "utf8");
+  // #1941: the request envelope must be present for the delivery-mode read
+  // to succeed; this test is about the ARTIFACT class, so plant the sticky
+  // request alongside the valid result envelope.
+  writeFileSync(
+    executionRequestPath(h.runsRoot, "job-1", 1),
+    JSON.stringify(executionRequest(h.runsRoot, "job-1", runDir)),
+    "utf8",
+  );
   assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   // …so the FULL bound is available again for the fresh failures.
   rmSync(envelopePath);
@@ -806,6 +912,44 @@ test("an envelope whose head disagrees with the queue record settles terminally 
     run!.failureReason,
     "execution result envelope head disagrees with the queue record",
   );
+});
+
+test("#1941: a readable result with a MISSING request envelope settles terminally, never guesses sticky", async (t) => {
+  const h = setup();
+  t.after(() => cleanup(h));
+  // The delivery mode rides the durable request envelope. A run whose request
+  // file is gone cannot prove its mode, so it fails closed TERMINALLY rather
+  // than silently publishing a verdict run as a sticky comment.
+  writeArtifacts(h.runsRoot, "job-1", { noRequest: true });
+  await seedRun(h.store, "job-1");
+  const ok = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(ok.kind, "refused");
+  assert.equal(ok.reason, "execution request envelope is missing");
+  assert.equal(h.forge.calls.length, 0, "nothing reaches the forge");
+  assert.equal(await h.store.getPublication("job-1"), null);
+});
+
+test("#1941: a permanently unreconcilable verdict settles TERMINALLY, not retry-forever", async (t) => {
+  const h = setup();
+  t.after(() => cleanup(h));
+  // The capability reports a structurally unreconcilable native write (the
+  // seam cannot project the bodies the handoff matches on). The durable
+  // publisher must settle the record terminally with the existing refused
+  // semantics — NOT record a retryable attempt that would spin forever — and
+  // must NEVER resubmit the ambiguous write.
+  writeArtifacts(h.runsRoot, "job-1");
+  await seedRun(h.store, "job-1");
+  h.forge.unreconcilableOnce();
+  const settled = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(settled.kind, "refused");
+  assert.match(settled.reason ?? "", /unreconcilable/);
+  assert.equal(h.forge.calls.length, 1, "the ambiguous write was attempted once and never resubmitted");
+  const publication = await h.store.getPublication("job-1");
+  assert.notEqual(publication, null);
+  assert.equal(publication!.publicationState, "failed", "the record is settled failed, not left pending");
+  assert.match(publication!.lastError, /unreconcilable/);
+  const run = await h.store.getRun(executionRunId("job-1", 1));
+  assert.equal(run!.state, "failed", "the run's account closes failed");
 });
 
 test("a duplicate-key review artifact publishes only its canonical parse", async (t) => {

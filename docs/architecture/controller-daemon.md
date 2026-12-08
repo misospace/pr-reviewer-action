@@ -126,6 +126,39 @@ a forge-specific CLI.
   JSON. The `result.json` file beside it is the execution wrapper, and
   the publisher never publishes it. A payload that is not canonical JSON,
   or that carries a secret shape, is refused.
+- **Verdict delivery is a durable, self-describing payload (#1926).** When
+  the instance config selects `review-delivery-mode: review_verdict` (a
+  GitLab instance refuses the mode at configuration validation: its native
+  review adapter ignores `commit_id`, so exact-head integrity is not
+  guaranteed there — #1941), the execution request envelope carries that
+  mode AND the minting event's fork
+  derivation; the worker gives the engine `publish-mode: review_verdict` so
+  the run directory holds a verdict-bearing disposition, and the publisher
+  composes a `pr-reviewer-publication/v1` envelope (review artifact + the
+  Action's own `runDirPublicationFields` derivation read through a
+  containment-proving no-follow reader + strict disposition + a frozen
+  review id). The payload is self-describing: the capability renders a
+  tagged envelope through the shared publisher as a native review bound to
+  the exact head, and an untagged legacy payload keeps the sticky comment
+  exactly as before (including its comment-ceiling rules — the envelope
+  ceiling in `validatePublication` unlocks ONLY for the top-level schema
+  tag). A tagged payload that fails strict parsing is a terminal refusal,
+  never a re-guess; a retry of a pending record first probes the PR's
+  reviews, adopting one only when its PARSED handoff names this envelope
+  (review id + head sha) AND the forge attributes it to the authenticated
+  publisher identity — an unreadable listing or an unproven identity is
+  UNKNOWN and defers the pass (throw, retry-later) instead of resubmitting
+  into a possible duplicate. A PERMANENT unknown — the seam structurally
+  cannot project the review bodies the handoff matches on, so no later
+  attempt can ever adopt or disprove the write (GitLab) — throws a typed
+  terminal error the durable publisher settles TERMINALLY with the existing
+  refused semantics instead of spinning on an unresolvable outcome; an
+  ambiguous native write is NEVER resubmitted blind on either path. A
+  superseded head throws so the gate settles it
+  terminally on the next pass. The envelope carries the engine's effective
+  `verdict_policy` (from its `review-request.json` provenance), so the
+  replay renders under the policy the run ran under and the body keeps the
+  findings table that is the findings' only channel without inline comments.
 - **The durable-result comment never exceeds the forge comment ceiling
   (#1558).** The forge-capability renderer wraps the payload in the sticky
   marker and a fence, and the forge REFUSES (never trims) a body over its

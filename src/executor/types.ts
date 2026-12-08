@@ -322,6 +322,13 @@ export interface ExecutionRequest {
   readonly repoFullName: string;
   /** 1-based PR/MR number. */
   readonly prNumber: number;
+  /** Fork derivation from the minting event's PR identity (forge metadata,
+   * never repository content). #1926: the engine's authoritative disposition
+   * needs the real fork state to certify a native approval (unknown fails
+   * closed as a fork — an absent field can NEVER approve cross-repository,
+   * exactly like the Action's missing `IS_FORK_PR`); the same fact decides
+   * `approvalScopeAllowed` there. */
+  readonly forkPr?: boolean;
   /** Head the review is about; "" when the job kind carries none. */
   readonly headSha: string;
   /** Effective base/merge-base input; "" when not required. */
@@ -361,6 +368,12 @@ export interface ExecutionRequest {
    * runAsGroup to the same value; worker pods must never carry fsGroup —
    * #1736). Never credential material. */
   readonly sharedGroupId?: number;
+  /** Verdict delivery mode for this execution (#1926); absent means
+   * `sticky_comment` — pre-feature envelopes validate and behave unchanged.
+   * `review_verdict` makes the worker compute the verdict-bearing
+   * disposition and the controller compose a verdict-publication envelope
+   * (see `src/controller/publication-envelope.ts`). */
+  readonly reviewDeliveryMode?: ReviewDeliveryMode;
   /** #1855: optional checkpoint-recovery context (see
    * `ExecutionCheckpointContext`). Absent by default — no envelope
    * field, no progress file, byte-identical execution. */
@@ -996,10 +1009,20 @@ function validateCredentialRef(value: unknown, path: string): ExecutionCredentia
 
 const REQUEST_KEYS = [
   "jobId", "runId", "attempt", "kind", "platform", "forgeApiUrl", "repoFullName",
-  "prNumber", "headSha", "baseSha", "deadlineAtMs", "workspace", "profiles",
+  "prNumber", "forkPr", "headSha", "baseSha", "deadlineAtMs", "workspace", "profiles",
   "modelSelection", "credentials", "runDir", "requestPath", "resultPath",
-  "sharedGroupId", "checkpoint",
+  "sharedGroupId", "reviewDeliveryMode", "checkpoint",
 ] as const;
+
+/** How a completed review is delivered to the forge (#1926).
+ * `sticky_comment` (the historical behavior, and the default when the
+ * field is absent) publishes the fenced sticky comment; `review_verdict`
+ * publishes the review's own verdict through the shared publisher as a
+ * native review event. It rides the durable execution envelope so the
+ * worker's engine inputs AND the controller's publication composition read
+ * ONE decision made at request-build time — an instance-config flip mid
+ * queue must not split one job's two halves. */
+export type ReviewDeliveryMode = "sticky_comment" | "review_verdict";
 
 /** Fail-closed validation of an execution request — the ONE definition of
  * what a valid `ExecutionRequest` is, shared by every layer that accepts
@@ -1054,6 +1077,25 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
   const sharedGroupId = value["sharedGroupId"] === undefined
     ? undefined
     : requireInteger(value, "sharedGroupId", "execution request", 1);
+  // Optional mode tag (#1926): absent stays absent (= sticky_comment); a
+  // present value must be one of the two, never normalized.
+  const reviewDeliveryModeRaw = value["reviewDeliveryMode"];
+  if (reviewDeliveryModeRaw !== undefined
+    && reviewDeliveryModeRaw !== "sticky_comment"
+    && reviewDeliveryModeRaw !== "review_verdict") {
+    throw new ExecutionRequestError(
+      "execution request.reviewDeliveryMode must be 'sticky_comment' or 'review_verdict'",
+    );
+  }
+  const reviewDeliveryMode = reviewDeliveryModeRaw as ReviewDeliveryMode | undefined;
+  // Optional fork derivation (#1926): absent stays absent (the engine fails
+  // closed AS a fork); a present value must be exactly boolean, never a
+  // truthy string.
+  const forkPrRaw = value["forkPr"];
+  if (forkPrRaw !== undefined && typeof forkPrRaw !== "boolean") {
+    throw new ExecutionRequestError("execution request.forkPr must be a boolean when present");
+  }
+  const forkPr = forkPrRaw as boolean | undefined;
 
   const request: ExecutionRequest = Object.freeze({
     jobId,
@@ -1064,6 +1106,7 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
     forgeApiUrl: requireString(value, "forgeApiUrl", "execution request"),
     repoFullName: requireString(value, "repoFullName", "execution request", { nonEmpty: true }),
     prNumber: requireInteger(value, "prNumber", "execution request", 1),
+    ...(forkPr === undefined ? {} : { forkPr }),
     headSha: requireString(value, "headSha", "execution request"),
     baseSha: requireString(value, "baseSha", "execution request"),
     deadlineAtMs: requireFiniteMs(value, "deadlineAtMs", "execution request"),
@@ -1078,6 +1121,7 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
     requestPath: requireString(value, "requestPath", "execution request", { nonEmpty: true }),
     resultPath: requireString(value, "resultPath", "execution request", { nonEmpty: true }),
     ...(sharedGroupId === undefined ? {} : { sharedGroupId }),
+    ...(reviewDeliveryMode === undefined ? {} : { reviewDeliveryMode }),
     ...(value["checkpoint"] === undefined
       ? {}
       : {

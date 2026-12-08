@@ -116,6 +116,7 @@ function instanceConfig(): InstanceConfig {
     allowRepoPolicyOverrides: false,
     queue: { maxConcurrentReviews: 2 },
     storage: { statePath: null, workspaceCachePath: null },
+    reviewDeliveryMode: "sticky_comment",
   } as InstanceConfig;
 }
 

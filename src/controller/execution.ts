@@ -55,6 +55,7 @@ import {
   type ExecutionProfiles,
   type ExecutionRequest,
   type Executor,
+  type ReviewDeliveryMode,
 } from "../executor/index.js";
 import type {
   KubernetesExecutorSpec,
@@ -161,6 +162,11 @@ export interface RequestBuilderDeps {
   /** Opaque credential REFERENCES for the run's worker plan (#735) —
    * references only; the broker resolves material at the final handoff. */
   credentialRefs(job: ReviewJob, runId: string): Promise<readonly CredentialRef[]>;
+  /** Verdict delivery mode stamped onto every request envelope this
+   * builder composes (#1926); absent stays `sticky_comment`. Read from the
+   * instance config once at composition — the durable request, not the
+   * live config, decides publication (see `readExecutionDeliveryMode`). */
+  readonly reviewDeliveryMode?: ReviewDeliveryMode;
   /** Workspace extraction seam; defaults to `createReviewWorkspace` (#732).
    * Injected by tests so the composition is testable without real git. */
   createWorkspace?: (
@@ -277,6 +283,10 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         forgeApiUrl,
         repoFullName: job.repoFullName,
         prNumber: job.prNumber,
+        // The minting event's fork derivation (#1926): the engine's
+        // authoritative disposition cannot certify a cross-repository
+        // approval without it, and it is forge metadata, not repo content.
+        forkPr: job.fork,
         headSha: job.headSha,
         baseSha: job.baseSha,
         deadlineAtMs: job.deadlineAtMs,
@@ -287,6 +297,7 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         runDir,
         requestPath,
         resultPath,
+        ...(deps.reviewDeliveryMode === undefined ? {} : { reviewDeliveryMode: deps.reviewDeliveryMode }),
         ...(checkpoint === undefined ? {} : { checkpoint }),
       });
       // Fail closed at the boundary: a malformed composition is a builder

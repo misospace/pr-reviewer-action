@@ -19,7 +19,10 @@ export const SEVERITY_LABELS: Record<string, string> = {
   info: "Info",
 };
 
-type PositionMap = Map<string, Map<number, number>>;
+/** path → final-file line → patch-relative position. `diffPositions` derives
+ * it from a diff; #1926 persists it with a durable verdict payload so a
+ * replay anchors findings without re-reading a run directory. */
+export type PositionMap = Map<string, Map<number, number>>;
 type Finding = Record<string, unknown>;
 
 /** The per-comment disclaimer every inline finding body carries. Exported so
@@ -319,8 +322,14 @@ function commentAnchor(value: Finding, positions: PositionMap): CommentAnchor | 
  * merely waste. The bound is fail-open on cost only — it can never change a
  * suppression decision. */
 export function hasPublishablePrescription(findings: unknown, diffText: string): boolean {
+  return hasPublishablePrescriptionAtAnchors(findings, diffPositions(diffText));
+}
+
+/** #1926: the same prescription question over an ALREADY-DERIVED anchor map
+ * (a durable verdict replay carries the reviewed diff's positions, never the
+ * diff itself). One predicate, two sources. */
+export function hasPublishablePrescriptionAtAnchors(findings: unknown, positions: PositionMap): boolean {
   if (!Array.isArray(findings)) return false;
-  const positions = diffPositions(diffText);
   for (const value of findings) {
     if (!isRecord(value)) continue;
     const anchor = commentAnchor(value, positions);
@@ -379,11 +388,18 @@ export function buildComments(
   findings: unknown,
   diffText: string,
   maxComments: number,
-  opts: { forgejoPositions: boolean; linkMode?: string; rejectedPrescriptions?: ReadonlySet<string> },
+  opts: {
+    forgejoPositions: boolean;
+    linkMode?: string;
+    rejectedPrescriptions?: ReadonlySet<string>;
+    /** #1926: an already-derived anchor map (a durable replay); absent means
+     * derive it from `diffText`. */
+    positions?: PositionMap;
+  },
 ): { comments: unknown[]; skipped: number; suppressed: number; published: Map<string, string> } {
   const published = new Map<string, string>();
   if (!Array.isArray(findings)) return { comments: [], skipped: 0, suppressed: 0, published };
-  const positions = diffPositions(diffText);
+  const positions = opts.positions ?? diffPositions(diffText);
   // #762: same inert/togithub normalization `findingToBody` applies.
   const mode = opts.linkMode === "inert" || opts.linkMode === "togithub" ? opts.linkMode : "inert";
   const comments: unknown[] = [];
