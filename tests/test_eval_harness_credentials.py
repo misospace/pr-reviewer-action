@@ -436,6 +436,7 @@ class TestMainResolvesCredentialsFromEnvironment:
             return eval_harness.ReviewRun(
                 mode=mode, pr_number=pr["number"],
                 repo_full_name=pr["repo_full_name"],
+                verdict="approve",
             )
 
         corpus_path = tmp_path / "corpus.json"

@@ -2945,6 +2945,10 @@ def generate_report(
             "replay_failures": 0,
             "admission_skips": 0,
             "capability_failures": 0,
+            # #1946: a run that finished without a gradeable review (a
+            # model-unavailable notice, an unavailable disposition, an
+            # unreadable one) is neither successful nor an assertion miss.
+            "no_assessment": 0,
             # Capability checks (agentic-evidence-chain criterion). Counted only
             # for scenarios that declare expected_evidence; pass_rate is the
             # headline number for the home-ops#7462-style regression.
@@ -3019,6 +3023,12 @@ def generate_report(
                 # Counting it as successful would report a healthy partial
                 # pass rate for a sweep that never reviewed anything.
                 mm["admission_skips"] += 1
+            elif classify_run_assessment(run) == ASSESSMENT_NO_ASSESSMENT:
+                # #1946: the pipeline finished but abstained (availability
+                # notice, unavailable/unreadable disposition). An error check
+                # alone cannot see this; counting it successful would report
+                # a model-down sweep's "completed" runs as reviews.
+                mm["no_assessment"] += 1
             else:
                 mm["successful_runs"] += 1
                 mm["total_tokens_input"] += run.tokens_input
@@ -3052,12 +3062,11 @@ def generate_report(
                 if cap["passed"]:
                     mm["capability_passes"] += 1
                     tally["passes"] += 1
-                elif not run.error and run.failure_class != FAILURE_CLASS_ADMISSION_SKIP:
+                elif classify_run_assessment(run) == ASSESSMENT_COMPLETED:
                     # An eval assertion failure: the run reviewed the
                     # scenario and the expected evidence did not show up. A
-                    # run that failed operationally (or never reviewed
-                    # anything) is not an assertion failure, so it stays out
-                    # of this counter.
+                    # run that failed operationally, was skipped, or produced
+                    # only an abstention notice stays out of this counter.
                     mm["capability_failures"] += 1
 
             # Specialist checks (deep-review #610), by grading scope:
@@ -3210,11 +3219,21 @@ def generate_report(
 
     semantic_report = evaluate_live_semantics(corpus.semantic_corpus, results)
     total_runs = sum(len(bm.runs) for bm in results)
+    # #1946: "completed" means a gradeable assessment, decided by the same
+    # disposition-aware classifier the real-PR report uses — an availability
+    # notice or an unavailable/unreadable disposition left no review to call
+    # completed, even though the run reported no error.
     completed_runs = sum(
         1
         for bm in results
         for r in bm.runs
-        if not r.error and r.failure_class != FAILURE_CLASS_ADMISSION_SKIP
+        if classify_run_assessment(r) == ASSESSMENT_COMPLETED
+    )
+    no_assessment_runs = sum(
+        1
+        for bm in results
+        for r in bm.runs
+        if classify_run_assessment(r) == ASSESSMENT_NO_ASSESSMENT
     )
     replay_failed_runs = sum(
         1 for bm in results for r in bm.runs if r.failure_class == FAILURE_CLASS_REPLAY
@@ -3243,11 +3262,16 @@ def generate_report(
             # (the pinned replay input never materialized);
             # `admission_skipped_runs` are runs the runtime refused to
             # review (no review, no error);
+            # `no_assessment_runs` are runs that finished but abstained
+            # (#1946), and `completed_runs` plus `errored_runs` plus
+            # `admission_skipped_runs` plus `no_assessment_runs` partitions
+            # `total_runs`;
             # `assertion_failed_runs` are completed runs whose expected
             # evidence did not show up — the only counter that says anything
             # about review quality.
             "replay_failed_runs": replay_failed_runs,
             "admission_skipped_runs": admission_skipped_runs,
+            "no_assessment_runs": no_assessment_runs,
             "assertion_failed_runs": sum(
                 mm["capability_failures"] for mm in mode_metrics.values()
             ),
@@ -4504,10 +4528,13 @@ def main() -> int:
         total_runs = report["metadata"].get("total_runs", "unknown")
         replay_failures = report["metadata"].get("replay_failed_runs", 0)
         admission_skips = report["metadata"].get("admission_skipped_runs", 0)
+        no_assessments = report["metadata"].get("no_assessment_runs", 0)
         if isinstance(replay_failures, int) and replay_failures == total_runs:
             cause = "every run failed to materialize its pinned replay input"
         elif isinstance(admission_skips, int) and admission_skips == total_runs:
             cause = "every run was refused by the runtime's admission gate"
+        elif isinstance(no_assessments, int) and no_assessments == total_runs:
+            cause = "every run abstained without a gradeable review (#1946)"
         else:
             cause = "every run errored"
         print(

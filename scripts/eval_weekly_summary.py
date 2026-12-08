@@ -135,16 +135,19 @@ def _int_counter(value: Any) -> int | None:
     return value
 
 
-def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int]:
-    """The operational/assertion split of a sweep (#1799).
+def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int, int]:
+    """The operational/assertion split of a sweep (#1799, #1946).
 
-    Returns ``(replay_failures, admission_skips, assertion_failures)``:
+    Returns ``(replay_failures, admission_skips, assertion_failures,
+    no_assessments)``:
 
       - a replay failure is a run whose pinned replay input did not
         materialize, so the reviewer never saw the scenario,
       - an admission skip is a run the runtime refused to review,
       - an assertion failure is a completed run that reviewed the scenario
-        without the expected evidence; only this one tracks review quality.
+        without the expected evidence; only this one tracks review quality,
+      - a no-assessment run finished but abstained (a model-unavailable
+        notice or an unavailable/unreadable disposition left no review).
 
     The counters are optional. A report from a harness that predates them
     falls back to the per-mode blocks, and then to zero.
@@ -167,6 +170,7 @@ def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int]:
         total("replay_failed_runs", "replay_failures"),
         total("admission_skipped_runs", "admission_skips"),
         total("assertion_failed_runs", "capability_failures"),
+        total("no_assessment_runs", "no_assessment"),
     )
 
 
@@ -275,7 +279,12 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
     # #1799: an operational failure and an eval assertion are different
     # facts. The first says the sweep never exercised the reviewer. The
     # second says the reviewer ran and missed the expected evidence.
-    replay_failures, admission_skips, assertion_failures = _failure_counts(report)
+    (
+        replay_failures,
+        admission_skips,
+        assertion_failures,
+        no_assessments,
+    ) = _failure_counts(report)
     if replay_failures:
         summary_lines.append(
             f"- **Replay failures:** {replay_failures} run(s) did not materialize "
@@ -285,6 +294,12 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
         summary_lines.append(
             f"- **Admission skips:** {admission_skips} run(s) were refused before "
             "the review, so they say nothing about review quality"
+        )
+    if no_assessments:
+        summary_lines.append(
+            f"- **No-assessment runs:** {no_assessments} run(s) finished without a "
+            "gradeable review (an availability notice or an unavailable "
+            "disposition), so they say nothing about review quality"
         )
     if assertion_failures:
         summary_lines.append(
@@ -350,6 +365,11 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
             cause = (
                 "Every harness run was refused before the review; no pass rates "
                 "exist. Failing the job (issue #711)."
+            )
+        elif no_assessments and not replay_failures and not admission_skips:
+            cause = (
+                "Every harness run abstained without a gradeable review; no "
+                "pass rates exist. Failing the job (issue #711)."
             )
         else:
             cause = (

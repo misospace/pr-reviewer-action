@@ -702,7 +702,8 @@ class TestCompletedRunCounts:
             pr_number=1,
             repo_full_name="test/repo",
             runs=[
-                ReviewRun(mode="tools_off", pr_number=1, repo_full_name="test/repo"),
+                ReviewRun(mode="tools_off", pr_number=1, repo_full_name="test/repo",
+                          verdict="approve"),
                 ReviewRun(mode="native_loop", pr_number=1, repo_full_name="test/repo",
                           error="Review failed (exit 1): boom"),
             ],
@@ -713,6 +714,33 @@ class TestCompletedRunCounts:
         assert report["metadata"]["total_runs"] == 2
         assert report["metadata"]["completed_runs"] == 1
         assert report["metadata"]["errored_runs"] == 1
+
+    def test_notice_run_is_not_completed_but_no_assessment(self):
+        """#1946: a no-error run that produced no review (neither a verdict
+        nor a disposition) is disclosed as no-assessment, never completed."""
+        corpus = BenchmarkCorpus(prs=[{
+            "number": 1,
+            "repo_full_name": "test/repo",
+            "url": "https://github.com/test/repo/pull/1",
+            "known_findings": [],
+        }])
+        results = [BenchmarkResult(
+            pr_number=1,
+            repo_full_name="test/repo",
+            runs=[ReviewRun(
+                mode="tools_off", pr_number=1, repo_full_name="test/repo",
+                verdict="request_changes",
+                model_used="model@https://infer.local (openai) (model unavailable)",
+            )],
+        )]
+
+        report = generate_report(results, corpus)
+
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["errored_runs"] == 0
+        assert report["metadata"]["no_assessment_runs"] == 1
+        assert report["mode_summary"]["tools_off"]["no_assessment"] == 1
+        assert report["mode_summary"]["tools_off"]["successful_runs"] == 0
 
     def test_count_completed_runs_falls_back_for_pre_711_reports(self):
         report = {
@@ -751,9 +779,20 @@ class TestMainExitCode:
         calls = iter(outcomes)
 
         def fake_run_review_for_pr(pr, mode, work_dir, model_config, **kwargs):
+            outcome = next(calls)
+            # A completed fixture review carries a verdict; a run without one
+            # is an abstention, not a success (#1946). "abstain" models the
+            # model-unavailable notice: no error, notice engine marker set.
+            if outcome == "abstain":
+                return ReviewRun(
+                    mode=mode, pr_number=pr["number"],
+                    repo_full_name=pr["repo_full_name"],
+                    verdict="request_changes",
+                    model_used="model@https://infer.local (openai) (model unavailable)",
+                )
             return ReviewRun(
                 mode=mode, pr_number=pr["number"], repo_full_name=pr["repo_full_name"],
-                error=next(calls),
+                error=outcome, verdict=None if outcome else "approve",
             )
 
         monkeypatch.setattr("eval_harness.run_review_for_pr", fake_run_review_for_pr)
@@ -791,6 +830,20 @@ class TestMainExitCode:
         assert exit_code == 0
         report = json.loads(output_path.read_text(encoding="utf-8"))
         assert report["metadata"]["completed_runs"] == 2
+
+    def test_all_abstentions_fail_naming_the_cause(self, monkeypatch, tmp_path, capsys):
+        """#1946: all-notice sweep exits 1 like an all-errored one, but the
+        guard names the abstention instead of claiming every run errored."""
+        exit_code, output_path = self._run_main(
+            monkeypatch, tmp_path, ["abstain", "abstain"]
+        )
+        assert exit_code == 1
+        err = capsys.readouterr().err
+        assert "abstained" in err
+        assert "every run errored" not in err
+        report = json.loads(output_path.read_text(encoding="utf-8"))
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["no_assessment_runs"] == 2
 
 
 if __name__ == "__main__":

@@ -460,22 +460,27 @@ the release; inspect the artifact, reproduce locally with the command
 above, then fix the prompt or routing regression in the action before
 re-running.
 
-The report separates three ways a run can fail (#1799):
+The report separates four ways a run can fail (#1799, #1946):
 
 - A replay failure means the pinned replay input did not materialize. The
   reviewer never saw the scenario, so the run says nothing about review
   quality.
 - An admission skip means the runtime's admission gate refused the run. No
   review exists.
+- A no-assessment run finished but abstained: a model-unavailable notice, an
+  `unavailable` disposition, or an unreadable one left nothing a scorer may
+  read as a review. It is neither successful nor an assertion miss.
 - An assertion failure means the run reviewed the scenario and the expected
   evidence did not show up. Only this failure tracks review quality.
 
 The counters live in `metadata.replay_failed_runs`,
-`metadata.admission_skipped_runs`, and `metadata.assertion_failed_runs`. Each
-mode block carries `replay_failures`, `admission_skips`, and
-`capability_failures`. A run that the gate refused never counts as a
-completed run, so a sweep that reviewed nothing fails the job instead of
-publishing a healthy partial pass rate.
+`metadata.admission_skipped_runs`, `metadata.no_assessment_runs`, and
+`metadata.assertion_failed_runs`. Each mode block carries `replay_failures`,
+`admission_skips`, `no_assessment`, and `capability_failures`. A run that the
+gate refused, and a run that only produced an abstention notice, never counts
+as a completed run (`metadata.completed_runs` uses the same disposition-aware
+classifier as the real-PR report), so a sweep that reviewed nothing fails the
+job instead of publishing a healthy partial pass rate.
 
 ## Specialist corpus & deep A/B
 

@@ -193,6 +193,7 @@ def test_report_exposes_request_count_and_bytes():
         mode="native_loop+deep-scout",
         pr_number=1,
         repo_full_name="r/r",
+        verdict="approve",
         deep_review=True,
         specialists={
             "enabled": True,

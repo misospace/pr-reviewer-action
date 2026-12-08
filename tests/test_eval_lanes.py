@@ -235,7 +235,7 @@ def run_lane_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[i
         seen_configs.append(model_config)
         return eval_harness.ReviewRun(
             mode=mode, pr_number=pr["number"], repo_full_name=pr["repo_full_name"],
-            error=None,
+            error=None, verdict="approve",
         )
 
     monkeypatch.setattr("eval_harness.run_review_for_pr", fake_run_review_for_pr)

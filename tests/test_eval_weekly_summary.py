@@ -70,6 +70,7 @@ def _chained_run(mode="native_loop") -> ReviewRun:
     """A run that fully closes the Talos evidence chain."""
     return ReviewRun(
         mode=mode, pr_number=7462, repo_full_name="joryirving/home-ops",
+        verdict="approve",
         review_markdown="Verified against the Talos support matrix: k8s v1.36 is supported.",
         tool_calls=[
             {"tool": "read_file", "args": {"path": "talos/main/machineconfig.yaml.j2"}, "status": "ok"},
@@ -297,6 +298,32 @@ class TestAllErrored:
         # producer, so the canonical rate is 0.0 — the footer explains why
         # the job fails.
         assert "- ⚠️ **native_loop** pass_rate=0.0" in body
+
+    def test_notice_only_sweep_names_abstention_not_errors(self):
+        """#1946: a model-down sweep of availability notices completed no
+        review; the summary must say the runs abstained, not that they
+        errored, and disclose the bucket."""
+        notices = [
+            ReviewRun(
+                mode="native_loop", pr_number=7462,
+                repo_full_name="joryirving/home-ops",
+                verdict="request_changes",
+                review_markdown="Review could not run.",
+                model_used="model@https://infer.local (openai) (model unavailable)",
+            )
+            for _ in range(3)
+        ]
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=notices)],
+            _agentic_corpus(),
+        )
+
+        assert all_runs_errored(report) is True
+        body = render_weekly_summary(report, STAMP)
+        assert "abstained without a gradeable review" in body
+        assert "Every harness run errored" not in body
+        assert "- **No-assessment runs:** 3 run(s)" in body
 
     def test_partial_failure_is_not_all_errored(self):
         runs = [_chained_run(), _chained_run()]
