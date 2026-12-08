@@ -12,7 +12,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import eval_lanes
-import eval_harness
+from eval_harness import ReviewRun, main
 
 SECRET = "SUPER-SECRET-CANARY-9f3a"
 # #1417: an operator endpoint can carry a credential in its userinfo. The
@@ -125,7 +125,7 @@ def test_lane_cli_ignores_ambient_credentials_in_dry_run(tmp_path: Path, monkeyp
         "--lane", "primary", "--dry-run",
     ])
 
-    assert eval_harness.main() == 0
+    assert main() == 0
     captured = capsys.readouterr()
     output = captured.out + captured.err
     assert "lane-model" in output
@@ -200,13 +200,13 @@ def test_legacy_model_defaults_preserved(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(sys, "argv", [
         "eval_harness.py", "--corpus", str(corpus), "--dry-run",
     ])
-    assert eval_harness.main() == 0
+    assert main() == 0
     assert "Model: env-model" in capsys.readouterr().err
 
     monkeypatch.setattr(sys, "argv", [
         "eval_harness.py", "--corpus", str(corpus), "--dry-run", "--model", "explicit-model",
     ])
-    assert eval_harness.main() == 0
+    assert main() == 0
     assert "Model: explicit-model" in capsys.readouterr().err
 
 
@@ -233,7 +233,7 @@ def run_lane_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[i
 
     def fake_run_review_for_pr(pr, mode, work_dir, model_config, **kwargs):
         seen_configs.append(model_config)
-        return eval_harness.ReviewRun(
+        return ReviewRun(
             mode=mode, pr_number=pr["number"], repo_full_name=pr["repo_full_name"],
             error=None, verdict="approve",
         )
@@ -244,7 +244,7 @@ def run_lane_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[i
         "--lane", "primary", "--modes", "tools_off", "--runs-per-mode", "1",
         "--output", str(report_path),
     ])
-    exit_code = eval_harness.main()
+    exit_code = main()
     return exit_code, report_path, seen_configs
 
 

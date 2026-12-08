@@ -23,7 +23,16 @@ _SCRIPTS_DIR = _ROOT / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import eval_harness
+from eval_harness import (
+    RealPRCorpus,
+    RealPRDefect,
+    RealPRScenario,
+    ReviewRun,
+    _engine_identity_from_marker,
+    _sweep_budget_sec,
+    main,
+    run_real_pr_corpus,
+)
 
 GOOD_SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -45,7 +54,7 @@ def _fake_executor(state: dict, step: float, model_used: str = ""):
     def fake_run_review_for_pr(pr_entry, mode, work_dir, model_config, **kwargs):
         calls.append(f"{pr_entry['repo_full_name']}#{pr_entry['number']}:{mode}")
         state["t"] += step
-        return eval_harness.ReviewRun(
+        return ReviewRun(
             mode=mode,
             pr_number=pr_entry["number"],
             repo_full_name=pr_entry["repo_full_name"],
@@ -57,16 +66,16 @@ def _fake_executor(state: dict, step: float, model_used: str = ""):
     return fake_run_review_for_pr, calls
 
 
-def _real_pr_corpus() -> eval_harness.RealPRCorpus:
-    vuln = eval_harness.RealPRScenario(
+def _real_pr_corpus() -> RealPRCorpus:
+    vuln = RealPRScenario(
         id="v1", repo_full_name="acme/repo", number=1, head_sha=GOOD_SHA,
-        expected_clean=False, defect=eval_harness.RealPRDefect("d", "a.py", None, "major"),
+        expected_clean=False, defect=RealPRDefect("d", "a.py", None, "major"),
     )
-    clean = eval_harness.RealPRScenario(
+    clean = RealPRScenario(
         id="c1", repo_full_name="acme/repo", number=2, head_sha=GOOD_SHA,
         expected_clean=True, defect=None,
     )
-    return eval_harness.RealPRCorpus(vulnerable=[vuln], clean=[clean])
+    return RealPRCorpus(vulnerable=[vuln], clean=[clean])
 
 
 def _write_fixture_corpus(tmp_path: Path) -> Path:
@@ -87,10 +96,10 @@ class TestRealPRSweepBudget:
     ):
         state = _fake_clock(monkeypatch)
         executor, calls = _fake_executor(state, step=50.0)
-        monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
+        monkeypatch.setattr("eval_harness.run_review_for_pr", executor)
         monkeypatch.setenv("EVAL_SWEEP_BUDGET_SEC", "60")
 
-        report = eval_harness.run_real_pr_corpus(
+        report = run_real_pr_corpus(
             _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=2
         )
 
@@ -113,10 +122,10 @@ class TestRealPRSweepBudget:
     ):
         state = _fake_clock(monkeypatch)
         executor, calls = _fake_executor(state, step=50.0)
-        monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
+        monkeypatch.setattr("eval_harness.run_review_for_pr", executor)
         monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
 
-        report = eval_harness.run_real_pr_corpus(
+        report = run_real_pr_corpus(
             _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=2
         )
 
@@ -140,7 +149,7 @@ class TestFixtureCorpusSweepBudget:
     ):
         state = _fake_clock(monkeypatch)
         executor, calls = _fake_executor(state, step=50.0, model_used=model_used)
-        monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
+        monkeypatch.setattr("eval_harness.run_review_for_pr", executor)
         if budget is None:
             monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
         else:
@@ -153,7 +162,7 @@ class TestFixtureCorpusSweepBudget:
             "--runs-per-mode", str(runs_per_mode),
             "--output", str(out),
         ])
-        rc = eval_harness.main()
+        rc = main()
         report = json.loads(out.read_text(encoding="utf-8"))
         return rc, calls, report
 
@@ -250,10 +259,10 @@ class TestFixtureCorpusSweepBudget:
             state, step=1.0,
             model_used="local-eval-model@http://127.0.0.1:4317/v1 (openai)",
         )
-        monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
+        monkeypatch.setattr("eval_harness.run_review_for_pr", executor)
         monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
 
-        report = eval_harness.run_real_pr_corpus(
+        report = run_real_pr_corpus(
             _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=1
         )
 
@@ -291,7 +300,7 @@ class TestEngineIdentityParsing:
         ],
     )
     def test_marker_parsing(self, marker, model, api_format):
-        assert eval_harness._engine_identity_from_marker(marker) == (model, api_format)
+        assert _engine_identity_from_marker(marker) == (model, api_format)
 
 
 class TestSweepBudgetSecParsing:
@@ -305,4 +314,4 @@ class TestSweepBudgetSecParsing:
             monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
         else:
             monkeypatch.setenv("EVAL_SWEEP_BUDGET_SEC", raw)
-        assert eval_harness._sweep_budget_sec() == expected
+        assert _sweep_budget_sec() == expected

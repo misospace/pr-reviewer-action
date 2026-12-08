@@ -13,37 +13,46 @@ _SCRIPTS_DIR = _REPO_ROOT / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import eval_harness  # noqa: E402
+from eval_harness import (  # noqa: E402
+    BenchmarkCorpus,
+    BenchmarkResult,
+    ReviewRun,
+    _cross_role_lead_overlap,
+    generate_report,
+    load_specialist_telemetry,
+    run_label,
+    run_review_for_pr,
+)
 
 
 # ── Labels ──────────────────────────────────────────────────────────
 
 
 def test_run_label_standard_has_no_suffix():
-    assert eval_harness.run_label("native_loop", False) == "native_loop"
+    assert run_label("native_loop", False) == "native_loop"
 
 
 def test_run_label_deep_execution_suffixes():
-    assert eval_harness.run_label("native_loop", True, "three_call") == "native_loop+deep"
+    assert run_label("native_loop", True, "three_call") == "native_loop+deep"
     assert (
-        eval_harness.run_label("native_loop", True, "combined_scout")
+        run_label("native_loop", True, "combined_scout")
         == "native_loop+deep-scout"
     )
     assert (
-        eval_harness.run_label("native_loop", True, "prime_then_fanout")
+        run_label("native_loop", True, "prime_then_fanout")
         == "native_loop+deep-prime"
     )
 
 
 def test_run_label_unknown_execution_defaults_to_deep():
-    assert eval_harness.run_label("tools_off", True, "bogus") == "tools_off+deep"
+    assert run_label("tools_off", True, "bogus") == "tools_off+deep"
 
 
 # ── Cross-role lead overlap ─────────────────────────────────────────
 
 
-def _run_with_leads(leads_by_role: dict) -> eval_harness.ReviewRun:
-    return eval_harness.ReviewRun(
+def _run_with_leads(leads_by_role: dict) -> ReviewRun:
+    return ReviewRun(
         mode="native_loop+deep",
         pr_number=1,
         repo_full_name="r/r",
@@ -63,13 +72,13 @@ def test_overlap_counts_only_cross_role_duplicates():
         }
     )
     # security's copy of lead_a duplicates correctness's → 1.
-    assert eval_harness._cross_role_lead_overlap(run) == 1
+    assert _cross_role_lead_overlap(run) == 1
 
 
 def test_overlap_ignores_same_role_duplicates():
     lead = {"category": "logic", "file": "a.py", "message": "x"}
     run = _run_with_leads({"correctness": [lead, dict(lead)], "security": [], "tests": []})
-    assert eval_harness._cross_role_lead_overlap(run) == 0
+    assert _cross_role_lead_overlap(run) == 0
 
 
 def test_overlap_is_case_insensitive():
@@ -77,14 +86,14 @@ def test_overlap_is_case_insensitive():
     run = _run_with_leads(
         {"correctness": [lead], "security": [dict(lead)], "tests": [dict(lead)]}
     )
-    assert eval_harness._cross_role_lead_overlap(run) == 2
+    assert _cross_role_lead_overlap(run) == 2
 
 
 def test_overlap_zero_without_specialists():
-    run = eval_harness.ReviewRun(
+    run = ReviewRun(
         mode="native_loop", pr_number=1, repo_full_name="r/r"
     )
-    assert eval_harness._cross_role_lead_overlap(run) == 0
+    assert _cross_role_lead_overlap(run) == 0
 
 
 # ── Telemetry loader sums ───────────────────────────────────────────
@@ -125,7 +134,7 @@ def test_telemetry_sums_tokens_and_execution(tmp_path):
         ),
         encoding="utf-8",
     )
-    telemetry = eval_harness.load_specialist_telemetry(tmp_path)
+    telemetry = load_specialist_telemetry(tmp_path)
     assert telemetry["execution"] == "combined_scout"
     # Aggregate usage_totals wins: the role entries here sum to 150/15/80 —
     # re-summing them would corrupt the actual transport totals (#635).
@@ -163,7 +172,7 @@ def test_telemetry_without_usage_totals_falls_back_to_role_sums(tmp_path):
         ),
         encoding="utf-8",
     )
-    telemetry = eval_harness.load_specialist_telemetry(tmp_path)
+    telemetry = load_specialist_telemetry(tmp_path)
     assert telemetry["specialist_tokens_input"] == 150
     assert telemetry["specialist_tokens_output"] == 15
     assert telemetry["specialist_tokens_cached"] == 80
@@ -175,7 +184,7 @@ def test_telemetry_without_execution_field_is_none(tmp_path):
     (tmp_path / "specialists.json").write_text(
         json.dumps({"enabled": True, "roles": []}), encoding="utf-8"
     )
-    telemetry = eval_harness.load_specialist_telemetry(tmp_path)
+    telemetry = load_specialist_telemetry(tmp_path)
     assert telemetry["execution"] is None
     assert telemetry["specialist_tokens_input"] == 0
 
@@ -186,10 +195,10 @@ def test_telemetry_without_execution_field_is_none(tmp_path):
 def test_report_exposes_request_count_and_bytes():
     """Regression (#635): actual request count and request bytes must be
     visible in the benchmark report's mode summary."""
-    corpus = eval_harness.BenchmarkCorpus(
+    corpus = BenchmarkCorpus(
         prs=[{"number": 1, "repo_full_name": "r/r"}]
     )
-    run = eval_harness.ReviewRun(
+    run = ReviewRun(
         mode="native_loop+deep-scout",
         pr_number=1,
         repo_full_name="r/r",
@@ -209,8 +218,8 @@ def test_report_exposes_request_count_and_bytes():
             "leads_by_role": {"correctness": [], "security": [], "tests": []},
         },
     )
-    report = eval_harness.generate_report(
-        [eval_harness.BenchmarkResult(pr_number=1, repo_full_name="r/r", runs=[run])],
+    report = generate_report(
+        [BenchmarkResult(pr_number=1, repo_full_name="r/r", runs=[run])],
         corpus,
     )
     summary = report["mode_summary"]["native_loop+deep-scout"]
@@ -255,10 +264,10 @@ def _fixture_entry() -> dict:
     }
 
 
-def _run_deep(tmp_path: Path, deep_execution: str) -> eval_harness.ReviewRun:
+def _run_deep(tmp_path: Path, deep_execution: str) -> ReviewRun:
     probe = tmp_path / f"probe-{deep_execution}.txt"
     script = _write_probe_script(tmp_path, probe)
-    run = eval_harness.run_review_for_pr(
+    run = run_review_for_pr(
         _fixture_entry(),
         "native_loop",
         tmp_path,

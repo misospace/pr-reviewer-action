@@ -28,13 +28,8 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import eval_harness
-
-# One import style: the module object stays importable for the
-# RUNTIME_ENTRYPOINT monkeypatching, and the two call-site names are bound
-# from it explicitly (the CodeQL mixed-import finding).
-evaluate_specialist_expectations = eval_harness.evaluate_specialist_expectations
-run_review_for_pr = eval_harness.run_review_for_pr
+import eval_lanes
+from eval_harness import evaluate_specialist_expectations, run_review_for_pr
 
 
 REPO = "misospace/pr-reviewer-action"
@@ -825,7 +820,7 @@ class TestDefaultRuntimeInvocation:
         entrypoint = tmp_path / "dist" / "index.js"
         entrypoint.parent.mkdir()
         entrypoint.write_text("// test placeholder\n", encoding="utf-8")
-        monkeypatch.setattr(eval_harness, "RUNTIME_ENTRYPOINT", entrypoint)
+        monkeypatch.setattr("eval_harness.RUNTIME_ENTRYPOINT", entrypoint)
         shim = shim_dir / "node"
         shim.write_text(
             "#!/usr/bin/env bash\n"
@@ -858,7 +853,7 @@ class TestDefaultRuntimeInvocation:
     def test_default_branch_fails_closed_without_the_bundle(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo_path = _work_dir_with_repo(tmp_path)
         entrypoint = tmp_path / "absent" / "index.js"
-        monkeypatch.setattr(eval_harness, "RUNTIME_ENTRYPOINT", entrypoint)
+        monkeypatch.setattr("eval_harness.RUNTIME_ENTRYPOINT", entrypoint)
         shim_dir = tmp_path / "bin"
         shim_dir.mkdir()
         shim = shim_dir / "node"
@@ -977,19 +972,19 @@ class TestLaneEnvironmentBoundary:
     def test_primary_only_clears_ambient_specialist_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo_path = _work_dir_with_repo(tmp_path)
         script = _write_fake_script(tmp_path / "fake_lane.sh", deep=False)
-        for key in eval_harness.eval_lanes.SPECIALIST_ENV_KEYS:
+        for key in eval_lanes.SPECIALIST_ENV_KEYS:
             monkeypatch.setenv(key, "ambient-value")
         config = dict(MODEL_CONFIG, lane_active=True, extra_env={"AI_API_FORMAT": "openai"})
         run = run_review_for_pr(PR_ENTRY, "native_loop", tmp_path, config, deep_review=False, review_script=script)
         assert run.error is None
         snap = _read_snapshot(repo_path)
         assert snap["DEEP_REVIEW"] in (None, "")
-        assert all(snap[key] in (None, "") for key in eval_harness.eval_lanes.SPECIALIST_ENV_KEYS)
+        assert all(snap[key] in (None, "") for key in eval_lanes.SPECIALIST_ENV_KEYS)
 
     def test_same_model_lane_deep_without_specialist_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo_path = _work_dir_with_repo(tmp_path)
         script = _write_fake_script(tmp_path / "fake_lane.sh", deep=True)
-        for key in eval_harness.eval_lanes.SPECIALIST_ENV_KEYS:
+        for key in eval_lanes.SPECIALIST_ENV_KEYS:
             monkeypatch.delenv(key, raising=False)
         config = dict(MODEL_CONFIG, lane_active=True, extra_env={"AI_API_FORMAT": "openai"})
         run = run_review_for_pr(PR_ENTRY, "native_loop", tmp_path, config, deep_review=True, review_script=script)
