@@ -135,13 +135,15 @@ const SUPPLEMENTED_MIT_HOLDERS = {
 };
 
 // A package.json `author` is a string or `{ name, email, url }`; the SPDX
-// copyright holder is the bare name, so the email/url decorations are dropped.
+// copyright holder is the bare name, so an optional trailing email/URL
+// decoration is dropped by taking the text before it. This is attribution
+// parsing, not HTML sanitization (the output is plain text and a JS comment).
 function normalizeAuthor(author) {
   if (!author) return '';
   const raw = typeof author === 'object' ? author.name ?? '' : author;
   return String(raw)
-    .replace(/<[^>]*>/g, '')
-    .replace(/\([^)]*\)/g, '')
+    .split('<')[0]
+    .split('(')[0]
     .replace(/\s+/g, ' ')
     .trim();
 }

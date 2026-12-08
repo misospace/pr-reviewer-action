@@ -3090,6 +3090,53 @@ test("#1940 review: the .v3-generated generators write each asset atomically", (
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 
+test("#1940 review: the atomic temp stays out of .v3-generated so a concurrent build guard passes", () => {
+  // A sibling temp inside .v3-generated tripped build-v3's "not a source
+  // asset" guard between write and rename, failing a concurrent build even
+  // though the source asset was intact. The temp now lives in the parent
+  // directory, and the real guard must still reject a compiled shadow.
+  const root = mkdtempSync(join(tmpdir(), "atomic-generated-"));
+  const generated = join(root, ".v3-generated");
+  mkdirSync(generated);
+  const target = join(generated, "asset.generated.ts");
+  writeFileSync(target, "OLD\n");
+  const script = `
+    import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+    import { dirname, join } from "node:path";
+    import { pathToFileURL } from "node:url";
+    const generated = ${JSON.stringify(generated)};
+    const target = ${JSON.stringify(target)};
+    const { atomicTempPath, writeFileAtomic } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/write-atomic.mjs")).href
+    );
+    const { assertNoCompiledShadows } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/check-generated-assets.mjs")).href
+    );
+    const tmp = atomicTempPath(target);
+    assert.notEqual(dirname(tmp), generated, "the atomic temp must not land in .v3-generated");
+    // Simulate the write window: the temp exists while the source asset is complete.
+    writeFileSync(tmp, "NEW\\n");
+    assertNoCompiledShadows(generated);
+    rmSync(tmp);
+    // The guard still rejects a compiled shadow next to the source asset.
+    writeFileSync(join(generated, "asset.generated.js"), "// stale shadow\\n");
+    assert.throws(() => assertNoCompiledShadows(generated), /not a source asset/);
+    rmSync(join(generated, "asset.generated.js"));
+    // A real write replaces the asset and leaves no temp anywhere.
+    writeFileAtomic(target, "NEW\\n");
+    assert.equal(readFileSync(target, "utf8"), "NEW\\n");
+    assert.deepEqual(readdirSync(generated).filter((f) => f.endsWith(".tmp")), []);
+    assert.deepEqual(readdirSync(dirname(generated)).filter((f) => f.endsWith(".tmp")), []);
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\n${script}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
 test("#1912: the built bundle carries the third-party notices and stays valid JS", () => {
   const bundle = read("dist/index.js");
   assert.match(bundle, /THIRD-PARTY NOTICES/, "the bundle must embed the third-party notices");
