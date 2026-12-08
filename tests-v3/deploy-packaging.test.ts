@@ -3284,8 +3284,17 @@ test("#1912: the notices are generated from the bundled dependency tree and stay
   // #1912 review: MIT-family licenses require the notice to be reproduced in
   // redistributed copies, so no bundled entry may ship as a bare declaration.
   assert.ok(!notices.includes("not shipped"), "every bundled package must carry its license text");
-  assert.match(notices, /pg-types@2\.2\.0[\s\S]{0,2000}Brian M\. Carlson[\s\S]{0,1200}Permission is hereby granted/);
-  assert.match(notices, /pgpass@1\.0\.5[\s\S]{0,2000}Hannes[\s\S]{0,1200}Permission is hereby granted/);
+  assert.match(
+    notices,
+    /pg-types@2\.2\.0[\s\S]{0,2000}The MIT License \(MIT\)[\s\S]{0,400}Copyright \(c\) 2014 Brian M\. Carlson[\s\S]{0,1200}Permission is hereby granted/,
+  );
+  assert.match(
+    notices,
+    /pgpass@1\.0\.5[\s\S]{0,2000}Copyright \(c\) 2013-2016 Hannes Hörl[\s\S]{0,1200}Permission is hereby granted/,
+  );
+  // The supplemental text is pinned to its verified version-tagged README.
+  assert.match(notices, /node-pg-types\/blob\/v2\.2\.0\/README\.md#license/);
+  assert.match(notices, /pgpass\/blob\/v1\.0\.5\/README\.md#license/);
 });
 
 test("#1912 review: the notices generator produces prerequisites without clearing shared assets", () => {
@@ -3370,7 +3379,7 @@ test("#1912 review: nested transitive deps resolve from their real location", ()
     // actionable message, never an ENOENT from a top-level-only lookup.
     assert.throws(
       () => m.renderThirdPartyNotices([${JSON.stringify(unlicensed)}]),
-      /SUPPLEMENTED_MIT_HOLDERS/,
+      /SUPPLEMENTED_LICENSE_TEXTS/,
     );
     console.log("ok");
   `;
@@ -3382,38 +3391,49 @@ test("#1912 review: nested transitive deps resolve from their real location", ()
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 
-test("#1940 review: a supplemented MIT holder is bound to its upstream attribution", () => {
-  // A bare package-name key would let a future major of pg-types/pgpass that
-  // re-attributes the package (or switches its license) reuse the holder text
-  // under a stale copyright. The generator must fail closed for re-verification.
+test("#1940 review: a supplemented license text is bound to its upstream version and attribution", () => {
+  // A bare package-name key would let a future release of pg-types/pgpass that
+  // re-attributes the package, switches its license, or changes the version the
+  // README text was verified against reuse that text under a stale copyright.
+  // The generator must fail closed for re-verification.
   const root = mkdtempSync(join(tmpdir(), "notices-holder-"));
-  const pkg = (author: unknown, license: string, name: string) => {
+  const pkg = (author: unknown, license: string, name: string, version = "2.2.0") => {
     const dir = mkdtempSync(join(root, "p-"));
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "2.2.0", license, author }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version, license, author }));
     return dir;
   };
   const env = {
     ...process.env,
     DRIFT: pkg("Someone Else", "MIT", "pg-types"),
     LICENSE_DRIFT: pkg("Brian M. Carlson", "ISC", "pg-types"),
+    VERSION_DRIFT: pkg("Brian M. Carlson", "MIT", "pg-types", "3.0.0"),
     MATCH: pkg({ name: "Brian M. Carlson", email: "bmc@example.com", url: "https://example.com" }, "MIT", "pg-types"),
-    MATCH_EMAIL: pkg("Hannes Hörl <hannes@example.com>", "MIT", "pgpass"),
+    MATCH_EMAIL: pkg("Hannes Hörl <hannes@example.com>", "MIT", "pgpass", "1.0.5"),
   };
   const script = `
     import { pathToFileURL } from "node:url";
     const m = await import(pathToFileURL(join(process.cwd(), "scripts/third-party-notices.mjs")).href);
-    for (const dir of [process.env.DRIFT, process.env.LICENSE_DRIFT]) {
+    for (const dir of [process.env.DRIFT, process.env.LICENSE_DRIFT, process.env.VERSION_DRIFT]) {
       assert.throws(
         () => m.renderThirdPartyNotices([dir]),
-        /no longer matches the attribution pinned in SUPPLEMENTED_MIT_HOLDERS/,
+        /no longer matches the text pinned in SUPPLEMENTED_LICENSE_TEXTS/,
       );
     }
-    // author email/url decorations are not part of the SPDX holder name.
+    // The upstream README text is reproduced with its own copyright year.
     const match = m.renderThirdPartyNotices([process.env.MATCH]);
-    assert.match(match, /Copyright \\(c\\) Brian M\\. Carlson/);
+    assert.match(match, /The MIT License \\(MIT\\)/);
+    assert.match(match, /Copyright \\(c\\) 2014 Brian M\\. Carlson/);
     assert.match(match, /Permission is hereby granted/);
+    assert.match(
+      match,
+      /README\\.md \\(license section at https:\\/\\/github\\.com\\/brianc\\/node-pg-types\\/blob\\/v2\\.2\\.0\\/README\\.md#license\\)/,
+    );
     const matchEmail = m.renderThirdPartyNotices([process.env.MATCH_EMAIL]);
-    assert.match(matchEmail, /Copyright \\(c\\) Hannes Hörl/);
+    assert.match(matchEmail, /Copyright \\(c\\) 2013-2016 Hannes Hörl/);
+    assert.match(
+      matchEmail,
+      /README\\.md \\(license section at https:\\/\\/github\\.com\\/hoegaarden\\/pgpass\\/blob\\/v1\\.0\\.5\\/README\\.md#license\\)/,
+    );
     console.log("ok");
   `;
   const run = spawnSync(

@@ -115,29 +115,65 @@ function readLicenseFile(packageDir) {
 
 // Copyleft-permissive licenses such as MIT require the copyright notice and
 // permission text to be reproduced in redistributed copies, so a bare
-// "license": "MIT" declaration in package.json is not enough. When an
-// upstream ships no license text anywhere, the SPDX standard text is
-// supplemented below with the copyright holder taken from the package
-// manifest's own author attribution.
+// "license": "MIT" declaration in package.json is not enough. When an upstream
+// ships no standalone license file, the complete text it publishes in its
+// version-tagged README is reproduced verbatim below.
 const LICENSE_TEXT_REQUIRED = /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2.0)([+-]|$)/;
 
-// Upstream state verified 2026-12-06: neither repository publishes a license
-// file and neither npm tarball ships one; the holders are the manifests'
-// declared authors. A bundled package that needs its text reproduced and is
-// not listed here fails the build rather than redistributing a declaration.
-// Each entry pins the license AND author the holder text was verified against,
-// so a future major that re-attributes the package (or changes its license)
-// fails closed for re-verification instead of silently redistributing the
-// supplemented text under a stale copyright holder (#1940 review).
-const SUPPLEMENTED_MIT_HOLDERS = {
-  'pg-types': { license: 'MIT', author: 'Brian M. Carlson' },
-  pgpass: { license: 'MIT', author: 'Hannes Hörl' },
+// Upstream state verified 2026-12-07: neither npm tarball ships a standalone
+// license file, but each version-tagged README publishes the full MIT text
+// embedded below. A bundled package that needs its text reproduced and is not
+// listed here fails the build rather than redistributing a declaration. Each
+// entry pins the verified version, license, author, and source, so a future
+// release that drifts from that state fails closed for re-verification instead
+// of silently redistributing stale text (#1940 review).
+const SUPPLEMENTED_LICENSE_TEXTS = {
+  'pg-types': {
+    version: '2.2.0',
+    license: 'MIT',
+    author: 'Brian M. Carlson',
+    source: 'https://github.com/brianc/node-pg-types/blob/v2.2.0/README.md#license',
+    text: `The MIT License (MIT)
+
+Copyright (c) 2014 Brian M. Carlson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.`,
+  },
+  pgpass: {
+    version: '1.0.5',
+    license: 'MIT',
+    author: 'Hannes Hörl',
+    source: 'https://github.com/hoegaarden/pgpass/blob/v1.0.5/README.md#license',
+    text: `Copyright (c) 2013-2016 Hannes Hörl
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`,
+  },
 };
 
-// A package.json `author` is a string or `{ name, email, url }`; the SPDX
-// copyright holder is the bare name, so an optional trailing email/URL
-// decoration is dropped by taking the text before it. This is attribution
-// parsing, not HTML sanitization (the output is plain text and a JS comment).
+// A package.json `author` is a string or `{ name, email, url }`; the copyright
+// holder is the bare name, so an optional trailing email/URL decoration is
+// dropped by taking the text before it. This is attribution parsing, not HTML
+// sanitization (the output is plain text and a JS comment).
 function normalizeAuthor(author) {
   if (!author) return '';
   const raw = typeof author === 'object' ? author.name ?? '' : author;
@@ -148,51 +184,36 @@ function normalizeAuthor(author) {
     .trim();
 }
 
-function supplementedLicenseText(name, licenseField, manifestAuthor) {
+function supplementedLicenseText(name, version, licenseField, manifestAuthor) {
   if (!LICENSE_TEXT_REQUIRED.test(licenseField)) return null;
-  const pinned = SUPPLEMENTED_MIT_HOLDERS[name];
+  const pinned = SUPPLEMENTED_LICENSE_TEXTS[name];
   if (!pinned) {
     throw new Error(
-      `bundled package ${name} declares "${licenseField}" but ships no license text; ` +
-        'MIT-family licenses require the notice to be reproduced in redistributed ' +
-        'copies — vendor the upstream text or add the copyright holder to ' +
-        'SUPPLEMENTED_MIT_HOLDERS in scripts/third-party-notices.mjs',
+      `bundled package ${name} declares "${licenseField}" but ships no standalone ` +
+        'license file; MIT-family licenses require the notice to be reproduced in ' +
+        'redistributed copies — vendor the upstream text or add the package to ' +
+        'SUPPLEMENTED_LICENSE_TEXTS in scripts/third-party-notices.mjs',
     );
   }
-  if (licenseField !== pinned.license || normalizeAuthor(manifestAuthor) !== normalizeAuthor(pinned.author)) {
+  const actualAuthor = normalizeAuthor(manifestAuthor);
+  if (
+    version !== pinned.version ||
+    licenseField !== pinned.license ||
+    actualAuthor !== normalizeAuthor(pinned.author)
+  ) {
     throw new Error(
-      `bundled package ${name} no longer matches the attribution pinned in ` +
-        `SUPPLEMENTED_MIT_HOLDERS (expected license "${pinned.license}" author ` +
-        `"${pinned.author}"; found license "${licenseField}" author ` +
-        `"${normalizeAuthor(manifestAuthor) || '(none)'}") — re-verify the upstream ` +
-        'license and copyright holder before redistributing the supplemented text',
+      `bundled package ${name} no longer matches the text pinned in ` +
+        `SUPPLEMENTED_LICENSE_TEXTS (expected version "${pinned.version}" license ` +
+        `"${pinned.license}" author "${pinned.author}"; found version ` +
+        `"${version || '(none)'}" license "${licenseField}" author ` +
+        `"${actualAuthor || '(none)'}") — re-verify the upstream license and ` +
+        'copyright holder before redistributing the supplemental text',
     );
   }
   return {
-    filename: 'MIT',
-    note: 'SPDX MIT license text; upstream publishes no license file, ' +
-      'copyright holder from the package manifest',
-    text: `MIT License
-
-Copyright (c) ${pinned.author}
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.`,
+    filename: 'README.md',
+    note: `license section at ${pinned.source}`,
+    text: pinned.text,
   };
 }
 
@@ -201,7 +222,8 @@ function describePackage(packageDir) {
   const name = manifest.name ?? packageDir.split('/').pop();
   const licenseField = typeof manifest.license === 'string' ? manifest.license : manifest.license?.type;
   const licenseFile =
-    readLicenseFile(packageDir) ?? supplementedLicenseText(name, licenseField ?? 'UNKNOWN', manifest.author);
+    readLicenseFile(packageDir) ??
+    supplementedLicenseText(name, manifest.version ?? '', licenseField ?? 'UNKNOWN', manifest.author);
   return {
     name,
     version: manifest.version ?? '',
