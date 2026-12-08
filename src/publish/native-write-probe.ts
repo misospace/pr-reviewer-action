@@ -17,13 +17,20 @@ import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/own
 import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-api.js";
 
 /** Outcome of the ambiguous-write probe: `landed` names the review this
- * publication already wrote; `absent` is a PROVEN absence (a complete
- * listing, read under an authenticated publisher identity, carrying no
- * review of ours for this head); `unknown` is everything else — an
- * unreadable/incomplete listing or an unresolvable publisher identity —
- * which is NOT proof of anything and must never be read as absence. */
+ * publication already wrote; `absent` is a PROVEN absence (a complete body-
+ * projecting listing, read under an authenticated publisher identity,
+ * carrying no review of ours for this head); `unknown` is everything else —
+ * an unreadable/incomplete listing, a listing that does not project bodies,
+ * or an unresolvable publisher identity — which is NOT proof of anything and
+ * must never be read as absence.
+ *
+ * `headBound` on a landed review is the forge-reported commit binding:
+ * true only when the listing projects `commit_id` and it equals the reviewed
+ * head. A body-only fallback (#1249) lands without that binding, so its
+ * adoption is disclosed as unbound rather than recorded as a head-bound
+ * verdict. */
 export type NativeWriteProbe =
-  | { readonly kind: "landed"; readonly review: PublishReviewRef }
+  | { readonly kind: "landed"; readonly review: PublishReviewRef; readonly headBound: boolean }
   | { readonly kind: "absent" }
   | { readonly kind: "unknown"; readonly reason: string };
 
@@ -53,17 +60,33 @@ export function findPublishedNativeReview(
   return null;
 }
 
-/** Run the ambiguous-write probe against the forge. Both reads are
+/** #1941 review: whether the landed review's forge event is bound to the
+ * reviewed head. Absence of the forge-reported commit (or a different one)
+ * is UNBOUND — the body-only fallback, or a seam that cannot project the
+ * binding — and must be disclosed, never inferred as head-bound. */
+function reviewIsHeadBound(review: PublishReviewRef, headSha: string): boolean {
+  return headSha !== "" && review.commit_id === headSha;
+}
+
+/** Run the ambiguous-write probe against the forge. Every read is
  * fail-closed: `listReviews` throws unless the listing is COMPLETE (its own
- * contract), and the publisher identity is proven through the platform
+ * contract), the listing must PROJECT review bodies (a seam that omits them
+ * can never match this publication's handoff, so its empty match is not
+ * absence), and the publisher identity is proven through the platform
  * seam's authenticated read — a failed or missing identity read yields
- * `unknown`, never a login-kind guess. Only a completed listing AND a
- * proven identity together produce `absent`. */
+ * `unknown`, never a login-kind guess. Only a completed body-projecting
+ * listing AND a proven identity together produce `absent`. */
 export async function probePublishedNativeReview(
   api: PublishPlatformApi,
   reviewId: string,
   headSha: string,
 ): Promise<NativeWriteProbe> {
+  // Checked BEFORE the listing: a seam whose rows carry no body can never
+  // prove that a review is absent, and a match is impossible by
+  // construction. The retry then defers instead of writing a second review.
+  if (api.reviewListingProjectsBodies !== true) {
+    return { kind: "unknown", reason: "the review listing does not project review bodies" };
+  }
   let reviews: PublishReviewRef[];
   try {
     reviews = await api.listReviews();
@@ -80,5 +103,7 @@ export async function probePublishedNativeReview(
     return { kind: "unknown", reason: "the publisher identity could not be authenticated" };
   }
   const landed = findPublishedNativeReview(reviews, reviewId, headSha, owner);
-  return landed !== null ? { kind: "landed", review: landed } : { kind: "absent" };
+  return landed !== null
+    ? { kind: "landed", review: landed, headBound: reviewIsHeadBound(landed, headSha) }
+    : { kind: "absent" };
 }

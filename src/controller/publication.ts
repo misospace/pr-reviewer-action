@@ -448,15 +448,15 @@ async function readExecutionDeliveryMode(
   }
   const read = await readBoundedFileNoFollow(requestPath, MAX_EXECUTION_RESULT_FILE_BYTES);
   if (read.kind === "missing") {
-    // Absent request envelope reads as `sticky_comment` — the same reading
-    // an absent FIELD has, and never a wider authority: the sticky shape
-    // is the only one that exists without the tag. A GC'd run directory
-    // fails the result-envelope read (which comes first and is bounded)
-    // long before this line; making THIS transient instead would strand a
-    // record whose missing file can never heal. A verdict run that ends up
-    // rendering sticky because its request file vanished is an availability
-    // downgrade, disclosed nowhere else than in the payload it persisted.
-    return { kind: "ok", mode: "sticky_comment" };
+    // #1941 review: a MISSING request envelope cannot prove the delivery
+    // mode, and guessing `sticky_comment` would let a verdict run publish as
+    // a comment (an availability downgrade with no durable disclosure). The
+    // result envelope read runs first and is bounded, so a wholly GC'd run
+    // directory already fails there; a missing request file with a readable
+    // result is a broken run account, which fails closed TERMINALLY. An
+    // ABSENT FIELD on a present envelope still reads as `sticky_comment`
+    // (pre-feature compatibility) — only the file itself is required.
+    return { kind: "refused", reason: "execution request envelope is missing" };
   }
   if (read.kind === "too-large") {
     return { kind: "transient", reason: "execution request envelope is too large" };

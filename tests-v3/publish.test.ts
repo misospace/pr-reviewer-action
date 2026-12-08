@@ -45,6 +45,9 @@ const HEAD = "head-123";
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  /** #1941: the mock models a body-projecting seam (GitHub/Forgejo), so the
+   * probe can prove absence and head binding. */
+  readonly reviewListingProjectsBodies = true;
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   reviews: PublishReviewRef[] = [];
@@ -135,7 +138,15 @@ class MockPublishApi implements PublishPlatformApi {
     const result = this.reviewResults.shift() ?? { ok: true };
     if (!result.ok) return result;
     const reviewId = 1000 + this.submitted.length;
-    this.reviews = [...this.reviews, { id: reviewId, body: request.body, user: { login: "bot" } }];
+    // #1941: the appended row carries the forge-reported commit binding, so
+    // a probe adopting this review sees it as head-bound (the body-only
+    // fallback submits WITHOUT commit_id and lands unbound).
+    this.reviews = [...this.reviews, {
+      id: reviewId,
+      body: request.body,
+      user: { login: "bot" },
+      ...(request.commit_id === undefined ? {} : { commit_id: request.commit_id }),
+    }];
     return { ...result, reviewId };
   }
   async dismissReview(id: number | string): Promise<boolean> { this.dismissed.push(String(id)); return this.dismissResult; }

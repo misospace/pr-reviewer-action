@@ -53,7 +53,7 @@ import {
 } from "../run/entrypoints.js";
 import { containsSecretShapedContent } from "../context/redact.js";
 import { ENUM_INPUTS } from "../config/schema.js";
-import { parseInlineFindingsMax } from "../publish/inline-findings.js";
+import { diffPositions, parseInlineFindingsMax, type PositionMap } from "../publish/inline-findings.js";
 import {
   publishReview,
   type PublishInput,
@@ -90,6 +90,16 @@ export interface EnvelopePublicationFields {
   readonly unresolvedReviewObligations?: readonly ReviewObligation[];
 }
 
+/** #1926: the reviewed diff's anchor projection — only the final-file lines
+ * the run's findings can anchor to, with their patch-relative positions.
+ * Persisted instead of the diff itself so a replay anchors inline findings
+ * exactly as the first pass would without carrying a multi-megabyte artifact
+ * through the durable payload. */
+export interface InlineAnchorFile {
+  readonly path: string;
+  readonly lines: readonly { readonly line: number; readonly position: number }[];
+}
+
 /** One durable verdict-publication envelope, as parsed from the persisted
  * payload. `finalDisposition === null` alongside `finalDispositionRefused`
  * records the #1656 refusal (the run directory was present but its
@@ -114,6 +124,10 @@ export interface PublicationEnvelope {
    * secret-free (a display fact only — never a gate). */
   readonly analysisEngine: string;
   readonly fields: EnvelopePublicationFields;
+  /** #1926: the inline-anchor projection of the reviewed diff, when the run
+   * directory carried one. Absent means no finding could anchor on this
+   * replay; the findings table in the body remains their only channel. */
+  readonly inlineAnchors?: readonly InlineAnchorFile[];
 }
 
 /** Identity/meta a verdict publication binds at publish time (never
@@ -303,6 +317,7 @@ export async function composePublicationEnvelope(input: {
   } else {
     dispositionMember = {};
   }
+  const inlineAnchors = inlineAnchorsFromRunDir(reader, runDir, review);
   const envelopeBody: Record<string, unknown> = {
     schema: PUBLICATION_ENVELOPE_SCHEMA,
     review_id: reviewId,
@@ -310,6 +325,9 @@ export async function composePublicationEnvelope(input: {
     ...dispositionMember,
     analysis_engine: analysisEngine,
     fields: envelopeFieldsToWire(carriedFields),
+    ...(inlineAnchors.length > 0
+      ? { inline_anchors: inlineAnchors.map((file) => ({ path: file.path, lines: file.lines.map(({ line, position }) => [line, position]) })) }
+      : {}),
   };
   // Canonical form is the payload contract; the envelope ceiling is measured
   // on the exact bytes that will be persisted and replayed.
@@ -325,6 +343,65 @@ export async function composePublicationEnvelope(input: {
     return { kind: "invalid" };
   }
   return { kind: "ok", envelope, payload: canonical };
+}
+
+/** #1926: derive the findings-relevant anchor projection from the reviewed
+ * diff (`pr.diff`) through the same walk the publish step uses. Only the
+ * lines each finding can anchor to are carried — the full position map is
+ * not persisted, and a line the diff does not carry is simply absent, so
+ * anchor validation behaves exactly as it would against the full diff. */
+function inlineAnchorsFromRunDir(
+  reader: RunDirArtifactReader,
+  runDir: string,
+  review: Readonly<Record<string, unknown>>,
+): InlineAnchorFile[] {
+  const diffText = reader.readText(join(runDir, "pr.diff"));
+  if (diffText === null || diffText === "") return [];
+  const positions = diffPositions(diffText);
+  const findings = Array.isArray(review.findings) ? review.findings : [];
+  const neededByPath = new Map<string, Set<number>>();
+  for (const finding of findings) {
+    if (!isPlainRecord(finding)) continue;
+    const path = finding.file;
+    const line = finding.line;
+    if (typeof path !== "string" || typeof line !== "number" || !Number.isInteger(line) || line <= 0) continue;
+    const pathPositions = positions.get(path);
+    if (pathPositions === undefined) continue;
+    let needed = neededByPath.get(path);
+    if (needed === undefined) neededByPath.set(path, (needed = new Set()));
+    needed.add(line);
+    const endLine = finding.end_line;
+    if (typeof endLine === "number" && Number.isInteger(endLine) && endLine >= line) {
+      // Bounded by the diff's own line map, never by the model-provided
+      // `end_line`: a hostile range cannot turn anchor projection into an
+      // unbounded loop.
+      for (const candidate of pathPositions.keys()) {
+        if (candidate >= line && candidate <= endLine) needed.add(candidate);
+      }
+    }
+  }
+  const files: InlineAnchorFile[] = [];
+  for (const path of [...neededByPath.keys()].sort()) {
+    const pathPositions = positions.get(path);
+    if (pathPositions === undefined) continue;
+    const lines = [...neededByPath.get(path)!]
+      .filter((line) => pathPositions.has(line))
+      .sort((a, b) => a - b)
+      .map((line) => ({ line, position: pathPositions.get(line)! }));
+    if (lines.length > 0) files.push({ path, lines });
+  }
+  return files;
+}
+
+/** #1926: the persisted anchor projection back in the publisher's map shape;
+ * undefined when the envelope carries none. */
+export function envelopeAnchorPositions(envelope: PublicationEnvelope): PositionMap | undefined {
+  if (envelope.inlineAnchors === undefined || envelope.inlineAnchors.length === 0) return undefined;
+  const positions: PositionMap = new Map();
+  for (const file of envelope.inlineAnchors) {
+    positions.set(file.path, new Map(file.lines.map(({ line, position }) => [line, position])));
+  }
+  return positions;
 }
 
 /** The canonical JSON of one envelope — the durable `resultPayload`. */
@@ -368,6 +445,14 @@ function envelopeToWire(envelope: PublicationEnvelope): Record<string, unknown> 
         : {}),
     analysis_engine: envelope.analysisEngine,
     fields: envelopeFieldsToWire(envelope.fields),
+    ...(envelope.inlineAnchors === undefined || envelope.inlineAnchors.length === 0
+      ? {}
+      : {
+        inline_anchors: envelope.inlineAnchors.map((file) => ({
+          path: file.path,
+          lines: file.lines.map(({ line, position }) => [line, position]),
+        })),
+      }),
   };
 }
 
@@ -434,7 +519,7 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
   for (const key of Object.keys(parsed)) {
     if (key !== "schema" && key !== "review_id" && key !== "review"
       && key !== "final_disposition" && key !== "final_disposition_refused"
-      && key !== "analysis_engine" && key !== "fields") return null;
+      && key !== "analysis_engine" && key !== "fields" && key !== "inline_anchors") return null;
   }
   if (typeof parsed.review_id !== "string" || !REVIEW_ID_RE.test(parsed.review_id)) return null;
   if (!isPlainRecord(parsed.review)) return null;
@@ -451,6 +536,12 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
   if (!isPlainRecord(parsed.fields)) return null;
   const fields = parseEnvelopeFields(parsed.fields);
   if (fields === null) return null;
+  let inlineAnchors: readonly InlineAnchorFile[] | undefined;
+  if (parsed.inline_anchors !== undefined) {
+    const parsedAnchors = parseInlineAnchors(parsed.inline_anchors);
+    if (parsedAnchors === null) return null;
+    inlineAnchors = parsedAnchors;
+  }
   const envelope: PublicationEnvelope = Object.freeze({
     schema: PUBLICATION_ENVELOPE_SCHEMA,
     reviewId: parsed.review_id,
@@ -459,8 +550,41 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
     finalDispositionRefused: refused === true,
     analysisEngine: parsed.analysis_engine,
     fields,
+    ...(inlineAnchors === undefined ? {} : { inlineAnchors }),
   });
   return envelope;
+}
+
+/** #1926: strict parse of the persisted anchor projection. Only the shape the
+ * writer produces is accepted — sorted, unique, positive lines/positions —
+ * so a forged payload cannot smuggle an unbounded or ambiguous map into the
+ * publisher. */
+function parseInlineAnchors(value: unknown): readonly InlineAnchorFile[] | null {
+  if (!Array.isArray(value)) return null;
+  const files: InlineAnchorFile[] = [];
+  const seenPaths = new Set<string>();
+  for (const entry of value) {
+    if (!isPlainRecord(entry)) return null;
+    for (const key of Object.keys(entry)) {
+      if (key !== "path" && key !== "lines") return null;
+    }
+    if (typeof entry.path !== "string" || entry.path === "" || entry.path.length > 4096) return null;
+    if (seenPaths.has(entry.path)) return null;
+    seenPaths.add(entry.path);
+    if (!Array.isArray(entry.lines) || entry.lines.length === 0) return null;
+    const lines: { line: number; position: number }[] = [];
+    let lastLine = 0;
+    for (const row of entry.lines) {
+      if (!Array.isArray(row) || row.length !== 2) return null;
+      const [line, position] = row as [unknown, unknown];
+      if (typeof line !== "number" || !Number.isSafeInteger(line) || line <= lastLine) return null;
+      if (typeof position !== "number" || !Number.isSafeInteger(position) || position <= 0) return null;
+      lastLine = line;
+      lines.push({ line, position });
+    }
+    files.push({ path: entry.path, lines });
+  }
+  return files;
 }
 
 function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicationFields | null {
@@ -539,12 +663,12 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
  * What this deliberately does NOT carry: the deprecated inert flags (never
  * set — the publisher only warns about them), reviewer routing and triage /
  * confidence sections (feature-default-off disclosures the envelope does not
- * transport), inline anchors (the controller publishes no inline comments in
- * this first verdict route: the reviewed diff does not ride the payload, and
- * a boundary that holds no diff publishes no inline comment — the findings
- * therefore reach the reader ONLY through the body's structured table, which
- * the strict policy renders), and `rerunLabel` (the label lifecycle is not
- * part of verdict publication). Fork policy is FAIL CLOSED here:
+ * transport), and `rerunLabel` (the label lifecycle is not part of verdict
+ * publication). Inline anchors ARE carried: the envelope persists the
+ * reviewed diff's findings-relevant anchor projection (#1926 acceptance) and
+ * `publishVerdictThroughSharedPath` feeds it back to the same comment
+ * builder the Action uses, so the findings reach inline review comments
+ * exactly as they would on the Action path. Fork policy is FAIL CLOSED here:
  * `approveForks: false` always — the operator route never opts into
  * cross-repository approval, and an unknown fork state reads as a fork. */
 export function buildVerdictPublishInput(
@@ -577,7 +701,12 @@ export function buildVerdictPublishInput(
     reviewRoute: "",
     escalationReason: "",
     cacheHitRatio: "",
-    inlineFindings: false,
+    // #1926: inline anchors ARE delivered — the envelope persists the
+    // findings-relevant anchor projection (see `inlineAnchorsFromRunDir`),
+    // and `publishVerdictThroughSharedPath` feeds it to the shared builder.
+    // An envelope with no projection still publishes every finding through
+    // the body's structured table, never a dropped comment.
+    inlineFindings: true,
     inlineFindingsMax: parseInlineFindingsMax(undefined),
     findings,
     cleanupPreviousNativeReviews: "auto",
@@ -621,12 +750,17 @@ export function buildVerdictPublishInput(
 
 /** One verdict publication through the SHARED publisher. The capability owns
  * building the platform `PublishPlatformApi` and mapping the result onto the
- * durable publication record; this owns only the call (empty diffText: this
- * route publishes no inline comments, so no anchor map is consulted). */
+ * durable publication record; this owns only the call. The reviewed diff does
+ * not ride the payload — the envelope's persisted anchor projection (#1926)
+ * is the anchor source, so a replay anchors exactly as the first pass. */
 export async function publishVerdictThroughSharedPath(
   envelope: PublicationEnvelope,
   target: VerdictPublishTarget,
   api: PublishPlatformApi,
 ): Promise<PublishResult> {
-  return publishReview(buildVerdictPublishInput(envelope, target), api, { diffText: "" });
+  const anchorPositions = envelopeAnchorPositions(envelope);
+  return publishReview(buildVerdictPublishInput(envelope, target), api, {
+    diffText: "",
+    ...(anchorPositions === undefined ? {} : { anchorPositions }),
+  });
 }

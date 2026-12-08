@@ -14,6 +14,7 @@ import {
   classifyPublicationPayload,
   composePublicationEnvelope,
   createContainedRunDirReader,
+  envelopeAnchorPositions,
   newPublicationReviewId,
   parsePublicationEnvelope,
   serializePublicationEnvelope,
@@ -387,6 +388,9 @@ test("#1941: the probe reads are fail-closed — unknown is neither landed nor a
   };
   const api = (overrides: Partial<PublishPlatformApi>): PublishPlatformApi =>
     ({
+      // #1941: the fake models a body-projecting seam by default; the
+      // body-projection gate case below overrides it to false.
+      reviewListingProjectsBodies: true,
       listReviews: async () => [landed],
       authenticatedIdentity: async () => "acme-reviewer[bot]",
       ...overrides,
@@ -408,6 +412,13 @@ test("#1941: the probe reads are fail-closed — unknown is neither landed nor a
     ],
   }), "abcd1234", "aaaa1111");
   assert.equal(absent.kind, "absent", "a complete listing under a proven identity proves absence");
+  // #1941 review: a seam that does NOT project review bodies can never prove
+  // absence — an empty match is UNKNOWN, never a proven non-write.
+  const noProjection = await probePublishedNativeReview(api({
+    reviewListingProjectsBodies: false,
+  }), "abcd1234", "aaaa1111");
+  assert.equal(noProjection.kind, "unknown", "a body-less listing proves neither landed nor absent");
+  assert.match(noProjection.kind === "unknown" ? noProjection.reason : "", /does not project review bodies/);
 });
 
 test("#1941 review: the probe resolves its identity through the seam, not a login-only guess", async () => {
@@ -417,6 +428,7 @@ test("#1941 review: the probe resolves its identity through the seam, not a logi
   // write into a permanent defer.
   const landed = { id: 90, body: handoffBody("abcd1234", "aaaa1111"), user: { id: 7 } };
   const probe = await probePublishedNativeReview({
+    reviewListingProjectsBodies: true,
     listReviews: async () => [landed],
     authenticatedIdentity: async () => null,
     resolveTrustedOwner: async () => ({ identity: { kind: "userId", userId: "7" }, reason: "authorized-integration" }),
@@ -425,6 +437,7 @@ test("#1941 review: the probe resolves its identity through the seam, not a logi
   // When the seam's own resolution proves nothing, no login fallback is
   // re-invented behind it: unproven identity stays UNKNOWN, never absent.
   const unknown = await probePublishedNativeReview({
+    reviewListingProjectsBodies: true,
     listReviews: async () => [landed],
     authenticatedIdentity: async () => "acme-reviewer[bot]",
     resolveTrustedOwner: async () => ({ identity: null, reason: "unavailable" }),
@@ -432,7 +445,7 @@ test("#1941 review: the probe resolves its identity through the seam, not a logi
   assert.equal(unknown.kind, "unknown");
 });
 
-test("#1926: the verdict publish input is fork-fail-closed and inline-free", async () => {
+test("#1926: the verdict publish input is fork-fail-closed and delivers inline anchors", async () => {
   const runDir = makeRunDir({
     "analysis_engine.txt": "test-model\n",
     "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
@@ -448,17 +461,88 @@ test("#1926: the verdict publish input is fork-fail-closed and inline-free", asy
     const input = buildVerdictPublishInput(composed.envelope, t);
     assert.equal(input.mode, "review_verdict");
     assert.equal(input.approveForks, false);
-    assert.equal(input.inlineFindings, false);
+    // #1926 acceptance: inline anchors ARE delivered on the verdict route.
+    assert.equal(input.inlineFindings, true);
     assert.equal(input.reviewId, "abcd1234");
     assert.equal(input.headSha, t.headSha);
     assert.equal(input.baseSha, t.baseSha);
     assert.equal(input.isForkPr, t.isForkPr);
     assert.equal(input.finalDisposition?.kind, "approve");
+    // No pr.diff in this run dir → no anchor projection; the findings table
+    // in the body remains the findings' channel.
+    assert.equal(composed.envelope.inlineAnchors, undefined);
     // A review id round-trips only in the id grammar the probe expects.
     assert.match(input.reviewId ?? "", /^[0-9a-f]{8,32}$/);
     assert.match(newPublicationReviewId(), /^[0-9a-f]{16}$/);
   } finally {
     rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("#1926: the envelope persists the findings-relevant anchor projection and round-trips it", async () => {
+  // A reviewed diff whose added lines are 2..4 of `a.ts`; a finding at line 3
+  // anchors, and ONLY that line is projected (the full position map is not
+  // carried through the durable payload).
+  const diff = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1,3 +1,4 @@",
+    " context line 1",
+    "+added line 2",
+    "+added line 3",
+    "+added line 4",
+    " context line 5",
+    "",
+  ].join("\n");
+  const review = {
+    verdict: "request_changes",
+    review_markdown: "One finding.\n",
+    findings: [{ severity: "major", message: "Anchor me", file: "a.ts", line: 3 }],
+  };
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "pr.diff": diff,
+  });
+  try {
+    const composed = await composePublicationEnvelope({ runDir, review, reviewId: "abcd1234" });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.deepEqual(composed.envelope.inlineAnchors, [
+      { path: "a.ts", lines: [{ line: 3, position: 3 }] },
+    ]);
+    // The projection survives the canonical round-trip and re-parses strictly.
+    const classified = classifyPublicationPayload(composed.payload);
+    assert.equal(classified.kind, "envelope");
+    if (classified.kind !== "envelope") return;
+    assert.deepEqual(classified.envelope.inlineAnchors, composed.envelope.inlineAnchors);
+    assert.equal(serializePublicationEnvelope(classified.envelope), composed.payload);
+    // The publisher-facing map shape reconstructs from the projection.
+    const positions = envelopeAnchorPositions(classified.envelope);
+    assert.ok(positions !== undefined);
+    assert.equal(positions!.get("a.ts")!.get(3), 3);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("#1926: a malformed anchor projection is refused, never guessed", async () => {
+  const base = {
+    schema: PUBLICATION_ENVELOPE_SCHEMA,
+    review_id: "abcd1234",
+    review: REVIEW,
+    analysis_engine: "",
+    fields: { required_checks: "none", incomplete_reason: "none" },
+  };
+  // A position of 0, an unsorted duplicate line, and an unknown member are
+  // each a corrupt (or forged) payload: refused terminally, never published.
+  for (const anchors of [
+    [{ path: "a.ts", lines: [[3, 0]] }],
+    [{ path: "a.ts", lines: [[5, 5], [3, 3]] }],
+    [{ path: "a.ts", lines: [[3, 3]], extra: true }],
+  ]) {
+    const parsed = { ...base, inline_anchors: anchors };
+    assert.equal(parsePublicationEnvelope(parsed), null, `refused: ${JSON.stringify(anchors)}`);
   }
 });
 

@@ -215,7 +215,15 @@ async function publishVerdictPayload(
   if (options.retry) {
     const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
     if (probe.kind === "landed") {
-      return { publicationId: `${options.reviewIdPrefix}${probe.review.id}` };
+      // #1941 review: the adopted review's forge-reported commit binding
+      // decides whether this is a head-bound verdict or a body-only fallback
+      // landing. An unbound adoption MUST carry the disclosure — otherwise a
+      // lost response to the #1249 fallback would be recorded as a clean,
+      // head-bound native verdict.
+      return {
+        publicationId: `${options.reviewIdPrefix}${probe.review.id}`,
+        ...(probe.headBound ? {} : { nativeUnbound: true as const }),
+      };
     }
     if (probe.kind === "unknown") {
       throw new Error(`verdict publication retry deferred: ${probe.reason}`);
@@ -259,7 +267,7 @@ async function publishVerdictPayload(
     }
     return {
       publicationId: `${options.reviewIdPrefix}${confirm.review.id}`,
-      ...(nativeUnbound ? { nativeUnbound: true as const } : {}),
+      ...(nativeUnbound || !confirm.headBound ? { nativeUnbound: true as const } : {}),
     };
   }
   return {

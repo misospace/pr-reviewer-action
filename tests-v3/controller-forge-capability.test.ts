@@ -395,6 +395,41 @@ test("the durable publisher publishes a private repository's head through the co
     }),
     "utf8",
   );
+  // #1941: the delivery mode rides the durable request envelope, and a run
+  // with a readable result but a MISSING request file now fails closed. This
+  // sticky-mode run therefore carries its request envelope (sticky mode).
+  writeFileSync(
+    executionRequestPath(runsRoot, jobId, 1),
+    JSON.stringify({
+      jobId,
+      runId: executionRunId(jobId, 1),
+      attempt: 1,
+      kind: "review",
+      platform: "github",
+      forgeApiUrl: GITHUB_API_BASE,
+      repoFullName: "acme/private-thing",
+      prNumber: 7,
+      headSha: GITHUB_HEAD_SHA,
+      baseSha: prBody.base.sha,
+      deadlineAtMs: 0,
+      workspace: {
+        rootPath: "/tmp/unused-workspace",
+        headSha: GITHUB_HEAD_SHA,
+        mergeBaseSha: prBody.base.sha,
+        platform: "github",
+        repoFullName: "acme/private-thing",
+        createdAtMs: 0,
+      },
+      profiles: { executor: "default", model: "m", evidence: "default" },
+      modelSelection: { baseUrl: "https://model.invalid/v1", modelId: "wire-model", apiFormat: "openai" },
+      credentials: [],
+      runDir,
+      requestPath: executionRequestPath(runsRoot, jobId, 1),
+      resultPath: executionResultPath(runsRoot, jobId, 1),
+      reviewDeliveryMode: "sticky_comment",
+    }),
+    "utf8",
+  );
 
   // The queue record in the state the scheduler hands the publisher.
   const job: ReviewJob = Object.freeze({
@@ -981,6 +1016,87 @@ test("#1926: a review_verdict request publishes a native review end to end", asy
   );
 });
 
+test("#1926: the verdict route delivers inline anchors from the persisted projection", async (t) => {
+  // #1926 acceptance: inline anchors are preserved on the verdict route. The
+  // envelope persists the findings-relevant anchor projection of the reviewed
+  // diff; the shared publisher rebuilds the inline comments from it, so the
+  // native review carries the line-anchored comment exactly as the Action
+  // path would.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    if (call.url === `${GITHUB_API_BASE}/app`) return { status: 200, body: { slug: "acme-reviewer" } };
+    if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    if (call.method === "GET") return { status: 200, body: [] };
+    return { status: 201, body: { id: 560 } };
+  });
+  const composed = githubCompose(fetchImpl);
+
+  const runsRoot = mkdtempSync(join(tmpdir(), "prv-inline-"));
+  t.after(() => rmSync(runsRoot, { recursive: true, force: true }));
+  const jobId = "job-1";
+  const runDir = executionRunDir(runsRoot, jobId, 1);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "review.json"), JSON.stringify({
+    verdict: "approve",
+    review_markdown: "One anchored finding.\n",
+    findings: [{ severity: "minor", category: "bug", message: "Anchor me", file: "a.ts", line: 3 }],
+  }), "utf8");
+  writeFileSync(join(runDir, "pr.diff"), [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1,3 +1,4 @@",
+    " context line 1",
+    "+added line 2",
+    "+added line 3",
+    "+added line 4",
+    " context line 5",
+    "",
+  ].join("\n"), "utf8");
+  writeFileSync(join(runDir, "analysis_engine.txt"), "test-model\n", "utf8");
+  writeFileSync(join(runDir, "final-disposition.json"), JSON.stringify(APPROVE_DISPOSITION_BODY), "utf8");
+  writeFileSync(join(runDir, "review-coverage.json"), JSON.stringify({
+    version: 1,
+    tool_loop_ran: false,
+    required_checks: "none",
+    incomplete_reason: "none",
+  }), "utf8");
+  writeFileSync(executionResultPath(runsRoot, jobId, 1), JSON.stringify({
+    status: "completed",
+    runId: executionRunId(jobId, 1),
+    jobId,
+    resultHeadSha: GITHUB_HEAD_SHA,
+    failureCategory: "",
+    failureMessage: "",
+    resultArtifactPath: join(runDir, "review.json"),
+    diagnostics: "",
+    artifactPaths: [],
+    resourceMs: 12,
+    observedAtMs: 4000,
+  }), "utf8");
+  writeFileSync(executionRequestPath(runsRoot, jobId, 1), JSON.stringify(verdictExecutionRequest(runsRoot, jobId, 1)), "utf8");
+
+  const store = new InMemoryControlPlaneStore();
+  const publisher = createDurablePublisher({
+    store,
+    forge: composed.capability,
+    currentHeadSha: (headJob) => composed.capability.currentHeadSha(headJob),
+    runsRoot,
+    now: () => 5000,
+  });
+  assert.equal((await publisher.publish(publishingJobRecord(jobId))).kind, "published");
+
+  const nativeWrites = calls.filter(
+    (call) => call.method === "POST" && call.url.endsWith("/repos/acme/private-thing/pulls/7/reviews"),
+  );
+  assert.equal(nativeWrites.length, 1, "one native review write reached the forge");
+  const body = JSON.parse(nativeWrites[0]!.body!) as { comments?: Array<Record<string, unknown>> };
+  assert.ok(Array.isArray(body.comments) && body.comments.length > 0, "the native review carries inline comments");
+  const anchored = body.comments!.find((comment) => comment.path === "a.ts");
+  assert.ok(anchored !== undefined, "the finding anchored on its reviewed file");
+  assert.equal(anchored!.line, 3, "the inline comment is anchored at the finding's line");
+});
+
 test("#1941: the durable record discloses an unbound landing instead of a clean publication", async (t) => {
   let reviewPosts = 0;
   const { fetchImpl } = makeGitHubFetch((call) => {
@@ -1084,7 +1200,9 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
     if (call.url.includes("/reviews") && call.method === "GET") {
       return {
         status: 200,
-        body: [{ id: 321, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+        // #1941: the landed review carries the forge-reported commit binding,
+        // so the retry adopts it as a HEAD-BOUND verdict (no disclosure).
+        body: [{ id: 321, body: landedHandoffBody(), commit_id: GITHUB_HEAD_SHA, user: { login: GITHUB_PUBLISHER_LOGIN } }],
       };
     }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
@@ -1098,6 +1216,7 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
     retry: true,
   });
   assert.equal(published.publicationId, "github-review:321");
+  assert.equal(published.nativeUnbound, undefined, "a commit-bound landing is not disclosed as unbound");
   assert.equal(
     REVIEW_WRITES(calls).length,
     0,
@@ -1107,6 +1226,35 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
     calls.some((call) => call.url === `${GITHUB_API_BASE}/graphql`),
     "the adoption was earned through the authenticated publisher-identity read",
   );
+});
+
+test("#1941: a retry that adopts an UNBOUND landing discloses it instead of claiming a head-bound verdict", async () => {
+  // The #1249 body-only fallback lands WITHOUT a commit_id. If that write's
+  // response was lost, the retry probe adopts the landed review — but the
+  // receipt MUST carry `nativeUnbound`, or the durable record would read a
+  // body-only landing as a clean head-bound native verdict.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [{ id: 324, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 559 } };
+  });
+  const composed = githubCompose(fetchImpl);
+  const published = await composed.capability.publish({
+    job: githubJob(),
+    resultPayload: verdictEnvelopeWire(),
+    resultHeadSha: GITHUB_HEAD_SHA,
+    retry: true,
+  });
+  assert.equal(published.publicationId, "github-review:324");
+  assert.equal(published.nativeUnbound, true, "an unbound adoption rides the disclosure");
+  assert.equal(REVIEW_WRITES(calls).length, 0, "the adopted landing was not duplicated");
 });
 
 test("#1941: a loose handoff substring is not a landed write — a wrong owner is not adopted either", async () => {

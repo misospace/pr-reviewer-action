@@ -25,6 +25,8 @@ const HEAD = "a".repeat(40);
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface;
+  /** #1941: the mock models a body-projecting seam (GitHub/Forgejo). */
+  readonly reviewListingProjectsBodies = true;
   constructor(surface: NativeReviewSurface = { supported: true }) { this.nativeReviewSurface = surface; }
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];

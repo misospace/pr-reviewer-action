@@ -16,8 +16,9 @@ import { sanitizeMarkdown, stripReservedMarkers, stripEmptyConditionalSections, 
 import { publicAnalysisEngine } from "../prompt/index.js";
 import { ACTION_VERSION } from "../version.js";
 import {
-  buildComments, hasPublishablePrescription, INLINE_DISCLAIMER, parseRejectionCarryover, prescriptionKey,
-  prescriptionKeyDigest, recoverPublishedSuggestion, MAX_CARRYOVER_KEYS_PER_RUN, SEVERITY_LABELS,
+  buildComments, hasPublishablePrescription, hasPublishablePrescriptionAtAnchors, INLINE_DISCLAIMER,
+  parseRejectionCarryover, prescriptionKey, prescriptionKeyDigest, recoverPublishedSuggestion,
+  MAX_CARRYOVER_KEYS_PER_RUN, SEVERITY_LABELS, type PositionMap,
 } from "./inline-findings.js";
 import { redactText } from "../context/redact.js";
 import { escapeCodeSpan } from "../context/fence.js";
@@ -1116,11 +1117,14 @@ export function buildInlineComments(options: {
   forgejoPositions: boolean;
   linkMode: UpstreamLinkMode;
   rejectedPrescriptions?: ReadonlySet<string>;
+  /** #1926: a durable replay's already-derived anchor map. */
+  positions?: PositionMap;
 }): { comments: NativeReviewComment[]; suppressed: number; published: Map<string, string> } {
   const { comments, suppressed, published } = buildComments(options.findings, options.diffText, Math.max(1, options.max), {
     forgejoPositions: options.forgejoPositions,
     linkMode: options.linkMode,
     ...(options.rejectedPrescriptions === undefined ? {} : { rejectedPrescriptions: options.rejectedPrescriptions }),
+    ...(options.positions === undefined ? {} : { positions: options.positions }),
   });
   return { comments: comments as NativeReviewComment[], suppressed, published };
 }
@@ -1869,13 +1873,19 @@ export async function submitNativeReview(
   }
   const submittedHandoff = parseReviewHandoffBlock(options.body);
   if (submittedHandoff !== null) {
-    const probe = await probePublishedNativeReview(
-      api,
-      submittedHandoff.review_id,
-      options.commitId !== "" ? options.commitId : submittedHandoff.head_sha,
-    );
+    const requestedCommit = options.commitId !== "" ? options.commitId : submittedHandoff.head_sha;
+    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit);
     if (probe.kind === "landed") {
-      return { ok: true, inlineCount, fellBack: false, reviewId: probe.review.id };
+      // #1941 review: the adopted review's forge-reported commit binding is
+      // the evidence. A landing without it (the #1249 body-only fallback) is
+      // disclosed through `fellBack`, the ONE flag the attestation and the
+      // durable record consume — never silently read as a bound submission.
+      return {
+        ok: true,
+        inlineCount,
+        fellBack: options.commitId !== "" && !probe.headBound,
+        reviewId: probe.review.id,
+      };
     }
     if (probe.kind === "unknown") {
       return {
@@ -1917,7 +1927,13 @@ export const APPROVAL_FAILURE_GUIDANCE = [
 export async function publishReview(
   input: PublishInput,
   api: PublishPlatformApi,
-  options: { diffText: string },
+  options: {
+    diffText: string;
+    /** #1926: a durable replay's anchor map, derived from the reviewed diff
+     * at composition time. When present it replaces `diffText` as the anchor
+     * source, so a replay anchors exactly as the first pass would. */
+    anchorPositions?: PositionMap;
+  },
 ): Promise<PublishResult> {
   const messages: string[] = [];
   // #588: the platform's native pull-review surface, read ONCE for the whole
@@ -2278,7 +2294,14 @@ export async function publishReview(
     // finding observations (identity markers, thread resolution, and the
     // reaction tallies it already fetched) for the outcome ledger — no
     // additional reaction or permission request is ever made for outcomes.
-    const feedbackState = await readFeedbackState(api, input.commentMarker, hasPublishablePrescription(input.findings, options.diffText), trustedOwnerForRun);
+    const feedbackState = await readFeedbackState(
+      api,
+      input.commentMarker,
+      options.anchorPositions !== undefined
+        ? hasPublishablePrescriptionAtAnchors(input.findings, options.anchorPositions)
+        : hasPublishablePrescription(input.findings, options.diffText),
+      trustedOwnerForRun,
+    );
     const feedback = feedbackState.snapshot;
     const built = buildInlineComments({
       findings: input.findings,
@@ -2287,6 +2310,7 @@ export async function publishReview(
       forgejoPositions: input.forgejoPositions,
       linkMode: input.upstreamLinkMode,
       rejectedPrescriptions: feedback.keys,
+      ...(options.anchorPositions === undefined ? {} : { positions: options.anchorPositions }),
     });
     inlineComments = built.comments;
     publishedPrescriptions = built.published;

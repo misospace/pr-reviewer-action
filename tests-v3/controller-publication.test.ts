@@ -52,6 +52,7 @@ import {
 } from "../src/controller/publication.js";
 import { durableResultPayloadFitsCeiling } from "../src/controller/forge-capability.js";
 import {
+  executionRequestPath,
   executionResultPath,
   executionRunDir,
   executionRunId,
@@ -127,6 +128,45 @@ function executionEnvelope(
   };
 }
 
+/** The DURABLE EXECUTION REQUEST the executor writes before launch (#1926):
+ * the delivery mode rides it, and a run with a readable result but a MISSING
+ * request file now fails closed. These tests exercise the artifact/gate/retry
+ * behavior in STICKY mode, so the request carries `sticky_comment`. */
+function executionRequest(
+  runsRoot: string,
+  jobId: string,
+  runDir: string,
+): Record<string, unknown> {
+  return {
+    jobId,
+    runId: executionRunId(jobId, 1),
+    attempt: 1,
+    kind: "review",
+    platform: "github",
+    forgeApiUrl: "https://api.github.com",
+    repoFullName: "owner/repo",
+    prNumber: 7,
+    headSha: HEAD,
+    baseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+    deadlineAtMs: 0,
+    workspace: {
+      rootPath: "/tmp/unused-workspace",
+      headSha: HEAD,
+      mergeBaseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+      platform: "github",
+      repoFullName: "owner/repo",
+      createdAtMs: 0,
+    },
+    profiles: { executor: "default", model: "m", evidence: "default" },
+    modelSelection: { baseUrl: "https://model.invalid/v1", modelId: "wire-model", apiFormat: "openai" },
+    credentials: [],
+    runDir,
+    requestPath: executionRequestPath(runsRoot, jobId, 1),
+    resultPath: executionResultPath(runsRoot, jobId, 1),
+    reviewDeliveryMode: "sticky_comment",
+  };
+}
+
 interface ArtifactPaths {
   readonly envelopePath: string;
   readonly reviewPath: string;
@@ -144,6 +184,8 @@ function writeArtifacts(
     readonly symlinkReview?: boolean;
     /** Plant the ENVELOPE as a symlink. */
     readonly symlinkEnvelope?: boolean;
+    /** Omit the durable request envelope (the #1941 missing-request case). */
+    readonly noRequest?: boolean;
   } = {},
 ): ArtifactPaths {
   const runDir = executionRunDir(runsRoot, jobId, 1);
@@ -161,6 +203,9 @@ function writeArtifacts(
     ...(options.envelope ?? {}),
   });
   writeFileSync(envelopePath, JSON.stringify(envelope), "utf8");
+  if (options.noRequest !== true) {
+    writeFileSync(executionRequestPath(runsRoot, jobId, 1), JSON.stringify(executionRequest(runsRoot, jobId, runDir)), "utf8");
+  }
   if (options.symlinkReview === true) {
     // #252: a symlink planted at the artifact coordinate must never be
     // followed into attacker-chosen bytes.
@@ -630,6 +675,14 @@ test("a successful envelope read restarts the transient failure streak (#1560)",
   writeFileSync(envelopePath, JSON.stringify(executionEnvelope("job-1", {
     resultArtifactPath: reviewPath,
   })), "utf8");
+  // #1941: the request envelope must be present for the delivery-mode read
+  // to succeed; this test is about the ARTIFACT class, so plant the sticky
+  // request alongside the valid result envelope.
+  writeFileSync(
+    executionRequestPath(h.runsRoot, "job-1", 1),
+    JSON.stringify(executionRequest(h.runsRoot, "job-1", runDir)),
+    "utf8",
+  );
   assert.equal((await h.publish(makePublishingRecord("job-1"))).kind, "retry");
   // …so the FULL bound is available again for the fresh failures.
   rmSync(envelopePath);
@@ -806,6 +859,21 @@ test("an envelope whose head disagrees with the queue record settles terminally 
     run!.failureReason,
     "execution result envelope head disagrees with the queue record",
   );
+});
+
+test("#1941: a readable result with a MISSING request envelope settles terminally, never guesses sticky", async (t) => {
+  const h = setup();
+  t.after(() => cleanup(h));
+  // The delivery mode rides the durable request envelope. A run whose request
+  // file is gone cannot prove its mode, so it fails closed TERMINALLY rather
+  // than silently publishing a verdict run as a sticky comment.
+  writeArtifacts(h.runsRoot, "job-1", { noRequest: true });
+  await seedRun(h.store, "job-1");
+  const ok = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(ok.kind, "refused");
+  assert.equal(ok.reason, "execution request envelope is missing");
+  assert.equal(h.forge.calls.length, 0, "nothing reaches the forge");
+  assert.equal(await h.store.getPublication("job-1"), null);
 });
 
 test("a duplicate-key review artifact publishes only its canonical parse", async (t) => {
