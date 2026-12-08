@@ -111,7 +111,7 @@ import {
   type UsageRole,
 } from "../state/index.js";
 import { proveContained, readBoundedFileNoFollow } from "../executor/paths.js";
-import { durableResultPayloadFitsCeiling } from "./forge-capability.js";
+import { durableResultPayloadFitsCeiling, UnreconcilableVerdictPublication } from "./forge-capability.js";
 import {
   MAX_EXECUTION_RESULT_FILE_BYTES,
   validateExecutionRequest,
@@ -1091,6 +1091,32 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         );
         return { kind: "refused", reason: detail };
       } catch (err) {
+        // #1941: a TYPED terminal outcome — the platform structurally cannot
+        // reconcile this verdict's ambiguous native write (no body projection)
+        // — settles the record TERMINALLY with the existing refused-
+        // settlement semantics (a failed publication attempt + the run's
+        // failed account), instead of the retry-below path that would spin on
+        // an outcome no later attempt can ever resolve. The write is never
+        // resubmitted. Everything else keeps the retry contract.
+        if (err instanceof UnreconcilableVerdictPublication) {
+          const detail = boundedDetail(err.message, 256);
+          await deps.store.apply([
+            {
+              kind: "record-publication-attempt",
+              jobId,
+              atMs: deps.now(),
+              outcome: "failed",
+              detail,
+            },
+          ]);
+          await mirrorRunTransition(
+            deps.store,
+            executionRunId(jobId, record.attempt),
+            "failed",
+            { nowMs: deps.now(), patch: { failureReason: detail } },
+          );
+          return { kind: "refused", reason: detail };
+        }
         // A forge-write rejection PROPAGATES through the gate by contract
         // ("the caller owns retry"); here the caller IS the publisher: the
         // failure is recorded durably (as an attempt — the record stays

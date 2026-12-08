@@ -167,6 +167,21 @@ const GITHUB_REVIEW_PUBLICATION_PREFIX = "github-review:";
 const FORGEJO_REVIEW_PUBLICATION_PREFIX = "forgejo-review:";
 const GITLAB_REVIEW_PUBLICATION_PREFIX = "gitlab-review:";
 
+/** #1941: a verdict publication reached an outcome that can NEVER be
+ * reconciled on this platform. The seam structurally cannot project the
+ * review bodies this publication's handoff is matched on (GitLab), so no
+ * later attempt can adopt or disprove the already-sent ambiguous native
+ * write. The durable publisher recognizes this typed error and settles the
+ * record TERMINALLY (the existing refused-settlement semantics) instead of
+ * retrying forever; the ambiguous write is NEVER resubmitted blind. It is
+ * distinct from a transient deferral (an unreadable listing, an unprovable
+ * identity), which a later attempt may resolve and which keeps the retry
+ * contract. */
+export class UnreconcilableVerdictPublication extends Error {
+  /** Brand checked by the durable publisher's forge-write catch. */
+  readonly unreconcilableVerdict = true;
+}
+
 /** #1926: publish a durable verdict-publication envelope through the SHARED
  * publisher (`publishReview` in `review_verdict` mode) — the same code the
  * Action runs — instead of the fenced sticky comment. Each platform
@@ -226,6 +241,17 @@ async function publishVerdictPayload(
       };
     }
     if (probe.kind === "unknown") {
+      // #1941: a PERMANENT unknown (the seam structurally cannot project the
+      // bodies this handoff matches on) can never reconcile, so the pass
+      // throws the typed terminal error — the durable publisher settles the
+      // record terminally instead of retrying forever. A TRANSIENT unknown
+      // keeps the existing deferral contract (a later attempt may resolve
+      // it); neither path resubmits the ambiguous write.
+      if (probe.permanent === true) {
+        throw new UnreconcilableVerdictPublication(
+          `verdict publication unreconcilable: ${probe.reason}`,
+        );
+      }
       throw new Error(`verdict publication retry deferred: ${probe.reason}`);
     }
   }

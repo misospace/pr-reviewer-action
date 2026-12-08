@@ -28,11 +28,19 @@ import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-a
  * true only when the listing projects `commit_id` and it equals the reviewed
  * head. A body-only fallback (#1249) lands without that binding, so its
  * adoption is disclosed as unbound rather than recorded as a head-bound
- * verdict. */
+ * verdict.
+ *
+ * `permanent` on an unknown marks an outcome that can NEVER reconcile: the
+ * seam structurally cannot project the bodies this publication's handoff is
+ * matched on (GitLab), so no later attempt can ever adopt or disprove the
+ * write. That is distinct from a TRANSIENT unknown (an unreadable listing,
+ * an unprovable identity), which a later attempt may resolve. The durable
+ * publisher settles a permanently unreconcilable verdict terminally instead
+ * of retrying forever — and never resubmits the ambiguous write. */
 export type NativeWriteProbe =
   | { readonly kind: "landed"; readonly review: PublishReviewRef; readonly headBound: boolean }
   | { readonly kind: "absent" }
-  | { readonly kind: "unknown"; readonly reason: string };
+  | { readonly kind: "unknown"; readonly reason: string; readonly permanent?: true };
 
 /** Select the review this publication already landed: a review is adopted
  * ONLY when (a) its body's FIRST anchored handoff block strictly parses and
@@ -83,9 +91,15 @@ export async function probePublishedNativeReview(
 ): Promise<NativeWriteProbe> {
   // Checked BEFORE the listing: a seam whose rows carry no body can never
   // prove that a review is absent, and a match is impossible by
-  // construction. The retry then defers instead of writing a second review.
+  // construction. This is a STRUCTURAL capability gap, not a transient read
+  // failure — no later attempt reconciles it — so it is marked permanent and
+  // the caller settles terminally instead of deferring forever.
   if (api.reviewListingProjectsBodies !== true) {
-    return { kind: "unknown", reason: "the review listing does not project review bodies" };
+    return {
+      kind: "unknown",
+      reason: "the review listing does not project review bodies",
+      permanent: true,
+    };
   }
   let reviews: PublishReviewRef[];
   try {

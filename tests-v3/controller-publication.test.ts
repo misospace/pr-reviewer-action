@@ -50,7 +50,7 @@ import {
   MAX_TRACKED_ENVELOPE_READ_FAILURES,
   type ForgeWriteCapability,
 } from "../src/controller/publication.js";
-import { durableResultPayloadFitsCeiling } from "../src/controller/forge-capability.js";
+import { durableResultPayloadFitsCeiling, UnreconcilableVerdictPublication } from "../src/controller/forge-capability.js";
 import {
   executionRequestPath,
   executionResultPath,
@@ -229,9 +229,16 @@ interface ForgeCall {
 class FakeForge implements ForgeWriteCapability {
   readonly calls: ForgeCall[] = [];
   private failNext = false;
+  private unreconcilableNext = false;
 
   async publish(input: { job: ReviewJob; resultPayload: string }): Promise<{ publicationId: string }> {
     this.calls.push({ job: input.job, resultPayload: input.resultPayload });
+    if (this.unreconcilableNext) {
+      this.unreconcilableNext = false;
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the review listing does not project review bodies",
+      );
+    }
     if (this.failNext) {
       this.failNext = false;
       throw new Error("forge write failed");
@@ -241,6 +248,10 @@ class FakeForge implements ForgeWriteCapability {
 
   failOnce(): void {
     this.failNext = true;
+  }
+
+  unreconcilableOnce(): void {
+    this.unreconcilableNext = true;
   }
 }
 
@@ -874,6 +885,29 @@ test("#1941: a readable result with a MISSING request envelope settles terminall
   assert.equal(ok.reason, "execution request envelope is missing");
   assert.equal(h.forge.calls.length, 0, "nothing reaches the forge");
   assert.equal(await h.store.getPublication("job-1"), null);
+});
+
+test("#1941: a permanently unreconcilable verdict settles TERMINALLY, not retry-forever", async (t) => {
+  const h = setup();
+  t.after(() => cleanup(h));
+  // The capability reports a structurally unreconcilable native write (the
+  // seam cannot project the bodies the handoff matches on). The durable
+  // publisher must settle the record terminally with the existing refused
+  // semantics — NOT record a retryable attempt that would spin forever — and
+  // must NEVER resubmit the ambiguous write.
+  writeArtifacts(h.runsRoot, "job-1");
+  await seedRun(h.store, "job-1");
+  h.forge.unreconcilableOnce();
+  const settled = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(settled.kind, "refused");
+  assert.match(settled.reason ?? "", /unreconcilable/);
+  assert.equal(h.forge.calls.length, 1, "the ambiguous write was attempted once and never resubmitted");
+  const publication = await h.store.getPublication("job-1");
+  assert.notEqual(publication, null);
+  assert.equal(publication!.publicationState, "failed", "the record is settled failed, not left pending");
+  assert.match(publication!.lastError, /unreconcilable/);
+  const run = await h.store.getRun(executionRunId("job-1", 1));
+  assert.equal(run!.state, "failed", "the run's account closes failed");
 });
 
 test("a duplicate-key review artifact publishes only its canonical parse", async (t) => {

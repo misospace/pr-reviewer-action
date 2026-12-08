@@ -144,8 +144,14 @@ a forge-specific CLI.
   reviews, adopting one only when its PARSED handoff names this envelope
   (review id + head sha) AND the forge attributes it to the authenticated
   publisher identity — an unreadable listing or an unproven identity is
-  UNKNOWN and defers the pass (throw, bounded retry) instead of resubmitting
-  into a possible duplicate; a superseded head throws so the gate settles it
+  UNKNOWN and defers the pass (throw, retry-later) instead of resubmitting
+  into a possible duplicate. A PERMANENT unknown — the seam structurally
+  cannot project the review bodies the handoff matches on, so no later
+  attempt can ever adopt or disprove the write (GitLab) — throws a typed
+  terminal error the durable publisher settles TERMINALLY with the existing
+  refused semantics instead of spinning on an unresolvable outcome; an
+  ambiguous native write is NEVER resubmitted blind on either path. A
+  superseded head throws so the gate settles it
   terminally on the next pass. The envelope carries the engine's effective
   `verdict_policy` (from its `review-request.json` provenance), so the
   replay renders under the policy the run ran under and the body keeps the

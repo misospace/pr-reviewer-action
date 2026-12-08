@@ -19,6 +19,7 @@ import { join } from "node:path";
 import {
   composeForgeCapability,
   CONTROLLER_STICKY_MARKER,
+  UnreconcilableVerdictPublication,
   type ForgeCompositionInput,
 } from "../src/controller/forge-capability.js";
 import { buildGitLabCloneCredential } from "../src/ingress/clone-credentials.js";
@@ -702,6 +703,32 @@ test("the GitLab durable result is published as one sticky merge-request note (#
   const body = JSON.parse(write.body!) as { body: string };
   assert.ok(body.body.includes(CONTROLLER_STICKY_MARKER), "the note carries the managed marker");
   assert.ok(body.body.includes("issues"), "the note carries the durable payload");
+});
+
+test("#1941: an ambiguous GitLab native write settles terminally — the seam cannot reconcile it (#1677)", async () => {
+  // GitLab's review listing does not project review bodies, so the
+  // ambiguous-write probe can NEVER adopt or disprove an already-sent native
+  // write there. A retry pass over a pending verdict record therefore throws
+  // the typed terminal error (the durable publisher settles it instead of
+  // retrying forever) and — critically — submits NOTHING again: a blind
+  // resubmit on an unreconcilable seam is how one ambiguous write becomes two
+  // native reviews.
+  const { fetchImpl, calls } = makeGitLabFetch(() => ({ status: 200, body: gitLabMergeRequest }));
+  const composed = gitlabCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: gitlabJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITLAB_HEAD_SHA,
+      retry: true,
+    }),
+    (err: unknown) => err instanceof UnreconcilableVerdictPublication,
+  );
+  assert.equal(
+    calls.filter((call) => call.method === "POST").length,
+    0,
+    "the ambiguous write was never resubmitted on an unreconcilable platform",
+  );
 });
 
 test("the GitLab follow-up reads the note thread and the merge-request state (#1677)", async () => {
