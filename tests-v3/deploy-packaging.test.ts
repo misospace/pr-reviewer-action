@@ -2620,6 +2620,7 @@ function runPublishAttempt(options: {
     HOME: process.env.HOME,
     GHCR_OWNER: "o",
     SOURCE_SHA: REVISION_SOURCE_SHA,
+    REVISION_WRONG_SHA,
     CONTROLLER_TAG: `ghcr.io/o/pr-reviewer-controller:sha-${REVISION_SOURCE_SHA}`,
     WORKER_TAG: `ghcr.io/o/pr-reviewer-worker:sha-${REVISION_SOURCE_SHA}`,
     CONTROLLER_PRESENCE: options.controllerPresent ? "present" : "absent",
@@ -2684,6 +2685,7 @@ test("#1939 revision gate re-checks reused manifests; mislabelled artifacts neve
     ["match", "wrong"],
     ["match", "empty"],
   ] as const) {
+    const expectWrongSha = controllerRevision === "wrong" || workerRevision === "wrong";
     // Attempt 1: neither sha ref exists, so both are built and pushed; one
     // push carries the bad label. The run must fail before aliases.
     const first = runPublishAttempt({
@@ -2699,6 +2701,14 @@ test("#1939 revision gate re-checks reused manifests; mislabelled artifacts neve
       `a ${controllerRevision}/${workerRevision} label pair fails the first attempt`,
     );
     assert.match(first.verifyOutput, /revision label '.*', not source commit/, "the failure names the revision label");
+    if (expectWrongSha) {
+      assert.ok(
+        first.verifyOutput.includes(REVISION_WRONG_SHA),
+        "the first-attempt failure reports the actual wrong revision SHA",
+      );
+    } else {
+      assert.match(first.verifyOutput, /revision label '', not source commit/, "an empty label is reported as empty");
+    }
     assert.deepEqual(first.aliasCalls, [], "a mislabelled first push writes no moving ref");
 
     // Attempt 2: both immutable tags now exist, so the resolver reuses them.
@@ -2721,6 +2731,14 @@ test("#1939 revision gate re-checks reused manifests; mislabelled artifacts neve
       `a ${controllerRevision}/${workerRevision} label pair fails the resume`,
     );
     assert.match(second.verifyOutput, /revision label '.*', not source commit/, "the resume failure names the revision label");
+    if (expectWrongSha) {
+      assert.ok(
+        second.verifyOutput.includes(REVISION_WRONG_SHA),
+        "the resumed attempt's failure reports the actual wrong revision SHA",
+      );
+    } else {
+      assert.match(second.verifyOutput, /revision label '', not source commit/, "an empty label is reported as empty on resume");
+    }
     assert.deepEqual(second.aliasCalls, [], "the rejected artifact is never moved to a moving ref");
   }
 
