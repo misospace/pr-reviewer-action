@@ -24,13 +24,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 import eval_harness
-from eval_harness import (
-    RealPRCorpus,
-    RealPRDefect,
-    RealPRScenario,
-    ReviewRun,
-    run_real_pr_corpus,
-)
 
 GOOD_SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -52,7 +45,7 @@ def _fake_executor(state: dict, step: int):
     def fake_run_review_for_pr(pr_entry, mode, work_dir, model_config, **kwargs):
         calls.append(f"{pr_entry['repo_full_name']}#{pr_entry['number']}:{mode}")
         state["t"] += step
-        return ReviewRun(
+        return eval_harness.ReviewRun(
             mode=mode,
             pr_number=pr_entry["number"],
             repo_full_name=pr_entry["repo_full_name"],
@@ -63,16 +56,16 @@ def _fake_executor(state: dict, step: int):
     return fake_run_review_for_pr, calls
 
 
-def _real_pr_corpus() -> RealPRCorpus:
-    vuln = RealPRScenario(
+def _real_pr_corpus() -> eval_harness.RealPRCorpus:
+    vuln = eval_harness.RealPRScenario(
         id="v1", repo_full_name="acme/repo", number=1, head_sha=GOOD_SHA,
-        expected_clean=False, defect=RealPRDefect("d", "a.py", None, "major"),
+        expected_clean=False, defect=eval_harness.RealPRDefect("d", "a.py", None, "major"),
     )
-    clean = RealPRScenario(
+    clean = eval_harness.RealPRScenario(
         id="c1", repo_full_name="acme/repo", number=2, head_sha=GOOD_SHA,
         expected_clean=True, defect=None,
     )
-    return RealPRCorpus(vulnerable=[vuln], clean=[clean])
+    return eval_harness.RealPRCorpus(vulnerable=[vuln], clean=[clean])
 
 
 def _write_fixture_corpus(tmp_path: Path) -> Path:
@@ -96,7 +89,7 @@ class TestRealPRSweepBudget:
         monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
         monkeypatch.setenv("EVAL_SWEEP_BUDGET_SEC", "60")
 
-        report = run_real_pr_corpus(
+        report = eval_harness.run_real_pr_corpus(
             _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=2
         )
 
@@ -121,7 +114,7 @@ class TestRealPRSweepBudget:
         monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
         monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
 
-        report = run_real_pr_corpus(
+        report = eval_harness.run_real_pr_corpus(
             _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=2
         )
 
