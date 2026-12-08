@@ -36,7 +36,6 @@ function makeFixture(): string {
   mkdirSync(join(dir, "docs"), { recursive: true });
   mkdirSync(join(dir, "LICENSES"), { recursive: true });
   mkdirSync(join(dir, "deploy", "images"), { recursive: true });
-  mkdirSync(join(dir, "contracts"), { recursive: true });
   writeFileSync(join(dir, "docs", "licensing.md"), [
     "# Licensing",
     "",
@@ -55,7 +54,6 @@ function makeFixture(): string {
     join(dir, "deploy", "images", "Dockerfile"),
     'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
   );
-  writeFileSync(join(dir, "contracts", "action-v3.yml"), "inputs: {}\n");
   return dir;
 }
 
@@ -150,7 +148,7 @@ test("an exception marker must name the exact element id", () => {
   }
 });
 
-test("a prose mention does not satisfy the section 13 source offer element", () => {
+test("only #1911's offer surfaces satisfy the section 13 source offer element", () => {
   const dir = makeFixture();
   try {
     // Drop the source-offer marker; the element becomes hard-required.
@@ -164,26 +162,43 @@ test("a prose mention does not satisfy the section 13 source offer element", () 
       "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
-    // A mere mention inside an input description must not count as configured.
-    writeFileSync(join(dir, "contracts", "action-v3.yml"), [
-      "inputs:",
-      "  - id: repo",
-      '    description: "A future release will expose the source-offer setting."',
-      "",
-    ].join("\n"));
-    const prose = runGate(dir);
-    const failures = failedLines(prose.output);
-    assert.notEqual(prose.status, 0, "a prose mention must not satisfy the source-offer element");
-    assert.equal(failures.length, 1, `only source-offer must fail:\n${prose.output}`);
-    assert.match(failures[0] ?? "", /section 13 source offer/);
-    // An actual input-id declaration satisfies the element.
-    writeFileSync(join(dir, "contracts", "action-v3.yml"), [
-      "inputs:",
-      "  - id: source-offer-url",
-      '    description: "URL published in modified deployments."',
-      "",
-    ].join("\n"));
-    assert.equal(runGate(dir).status, 0, "an input-id declaration must satisfy the element");
+    const assertOnlyOfferFails = (result: { status: number; output: string }) => {
+      assert.notEqual(result.status, 0, "the offer element must fail without a surface or exception");
+      const failures = failedLines(result.output);
+      assert.equal(failures.length, 1, `only source-offer must fail:\n${result.output}`);
+      assert.match(failures[0] ?? "", /section 13 source offer/);
+    };
+    // Prose and comments never count, on any surface.
+    writeFileSync(join(dir, "README.md"), "The SOURCE_OFFER_URL env var will configure the offer.\n");
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "# ARG SOURCE_OFFER_URL\n",
+    );
+    assertOnlyOfferFails(runGate(dir));
+    // The Dockerfile build arg (an instruction line) satisfies the element.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "ARG SOURCE_OFFER_URL=\n",
+    );
+    assert.equal(runGate(dir).status, 0, "the Dockerfile build arg must satisfy the element");
+    // The Helm value alone satisfies it.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+    );
+    mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
+    writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"), 'sourceOffer: ""\n');
+    assert.equal(runGate(dir).status, 0, "the Helm values key must satisfy the element");
+    // The controller config env read alone satisfies it.
+    rmSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"));
+    mkdirSync(join(dir, "src", "config"), { recursive: true });
+    writeFileSync(
+      join(dir, "src", "config", "load-offer.ts"),
+      "const raw = (env.SOURCE_OFFER_URL ?? '').trim();\n",
+    );
+    assert.equal(runGate(dir).status, 0, "the config env read must satisfy the element");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

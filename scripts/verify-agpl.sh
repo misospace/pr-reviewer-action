@@ -69,11 +69,23 @@ require_text_or_exception dockerfile-revision \
   'org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
-# Anchored to an input-id declaration in the action contract, so a prose mention
-# (e.g. in an input description) never passes as "the offer is configured".
-require_text_or_exception source-offer \
-  "the section 13 source offer is configured for modified deployments" \
-  '^[[:space:]]*-*[[:space:]]*id:[[:space:]]*source-offer' contracts/action-v3.yml
+# #1911's settled design ships the offer as a controller config field read from
+# SOURCE_OFFER_URL, a Dockerfile build arg, and a Helm value — never an action
+# input, so the contract is not the surface to check. Each grep is anchored to
+# a real declaration (instruction, env read, values key), so prose, comments,
+# and input descriptions never pass as "the offer is configured".
+source_offer_configured() {
+  if [ -f deploy/images/Dockerfile ] \
+    && grep -Eq '^[[:space:]]*ARG[[:space:]]+SOURCE_OFFER_URL([[:space:]=]|$)' deploy/images/Dockerfile; then return 0; fi
+  if [ -d src/config ] && grep -Eq '(env|process\.env)\.SOURCE_OFFER_URL' src/config/*.ts 2>/dev/null; then return 0; fi
+  if [ -f deploy/charts/pr-reviewer/values.yaml ] \
+    && grep -Eq '^[[:space:]]*sourceOffer:' deploy/charts/pr-reviewer/values.yaml; then return 0; fi
+  return 1
+}
+OFFER_ELEMENT="the section 13 source offer is configured for modified deployments"
+if source_offer_configured; then ok "$OFFER_ELEMENT"
+elif excepted source-offer; then note "$OFFER_ELEMENT"
+else fail "$OFFER_ELEMENT, and no exception documents it"; fi
 
 # (c) Third-party notices must be CONVEYED by each published artifact family,
 # not merely present in the source tree. All three family checks share the #1912

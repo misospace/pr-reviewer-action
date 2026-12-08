@@ -38,7 +38,7 @@ An exception records a required element that is not present yet. Each entry name
 
 These elements are pending while their tracking issues land:
 
-- Section 13 source offer, tracked in #1911. The offer is not configurable yet. The gate treats its absence as pending instead of failing. Resolution: #1911 adds a configurable offer, then this entry and its marker are removed.
+- Section 13 source offer, tracked in #1911. The offer is not configurable yet. The gate treats its absence as pending instead of failing. Resolution: #1911 adds the offer's source surfaces — the `SOURCE_OFFER_URL` config read, the Dockerfile build arg, and the Helm value — the gate accepts any of them, then this entry and its marker are removed.
 - Third-party notices, tracked in #1912. `THIRD-PARTY-NOTICES` is not generated in each artifact family yet. The gate treats its absence as pending instead of failing. Resolution: #1912 adds the notices file and its packaging, then this entry and its marker are removed.
 
 <!-- agpl-exception: source-offer #1911 -->
