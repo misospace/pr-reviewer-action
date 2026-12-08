@@ -29,7 +29,7 @@ import { escapeControlChars } from "../context/fence.js";
 import { boundedChildRefs, LINKED_AS_CLOSING_LINE, LINKED_AS_CONTEXT_LINE, LINKED_AS_NON_CLOSING_LINE, MAX_DECOMPOSITION_LINES_PER_ISSUE, parseDecompositionLine } from "../precheck/linked-issues.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { HARNESS_SOURCE, obligationText } from "./obligations.js";
-import { MAX_REQUIREMENT_TEXT_CHARS, normalizeRequirementText, requirementIdOfText } from "./requirement-id.js";
+import { MAX_REQUIREMENT_TEXT_CHARS, normalizeRequirementText, REQUIREMENT_ID_PATTERN, requirementIdOfText } from "./requirement-id.js";
 
 export const ARTIFACT_VERSION = 1;
 
@@ -246,8 +246,6 @@ const LIST_ITEM_RE = /^\s*(?:[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/;
 const MARKER_STRIP_RE = /^\s*(?:[-*+]\s+\[[ xX]\]\s*|[-*+]\s+|\d+[.)]\s+)/;
 const WS_RE = /\s+/g;
 const BACKTICK_RUN_RE = /`+/g;
-const ID_RE = /^req-[0-9a-f]{12}$/;
-
 const LEDGER_HEADER = "## Requirement Ledger";
 
 /** Python `str.splitlines()` replica: splits on \n, \r, \r\n, \v, \f,
@@ -772,7 +770,7 @@ export function extractRequirementLedger(input: LedgerInput = {}): RequirementLe
 // ---------------------------------------------------------------------------
 
 function isValidId(value: unknown): value is string {
-  return typeof value === "string" && ID_RE.test(value);
+  return typeof value === "string" && REQUIREMENT_ID_PATTERN.test(value);
 }
 
 /** Rebuild one entry from untrusted persisted-artifact data (v2 snake_case
