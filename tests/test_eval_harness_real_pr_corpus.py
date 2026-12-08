@@ -3,7 +3,10 @@
 Covers: the scorer (score_vulnerable_run / score_clean_run — hit, miss,
 tolerance boundary, file-only hit, clean false positives), corpus loading
 and validation (evals/corpus-real-prs.json plus malformed-corpus rejection),
-the report aggregator's rates, and the pinned-commit checkout fallback.
+the report aggregator's completed-only rates and adjudication surfacing, the
+#1946 decision-quality negative controls (location proxy vs. semantic
+correctness, downgraded severities, errored-run denominators), and the
+pinned-commit checkout fallback.
 No network: the checkout tests use only local, filesystem-backed git repos.
 """
 
@@ -182,6 +185,62 @@ class TestScoreVulnerableRun:
         defect = RealPRDefect("d", "kubernetes/apps/base/llm/litellm/virtualkeys/", None, "major")
         run = _run([_finding("kubernetes/apps/base/llm/litellm/virtualkeys-other/foreman.yaml")])
         assert score_vulnerable_run(run, defect)["file_only_hit"] is False
+
+    def test_unrelated_finding_count_excludes_line_misses(self):
+        """#1946: only findings whose FILE misses the anchor are unrelated;
+        a file match outside the line window is the file_only signal."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([
+            _finding("other.py", line=99),
+            _finding("a.py", line=500),
+            _finding("a.py", line=15),
+        ])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["file_only_hit"] is True
+        assert score["unrelated_finding_count"] == 1
+
+    def test_first_hit_severity_wins_when_multiple_findings_hit(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([
+            _finding("a.py", line=15, severity="trivial"),
+            _finding("a.py", line=18, severity="major"),
+        ])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == "trivial"
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+    def test_matched_severity_is_trimmed_and_lowercased(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([_finding("a.py", line=15, severity=" Blocker ")])
+        score = score_vulnerable_run(run, defect)
+        assert score["matched_finding_severity"] == "blocker"
+        assert score["hit_major_or_blocker"] is True
+        assert score["hit_downgraded"] is False
+
+    def test_absent_severity_counts_as_downgraded(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([{"category": "x", "file": "a.py", "line": 15, "message": "m"}])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == ""
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+    def test_errored_run_new_keys_stay_vacuous(self):
+        """#1946: an errored run produced nothing to score — the new keys
+        follow the existing errored pattern and `errored` discriminates."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([_finding("a.py", line=15), _finding("other.py", line=1)], error="boom")
+        score = score_vulnerable_run(run, defect)
+        assert score["errored"] is True
+        assert score["hit"] is False
+        assert score["matched_finding_severity"] is None
+        assert score["hit_major_or_blocker"] is False
+        assert score["hit_downgraded"] is False
+        assert score["unrelated_finding_count"] == 0
 
 
 class TestFindingFileMatchesAnchorSharedCases:
@@ -386,9 +445,18 @@ class TestGenerateRealPRReport:
         mm = report["mode_summary"]["tools_off"]
 
         assert mm["vulnerable_total"] == 2
+        assert mm["vulnerable_completed"] == 2
+        assert mm["vulnerable_failed"] == 0
         assert mm["hits"] == 1
-        assert mm["recall_strict"] == 0.5
+        assert mm["anchor_recall_strict"] == 0.5
+        assert mm["anchor_recall_file_level"] == 0.5
+        # The one hit carries the _finding default severity "major".
+        assert mm["hit_major_or_blocker"] == 1
+        assert mm["hit_downgraded"] == 0
+        assert mm["anchor_recall_major_blocker"] == 0.5
         assert mm["clean_total"] == 2
+        assert mm["clean_completed"] == 2
+        assert mm["clean_failed"] == 0
         assert mm["any_finding_false_positives"] == 1
         assert mm["false_positive_rate"] == 0.5
         assert mm["blocker_major_false_positives"] == 1
@@ -403,7 +471,7 @@ class TestGenerateRealPRReport:
         assert report["metadata"]["total_runs"] == 4
         assert report["metadata"]["completed_runs"] == 4
 
-    def test_errored_runs_count_as_misses_not_exclusions(self):
+    def test_errored_runs_are_excluded_from_completed_denominators(self):
         defect = RealPRDefect("d", "a.py", None, "major")
         vuln = _scenario(id="v1", defect=defect)
         scenario_runs = [(vuln, {"tools_off": _run([], error="timeout")})]
@@ -411,7 +479,14 @@ class TestGenerateRealPRReport:
         mm = report["mode_summary"]["tools_off"]
         assert mm["vulnerable_total"] == 1
         assert mm["vulnerable_errors"] == 1
-        assert mm["recall_strict"] == 0.0
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_failed"] == 1
+        # #1946: an operational failure is not a measured miss — with no
+        # completed run the rate is None, never 0.0.
+        assert mm["anchor_recall_strict"] is None
+        assert mm["anchor_recall_file_level"] is None
+        assert mm["anchor_recall_major_blocker"] is None
+        assert mm["vulnerable_request_changes_rate"] is None
         assert report["metadata"]["errored_runs"] == 1
 
     def test_empty_denominator_yields_none_rate_not_zero_division(self):
@@ -421,7 +496,175 @@ class TestGenerateRealPRReport:
         report = generate_real_pr_report(scenario_runs)
         mm = report["mode_summary"]["tools_off"]
         assert mm["clean_total"] == 0
+        assert mm["clean_completed"] == 0
         assert mm["false_positive_rate"] is None
+        assert mm["blocker_major_false_positive_rate"] is None
+        assert mm["clean_request_changes_rate"] is None
+
+
+# ---------------------------------------------------------------------------
+# Decision-quality negative controls (#1946)
+# ---------------------------------------------------------------------------
+
+class TestDecisionQualityNegativeControls:
+    """Provider-free controls: no model, no network, no judge. Each one
+    encodes a way the report could dishonestly claim decision quality — a
+    location hit read as a catch, a downgraded severity read as a real one,
+    an operational failure read as a measured miss — and pins the honest
+    reading instead."""
+
+    def _vuln(self, **kwargs):
+        return _scenario(id="v1", defect=RealPRDefect("d", "a.py", (10, 20), "major"), **kwargs)
+
+    def _mode(self, scenario_runs):
+        return generate_real_pr_report(scenario_runs)["mode_summary"]["tools_off"]
+
+    def test_unrelated_same_line_trivial_finding_is_a_location_hit_only(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="trivial")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_strict"] == 1.0
+        assert mm["anchor_recall_major_blocker"] == 0.0
+
+    def test_downgraded_true_defect_severity_minor_splits_the_same_way(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="minor")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == "minor"
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_strict"] == 1.0
+        assert mm["anchor_recall_major_blocker"] == 0.0
+        assert mm["hit_downgraded"] == 1
+
+    def test_matched_major_blocker_hit_is_not_downgraded(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="major")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["hit_major_or_blocker"] is True
+        assert score["hit_downgraded"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_major_blocker"] == 1.0
+        assert mm["hit_major_or_blocker"] == 1
+        assert mm["hit_downgraded"] == 0
+
+    def test_operational_error_excluded_from_completed_denominator(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        scenario_runs = [
+            (_scenario(id="v1", defect=defect),
+             {"tools_off": _run([_finding("a.py", line=15)], verdict="request_changes")}),
+            (_scenario(id="v2", defect=defect),
+             {"tools_off": _run([], error="Review failed (exit 1): boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_total"] == 2
+        assert mm["vulnerable_completed"] == 1
+        assert mm["vulnerable_failed"] == 1
+        # The errored run is not a measured miss: 1/1, not 1/2.
+        assert mm["anchor_recall_strict"] == 1.0
+
+    def test_errored_clean_run_excluded_from_fp_denominator(self):
+        scenario_runs = [
+            (_scenario(id="c1", expected_clean=True, defect=None),
+             {"tools_off": _run([_finding("b.py", severity="blocker")], verdict="request_changes")}),
+            (_scenario(id="c2", expected_clean=True, defect=None),
+             {"tools_off": _run([], error="Review failed (exit 1): boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["clean_total"] == 2
+        assert mm["clean_completed"] == 1
+        assert mm["clean_failed"] == 1
+        # 1 FP over 1 completed clean run, not 1/2.
+        assert mm["false_positive_rate"] == 1.0
+        assert mm["blocker_major_false_positive_rate"] == 1.0
+
+    def test_zero_completed_mode_yields_null_rates_and_the_cli_guard_fails(
+        self, monkeypatch, tmp_path
+    ):
+        scenario_runs = [
+            (self._vuln(), {"tools_off": _run([], error="boom")}),
+            (_scenario(id="c1", expected_clean=True, defect=None),
+             {"tools_off": _run([], error="boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_completed"] == 0
+        assert mm["clean_completed"] == 0
+        for key in (
+            "anchor_recall_strict", "anchor_recall_file_level",
+            "anchor_recall_major_blocker", "vulnerable_request_changes_rate",
+            "false_positive_rate", "blocker_major_false_positive_rate",
+            "clean_request_changes_rate", "verdict_agreement_rate",
+        ):
+            assert mm[key] is None
+
+        # The harness-level guard still refuses a report with zero completed
+        # runs instead of publishing rates it never measured.
+        corpus = {
+            "real_pr_corpus": {
+                "vulnerable": [{
+                    "id": "v1", "repo_full_name": "acme/repo", "number": 1,
+                    "head_sha": GOOD_SHA,
+                    "defect": {"description": "d", "file": "a.py", "line_range": [10, 20]},
+                }],
+                "clean": [{
+                    "id": "c1", "repo_full_name": "acme/repo", "number": 2,
+                    "head_sha": GOOD_SHA, "expected_clean": True,
+                }],
+            }
+        }
+        corpus_file = tmp_path / "corpus.json"
+        corpus_file.write_text(json.dumps(corpus), encoding="utf-8")
+        monkeypatch.setattr(
+            "eval_harness.run_review_for_pr",
+            lambda pr_entry, mode, work_dir, model_config, **kwargs: ReviewRun(
+                mode=mode, pr_number=pr_entry["number"], repo_full_name=pr_entry["repo_full_name"],
+                error="boom",
+            ),
+        )
+        args = build_parser().parse_args([
+            "--corpus", str(corpus_file), "--modes", "tools_off",
+        ])
+        assert _main_real_pr_corpus(args) == 1
+
+    def test_adjudication_surfaces_fixing_pr_and_confidence(self):
+        fixing_pr = {"number": 99, "sha": "c" * 40, "title": "fix it"}
+        vuln = self._vuln(raw={"fixing_pr": fixing_pr, "confidence": "high"})
+        run = _run([_finding("a.py", line=15)], verdict="request_changes")
+        report = generate_real_pr_report([(vuln, {"tools_off": run})])
+        entry = report["per_scenario_results"][0]
+        assert entry["adjudication"] == {"fixing_pr": fixing_pr, "confidence": "high"}
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_completed_adjudicated"] == 1
+
+    def test_adjudication_absent_is_null_and_not_counted(self):
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15)], verdict="request_changes")
+        report = generate_real_pr_report([(vuln, {"tools_off": run})])
+        entry = report["per_scenario_results"][0]
+        assert entry["adjudication"] is None
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_completed_adjudicated"] == 0
+
+    def test_adjudicated_counter_excludes_errored_runs(self):
+        fixing_pr = {"number": 99, "sha": "c" * 40, "title": "fix it"}
+        vuln = self._vuln(raw={"fixing_pr": fixing_pr, "confidence": "high"})
+        scenario_runs = [(vuln, {"tools_off": _run([], error="boom")})]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_completed_adjudicated"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +1286,8 @@ class TestGenerateRealPRReportRunsPerMode:
         report = generate_real_pr_report(scenario_runs)
         mm = report["mode_summary"]["tools_off"]
         assert mm["vulnerable_total"] == 3
+        assert mm["vulnerable_completed"] == 2
+        assert mm["vulnerable_failed"] == 1
         assert mm["hits"] == 1
         assert mm["vulnerable_errors"] == 1
         assert report["metadata"]["total_runs"] == 3

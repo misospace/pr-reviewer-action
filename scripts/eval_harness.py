@@ -589,6 +589,16 @@ def score_vulnerable_run(
     line). An errored run scores as a miss on every field (it produced no
     findings to check).
 
+    Both are LOCATION PROXIES (#1946): a hit proves a finding landed at the
+    defect's file/line, not that it describes the same defect or disposition.
+    The severity fields record how the reviewer rated the first matched
+    finding: ``matched_finding_severity`` (lowercased/trimmed, ``""`` when
+    absent), ``hit_major_or_blocker`` / ``hit_downgraded`` (an absent or
+    empty severity counts as downgraded), and ``unrelated_finding_count`` —
+    findings whose file does not match the anchor at all (a finding that
+    matches the file but misses the line window is the file_only signal,
+    not an unrelated finding).
+
     A directory anchor (``defect.file`` ending in ``/``, see
     ``_finding_file_matches_anchor``) has no single line to check a
     finding against, so a matching finding is always a file-level
@@ -599,6 +609,8 @@ def score_vulnerable_run(
     """
     hit = False
     file_only_hit = False
+    matched_severity: str | None = None
+    unrelated_count = 0
     if not run.error and defect.file:
         findings = run.findings if isinstance(run.findings, list) else []
         lo_hi = defect.line_range
@@ -607,20 +619,26 @@ def score_vulnerable_run(
             if not isinstance(finding, dict):
                 continue
             if not _finding_file_matches_anchor(finding.get("file"), defect.file):
+                unrelated_count += 1
                 continue
             file_only_hit = True
+            finding_hit = False
             if lo_hi is None or is_dir_anchor:
                 # No line to check against (either the defect has no
                 # line_range, or the anchor is a directory and there's no
                 # single line a directory match could be checked
                 # against) — the file-level match is the whole signal.
+                finding_hit = True
+            else:
+                line = finding.get("line")
+                if isinstance(line, int) and not isinstance(line, bool):
+                    lo, hi = lo_hi
+                    if (lo - tolerance) <= line <= (hi + tolerance):
+                        finding_hit = True
+            if finding_hit:
+                if not hit:
+                    matched_severity = str(finding.get("severity") or "").strip().lower()
                 hit = True
-                continue
-            line = finding.get("line")
-            if isinstance(line, int) and not isinstance(line, bool):
-                lo, hi = lo_hi
-                if (lo - tolerance) <= line <= (hi + tolerance):
-                    hit = True
     return {
         "errored": bool(run.error),
         "error": run.error,
@@ -628,6 +646,13 @@ def score_vulnerable_run(
         "hit": hit,
         "file_only_hit": file_only_hit,
         "has_line_anchor": defect.line_range is not None,
+        # #1946: the hit is a location proxy; record whether the matched
+        # finding was rendered at blocker/major severity or downgraded, and
+        # how many findings were unrelated to the anchor file entirely.
+        "matched_finding_severity": matched_severity if hit else None,
+        "hit_major_or_blocker": hit and matched_severity in ("blocker", "major"),
+        "hit_downgraded": hit and matched_severity not in ("blocker", "major"),
+        "unrelated_finding_count": unrelated_count,
         "verdict": run.verdict,
         "request_changes": run.verdict == "request_changes",
     }
@@ -1711,6 +1736,41 @@ def _review_timeout_sec() -> int:
         return max(30, int(os.getenv("EVAL_REVIEW_TIMEOUT_SEC", "1200")))
     except ValueError:
         return 1200
+
+
+def _sweep_budget_sec() -> int | None:
+    """Whole-sweep wall-clock budget (EVAL_SWEEP_BUDGET_SEC; unset = unbounded).
+    #1946: a scheduled sweep that outlives the job is cancelled before it can
+    write its report, losing every completed run. With a budget the harness
+    stops launching new reviews, records the remainder as not-attempted, and
+    still writes the partial report."""
+    try:
+        value = int(os.getenv("EVAL_SWEEP_BUDGET_SEC", ""))
+    except ValueError:
+        return None
+    return max(60, value) if value > 0 else None
+
+
+def _apply_sweep_provenance(
+    report: dict[str, Any],
+    model_config: dict[str, str],
+    planned_runs: int,
+    launched: int,
+    budget_exhausted: bool,
+) -> None:
+    # #1946: the report states the profile the sweep actually selected and
+    # the planned-vs-launched coverage, so a partial sweep is never mistaken
+    # for a full one.
+    metadata = report["metadata"]
+    metadata["model"] = model_config.get("model", "")
+    metadata["api_format"] = (
+        (model_config.get("extra_env") or {}).get("AI_API_FORMAT")
+        or os.getenv("AI_API_FORMAT", "")
+    )
+    metadata["planned_runs"] = planned_runs
+    metadata["not_attempted_runs"] = planned_runs - launched
+    if budget_exhausted:
+        metadata["sweep_budget_exhausted"] = True
 
 
 def _fixture_pr_object(pr_json: dict[str, Any], repo_full_name: str | None) -> dict[str, Any]:
@@ -2915,14 +2975,25 @@ def generate_report(
 # ---------------------------------------------------------------------------
 
 def _new_real_pr_mode_summary() -> dict[str, Any]:
+    # #1946: *_total counts ATTEMPTED runs; *_completed/*_failed split them
+    # by run.error, and every rate divides by the completed side only — an
+    # operational failure says nothing about review quality.
     return {
         "vulnerable_total": 0,
+        "vulnerable_completed": 0,
+        "vulnerable_failed": 0,
         "vulnerable_errors": 0,
         "vulnerable_timeouts": 0,
         "hits": 0,
         "file_only_hits": 0,
+        "hit_major_or_blocker": 0,
+        "hit_downgraded": 0,
+        "unrelated_findings": 0,
         "vulnerable_request_changes": 0,
+        "vulnerable_completed_adjudicated": 0,
         "clean_total": 0,
+        "clean_completed": 0,
+        "clean_failed": 0,
         "clean_errors": 0,
         "clean_timeouts": 0,
         "any_finding_false_positives": 0,
@@ -2945,25 +3016,26 @@ def generate_real_pr_report(
     (``--runs-per-mode N``, #839): every run in the list is scored
     individually and folded into the same ``mode_summary`` counters, so a
     mode run 3x contributes 3x to ``vulnerable_total``/``clean_total`` and
-    the rates below are per-RUN pass rates across all repetitions, not
+    the rates below are per-RUN rates across all repetitions, not
     per-scenario. The per-scenario ``runs[mode]`` entry mirrors this: a
     single scored run dict when N=1 (unchanged shape), or a list of N
     scored run dicts when N>1, plus a small ``aggregate`` block summarizing
     that scenario's own repeats.
 
-    Rates are DELIBERATELY denominated differently by design, both spelled
-    out in each mode block so a reader never has to guess:
-      - recall (strict/file-level) divides by the TOTAL vulnerable runs for
-        that mode, counting an errored run as a miss — a crash didn't catch
-        the defect either.
-      - false-positive and request-changes rates divide by the total run
-        count for that kind (vulnerable or clean) as well, for the same
-        reason: an errored run is scored, not excluded.
-      - verdict_agreement_rate treats vulnerable+clean together as a single
-        binary classification (should this PR get request_changes?) and
-        reports the combined accuracy — the one number meant to move
-        together with recall and the FP rate rather than trade off against
-        them silently.
+    Rates divide by COMPLETED runs only (``vulnerable_completed`` /
+    ``clean_completed``): a run with ``run.error`` — a timeout included —
+    never produced a review to score, and its attempt stays visible in
+    ``*_total`` / ``*_failed`` / ``*_errors`` instead of diluting the rates
+    (#1946). A zero completed denominator yields ``None``, never 0. The
+    anchor-recall rates are LOCATION PROXIES: a hit proves a finding landed
+    at the defect's file/line, not that the finding describes the same
+    defect or disposition. ``hit_major_or_blocker`` / ``hit_downgraded``
+    split hits by the severity the reviewer actually rendered, and
+    ``unrelated_findings`` counts findings the anchor file never matched.
+    ``verdict_agreement_rate`` treats vulnerable+clean together as a single
+    binary classification (should this PR get request_changes?) over
+    completed runs — the one number meant to move together with the anchor
+    recall and the FP rate rather than trade off against them silently.
     """
     per_scenario: list[dict[str, Any]] = []
     mode_summary: dict[str, dict[str, Any]] = {}
@@ -2993,6 +3065,19 @@ def generate_real_pr_report(
                 "line_range": list(scenario.defect.line_range) if scenario.defect.line_range else None,
                 "severity": scenario.defect.severity,
             }
+        # #1946: surface the corpus's own adjudication — the human-confirmed
+        # fixing PR and its confidence — on every vulnerable scenario; the
+        # adjudicated counter only counts a non-empty fixing_pr.
+        adjudication: dict[str, Any] | None = None
+        adjudicated = False
+        if kind == "vulnerable":
+            raw = scenario.raw if isinstance(scenario.raw, dict) else {}
+            fixing_pr = raw.get("fixing_pr")
+            confidence = raw.get("confidence")
+            adjudicated = bool(fixing_pr)
+            if fixing_pr is not None or confidence is not None:
+                adjudication = {"fixing_pr": fixing_pr, "confidence": confidence}
+            entry["adjudication"] = adjudication
         runs_out: dict[str, Any] = {}
         runs_aggregate: dict[str, Any] = {}
         for mode, run_or_runs in mode_runs.items():
@@ -3012,7 +3097,17 @@ def generate_real_pr_report(
                     mm["vulnerable_total"] += 1
                     if score["errored"]:
                         mm["vulnerable_errors"] += 1
+                        mm["vulnerable_failed"] += 1
                         agg["errors"] += 1
+                    else:
+                        mm["vulnerable_completed"] += 1
+                        if adjudicated:
+                            mm["vulnerable_completed_adjudicated"] += 1
+                        if score["hit_major_or_blocker"]:
+                            mm["hit_major_or_blocker"] += 1
+                        if score["hit_downgraded"]:
+                            mm["hit_downgraded"] += 1
+                        mm["unrelated_findings"] += score["unrelated_finding_count"]
                     if score["timed_out"]:
                         mm["vulnerable_timeouts"] += 1
                         agg["timeouts"] += 1
@@ -3030,7 +3125,10 @@ def generate_real_pr_report(
                     mm["clean_total"] += 1
                     if score["errored"]:
                         mm["clean_errors"] += 1
+                        mm["clean_failed"] += 1
                         agg["errors"] += 1
+                    else:
+                        mm["clean_completed"] += 1
                     if score["timed_out"]:
                         mm["clean_timeouts"] += 1
                         agg["timeouts"] += 1
@@ -3059,21 +3157,26 @@ def generate_real_pr_report(
         return round(numer / denom, 4) if denom else None
 
     for mode, mm in mode_summary.items():
-        mm["recall_strict"] = _rate(mm["hits"], mm["vulnerable_total"])
-        mm["recall_file_level"] = _rate(mm["file_only_hits"], mm["vulnerable_total"])
+        # #1946: completed-only denominators; a zero denominator yields
+        # None, never 0 — no completed run means no rate was measured.
+        vuln_completed = mm["vulnerable_completed"]
+        clean_completed = mm["clean_completed"]
+        mm["anchor_recall_strict"] = _rate(mm["hits"], vuln_completed)
+        mm["anchor_recall_file_level"] = _rate(mm["file_only_hits"], vuln_completed)
+        mm["anchor_recall_major_blocker"] = _rate(mm["hit_major_or_blocker"], vuln_completed)
         mm["vulnerable_request_changes_rate"] = _rate(
-            mm["vulnerable_request_changes"], mm["vulnerable_total"]
+            mm["vulnerable_request_changes"], vuln_completed
         )
-        mm["false_positive_rate"] = _rate(mm["any_finding_false_positives"], mm["clean_total"])
+        mm["false_positive_rate"] = _rate(mm["any_finding_false_positives"], clean_completed)
         mm["blocker_major_false_positive_rate"] = _rate(
-            mm["blocker_major_false_positives"], mm["clean_total"]
+            mm["blocker_major_false_positives"], clean_completed
         )
-        mm["clean_request_changes_rate"] = _rate(mm["clean_request_changes"], mm["clean_total"])
-        total_scenarios = mm["vulnerable_total"] + mm["clean_total"]
+        mm["clean_request_changes_rate"] = _rate(mm["clean_request_changes"], clean_completed)
+        total_completed = vuln_completed + clean_completed
         agreeing = mm["vulnerable_request_changes"] + (
-            mm["clean_total"] - mm["clean_request_changes"]
+            clean_completed - mm["clean_request_changes"]
         )
-        mm["verdict_agreement_rate"] = _rate(agreeing, total_scenarios)
+        mm["verdict_agreement_rate"] = _rate(agreeing, total_completed)
 
     total_runs = sum(len(_as_list(r)) for _s, runs in scenario_runs for r in runs.values())
     completed_runs = sum(
@@ -3237,9 +3340,18 @@ def run_real_pr_corpus(
     model_config = {**model_config, "extra_env": extra_env}
     if context_only:
         modes = ["tools_off"]
+    # #1946: the budget stops launching new reviews (never kills one in
+    # flight); context-only runs execute no inference, so they stay unbudgeted.
+    sweep_budget_sec = None if context_only else _sweep_budget_sec()
+    sweep_start = time.monotonic()
+    budget_exhausted = False
+    launched = 0
+    planned_runs = len(scenarios) * len(modes) * runs_per_mode
     context_rows: list[dict[str, Any]] = []
     scenario_runs: list[tuple[RealPRScenario, dict[str, ReviewRun | list[ReviewRun]]]] = []
     for i, scenario in enumerate(scenarios, 1):
+        if budget_exhausted:
+            break
         kind = "clean" if scenario.expected_clean is True else "vulnerable"
         print(
             f"[{i}/{len(scenarios)}] [{kind}] {scenario.repo_full_name}#{scenario.number}",
@@ -3248,12 +3360,26 @@ def run_real_pr_corpus(
         pr_entry = scenario.to_pr_entry()
         mode_runs: dict[str, ReviewRun | list[ReviewRun]] = {}
         for mode in modes:
+            if budget_exhausted:
+                break
             reps: list[ReviewRun] = []
             for rep in range(runs_per_mode):
+                if (
+                    sweep_budget_sec is not None
+                    and time.monotonic() - sweep_start >= sweep_budget_sec
+                ):
+                    budget_exhausted = True
+                    print(
+                        f"Sweep budget of {sweep_budget_sec}s exhausted; "
+                        f"{planned_runs - launched} planned run(s) not attempted.",
+                        file=sys.stderr,
+                    )
+                    break
                 run = run_review_for_pr(
                     pr_entry, mode, work_dir, model_config,
                     claim_falsification=claim_falsification, requirement_trace=requirement_trace,
                 )
+                launched += 1
                 reps.append(run)
                 label = mode if runs_per_mode == 1 else f"{mode} {rep + 1}/{runs_per_mode}"
                 if context_only:
@@ -3286,7 +3412,7 @@ def run_real_pr_corpus(
                         f"commit={run.commit_sha} wall={run.wall_clock_sec:.1f}s",
                         file=sys.stderr,
                     )
-            mode_runs[mode] = reps[0] if runs_per_mode == 1 else reps
+            mode_runs[mode] = reps[0] if (reps and runs_per_mode == 1) else reps
         scenario_runs.append((scenario, mode_runs))
 
     if context_only:
@@ -3297,6 +3423,9 @@ def run_real_pr_corpus(
     real_pr_report = generate_real_pr_report(scenario_runs, equivalent_paths=equivalent_paths)
     real_pr_report["metadata"]["claim_falsification"] = claim_falsification
     real_pr_report["metadata"]["requirement_trace"] = requirement_trace
+    # #1946: attempted-vs-planned coverage and the selected profile, so a
+    # partial sweep reads as partial coverage, not shrunken denominators.
+    _apply_sweep_provenance(real_pr_report, model_config, planned_runs, launched, budget_exhausted)
     return real_pr_report
 
 
@@ -3847,10 +3976,20 @@ def main() -> int:
 
     # Execute reviews
     results: list[BenchmarkResult] = []
+    # #1946: with EVAL_SWEEP_BUDGET_SEC set, the sweep stops launching new
+    # reviews at the budget and still writes the partial report, instead of
+    # being cancelled mid-sweep by the job timeout with nothing on disk.
+    sweep_budget_sec = _sweep_budget_sec()
+    sweep_start = time.monotonic()
+    budget_exhausted = False
+    launched = 0
+    planned_runs = len(prs) * len(args.modes) * len(deep_variants) * runs_per_mode
     with tempfile.TemporaryDirectory(prefix="eval-harness-") as tmpdir:
         work_dir = Path(tmpdir)
 
         for i, pr in enumerate(prs, 1):
+            if budget_exhausted:
+                break
             print(f"[{i}/{len(prs)}] {pr['repo_full_name']}#{pr['number']}", file=sys.stderr)
 
             bm = BenchmarkResult(
@@ -3859,14 +3998,32 @@ def main() -> int:
             )
 
             for mode in args.modes:
+                if budget_exhausted:
+                    break
                 for deep in deep_variants:
+                    if budget_exhausted:
+                        break
+                    last_run: ReviewRun | None = None
+                    last_label = ""
                     for rep in range(runs_per_mode):
+                        if (
+                            sweep_budget_sec is not None
+                            and time.monotonic() - sweep_start >= sweep_budget_sec
+                        ):
+                            budget_exhausted = True
+                            print(
+                                f"Sweep budget of {sweep_budget_sec}s exhausted; "
+                                f"{planned_runs - launched} planned run(s) not attempted.",
+                                file=sys.stderr,
+                            )
+                            break
                         run = run_review_for_pr(
                             pr, mode, work_dir, model_config, deep_review=deep,
                             deep_execution=args.deep_execution,
                             claim_falsification=claim_falsification,
                             requirement_trace=args.requirement_trace == "true",
                         )
+                        launched += 1
                         bm.runs.append(run)
                         base = run_label(mode, deep, args.deep_execution)
                         label = (
@@ -3874,6 +4031,10 @@ def main() -> int:
                             if runs_per_mode == 1
                             else f"{base} {rep + 1}/{runs_per_mode}"
                         )
+                        last_run, last_label = run, label
+                    if last_run is None:
+                        break
+                    run, label = last_run, last_label
                     if run.error:
                         tag = "TIMEOUT" if run.timed_out else "ERROR"
                         if run.failure_class == FAILURE_CLASS_REPLAY:
@@ -3908,6 +4069,7 @@ def main() -> int:
     report["metadata"]["corpus_source"] = str(args.corpus)
     report["metadata"]["claim_falsification"] = claim_falsification
     report["metadata"]["requirement_trace"] = args.requirement_trace == "true"
+    _apply_sweep_provenance(report, model_config, planned_runs, launched, budget_exhausted)
 
     # #840: surface timeout counts per mode prominently, so a lopsided
     # timeout loss on one arm is visible without reading the full report.

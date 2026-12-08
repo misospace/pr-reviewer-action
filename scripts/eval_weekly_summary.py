@@ -39,6 +39,11 @@ produce byte-identical output.
 The #711 all-runs-error behavior is preserved: when zero harness runs
 completed, the summary is still written (and the tracking comment posted)
 and the process then exits 1, so the evidence stays visible on a red run.
+A missing report is now the same kind of failure, not a silent skip: a
+scheduled sweep without a report published no rates (#1946). When the
+harness stopped early on its sweep budget, ``metadata.not_attempted_runs``
+/ ``metadata.sweep_budget_exhausted`` render as an explicit coverage
+warning (#1946).
 
 The tracking comment is written through ``pr_reviewer.forge`` — the
 configured forge capability — so the credential rides only the
@@ -243,6 +248,18 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
     if isinstance(total_runs, int) and not isinstance(total_runs, bool):
         summary_lines.append(f"- **Runs completed:** {completed_runs}/{total_runs}")
 
+    # #1946: a sweep stopped by its budget reviewed less than it planned;
+    # the summary must state the missing coverage instead of letting a
+    # partial sweep read as a full one.
+    not_attempted = _int_counter(metadata.get("not_attempted_runs"))
+    budget_stopped = metadata.get("sweep_budget_exhausted") is True
+    if budget_stopped or (not_attempted or 0) > 0:
+        shown = not_attempted if not_attempted is not None else "unknown"
+        summary_lines.append(
+            f"- ⚠️ **Sweep coverage:** {shown} planned run(s) not attempted "
+            "(sweep budget); rates below cover only the attempted runs"
+        )
+
     # #1799: an operational failure and an eval assertion are different
     # facts. The first says the sweep never exercised the reviewer. The
     # second says the reviewer ran and missed the expected evidence.
@@ -439,8 +456,20 @@ def main(argv: list[str] | None = None) -> int:
 
     report_path = args.report
     if not report_path.exists():
-        print(f"No report at {report_path}; skipping summary.")
-        return 0
+        # #1946: a scheduled sweep that produced no report never wrote its
+        # rates; exiting 0 here let the loss pass silently. Fail loudly, and
+        # say so on the step summary so the job page shows the reason (#711
+        # evidence rule).
+        cause = (
+            f"> ❌ No eval report at {report_path}: the sweep never wrote one. "
+            "Failing (issue #1946)."
+        )
+        step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if step_summary:
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(cause + "\n")
+        print(cause, file=sys.stderr)
+        return 1
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     body = render_weekly_summary(report, args.stamp or _utc_stamp())

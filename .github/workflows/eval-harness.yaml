@@ -24,7 +24,7 @@ on:
         default: "tools_off native_loop"
         type: string
       runs-per-mode:
-        description: "Number of runs per mode"
+        description: "Runs per mode for a manual dispatch (the scheduled sweep uses 3)"
         required: false
         default: "10"
         type: string
@@ -107,6 +107,15 @@ jobs:
           AI_API_KEY: ${{ secrets.LITELLM_API_KEY }}
           AI_API_FORMAT: ${{ vars.FALLBACK_FORMAT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Budget arithmetic for this job's 90-minute limit (#1946).
+          # Serial sweep; a scheduled sweep is 4 fixtures x 2 modes x 3 runs
+          # = 24 reviews. A per-review cap of 600s bounds any single hang,
+          # and the sweep stops LAUNCHING new reviews at 4200s so the partial
+          # report is still written. Worst case: the last in-flight review
+          # lands at ~4200+600=80 min, inside the job limit; a cancelled job
+          # would lose every completed run and the summary (#1946).
+          EVAL_REVIEW_TIMEOUT_SEC: '600'
+          EVAL_SWEEP_BUDGET_SEC: '4200'
         run: |
           set -euo pipefail
 
@@ -117,7 +126,10 @@ jobs:
 
           CORPUS="${{ inputs.corpus || 'evals/corpus-agentic.json' }}"
           MODES="${{ inputs.modes || 'tools_off native_loop' }}"
-          RUNS_PER_MODE="${{ inputs.runs-per-mode || 10 }}"
+          # Manual dispatch defaults to the input's 10-run sample; the
+          # scheduled sweep has no input and uses the right-sized 3 (#1946:
+          # 80 serial reviews cannot fit 90 minutes on local inference).
+          RUNS_PER_MODE="${{ inputs.runs-per-mode || 3 }}"
           MAX_PRS="${{ inputs.max-prs || '' }}"
           # 'false' when the input is absent (the scheduled sweep) so the
           # weekly run stays standard-only (issue #610).
@@ -169,8 +181,10 @@ jobs:
           # report["mode_summary"] shape the harness emits (#715), appends
           # the summary to GITHUB_STEP_SUMMARY, posts the tracking comment
           # best-effort, and exits 1 after both are written when every
-          # harness run errored (issue #711). A missing report file is a
-          # skip, not a failure.
+          # harness run errored (issue #711). A missing report is also a
+          # failure, never a silent skip: a scheduled sweep that wrote no
+          # report published no rates (#1946). Sweep-budget stops surface
+          # as an explicit coverage warning line (#1946).
           #
           # The destination is a live tracker issue (#1801). Issue #472
           # closed in August 2026, so it must not stay the permanent

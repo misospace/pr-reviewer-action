@@ -88,13 +88,45 @@ The `eval-harness` workflow has two triggers:
   `both`, default `false` — the deep-review specialist A/B; absent inputs,
   i.e. the scheduled run, default to standard-only), `telemetry-issue`
   (default `1801` — the issue that receives the weekly summary).
-- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`. The
-  scheduled run additionally posts a Markdown summary to
+- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`, with 3
+  runs per mode (the dispatch input defaults to 10; the scheduled sample is
+  right-sized to what serial local reviews can finish inside the job —
+  #1946). The scheduled run additionally posts a Markdown summary to
   `GITHUB_STEP_SUMMARY` and as a comment on the tracker issue, so
   regressions are discoverable from the issue tracker. The tracker is issue
   #1801. Issue #472 opened the workflow and closed in August 2026, so it
   must not stay the destination for the weekly telemetry (#1799). Change the
   destination with the `telemetry-issue` input.
+
+### Sweep budgets and partial reports (#1946)
+
+A cancelled CI job loses everything it had not written. Two environment
+knobs bound the sweep so the report always exists:
+
+- `EVAL_REVIEW_TIMEOUT_SEC` (per-review wall clock, default 1200s) caps any
+  single hung review.
+- `EVAL_SWEEP_BUDGET_SEC` (whole-sweep wall clock; unset = unbounded) makes
+  the harness stop **launching** new reviews when the budget is spent. It
+  never kills a review in flight. The partial report is still written and
+  carries `metadata.planned_runs`, `metadata.not_attempted_runs`, and
+  `metadata.sweep_budget_exhausted`; the weekly summary renders that as an
+  explicit coverage warning, so a partial sweep is never read as a full
+  one. Rates always cover attempted runs only.
+
+The scheduled workflow sets both (`600s` / `4200s` inside the 90-minute
+job): 4 fixtures x 2 modes x 3 runs = 24 serial reviews, with the last
+in-flight review landing no later than ~80 minutes. A missing report is a
+summary failure, never a silent skip: a sweep that wrote no report published
+no rates. The sweep's report also records the selected profile in
+`metadata.model` / `metadata.api_format`.
+
+Two scheduled-sweep failures motivate this (#1946): the 2026-11-30 run
+errored all 80 reviews because the step environment was unbound (each child
+reported `Required input 'ai-base-url' is missing`; fixed by #1884 and now
+regression-pinned provider-free in
+`tests/test_eval_harness_provider_free_runtime.py`), and the 2026-12-07 run
+could not fit 80 local reviews in 90 minutes and was cancelled with no
+report.
 
 For CI, the workflow uses the existing local fallback profile: repository
 variables `FALLBACK_MODEL`, `FALLBACK_FORMAT`, and `LITELLM_URL`, plus the
@@ -645,17 +677,42 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   (±10) on each side. It's a looser **file-only hit** when the file matches
   regardless of line — credit for "found the right file, missed the exact
   line," and the only signal available for the anchors with no line number.
+  A hit is a location proxy: it proves the finding landed at the defect's
+  file and line, not that it describes the same defect or the same
+  disposition.
+- Each hit also records the severity the reviewer gave the matched finding:
+  `hit_major_or_blocker` when it was `blocker`/`major`, `hit_downgraded`
+  when it was `trivial`/`minor`/`medium` or carried no severity (a
+  downgraded rendering of the true defect). `unrelated_findings` counts
+  findings whose file does not match the anchor at all; a finding that
+  matches the file but misses the line window is the file-only signal, not
+  an unrelated finding.
 - A clean run is scored for false positives: any finding at all, and
   separately any finding at `blocker`/`major` severity (the higher-signal
   bar), plus whether the verdict was `request_changes`.
-- The report's `recall_strict` / `recall_file_level` / `false_positive_rate`
-  all divide by the **total** run count for that kind, counting an errored
-  run as a miss (a crash didn't catch the defect either) rather than
-  excluding it — see each mode block's own errored counts to tell "the
-  model missed it" from "the run crashed." `verdict_agreement_rate` combines
-  both kinds into one binary-classification accuracy (vulnerable should get
-  `request_changes`, clean should not), so it moves together with recall and
-  the FP rate instead of trading off against them silently.
+- Rates divide by **completed** runs only (`vulnerable_completed` /
+  `clean_completed`); `vulnerable_total` / `clean_total` keep counting
+  attempts. An errored run — a timeout included — never produced a review
+  to score, so it stays out of the rate denominators instead of diluting
+  them; its attempt is still visible in the `*_failed` / `*_errors` /
+  `*_timeouts` counters, to tell "the model missed it" from "the run
+  crashed." A rate whose completed denominator is zero is `null`, never 0.
+  The recall-style rates are named for what they measure:
+  `anchor_recall_strict`, `anchor_recall_file_level`, and
+  `anchor_recall_major_blocker` (each over completed vulnerable runs).
+  `false_positive_rate` and `blocker_major_false_positive_rate` divide by
+  completed clean runs. `verdict_agreement_rate` combines both kinds into
+  one binary-classification accuracy (vulnerable should get
+  `request_changes`, clean should not) over completed runs, so it moves
+  together with the anchor recall and the FP rate instead of trading off
+  against them silently.
+- Vulnerable scenario entries carry an `adjudication` block (`fixing_pr`,
+  `confidence`) when the corpus entry records one — the human-confirmed
+  disposition of the defect. `vulnerable_completed_adjudicated` counts the
+  completed vulnerable runs whose scenario has a `fixing_pr`.
+- The negative controls for all of this (a trivial same-line finding, a
+  downgraded severity, an errored run, a zero-completed mode) are
+  provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)
 

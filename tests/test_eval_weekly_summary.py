@@ -131,6 +131,36 @@ class TestBoundary:
         # rate was found when mode_summary holds none.
         assert "pass_rate=None" not in body
 
+    def test_sweep_budget_stop_renders_coverage_warning(self):
+        """#1946: a budget-stopped partial sweep states its missing coverage."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+        report["metadata"]["planned_runs"] = 24
+        report["metadata"]["not_attempted_runs"] = 8
+        report["metadata"]["sweep_budget_exhausted"] = True
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert (
+            "- ⚠️ **Sweep coverage:** 8 planned run(s) not attempted "
+            "(sweep budget); rates below cover only the attempted runs"
+        ) in body
+
+    def test_unbudgeted_report_renders_no_coverage_warning(self):
+        """The coverage line is absent unless the report reports a stop."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert "Sweep coverage" not in body
+
     def test_summary_rates_equal_mode_summary_values(self):
         """Every rendered rate equals report["mode_summary"][mode].
 
@@ -526,11 +556,33 @@ class TestCliFixtures:
             "Failing the job (issue #711)."
         ) in body
 
-    def test_missing_report_is_a_skip_not_a_failure(self, tmp_path: Path):
+    def test_missing_report_fails_the_summary(self, tmp_path: Path):
+        """#1946: a scheduled sweep with no report published no rates, so
+        the summary fails loudly instead of skipping silently."""
         result = _run_cli("--report", str(tmp_path / "absent.json"))
 
-        assert result.returncode == 0
-        assert "skipping summary" in result.stdout
+        assert result.returncode == 1
+        assert "never wrote one" in result.stderr
+
+    def test_missing_report_writes_step_summary_reason(self, tmp_path: Path):
+        summary_file = tmp_path / "step-summary.md"
+        summary_file.write_text("existing\n", encoding="utf-8")
+
+        result = subprocess.run(
+            [sys.executable, str(_SCRIPTS_DIR / "eval_weekly_summary.py"),
+             "--report", str(tmp_path / "absent.json")],
+            capture_output=True, text=True, cwd=_ROOT, check=False,
+            env={
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+            },
+        )
+
+        assert result.returncode == 1
+        appended = summary_file.read_text(encoding="utf-8")
+        assert appended.startswith("existing\n")
+        assert "No eval report at" in appended
+        assert "Failing (issue #1946)" in appended
 
     def test_step_summary_env_is_appended(self, tmp_path: Path):
         summary_file = tmp_path / "step-summary.md"
