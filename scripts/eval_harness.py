@@ -81,7 +81,7 @@ FAILURE_CLASS_ADMISSION_SKIP = "admission_skip"
 # The #1656 authoritative disposition the runtime writes for every completed
 # pipeline run (`final-disposition.json`, src/disposition/final.ts). Closed
 # vocabularies, mirrored here so an incoherent artifact is never read as a
-# review.
+# review; a test pins these mirrors to the TypeScript source.
 FINAL_DISPOSITION_KINDS = ("request_changes", "approve", "incomplete", "unavailable")
 FINAL_DISPOSITION_REASONS = (
     "blocker_proven",
@@ -94,6 +94,28 @@ FINAL_DISPOSITION_REASONS = (
     "degraded_no_evidence",
     "disposition_unreadable",
 )
+FINAL_DISPOSITION_NATIVE_EVENTS = ("REQUEST_CHANGES", "COMMENT", "APPROVE")
+MATERIAL_DISPOSITION_CODES = (
+    "unread_affected_path",
+    "exact_head_evidence_unavailable",
+    "required_ci_failing",
+    "upstream_source_unavailable",
+    "unverified_blocking_claim",
+    "mandatory_requirement_unresolved",
+    "investigation_unavailable",
+    "reviewer_declared_unknown",
+    "verdict_contract_incomplete",
+)
+ADVISORY_DISPOSITION_CODES = (
+    "proof_shape_mismatch",
+    "citation_allocation_failed",
+    "stale_thread_bookkeeping",
+    "generic_scrutiny_row_missing",
+    "serialization_diagnostic",
+    "investigation_floor_unmet",
+    "investigation_partial",
+)
+DISPOSITION_SUBJECT_MAX_CHARS = 200
 
 # How a real-PR run contributes to the report. A run is only gradeable when
 # it produced a semantic assessment; every other state says something about
@@ -1716,12 +1738,54 @@ def _load_review_artifact_findings(path: Path) -> list[dict[str, Any]]:
     return findings
 
 
+def _parse_disposition_evidence(
+    payload: dict[str, Any],
+    key: str,
+    codes: tuple[str, ...],
+    polarity: str,
+) -> list[dict[str, Any]] | None:
+    """Mirror of parseEvidenceList: every entry must carry the list's own
+    materiality and a code from its closed set. None = malformed record."""
+    if key not in payload:
+        return []
+    value = payload[key]
+    if not isinstance(value, list):
+        return None
+    entries: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        code = item.get("code")
+        if not isinstance(code, str) or code not in codes:
+            return None
+        if item.get("ruledBy") not in ("deterministic", "reviewer"):
+            return None
+        if item.get("materiality") != polarity:
+            return None
+        subject = item.get("subject")
+        if not isinstance(subject, str) or len(subject) > DISPOSITION_SUBJECT_MAX_CHARS:
+            return None
+        entries.append(
+            {
+                "code": code,
+                "ruledBy": item["ruledBy"],
+                "materiality": polarity,
+                "subject": subject,
+            }
+        )
+    return entries
+
+
 def _read_final_disposition(path: Path) -> tuple[str | None, str | None, bool]:
     """The run's authoritative disposition as ``(kind, reason, unreadable)``.
 
     ``(None, None, False)`` when the artifact is absent, ``(None, None, True)``
     when it is present but incoherent — the state the publish seam refuses to
-    re-derive into a verdict, so a scorer must abstain on it too.
+    re-derive into a verdict, so a scorer must abstain on it too. The
+    validation mirrors ``parseFinalDisposition`` (src/disposition/final.ts)
+    field for field: closed vocabularies, boolean flags, the strictly derived
+    certification flag, the complete native-event mapping, and the kind /
+    reason / evidence pairings the decision table guarantees.
     """
     try:
         raw = path.read_text(encoding="utf-8")
@@ -1738,6 +1802,52 @@ def _read_final_disposition(path: Path) -> tuple[str | None, str | None, bool]:
     if not isinstance(kind, str) or kind not in FINAL_DISPOSITION_KINDS:
         return None, None, True
     if not isinstance(reason, str) or reason not in FINAL_DISPOSITION_REASONS:
+        return None, None, True
+    native_event = payload.get("nativeEvent")
+    if not isinstance(native_event, str) or native_event not in FINAL_DISPOSITION_NATIVE_EVENTS:
+        return None, None, True
+    blocker_proven = payload.get("blockerProven")
+    approval_certified = payload.get("approvalCertified")
+    if not isinstance(blocker_proven, bool) or not isinstance(approval_certified, bool):
+        return None, None, True
+    if not isinstance(payload.get("recommendation"), str):
+        return None, None, True
+    if not isinstance(payload.get("statement"), str):
+        return None, None, True
+    material = _parse_disposition_evidence(
+        payload, "materialUnknowns", MATERIAL_DISPOSITION_CODES, "material"
+    )
+    advisory = _parse_disposition_evidence(
+        payload, "advisoryDiagnostics", ADVISORY_DISPOSITION_CODES, "advisory"
+    )
+    if material is None or advisory is None:
+        return None, None, True
+    if kind == "request_changes" and (not blocker_proven or material):
+        return None, None, True
+    if kind != "request_changes" and blocker_proven:
+        return None, None, True
+    if kind == "unavailable" and material:
+        return None, None, True
+    if reason == "material_unknown" and (kind != "incomplete" or not material):
+        return None, None, True
+    if reason == "approval_withheld" and (kind != "incomplete" or material):
+        return None, None, True
+    if reason == "disposition_unreadable" and kind != "unavailable":
+        return None, None, True
+    if reason in ("no_verdict", "review_failed", "degraded_no_evidence") and kind != "unavailable":
+        return None, None, True
+    if reason in ("blocker_proven", "requirement_unmet") and kind != "request_changes":
+        return None, None, True
+    if approval_certified != (kind == "approve"):
+        return None, None, True
+    if (reason == "approval_certified") != (kind == "approve"):
+        return None, None, True
+    expected_event = (
+        "REQUEST_CHANGES" if kind == "request_changes"
+        else "APPROVE" if kind == "approve"
+        else "COMMENT"
+    )
+    if native_event != expected_event:
         return None, None, True
     return kind, reason, False
 

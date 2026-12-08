@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -30,7 +31,13 @@ if str(SCRIPTS_DIR) not in sys.path:
 from eval_harness import (
     _main_real_pr_corpus,
 
+    ADVISORY_DISPOSITION_CODES,
     CONTEXT_ONLY_ENV,
+    DISPOSITION_SUBJECT_MAX_CHARS,
+    FINAL_DISPOSITION_KINDS,
+    FINAL_DISPOSITION_NATIVE_EVENTS,
+    FINAL_DISPOSITION_REASONS,
+    MATERIAL_DISPOSITION_CODES,
     REPLAY_ENV,
     RealPRCorpus,
     RealPRDefect,
@@ -880,9 +887,49 @@ class TestGradedAssessmentBuckets:
         assert _main_real_pr_corpus(args) == 1
 
 
+def _coherent_disposition(kind="request_changes", reason="blocker_proven", **overrides):
+    """A record the publish seam's parseFinalDisposition accepts, mutated
+    field-by-field by the incoherence cases below."""
+    record = {
+        "kind": kind,
+        "reason": reason,
+        "nativeEvent": {
+            "request_changes": "REQUEST_CHANGES", "approve": "APPROVE",
+        }.get(kind, "COMMENT"),
+        "blockerProven": kind == "request_changes",
+        "approvalCertified": kind == "approve",
+        "materialUnknowns": [],
+        "advisoryDiagnostics": [],
+        "recommendation": "r",
+        "statement": "s",
+    }
+    record.update(overrides)
+    return record
+
+
+def _material_entry(code="unread_affected_path", **overrides):
+    entry = {
+        "code": code, "ruledBy": "deterministic",
+        "materiality": "material", "subject": "src/auth.ts",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _advisory_entry(code="serialization_diagnostic", **overrides):
+    entry = {
+        "code": code, "ruledBy": "deterministic",
+        "materiality": "advisory", "subject": "trace",
+    }
+    entry.update(overrides)
+    return entry
+
+
 class TestFinalDispositionArtifact:
     """The harness reads the runtime's authoritative disposition record
-    (final-disposition.json) fail-closed, mirroring the publish seam."""
+    (final-disposition.json) fail-closed, mirroring the publish seam's
+    parseFinalDisposition field for field: a record that seam refuses must
+    never be graded here as a completed assessment."""
 
     def _write(self, tmp_path, text):
         (tmp_path / "final-disposition.json").write_text(text, encoding="utf-8")
@@ -898,16 +945,41 @@ class TestFinalDispositionArtifact:
         assert run.disposition_reason is None
         assert run.disposition_unreadable is False
 
-    def test_coherent_record_is_carried(self, tmp_path):
-        self._write(tmp_path, json.dumps({
-            "kind": "request_changes", "reason": "blocker_proven",
-            "nativeEvent": "REQUEST_CHANGES", "blockerProven": True,
-            "approvalCertified": False, "materialUnknowns": [],
-            "advisoryDiagnostics": [], "recommendation": "r", "statement": "s",
-        }))
+    @pytest.mark.parametrize(
+        ("kind", "reason", "extra"),
+        [
+            ("request_changes", "blocker_proven", {}),
+            ("request_changes", "requirement_unmet", {}),
+            ("approve", "approval_certified", {}),
+            ("incomplete", "approval_withheld", {}),
+            ("incomplete", "material_unknown",
+             {"materialUnknowns": [_material_entry()]}),
+            ("unavailable", "review_failed", {}),
+            ("unavailable", "disposition_unreadable", {}),
+            ("request_changes", "blocker_proven",
+             {"advisoryDiagnostics": [_advisory_entry()]}),
+        ],
+    )
+    def test_coherent_record_is_carried(self, tmp_path, kind, reason, extra):
+        self._write(tmp_path, json.dumps(
+            _coherent_disposition(kind=kind, reason=reason, **extra)
+        ))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind == kind
+        assert run.disposition_reason == reason
+        assert run.disposition_unreadable is False
+
+    def test_absent_evidence_lists_read_as_empty(self, tmp_path):
+        # parseFinalDisposition treats an absent list as [] (undefined), not
+        # as a malformed record.
+        record = {
+            k: v
+            for k, v in _coherent_disposition().items()
+            if k not in ("materialUnknowns", "advisoryDiagnostics")
+        }
+        self._write(tmp_path, json.dumps(record))
         run = self._populate(tmp_path)
         assert run.disposition_kind == "request_changes"
-        assert run.disposition_reason == "blocker_proven"
         assert run.disposition_unreadable is False
 
     @pytest.mark.parametrize("text", [
@@ -923,13 +995,132 @@ class TestFinalDispositionArtifact:
         assert run.disposition_kind is None
         assert run.disposition_unreadable is True
 
+    @pytest.mark.parametrize("record", [
+        # The full-field requirements the seam enforces.
+        {k: v for k, v in _coherent_disposition().items() if k != "nativeEvent"},
+        _coherent_disposition(nativeEvent="APPROVE"),
+        _coherent_disposition(blockerProven="yes"),
+        _coherent_disposition(approvalCertified=1),
+        _coherent_disposition(recommendation=None),
+        _coherent_disposition(statement=["s"]),
+        # The certification flag is strictly derived from the kind.
+        _coherent_disposition("incomplete", "approval_withheld",
+                              approvalCertified=True),
+        _coherent_disposition("approve", "approval_certified",
+                              approvalCertified=False),
+        _coherent_disposition("incomplete", "approval_certified"),
+        _coherent_disposition("request_changes", "approval_certified"),
+        # Each kind carries exactly one native event.
+        _coherent_disposition("approve", "approval_certified",
+                              nativeEvent="COMMENT"),
+        _coherent_disposition("unavailable", "review_failed",
+                              nativeEvent="REQUEST_CHANGES"),
+        # kind / reason pairings the decision table guarantees.
+        _coherent_disposition("incomplete", "review_failed"),
+        _coherent_disposition("unavailable", "approval_withheld"),
+        _coherent_disposition("unavailable", "material_unknown",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("approve", "material_unknown",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("request_changes", "review_failed"),
+        _coherent_disposition("incomplete", "blocker_proven"),
+        _coherent_disposition("unavailable", "blocker_proven"),
+        _coherent_disposition("incomplete", "disposition_unreadable"),
+        # blockerProven and the evidence lists pair with the kind.
+        _coherent_disposition("request_changes", "blocker_proven",
+                              blockerProven=False),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              blockerProven=True),
+        _coherent_disposition("incomplete", "approval_withheld",
+                              materialUnknowns=[_material_entry()]),
+        # material_unknown demands a non-empty material list.
+        _coherent_disposition("incomplete", "material_unknown"),
+        # Evidence-list shape: closed codes, required polarity, bounded subject.
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=["not-an-entry"]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(code="nope")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(code="investigation_partial")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(materiality="advisory")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(ruledBy="model")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(subject="s" * 201)]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns="unread"),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              advisoryDiagnostics=[_advisory_entry(code="required_ci_failing")]),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              advisoryDiagnostics=[_advisory_entry(materiality="material")]),
+    ])
+    def test_record_the_publish_seam_refuses_is_unreadable(self, tmp_path, record):
+        self._write(tmp_path, json.dumps(record))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind is None
+        assert run.disposition_reason is None
+        assert run.disposition_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
     def test_unavailable_notice_disposition_is_read_as_an_abstention(self, tmp_path):
-        self._write(tmp_path, json.dumps({
-            "kind": "unavailable", "reason": "review_failed", "nativeEvent": "COMMENT",
-        }))
+        self._write(tmp_path, json.dumps(
+            _coherent_disposition("unavailable", "review_failed")
+        ))
         run = self._populate(tmp_path)
         assert run.disposition_kind == "unavailable"
         assert classify_run_assessment(run) == "no_assessment"
+
+
+class TestDispositionVocabularyMirror:
+    """The Python vocabularies mirror src/disposition/final.ts; drift would
+    silently change what the scorer grades, so the source pins them."""
+
+    TS = (
+        Path(__file__).resolve().parent.parent
+        / "src" / "disposition" / "final.ts"
+    )
+
+    def _array(self, name):
+        block = re.search(
+            rf"const {name} = \[\n(.*?)\n\] as const",
+            self.TS.read_text(encoding="utf-8"),
+            re.S,
+        ).group(1)
+        return set(re.findall(r'^\s*"([^"]+)",?$', block, re.M))
+
+    def test_kinds_match_the_type_guard(self):
+        guard = re.search(
+            r"function isFinalDispositionKind.*?return (.*?);",
+            self.TS.read_text(encoding="utf-8"),
+            re.S,
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', guard)) == set(FINAL_DISPOSITION_KINDS)
+
+    def test_reasons_match(self):
+        assert self._array("FINAL_DISPOSITION_REASONS") == set(FINAL_DISPOSITION_REASONS)
+
+    def test_material_codes_match(self):
+        assert self._array("MATERIAL_DISPOSITION_CODES") == set(MATERIAL_DISPOSITION_CODES)
+
+    def test_advisory_codes_match(self):
+        assert self._array("ADVISORY_DISPOSITION_CODES") == set(ADVISORY_DISPOSITION_CODES)
+
+    def test_native_events_match_the_union(self):
+        union = re.search(
+            r"type FinalDispositionNativeEvent = (.*?);",
+            self.TS.read_text(encoding="utf-8"),
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', union)) == set(FINAL_DISPOSITION_NATIVE_EVENTS)
+
+    def test_subject_cap_matches(self):
+        cap = re.search(
+            r"export const DISPOSITION_SUBJECT_MAX_CHARS = (\d+);",
+            self.TS.read_text(encoding="utf-8"),
+        ).group(1)
+        assert int(cap) == DISPOSITION_SUBJECT_MAX_CHARS
 
 
 # ---------------------------------------------------------------------------
