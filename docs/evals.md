@@ -120,12 +120,16 @@ knobs bound the sweep so the report always exists:
   launched enters no mode's totals and no rate; it shows up only as
   `not_attempted_runs`.
 
-The scheduled workflow sets both, with the budget **job-relative** (a
+The `eval-harness` workflow sets both for **both triggers**
+(`workflow_dispatch` and `schedule`), with the budget **job-relative** (a
 90-minute job): a step records the job-start epoch, and the harness step
 launches with `EVAL_SWEEP_BUDGET_SEC = 5400 - in-flight cap - 300s tail -
 300s slack - elapsed setup`, clamped to at most `4200s` and failing fast
-(never running unbounded) if setup leaves less than a minute. The in-flight
-margin is the per-review cap — 600s scheduled, 1200s manual — so the review
+(never running unbounded) if setup leaves less than a minute. A manual
+sweep is bounded the same way: an over-long dispatch is truncated at the
+budget and reported as partial coverage, instead of being cancelled at the
+job timeout with nothing written. The in-flight margin is the per-review
+cap — 600s scheduled, 1200s manual — so the review
 still in flight when the budget closes, the partial-report write, the
 artifact upload and the summary fit inside the job timeout even after a slow
 `npm ci` / build. The separate **slack** keeps that sum strictly under the
