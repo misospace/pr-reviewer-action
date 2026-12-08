@@ -101,6 +101,30 @@ test("the gate fails closed when the provenance contract is missing", () => {
   }
 });
 
+test("the provenance element cannot be granted by an exception marker", () => {
+  const dir = makeFixture();
+  try {
+    // Provenance is a hard requirement: no marker may waive it.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Provenance (renamed)",
+      "",
+      "<!-- agpl-exception: provenance-doc #1910 -->",
+      "<!-- agpl-exception: source-offer #1911 -->",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    const { status, output } = runGate(dir);
+    const failures = failedLines(output);
+    assert.notEqual(status, 0, "an exception marker must not grant the provenance element");
+    assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /release provenance contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an exception marker must name the exact element id", () => {
   const dir = makeFixture();
   try {
@@ -198,6 +222,46 @@ test("each artifact family must convey the third-party notices once excepted awa
     mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
     writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices\n");
     assert.equal(runGate(dir).status, 0, "all three families conveying the notices must pass");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a commented-out COPY does not satisfy the image notices element", () => {
+  const dir = makeFixture();
+  try {
+    // Drop the third-party-notices marker; the element becomes hard-required.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: source-offer #1911 -->",
+      "",
+    ].join("\n"));
+    // Source and chart convey the notices; the image only mentions the COPY in a comment.
+    writeFileSync(join(dir, "THIRD-PARTY-NOTICES"), "notices\n");
+    mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
+    writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices\n");
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "# COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
+    const commented = runGate(dir);
+    const failures = failedLines(commented.output);
+    assert.notEqual(commented.status, 0, "a commented-out COPY must not convey the notices");
+    assert.equal(failures.length, 1, `only the image element must fail:\n${commented.output}`);
+    assert.match(failures[0] ?? "", /container images COPY/);
+    // A real instruction line satisfies the element.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
+    assert.equal(runGate(dir).status, 0, "a real COPY instruction must satisfy the element");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

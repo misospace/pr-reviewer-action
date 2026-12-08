@@ -45,6 +45,11 @@ require_file_or_exception() { # <id> <description> <path>
   else fail "$2, and no exception documents it"; fi
 }
 
+# A required string inside a file. No exception is accepted for these.
+require_text() { # <description> <needle> <file>
+  if [ -f "$3" ] && grep -q "$2" "$3"; then ok "$1"; else fail "$1"; fi
+}
+
 # A required string inside a file, or a documented exception.
 require_text_or_exception() { # <id> <description> <needle> <file>
   if [ -f "$4" ] && grep -q "$3" "$4"; then ok "$2"
@@ -56,7 +61,7 @@ require_text_or_exception() { # <id> <description> <needle> <file>
 require_file LICENSE
 require_file NOTICE
 require_dir_nonempty LICENSES
-require_text_or_exception provenance-doc \
+require_text \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' "$DOC"
 require_text_or_exception dockerfile-revision \
@@ -78,10 +83,11 @@ NOTICES="THIRD-PARTY-NOTICES"
 # The action bundle ships from the tagged source tree, so the source file is its copy.
 require_file_or_exception third-party-notices \
   "the source tree carries $NOTICES" "$NOTICES"
-# Both runtime images copy the notices in via the Dockerfile's shared runtime base.
+# Both runtime images copy the notices in via the Dockerfile's shared runtime
+# base. Anchored to an instruction line, so a commented-out or prose COPY never counts.
 require_text_or_exception third-party-notices \
   "container images COPY $NOTICES into the image" \
-  "COPY[[:space:]].*$NOTICES" deploy/images/Dockerfile
+  "^[[:space:]]*COPY[[:space:]].*$NOTICES" deploy/images/Dockerfile
 # The chart packages its own directory, so it must carry its own copy.
 require_file_or_exception third-party-notices \
   "the Helm chart carries $NOTICES" deploy/charts/pr-reviewer/$NOTICES
