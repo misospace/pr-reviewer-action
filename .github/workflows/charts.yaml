@@ -756,6 +756,67 @@ jobs:
           grep -q 'name: upperctrl-instance-config$' /var/tmp/render-uppercase-override.yaml
           grep -q 'secretName: upperctrl-instance-config$' /var/tmp/render-uppercase-override.yaml
 
+      - name: Render (global fullnameOverride #1807)
+        run: |
+          set -euo pipefail
+          # The common library resolves every name from global.nameOverride /
+          # global.fullnameOverride before the component ones (global wins)
+          # and lowercases the rendered result. The chart's fullname mirror
+          # read only the component values, so a global-override install
+          # desynced the chart-injected objects: the worker RoleBinding
+          # subject named a ServiceAccount that does not exist, and the
+          # instance-config Secret drifted from the Secret the pod mounts.
+          github_example=deploy/charts/pr-reviewer/examples/values-kubernetes-executor.yaml
+          helm template pr-reviewer deploy/charts/pr-reviewer \
+            --namespace pr-reviewer -f "$github_example" \
+            --set global.fullnameOverride=GlobalName \
+            --set dashboard.enabled=true --set dashboard.secret=dashsecret \
+            --set route.enabled=true --set route.hostnames[0]=pr.example.com \
+            --set route.parentRefs[0].name=gw \
+            --set monitoring.serviceMonitor.enabled=true \
+            > /var/tmp/render-global-override.yaml
+          # No derived object name may retain the uppercase spelling.
+          if grep -n "GlobalName" /var/tmp/render-global-override.yaml; then
+            echo "::error::uppercase global.fullnameOverride leaked into rendered object names" >&2
+            exit 1
+          fi
+          # The RoleBinding subject must name the ServiceAccount the library
+          # actually rendered; both are the lowercased global fullname.
+          sa_name="$(awk 'BEGIN{RS="---"} /# Source: pr-reviewer\/templates\/controller\.yaml/{n=split($0,L,"\n");isSA=0;for(i=1;i<=n;i++)if(L[i]=="kind: ServiceAccount")isSA=1;if(isSA){for(i=1;i<=n;i++)if(L[i]~/^  name: /){sub(/^  name: /,"",L[i]);print L[i];exit}}}' /var/tmp/render-global-override.yaml)"
+          subject_name="$(awk 'BEGIN{RS="---"} /# Source: pr-reviewer\/templates\/worker-rbac\.yaml/{n=split($0,L,"\n");isRB=0;for(i=1;i<=n;i++)if(L[i]=="kind: RoleBinding")isRB=1;if(isRB){s=0;c=0;for(i=1;i<=n;i++){if(L[i]=="subjects:")s=1;else if(s&&L[i]~/^  - kind: ServiceAccount/)c=1;else if(c&&L[i]~/^    name: /){sub(/^    name: /,"",L[i]);print L[i];exit}}}}' /var/tmp/render-global-override.yaml)"
+          if [ "$sa_name" != "globalname" ] || [ "$subject_name" != "globalname" ]; then
+            echo "::error::controller ServiceAccount and the worker RoleBinding subject must both be the lowercased global fullname; got sa=$sa_name subject=$subject_name" >&2
+            exit 1
+          fi
+          # Chart-derived objects on every resource-fullname path (worker
+          # RBAC, instance-config Secret and its mount, the standard
+          # webhook/admin Services referenced by the route and monitor)
+          # carry the lowercased global prefix.
+          grep -q 'name: globalname-worker-executor$' /var/tmp/render-global-override.yaml
+          grep -q 'name: globalname-instance-config$' /var/tmp/render-global-override.yaml
+          grep -q 'secretName: globalname-instance-config$' /var/tmp/render-global-override.yaml
+          grep -q '^  name: globalname-admin$' /var/tmp/render-global-override.yaml
+          grep -q '^  name: globalname-webhook$' /var/tmp/render-global-override.yaml
+          # The library-chain claim names are unchanged by the mirror fix:
+          # the shared-volumes artifact still references the claims the
+          # library rendered.
+          grep -q '"claim":"globalname-runs"' /var/tmp/render-global-override.yaml
+          grep -q 'claimName: globalname-runs$' /var/tmp/render-global-override.yaml
+          # Precedence: when both overrides are set the global one wins
+          # outright (the library's rule), so no object carries the
+          # component-override spelling either.
+          helm template pr-reviewer deploy/charts/pr-reviewer \
+            --namespace pr-reviewer -f "$github_example" \
+            --set global.fullnameOverride=GlobalName \
+            --set controller.fullnameOverride=CompCtrl \
+            > /var/tmp/render-global-precedence.yaml
+          if grep -ni "compctrl" /var/tmp/render-global-precedence.yaml; then
+            echo "::error::component fullnameOverride must lose to global.fullnameOverride like the library, not appear in any rendered name" >&2
+            exit 1
+          fi
+          grep -q '^  name: globalname$' /var/tmp/render-global-precedence.yaml
+          grep -q 'name: globalname-instance-config$' /var/tmp/render-global-precedence.yaml
+
       - name: Render (worker model-endpoint egress #1709)
         run: |
           set -euo pipefail

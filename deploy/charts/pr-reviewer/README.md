@@ -243,10 +243,11 @@ The chart derives everything else from those two entries:
   keeps every claim name exactly. The `<chart-fullname>` in claim names
   follows the library's fullname chain — `global.fullnameOverride` /
   `global.nameOverride`, then the component overrides, then the release
-  and chart names — which is what an override install's claims were
-  already named from. The chart's other objects (Secrets, RBAC) keep
-  naming from the chart's own mirror, which ignores the global
-  overrides.
+   and chart names — which is what an override install's claims were
+   already named from. The chart's other objects (Secrets, RBAC, routes)
+   name from the chart's mirror of that same chain (#1807), so every
+   derived name agrees with the library-rendered controller names on
+   every override path.
 - The template `pr-reviewer.shared-volume-mappings` exposes the derived
   `{claim, controllerRoot}` pairs and passes them to the controller in
   Kubernetes mode. A standard worker profile may omit `volumes`; the
@@ -379,9 +380,10 @@ Claim names also follow the library's fullname chain, so an old install
 renamed through `global.fullnameOverride`, `global.nameOverride`, or the
 component `fullnameOverride`/`nameOverride` keeps its claim names across
 the upgrade — the resolution reads the same overrides the old library
-naming read. The chart's other objects (Secrets, RBAC) have always
-ignored the global overrides and keep doing so, which does not affect
-storage.
+naming read. The chart's other objects (Secrets, RBAC, routes) resolve
+from the chart's mirror of the same chain (#1807), so an override
+install's derived references name the objects the library actually
+rendered; only those stateless objects rename, never storage.
 
 ## PR discovery (polling-first)
 

@@ -21,8 +21,8 @@ The chart's resource name (mirrors the common library's name logic so
 chart-injected objects and library-rendered objects never diverge).
 */}}
 {{- define "pr-reviewer.name" -}}
-{{- $name := .Values.nameOverride | default .Chart.Name -}}
-{{- $name | trunc 63 | trimSuffix "-" -}}
+{{- $name := dig "nameOverride" "" (.Values.global | default dict) | default (.Values.nameOverride | default .Chart.Name) -}}
+{{- $name | toString | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/*
@@ -30,16 +30,18 @@ The chart's fully-qualified resource name (mirrors the common library's
 fullname logic: overrides win, then release-name containment, then
 release-chart).
 
-Lowercased to match bjw-s.common.lib.determineResourceNameFromValues, which
-lowercases every object name it renders. Every name derived here must carry the
-same normalization: an uppercase controller.fullnameOverride is not rejected by
-Helm, and an un-normalized name here desyncs the chart-injected objects (worker
-RBAC Role/RoleBinding subjects, Secret mounts) from the library-rendered ones —
-so the helper, not each caller, owns the lowercase rule.
+Mirrors bjw-s.common.lib.chart.names.fullname exactly: global.fullnameOverride
+and global.nameOverride win over the component ones (the library's precedence),
+then the release containment chain. Lowercased to match
+bjw-s.common.lib.determineResourceNameFromValues, which lowercases every object
+name it renders. Every name derived here must carry the same rules: Helm does
+not validate the overrides, and a desynced name severs the chart-injected
+objects (worker RBAC Role/RoleBinding subjects, Secret mounts) from the
+library-rendered ones — so the helper, not each caller, owns the rule.
 */}}
 {{- define "pr-reviewer.fullname" -}}
 {{- $name := include "pr-reviewer.name" . -}}
-{{- $fullname := .Values.fullnameOverride -}}
+{{- $fullname := dig "fullnameOverride" "" (.Values.global | default dict) | default .Values.fullnameOverride -}}
 {{- if empty $fullname -}}
 {{- if contains $name .Release.Name -}}
 {{- $fullname = .Release.Name -}}
@@ -47,20 +49,23 @@ so the helper, not each caller, owns the lowercase rule.
 {{- $fullname = printf "%s-%s" .Release.Name $name -}}
 {{- end -}}
 {{- end -}}
-{{- $fullname | trunc 63 | trimSuffix "-" | lower -}}
+{{- $fullname | toString | trunc 63 | trimSuffix "-" | lower -}}
 {{- end -}}
 
 {{/*
 Fully-qualified resource name computed from explicit parts (for custom
-templates that render outside the component-scoped context). Lowercased by the
-same rule as pr-reviewer.fullname so the RBAC/Service names these templates
-emit match the common-library-derived controller names (#1807).
+templates that render outside the component-scoped context), mirroring
+pr-reviewer.fullname: the optional "global" dict carries the chart's `global`
+values, whose overrides win over the component ones (#1807). Lowercased by the
+same rule so the RBAC/Service names these templates emit match the
+common-library-derived controller names.
 */}}
 {{- define "pr-reviewer.resource-fullname" -}}
-{{- $name := index . "nameOverride" | default (index . "chartName") -}}
-{{- $name = $name | trunc 63 | trimSuffix "-" -}}
+{{- $global := index . "global" | default dict -}}
+{{- $name := dig "nameOverride" "" $global | default (index . "nameOverride") | default (index . "chartName") -}}
+{{- $name = $name | toString | trunc 63 | trimSuffix "-" -}}
 {{- $releaseName := index . "releaseName" -}}
-{{- $fullname := index . "fullnameOverride" -}}
+{{- $fullname := dig "fullnameOverride" "" $global | default (index . "fullnameOverride") -}}
 {{- if empty $fullname -}}
 {{- if contains $name $releaseName -}}
 {{- $fullname = $releaseName -}}
@@ -68,7 +73,7 @@ emit match the common-library-derived controller names (#1807).
 {{- $fullname = printf "%s-%s" $releaseName $name -}}
 {{- end -}}
 {{- end -}}
-{{- $fullname | trunc 63 | trimSuffix "-" | lower -}}
+{{- $fullname | toString | trunc 63 | trimSuffix "-" | lower -}}
 {{- end -}}
 
 {{/*
@@ -370,7 +375,7 @@ readiness:
 {{- if and $std.enabled (or (eq $normalizedPath "/") (regexMatch "^/(admin|auth|dashboard)(/|$)" $normalizedPath)) -}}{{ fail (printf "webhook.path %s collides with the reserved admin surface (PathPrefix matching is element-based and ignores trailing slashes, so /admin/, /admin/api, and //admin resolve to the reserved admin rules)" $intakePath) }}{{- end -}}
 {{- if and $std.enabled (regexMatch "//" $intakePath) -}}{{ fail "webhook.path must not contain empty path segments (//): PathPrefix matching splits on '/', so //hook never matches /hook and the rendered intake rule would be silently dead" }}{{- end -}}
 {{- if and $std.enabled (regexMatch "(^|/)\\.\\.?(/|$)" $intakePath) -}}{{ fail "webhook.path must not contain dot segments (. or ..): normalizing infrastructure rewrites such request paths before matching, so the rendered intake rule would be silently dead" }}{{- end -}}
-{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride) -}}
+{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride "global" (.Values.global | default dict)) -}}
 {{- dict "enabled" ($std.enabled | default false) "port" ($advanced.port | default 8080) "path" $intakePath "secretRefName" ($std.existingSecret | default "") "secretRefKey" "webhook-secret" "inlineSecret" ($std.secret | default "") "serviceName" (printf "%s-webhook" $fullname) | toYaml -}}
 {{- end -}}
 
@@ -396,7 +401,7 @@ readiness:
 {{- if and $std.enabled (not (empty (dig "service" "admin" dict .Values.controller))) -}}{{ fail "controller.service.admin conflicts with the standard dashboard Service derivation" }}{{- end -}}
 {{- if and $std.enabled $std.existingSecret $std.secret -}}{{ fail "dashboard.existingSecret and dashboard.secret are mutually exclusive" }}{{- end -}}
 {{- if and $std.enabled (not .Values.controller.enabled) -}}{{ fail "dashboard.enabled requires controller.enabled" }}{{- end -}}
-{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride) -}}
+{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride "global" (.Values.global | default dict)) -}}
 {{- dict "enabled" ($std.enabled | default false) "dashboard" ($std.enabled | default false) "port" ($advanced.port | default 8081) "tokenRefName" ($std.existingSecret | default "") "tokenRefKey" "token" "inlineToken" ($std.secret | default "") "serviceName" (printf "%s-admin" $fullname) "authMode" "token" | toYaml -}}
 {{- end -}}
 
@@ -949,14 +954,15 @@ dict "ctx" <component context> "root" <chart root>
 {{- fail "controller.paths.runsRoot and controller.paths.workspaceCacheRoot overlap; each shared storage must anchor at its own root (the runtime refuses overlapping volume-mapping roots)" -}}
 {{- end -}}
 {{- /* Chart-created claim names resolve from the fullname the common
-        library's PVC naming used pre-#1767
-        (bjw-s.common.lib.chart.names.fullname): global overrides win over
-        the component ones, then the release containment chain. The
-        chart's other objects keep naming from the pr-reviewer.fullname
-        mirror, which deliberately ignores the global overrides — a claim
-        name that followed the mirror would silently rename the claims an
-        override install already has, and Helm would delete the old
-        claims on upgrade. */ -}}
+         library's PVC naming used pre-#1767
+         (bjw-s.common.lib.chart.names.fullname): global overrides win over
+         the component ones, then the release containment chain. The claim
+         naming keeps that chain as an explicit inline reproduction rather
+         than calling pr-reviewer.fullname: the pre-#1767 chain is frozen
+         for claim continuity (a renamed-off claim takes its durable data
+         with it), while the mirror must keep tracking the live library.
+         #1807 brought the mirror to the same chain, so the two derivations
+         agree today. */ -}}
 {{- $claimName := dig "nameOverride" "" ($v.global | default dict) | default ($v.nameOverride | default $ctx.Chart.Name) -}}
 {{- $claimFullname := dig "fullnameOverride" "" ($v.global | default dict) | default $v.fullnameOverride -}}
 {{- if empty $claimFullname -}}
