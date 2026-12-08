@@ -90,10 +90,8 @@ test("#1702: explicit trace test reads block premature investigation-complete un
     openAiCall("code", "read_file", '{"path":"src/enforcement/required-check-ci.ts"}'),
     openAiCall("test1", "read_file", '{"path":"tests-v3/required-check-ci.test.ts"}'),
     openAiCall("test2", "read_file", '{"path":"tests-v3/requirement-trace.test.ts"}'),
-    // #1729: the fourth turn is the model-confirmed completion round — the
-    // coverage gate armed at the end of round 3 and the model confirms with
-    // no tool calls.
-    openAiText("confirmed"),
+    // The fourth turn is the model's own stop after the covered third round.
+    openAiText("done"),
   ], [
     { tool: "read_file", status: "ok", result: { content: "production code" } },
     { tool: "read_file", status: "ok", result: { content: "CI matching regression tests" } },
@@ -3636,10 +3634,8 @@ test("#1893: a run with no obligation surface never reports the legacy settled-s
   assert.equal(outcome.requiredEvidenceRequired, 0);
 });
 
-test("coverage completion never preempts an exhausted call budget (#1729)", async () => {
-  // #1729: a covered round that spent the last request has no confirmation
-  // turn left, so it reports the ordinary exhaustion stop — never a
-  // completion the model did not confirm.
+test("coverage completion never preempts an exhausted call budget", async () => {
+  // The driver never selects a completion: a covered round that spent the last request is a budget stop.
   for (const scenario of [
     { covered: true, status: "ok", reason: STOP_BUDGET },
     { covered: false, status: "ok", reason: STOP_BUDGET },
@@ -3659,9 +3655,7 @@ test("coverage completion never preempts an exhausted call budget (#1729)", asyn
 });
 
 test("coverage completion leaves material evidence outstanding but not advisory attention", async () => {
-  // #1729: both shapes spend the only request, so neither can be confirmed —
-  // the attention row is simply not material, which lands on the same
-  // exhaustion stop.
+  // Both shapes spend the only request, so both land on the exhaustion stop.
   for (const [rowClass, expected] of [["attention", STOP_BUDGET], [undefined, STOP_BUDGET]] as const) {
     const conversation = new Conversation();
     conversation.addUser("corpus");
@@ -3688,9 +3682,8 @@ test("coverage completion waits for a refused call to be repaired", async () => 
         { id: "bad", type: "function", function: { name: "read_file", arguments: '{"path":' } },
       ] } }] };
       if (repair) {
-        // #1729: turn 2 repairs the refusal; turn 3 is the model-confirmed
-        // completion round (the gate armed at the end of turn 2).
-        return turns === 2 ? openAiCall("fixed", "read_file", '{"path":"b.ts"}') : openAiText("confirmed");
+        // Turn 2 repairs the refusal; turn 3 is the model's own stop after that clean covered round.
+        return turns === 2 ? openAiCall("fixed", "read_file", '{"path":"b.ts"}') : openAiText("done");
       }
       return openAiText("stop");
     }, async (tool) => ({ tool, status: "ok", result: {} }), {
@@ -3705,8 +3698,7 @@ test("coverage completion waits for a refused call to be repaired", async () => 
 });
 
 test("coverage completion requires a successful attempt for discharged material evidence", async () => {
-  // The successful attempt discharges the material row, coverage completes,
-  // and the #1729 confirmation turn settles the stop.
+  // The successful attempt discharges the material row; the model's own stop then reads as complete.
   {
     const conversation = new Conversation();
     conversation.addUser("corpus");
@@ -3714,7 +3706,7 @@ test("coverage completion requires a successful attempt for discharged material 
     const outcome = await driveToolLoop(conversation,
       async () => (turn++ === 0
         ? openAiCall("c", "read_file", '{"path":"mandatory.ts"}')
-        : openAiText("confirmed")),
+        : openAiText("done")),
       async () => ({ tool: "read_file", status: "ok", result: {} }),
       { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(4, 4, 120), timeFn: () => 0,
         reserveForRequiredEvidence: 1, requiredEvidence: [{ id: "material", tokens: ["mandatory"] }],
@@ -3739,28 +3731,20 @@ test("coverage completion requires a successful attempt for discharged material 
   }
 });
 
-// ── #1729: the model-confirmed completion gate ─────────────────────────────
+// ── #1944: coverage never stops the loop and never adds a turn ─────────────
 
-test("#1729: coverage completion with unused budget arms a confirmation round instead of stopping", async () => {
-  // The #1728 review 5963272114 shape: one round covers the changed files,
-  // the model still holds open verification questions, and 38 of 40 requests
-  // remain. The loop must NOT stop `investigation-complete` on the coverage
-  // gate alone: the next round carries the confirmation note, the model
-  // resolves the cheaply-checkable question with the unused budget, and only
-  // its own no-tool-calls reply — after the re-armed second confirmation —
-  // selects the stop.
+test("#1944: a covered review keeps investigating until the model stops, with no injected note", async () => {
+  // The #1728 shape: coverage is satisfied early with 38 of 40 requests left.
+  // The driver neither stops the run nor asks the model anything about it.
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const payloads: string[] = [];
-  const confirmations: boolean[] = [];
   let turn = 0;
   const responses = [
     openAiCall("c1", "read_file", '{"path":"src/a.ts"}'),
-    // The model answers the first confirmation with MORE WORK — the cheap
-    // verification read the review would otherwise have externalized as a
-    // "please confirm" finding.
+    openAiCall("c2", "read_file", '{"path":"src/b.ts"}'),
     openAiCall("verify", "read_file", '{"path":"values.schema.json"}'),
-    openAiText("confirmed — nothing cheaply checkable remains"),
+    openAiText("done"),
   ];
   const outcome = await driveToolLoop(conversation,
     async (payload) => {
@@ -3769,20 +3753,16 @@ test("#1729: coverage completion with unused budget arms a confirmation round in
     },
     async (name) => ({ tool: name, status: "ok", result: {} }),
     { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 40, 120), timeFn: () => 0,
-      coverageComplete: () => true, onRound: (round) => confirmations.push(round.completion_confirmation_requested) },
+      coverageComplete: (state) => state.executed.length >= 2 },
   );
   assert.equal(outcome.stopReason, STOP_INVESTIGATION_COMPLETE);
-  assert.equal(outcome.rounds, 3, "coverage round + verification round + confirmation round");
-  assert.equal(outcome.executed.length, 2, "the model spent unused budget on the verification read");
-  assert.equal(outcome.requestsRemaining, 38);
-  // The append-only transcript retains the original note without duplicating it.
-  assert.match(payloads[1]!, /\[loop coverage\]/);
-  assert.match(payloads[1]!, /please confirm/);
-  assert.equal((payloads[2]!.match(/\[loop coverage\]/g) ?? []).length, 1);
-  assert.deepEqual(confirmations, [false, true, true]);
+  assert.equal(outcome.rounds, 4, "three investigation rounds and the model's own stop");
+  assert.equal(outcome.executed.length, 3, "the driver did not stop the run when coverage was satisfied");
+  assert.equal(outcome.requestsRemaining, 37);
+  for (const payload of payloads) assert.doesNotMatch(payload, /\[loop coverage\]|confirm the investigation/);
 });
 
-test("#1729: a model with nothing cheaply checkable left confirms on the first armed round", async () => {
+test("#1944: a model that stops right after the covering round completes without an extra turn", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const payloads: string[] = [];
@@ -3790,20 +3770,33 @@ test("#1729: a model with nothing cheaply checkable left confirms on the first a
   const outcome = await driveToolLoop(conversation,
     async (payload) => {
       payloads.push(JSON.stringify(payload));
-      return turn++ === 0 ? openAiCall("c1", "read_file", '{"path":"src/a.ts"}') : openAiText("confirmed");
+      return turn++ === 0 ? openAiCall("c1", "read_file", '{"path":"src/a.ts"}') : openAiText("done");
     },
     async (name) => ({ tool: name, status: "ok", result: {} }),
     { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 40, 120), timeFn: () => 0,
       coverageComplete: () => true },
   );
-  assert.equal(outcome.stopReason, STOP_INVESTIGATION_COMPLETE,
-    "genuinely-unverifiable questions are a legitimate completion confirmation");
+  assert.equal(outcome.stopReason, STOP_INVESTIGATION_COMPLETE);
   assert.equal(outcome.rounds, 2);
+  assert.equal(payloads.length, 2);
   assert.equal(outcome.executed.length, 1);
-  assert.match(payloads[1]!, /\[loop coverage\]/);
+  assert.doesNotMatch(payloads[1]!, /\[loop coverage\]/);
 });
 
-test("#1729: no confirmation round at the round ceiling — the covered run reports max-rounds", async () => {
+test("#1944: a stop after a failed call in a covered run is model-stopped, not a completion", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let turn = 0;
+  const outcome = await driveToolLoop(conversation,
+    async () => (turn++ === 0 ? openAiCall("c1", "read_file", '{"path":"src/a.ts"}') : openAiText("done")),
+    async (name) => ({ tool: name, status: "error", result: {} }),
+    { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 40, 120), timeFn: () => 0,
+      coverageComplete: () => true },
+  );
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+});
+
+test("the covered run at the round ceiling reports max-rounds", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const outcome = await driveToolLoop(conversation,
@@ -3814,14 +3807,12 @@ test("#1729: no confirmation round at the round ceiling — the covered run repo
     { apiFormat: "openai", model: "m", budgets: { ...adaptiveLoopBudgets(6, 40, 120), maxRounds: 1 }, timeFn: () => 0,
       coverageComplete: () => true },
   );
-  // #1729: no confirmation turn is possible, so nobody confirmed a
-  // completion — the covered run reports the ordinary exhaustion stop.
   assert.equal(outcome.stopReason, STOP_MAX_ROUNDS,
-    "an unconfirmable covered round is an exhausted investigation, not a completion");
+    "a covered round the ceiling cut short is an exhausted investigation, not a completion");
   assert.equal(outcome.rounds, 1);
 });
 
-test("#1729: a covered last-call round reports tool-call-budget-exhausted, not a completion", async () => {
+test("a covered last-call round reports tool-call-budget-exhausted, not a completion", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   const outcome = await driveToolLoop(conversation,
@@ -3835,22 +3826,7 @@ test("#1729: a covered last-call round reports tool-call-budget-exhausted, not a
   assert.equal(outcome.toolCallsIssued, 1);
 });
 
-test("#1729: the confirmation round's telemetry record carries completion_confirmation_requested", async () => {
-  const conversation = new Conversation();
-  conversation.addUser("corpus");
-  const rounds: NativeLoopRoundTelemetry[] = [];
-  let turn = 0;
-  await driveToolLoop(conversation,
-    async () => (turn++ === 0 ? openAiCall("c1", "read_file", '{"path":"src/a.ts"}') : openAiText("confirmed")),
-    async (name) => ({ tool: name, status: "ok", result: {} }),
-    { apiFormat: "openai", model: "m", budgets: adaptiveLoopBudgets(6, 40, 120), timeFn: () => 0,
-      coverageComplete: () => true,
-      onRound: (rec) => rounds.push(rec) },
-  );
-  assert.deepEqual(rounds.map((rec) => rec.completion_confirmation_requested), [false, true]);
-});
-
-test("#1729: a no-tool-calls reply on an ordinary round keeps model-stopped", async () => {
+test("a no-tool-calls reply without satisfied coverage keeps model-stopped", async () => {
   const conversation = new Conversation();
   conversation.addUser("corpus");
   let turn = 0;
@@ -3861,6 +3837,205 @@ test("#1729: a no-tool-calls reply on an ordinary round keeps model-stopped", as
       coverageComplete: () => false },
   );
   assert.equal(outcome.stopReason, STOP_MODEL_DONE,
-    "without a satisfied coverage gate there is no confirmation to give");
+    "without satisfied coverage a voluntary stop is not a completion");
   assert.equal(outcome.rounds, 2);
+});
+
+// ── #1855: checkpoint resume replay + turn-boundary capture ──────────────
+
+test("#1855: resume replay seeds the ledger, dedup, and budgets without double-counting", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const replayed = { tool: "read_file", status: "ok", result: { content: "a body" } };
+  let executorCalls = 0;
+  let responseIndex = 0;
+  const responses = [openAiCall("c2", "read_file", '{"path":"a.ts"}'), openAiText("done")];
+  const outcome = await driveToolLoop(
+    conversation,
+    async () => responses[responseIndex++],
+    async (name) => { executorCalls++; return { tool: name, status: "ok", result: { content: "fresh" } }; },
+    {
+      apiFormat: "openai",
+      model: "m",
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: {
+        turns: [{
+          calls: [{ id: "resume-1", name: "read_file", arguments: '{"path":"a.ts"}' }],
+          results: [replayed],
+        }],
+        modelCallsConsumed: 2,
+        toolCallsConsumed: 3,
+      },
+    },
+  );
+  assert.equal(executorCalls, 0, "the re-issued call is answered from the replay's dedup key, not re-executed");
+  assert.equal(outcome.executed.length, 1);
+  assert.equal(outcome.executed[0]!.result, replayed);
+  assert.equal(outcome.toolCallsIssued, 2, "1 replayed + 1 re-issued");
+  assert.equal(outcome.toolCallsDeduplicated, 1);
+  // The checkpoint's spend carries (3 of 4 consumed) and the replayed call
+  // is NOT charged again: the re-issue dedups, so exactly 1 request remains.
+  assert.equal(outcome.requestsRemaining, 1);
+  assert.equal(outcome.rounds, 4, "2 seeded rounds + the re-issue turn + the stop turn");
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.ok(JSON.stringify(conversation.toRequestPayload("openai", "m", {})).includes("a body"),
+    "the replayed tool result is in the conversation the next request renders");
+});
+
+test("#1855: an empty-turn resume seeds only the spend — no replayed turn, no fresh budget", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const payloads: Record<string, unknown>[] = [];
+  let responseIndex = 0;
+  const responses = [openAiCall("c1", "read_file", '{"path":"a.ts"}'), openAiText("done")];
+  const outcome = await driveToolLoop(
+    conversation,
+    async (payload) => { payloads.push(payload); return responses[responseIndex++]; },
+    async (name) => ({ tool: name, status: "ok", result: { content: "fresh" } }),
+    {
+      apiFormat: "openai",
+      model: "m",
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: { turns: [], modelCallsConsumed: 2, toolCallsConsumed: 3 },
+    },
+  );
+  assert.ok(!JSON.stringify(payloads[0]).includes("tool_calls"),
+    "an empty ledger must not synthesize a replay turn into the first request");
+  assert.equal(outcome.toolCallsIssued, 1, "only this attempt's call is issued");
+  assert.equal(outcome.rounds, 3, "2 seeded rounds plus this attempt's single loop round (the next round is refused)");
+  assert.equal(outcome.stopReason, STOP_BUDGET, "3 carried + 1 new exhausts the total of 4");
+  assert.equal(outcome.requestsRemaining, 0);
+});
+
+test("#1855: a resume carrying a fully-spent tool budget stops at the entry guard, never paying for an exploratory request", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let transportCalls = 0;
+  let executorCalls = 0;
+  const outcome = await driveToolLoop(
+    conversation,
+    async () => {
+      transportCalls++;
+      return openAiCall("c1", "read_file", '{"path":"a.ts"}');
+    },
+    async (name) => {
+      executorCalls++;
+      return { tool: name, status: "ok", result: { content: "fresh" } };
+    },
+    {
+      apiFormat: "openai",
+      model: "m",
+      // 6 rounds remain at the seeded 2, so ONLY the carried tool budget can
+      // stop this run — exactly the shape the in-loop budget check misses.
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: { turns: [], modelCallsConsumed: 2, toolCallsConsumed: 4 },
+    },
+  );
+  assert.equal(transportCalls, 0, "an exhausted carried budget must not buy an exploratory model request");
+  assert.equal(executorCalls, 0);
+  assert.equal(outcome.stopReason, STOP_BUDGET);
+  assert.equal(outcome.rounds, 2, "the seeded round count carries; no exploratory round was added");
+  assert.equal(outcome.requestsRemaining, 0);
+  assert.equal(outcome.executed.length, 0);
+});
+
+test("#1855: a zero-remaining resume keeps its replayed evidence while spending nothing", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let transportCalls = 0;
+  const outcome = await driveToolLoop(
+    conversation,
+    async () => {
+      transportCalls++;
+      return openAiText("done");
+    },
+    async (name) => ({ tool: name, status: "ok", result: { content: "fresh" } }),
+    {
+      apiFormat: "openai",
+      model: "m",
+      budgets: adaptiveLoopBudgets(3, 4, 120),
+      resume: {
+        turns: [{
+          calls: [{ id: "resume-1", name: "read_file", arguments: '{"path":"a.ts"}' }],
+          results: [{ tool: "read_file", status: "ok", result: { content: "a body" } }],
+        }],
+        modelCallsConsumed: 2,
+        toolCallsConsumed: 4,
+      },
+    },
+  );
+  assert.equal(transportCalls, 0, "the replayed evidence is already paid for");
+  assert.equal(outcome.stopReason, STOP_BUDGET);
+  assert.equal(outcome.executed.length, 1, "the verified read survives the budget stop");
+  assert.equal(outcome.toolCallsIssued, 1,
+    "the replayed call counts as issued, so the harness keeps its in-conversation verdict path");
+  assert.ok(JSON.stringify(conversation.toRequestPayload("openai", "m", {})).includes("a body"));
+});
+
+test("#1855: onTurnBoundary fires after every completed round including the budget-stop round", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const snapshots: Array<{ rounds: number; toolCallsConsumed: number; executed: number }> = [];
+  const { postFn, executeFn, timeFn } = scriptedLoop(
+    [openAiCall("c1", "read_file", '{"path":"a.ts"}'), openAiCall("c2", "read_file", '{"path":"b.ts"}')],
+    [
+      { tool: "read_file", status: "ok", result: { content: "a" } },
+      { tool: "read_file", status: "ok", result: { content: "b" } },
+    ],
+  );
+  const outcome = await driveToolLoop(conversation, postFn, executeFn, {
+    apiFormat: "openai",
+    model: "m",
+    budgets: adaptiveLoopBudgets(6, 2, 120),
+    timeFn,
+    onTurnBoundary: (snapshot) => {
+      snapshots.push({
+        rounds: snapshot.rounds,
+        toolCallsConsumed: snapshot.toolCallsConsumed,
+        executed: snapshot.executed.length,
+      });
+    },
+  });
+  assert.equal(outcome.stopReason, STOP_BUDGET);
+  assert.deepEqual(snapshots, [
+    { rounds: 1, toolCallsConsumed: 1, executed: 1 },
+    { rounds: 2, toolCallsConsumed: 2, executed: 2 },
+  ], "the budget-stop round still reports its completed boundary");
+});
+
+test("#1855: onTurnBoundary never fires on a transport-error stop", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  let boundaries = 0;
+  const { postFn, executeFn, timeFn } = scriptedLoop(
+    [openAiCall("c1", "read_file", '{"path":"a.ts"}'), { raise: "connection reset" }],
+    [{ tool: "read_file", status: "ok", result: { content: "a" } }],
+  );
+  const outcome = await driveToolLoop(conversation, postFn, executeFn, {
+    apiFormat: "openai",
+    model: "m",
+    budgets: adaptiveLoopBudgets(6, 10, 120),
+    timeFn,
+    onTurnBoundary: () => { boundaries++; },
+  });
+  assert.equal(outcome.stopReason, STOP_REQUEST_ERROR);
+  assert.equal(boundaries, 1, "only the completed round reports a boundary; the errored turn never does");
+});
+
+test("#1855: a throwing onTurnBoundary consumer cannot break the loop", async () => {
+  const conversation = new Conversation();
+  conversation.addUser("corpus");
+  const { postFn, executeFn, timeFn } = scriptedLoop(
+    [openAiCall("c1", "read_file", '{"path":"a.ts"}'), openAiText("done")],
+    [{ tool: "read_file", status: "ok", result: { content: "a" } }],
+  );
+  const outcome = await driveToolLoop(conversation, postFn, executeFn, {
+    apiFormat: "openai",
+    model: "m",
+    budgets: adaptiveLoopBudgets(6, 10, 120),
+    timeFn,
+    onTurnBoundary: () => { throw new Error("capture exploded"); },
+  });
+  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
+  assert.equal(outcome.executed.length, 1);
 });

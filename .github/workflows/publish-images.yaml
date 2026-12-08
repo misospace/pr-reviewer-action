@@ -48,12 +48,15 @@ name: Publish images
 # per-target resolver below). A rerun instead RESUMES a partially published
 # controller/worker pair (#1741): a present target is reused and its digest
 # reported, an absent one is built and pushed, and only an ambiguous registry
-# answer fails the run closed. The `pr-<number>` ref is the only intentionally
-# moving ref, and EVERY moving-ref write — freshly published or retagged —
-# comes only from the guarded republish step, never from a build step: the
-# run first confirms it is still the live coordinate behind that ref, so a
-# rerun of a superseded run fails closed instead of moving a moving ref
-# backward.
+# answer fails the run closed. Before ANY moving ref is written, both sha
+# manifests — reused or freshly pushed — are re-read and must carry the OCI
+# revision label naming SOURCE_SHA; a mislabelled or legacy unlabelled ref
+# fails the run instead of being promoted. The `pr-<number>` ref is the only
+# intentionally moving ref, and EVERY moving-ref write — freshly published or
+# retagged — comes only from the guarded republish step, never from a build
+# step: the run first confirms it is still the live coordinate behind that
+# ref, so a rerun of a superseded run fails closed instead of moving a moving
+# ref backward.
 #
 # Note on metadata-action: the Dispatch reference workflow tags the SHA ref
 # via docker/metadata-action's `type=sha`, which for pull_request events
@@ -240,6 +243,10 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          # #1910: embed the exact source commit in the image's OCI revision
+          # label — the same SOURCE_SHA the immutable tag names.
+          build-args:
+            GIT_REVISION=${{ env.SOURCE_SHA }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-controller:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -260,10 +267,25 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          # #1910: same SOURCE_SHA revision label as the controller target.
+          build-args:
+            GIT_REVISION=${{ env.SOURCE_SHA }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-worker:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+
+      - name: Verify both image manifests carry the revision label
+        # #1910/#1939 review: a wrong or missing GIT_REVISION must fail the RUN
+        # before any moving ref is written. This verifies BOTH manifests on
+        # every attempt, including a target reused from an earlier attempt
+        # (#1741): a run that pushed a mislabelled sha ref and failed must not
+        # promote it on the resume. A legacy unlabelled ref fails closed; it is
+        # never rebuilt or overwritten here.
+        env:
+          GHCR_OWNER: ${{ env.GHCR_OWNER }}
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+        run: bash deploy/images/verify-sha-tag-revision.sh
 
       - name: Publish moving refs behind the live-coordinate guard
         # #1741 review: gating the build-push steps on the target's sha-tag
@@ -322,7 +344,8 @@ jobs:
           CONTROLLER_DIGEST="${RESOLVED_CONTROLLER_DIGEST:-$BUILT_CONTROLLER_DIGEST}"
           WORKER_DIGEST="${RESOLVED_WORKER_DIGEST:-$BUILT_WORKER_DIGEST}"
           # Human-readable list of targets whose immutable tag was reused, for
-          # the summary's resume note.
+          # the summary's resume note. Both targets' labels are read back by
+          # the verification step — reused and freshly pushed alike.
           REUSED=""
           [ "$CONTROLLER_STATE" = "present" ] && REUSED="controller"
           [ "$WORKER_STATE" = "present" ] && REUSED="${REUSED:+$REUSED, }worker"
@@ -336,7 +359,7 @@ jobs:
             echo "Trigger: \`${GITHUB_EVENT_NAME}\`. Source commit: \`${SOURCE_SHA}\` (the commit both image refs are published from)."
             if [ -n "$REUSED" ]; then
               echo
-              echo "Resume run (#1741): reused the existing \`sha-${SOURCE_SHA}\` ref for ${REUSED} (never moved); published only the target(s) whose sha ref was absent."
+              echo "Resume run (#1741): reused the existing \`sha-${SOURCE_SHA}\` ref for ${REUSED} (never moved); each reused manifest was re-read and verified before any moving ref was written, and only the target(s) whose sha ref was absent were published."
             fi
             echo
             echo "| image | digest reference |"
@@ -345,6 +368,10 @@ jobs:
             echo "| worker | \`ghcr.io/${GHCR_OWNER}/pr-reviewer-worker@${WORKER_DIGEST}\` |"
             echo
             echo "Immutable SHA refs: \`pr-reviewer-controller:sha-${SOURCE_SHA}\`, \`pr-reviewer-worker:sha-${SOURCE_SHA}\`."
+            echo "Both \`sha-${SOURCE_SHA}\` manifests were read back and carry the OCI label \`org.opencontainers.image.revision=${SOURCE_SHA}\` (#1910)."
+            if [ -n "$REUSED" ]; then
+              echo "Reused refs are never re-pushed and are not treated as legacy: a missing or mismatched label fails the run before any moving ref is written (#1741)."
+            fi
             if [ -n "$PR_REF" ]; then
               echo "Moving PR refs: \`pr-reviewer-controller:${PR_REF}\`, \`pr-reviewer-worker:${PR_REF}\`."
             fi
@@ -394,6 +421,10 @@ jobs:
           push: false
           load: true
           provenance: false
+          # #1910: same revision binding as the publish builds, so the
+          # label assertions below exercise the shipped contract.
+          build-args:
+            GIT_REVISION=${{ github.event.pull_request.head.sha }}
           tags: pr-reviewer-controller:ci
           cache-from: type=gha
 
@@ -407,10 +438,15 @@ jobs:
           push: false
           load: true
           provenance: false
+          # #1910: same revision binding as the publish builds.
+          build-args:
+            GIT_REVISION=${{ github.event.pull_request.head.sha }}
           tags: pr-reviewer-worker:ci
           cache-from: type=gha
 
       - name: Validate the built controller image
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           # The runtime contract from deploy/images/Dockerfile: exec-form
@@ -426,10 +462,19 @@ jobs:
             echo "::error::controller cmd drifted from the runtime contract: ${cmd}"
             exit 1
           fi
+          # #1910: the OCI revision label must bind the image to the exact
+          # commit it was built from.
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' pr-reviewer-controller:ci)
+          if [ "$revision" != "$SOURCE_SHA" ]; then
+            echo "::error::controller image revision label '${revision}' does not match the built commit ${SOURCE_SHA}"
+            exit 1
+          fi
           # The runtime node executes inside the built image.
           docker run --rm --entrypoint node pr-reviewer-controller:ci --version
 
       - name: Validate the built worker image
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' pr-reviewer-worker:ci)
@@ -441,6 +486,13 @@ jobs:
           fi
           if [ "$cmd" != '["worker"]' ]; then
             echo "::error::worker cmd drifted from the runtime contract: ${cmd}"
+            exit 1
+          fi
+          # #1910: the OCI revision label must bind the image to the exact
+          # commit it was built from.
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' pr-reviewer-worker:ci)
+          if [ "$revision" != "$SOURCE_SHA" ]; then
+            echo "::error::worker image revision label '${revision}' does not match the built commit ${SOURCE_SHA}"
             exit 1
           fi
           docker run --rm --entrypoint node pr-reviewer-worker:ci --version

@@ -569,6 +569,15 @@ test("defaults are contract sourced and parsing is explicit", () => {
   // The carve-out did not widen: an explicit empty rereview-label still falls
   // back to its default.
   assert.equal(loadConfig(contract, { ...raw, "rereview-label": "" }).rereviewLabel, "ai-review");
+  // #1934: allowed-source-hosts joined the carve-outs. An explicit "" is a
+  // deny-all, not the shipped default — the fork lane pins it to "" and must
+  // receive deny-all rather than have the loader restore the 12-host list. An
+  // unset input still takes the contract default; a custom list stays verbatim.
+  assert.equal(loadConfig(contract, { ...raw, "allowed-source-hosts": "" }).allowedSourceHosts, "");
+  assert.equal(loadConfig(contract, { ...raw, "allowed-source-hosts": "internal.registry" }).allowedSourceHosts, "internal.registry");
+  const noSourceHosts = { ...raw };
+  delete noSourceHosts["allowed-source-hosts"];
+  assert.equal(loadConfig(contract, noSourceHosts).allowedSourceHosts, contractInputDefault("allowed-source-hosts"));
   assert.equal(config.aiFallbackBaseUrl, config.aiBaseUrl);
   assert.equal(config.aiPrimaryModel, config.aiModel);
   assert.equal(config.aiFallbackStream, config.aiStream);

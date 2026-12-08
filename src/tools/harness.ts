@@ -103,6 +103,7 @@ STOP_REQUEST_ERROR,
   summarizeTransportProbes,
   type DependencyEvidenceObligation,
   type AcceptedAttemptTiming,
+  type DriveToolLoopOptions,
   type LoopOutcome,
   type NativeLoopRoundTelemetry,
   type RequiredEvidenceRow,
@@ -117,6 +118,15 @@ import {
   type StreamedAttemptFailureReason,
   type StreamedAttemptFailureRecord,
 } from "./stream-attempt.js";
+import {
+  ENGINE_CHECKPOINT_FINGERPRINT,
+  buildReplayPlan,
+  captureLoopCheckpoint,
+  planResume,
+  type CheckpointProducerContext,
+  type LoopTurnSnapshot,
+} from "../engine/resume.js";
+import type { ReviewCheckpointRecord } from "../state/index.js";
 import { DEPENDENCY_EVIDENCE_KINDS } from "../classification/classify.js";
 import { normalizeUsageTelemetry, type UsageTelemetry } from "../model/telemetry.js";
 import { readTransportTiming, type TransportTiming } from "../transport/timing.js";
@@ -2376,17 +2386,10 @@ export function verdictHarnessFindingsBody(outcome: LoopOutcome, coverage?: Part
     lines.push("");
   }
   if (outcome.stopReason === STOP_INVESTIGATION_COMPLETE) {
-    // #1729: this stop is model-confirmed by construction — the loop only
-    // emits it on the model's own no-tool-calls reply to the coverage-complete
-    // confirmation note (an exhausted covered round now reports
-    // `tool-call-budget-exhausted` / `max-rounds` instead). That makes the
-    // finding-class discipline enforceable at the verdict: a
-    // verification/please-confirm finding must be a genuine
-    // unavailable-evidence claim, never an un-investigated question an
-    // ordinary repository read or search would have answered.
+    // The model ended a covered investigation itself, so an externalized answerable question was a choice.
     lines.push(
-      "The investigation stopped as complete only after the model confirmed " +
-        "it on the coverage-complete confirmation turn. Any verification, " +
+      "You ended the investigation yourself with every changed file " +
+        "covered and tool budget remaining. Any verification, " +
         'unknown, or "please confirm" finding must state why the available ' +
         "tools and evidence cannot settle it — that is legitimate to surface. " +
         "A question an ordinary repository read or search would answer was " +
@@ -3269,16 +3272,6 @@ export function nativeLoopRoundLogLines(
   // reason it was discarded, its own elapsed, how far the wire got, and the
   // recovery's elapsed. Content-free: numbers and this loop's own tokens.
   const lines = [modelLine, toolsLine];
-  // #1729: the model-confirmed completion gate's own heartbeat line — the
-  // reader can tell a confirmation request round (the loop asked the model
-  // to resolve remaining verification questions or confirm) from an
-  // ordinary exploratory round. Content-free: numbers and this loop's own
-  // tokens.
-  if (rec.completion_confirmation_requested === true) {
-    lines.push(
-      `  native_loop ${label} ${rec.round}: coverage complete — investigation completion confirmation requested`,
-    );
-  }
   if (rec.stream_failure !== null && rec.stream_failure !== undefined) {
     lines.push(
       `  native_loop ${label} ${rec.round}: streamed attempt discarded` +
@@ -3396,6 +3389,18 @@ export interface HarnessDeps {
    * the primary lane's reasoning effort. The production caller always binds
    * this; direct callers (tests) without it keep the env resolution. */
   fallbackLane?: Pick<ResolvedTier, "baseUrl" | "model" | "apiFormat" | "apiKey" | "reasoningEffort">;
+  /** #1855: optional exact-head review-checkpoint hooks, threaded verbatim
+   * from `ReviewDependencies.checkpoint` (composed only by the controller's
+   * worker runner; the standalone Action never sets it). `resume` is the
+   * durable record the host re-read — the engine independently re-asserts
+   * its identity/expiry and re-derives every recorded read before trusting
+   * it; `onCheckpoint` receives each monotonic turn-boundary record for the
+   * host to persist. Absent keeps every path byte-identical. */
+  checkpoint?: {
+    readonly context: CheckpointProducerContext;
+    readonly resume?: ReviewCheckpointRecord | null;
+    onCheckpoint: (record: ReviewCheckpointRecord) => void;
+  };
 }
 
 /**
@@ -4222,6 +4227,83 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
   const loopExecuteFn = (toolName: string, args: Record<string, unknown>): Promise<Record<string, unknown>> | Record<string, unknown> =>
     executeFn(toolName, args, explorationDeadline);
 
+  // #1855: optional exact-head checkpoint recovery. The durable record (when
+  // the host supplies one) is re-asserted here — identity, expiry, job —
+  // and every recorded read is RE-DERIVED now through this loop's own
+  // executor and digest-verified: a resume trusts reproduced content, never
+  // persisted prose. Capture arms on every completed turn boundary
+  // regardless of mode, so even an invalidated run leaves a fresh ledger.
+  let checkpointResume: DriveToolLoopOptions["resume"] | undefined;
+  let onTurnBoundary: ((snapshot: LoopTurnSnapshot) => void) | undefined;
+  let checkpointOutcome: "resumed" | "fresh" | "invalidated" = "fresh";
+  let checkpointReason = "";
+  let checkpointSavedReads: number | null = null;
+  let checkpointStoppedAt: number | null = null;
+  // Adopted checkpoints may narrow the loop ceilings to the stored
+  // remaining; without one (or with an invalidated one) the configured
+  // budgets stand.
+  let loopBudgets = budgets;
+  if (deps.checkpoint !== undefined) {
+    const emitCheckpoint = deps.checkpoint.onCheckpoint;
+    const ctx: CheckpointProducerContext = {
+      ...deps.checkpoint.context,
+      engineFingerprint: ENGINE_CHECKPOINT_FINGERPRINT,
+    };
+    const stored = deps.checkpoint.resume ?? null;
+    let resumeRecord: ReviewCheckpointRecord | null = null;
+    if (stored === null) {
+      log("  native_loop: checkpoint armed (fresh investigation)");
+    } else {
+      const decision = planResume(stored, ctx, Date.now());
+      if (decision.mode === "invalidated") {
+        checkpointOutcome = "invalidated";
+        checkpointReason = decision.reason;
+        log(`  native_loop: checkpoint invalidated (${decision.reason}) — running fresh`);
+      } else {
+        const plan = await buildReplayPlan(stored, (tool, args) => Promise.resolve(loopExecuteFn(tool, args)));
+        // Spend restoration is SEPARATE from replay adoption: planResume has
+        // re-asserted identity/expiry/job above, so the record's consumed
+        // counters are run-wide spend truth even when no recorded read can
+        // re-derive anymore. An empty replay drops the EVIDENCE, never the
+        // already-paid spend (the #1855 cumulative-budget invariant).
+        checkpointOutcome = "resumed";
+        checkpointSavedReads = plan.savedReads;
+        checkpointStoppedAt = plan.stoppedAtIndex;
+        resumeRecord = stored;
+        checkpointResume = {
+          turns: plan.savedReads === 0 ? [] : [{ calls: plan.turn.calls, results: plan.turn.results }],
+          modelCallsConsumed: stored.budgets.modelCallsConsumed,
+          toolCallsConsumed: stored.budgets.toolCallsConsumed,
+        };
+        // Respect the stored remaining: a resume can never spend more than
+        // consumed + remaining of what the checkpoint records, even if this
+        // attempt's configured totals grew since capture.
+        loopBudgets = {
+          ...budgets,
+          maxRounds: Math.min(budgets.maxRounds, stored.budgets.modelCallsConsumed + stored.budgets.modelCallsRemaining),
+          maxToolCalls: Math.min(budgets.maxToolCalls, stored.budgets.toolCallsConsumed + stored.budgets.toolCallsRemaining),
+        };
+        if (plan.savedReads === 0) {
+          checkpointReason = "replay_empty";
+          log(`  native_loop: checkpoint spend carried, replay empty${plan.stoppedReason !== "" ? ` (${plan.stoppedReason} at ${plan.stoppedAtIndex})` : ""} — 0 read(s) reused`);
+        } else {
+          log(
+            `  native_loop: checkpoint resumed — ${plan.savedReads} read(s) reused` +
+              (plan.stoppedReason !== "" ? ` (${plan.stoppedReason} at ${plan.stoppedAtIndex})` : ""),
+          );
+        }
+      }
+    }
+    let prev = resumeRecord;
+    onTurnBoundary = (snapshot) => {
+      const next = captureLoopCheckpoint(ctx, snapshot, [], prev, Date.now());
+      if (next !== null) {
+        emitCheckpoint(next);
+        prev = next;
+      }
+    };
+  }
+
   // Only a parseable manifest can authorize deterministic completion.
   const manifestBody = deps.readText("pr-files.json");
   let manifestValid = false;
@@ -4249,13 +4331,17 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     {
       apiFormat: input.apiFormat,
       model: input.model,
-      budgets,
+      budgets: loopBudgets,
       coverageComplete: (state) => manifestValid && completionRemoved.every((file) => completionCorpus.has(file)) && coverageGaps(state, { changedFiles: completionFiles, leads: completionLeads, corpusDiffCoveredFiles: completionCorpus }) === null,
       ...(input.reserveForRequiredEvidence !== undefined ? { reserveForRequiredEvidence: input.reserveForRequiredEvidence } : {}),
       ...(input.requiredEvidence !== undefined ? { requiredEvidence: input.requiredEvidence } : {}),
       // #1595 (review): the scoped plan's first claim — see
       // DriveToolLoopOptions.requiredEvidenceLeadClaim.
       ...(input.requiredEvidenceLeadClaim === true ? { requiredEvidenceLeadClaim: true } : {}),
+      // #1855: absent unless the checkpoint hooks are wired (both spread
+      // keys stay unset for every standalone run).
+      ...(checkpointResume !== undefined ? { resume: checkpointResume } : {}),
+      ...(onTurnBoundary !== undefined ? { onTurnBoundary } : {}),
       maxTokens: input.maxTokensPerTurn,
       temperature: planningTemp,
       stream,
@@ -4377,6 +4463,16 @@ export async function runNativeLoop(input: RunNativeLoopInput): Promise<boolean>
     // and consumed/nulled with the rest of this meta by buildToolLoopTelemetry).
     round_telemetry: roundTelemetry,
   };
+  // #1855: the checkpoint lane's attribution for this attempt, set beside
+  // tool_loop_meta only when the hooks are wired.
+  if (deps.checkpoint !== undefined) {
+    input.result.checkpoint = {
+      outcome: checkpointOutcome,
+      ...(checkpointReason !== "" ? { reason: checkpointReason } : {}),
+      ...(checkpointSavedReads !== null ? { saved_reads: checkpointSavedReads } : {}),
+      ...(checkpointStoppedAt !== null ? { stopped_at: checkpointStoppedAt } : {}),
+    };
+  }
   // #810/#1338: on any budget stop or provider request error, account from
   // the loop's own call log which changed files and specialist leads were
   // never read/resolved. A degraded run issued no calls at all and is

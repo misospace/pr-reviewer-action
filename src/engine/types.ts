@@ -4,6 +4,8 @@ import type { PlatformReadAdapter } from "../platform/types.js";
 import type { ToolDeps } from "../tools/executors.js";
 import type { ciGateBranch } from "../gates/workloads.js";
 import type { PrecheckEvent, PrecheckOutput } from "../precheck/decide.js";
+import type { CheckpointProducerContext } from "./resume.js";
+import type { ReviewCheckpointRecord } from "../state/index.js";
 import type { RunReviewResult } from "./review.js";
 
 /** #726: canonical review intent/state. Forge-agnostic: no GITHUB_* / INPUT_*
@@ -103,6 +105,20 @@ export interface ReviewDependencies {
    * byte-for-byte. Tests inject it so a loop fixture can serve an
    * authoritative-registry document to web_fetch without real network I/O. */
   toolIo?: Pick<ToolDeps, "fetch" | "resolver">;
+  /** #1855: optional exact-head review checkpoint hooks, composed ONLY by
+   * the controller's worker runner when checkpoint recovery is enabled for
+   * this execution (never by the standalone Action, which stays
+   * byte-identical). `context` is the identity a checkpoint record must
+   * carry (validated against the run's own live lease by the #1854 write
+   * fence downstream); `resume` is a durable record the host re-read and
+   * the engine independently re-asserts before trusting; `onCheckpoint`
+   * receives every monotonic turn-boundary record for the host to forward
+   * — the engine never touches the store or filesystem for this itself. */
+  checkpoint?: {
+    readonly context: CheckpointProducerContext;
+    readonly resume?: ReviewCheckpointRecord | null;
+    onCheckpoint: (record: ReviewCheckpointRecord) => void;
+  };
 }
 
 export type { RunReviewResult as EngineRunResult };

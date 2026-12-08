@@ -56,6 +56,7 @@ import { pythonJsonStringify } from "../precheck/metadata.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
 import { runEvidenceProvidersPhase } from "../evidence/index.js";
 import { runToolHarness, type HarnessDeps, type HarnessTransport } from "../tools/harness.js";
+import type { ReviewDependencies } from "../engine/types.js";
 import { GOVERNOR_PRIORITY_AUTHORITATIVE, GOVERNOR_PRIORITY_RECOVERY, GovernorCancelledError, inferenceEndpointKey, sharedRunInferenceGovernor } from "../model/governor.js";
 import { runChatRequest } from "../transport/transport.js";
 import { classifyTerminalProviderFailure } from "../transport/terminal.js";
@@ -389,7 +390,7 @@ export async function runNpmPackageProvenancePhase(ws: RunWorkspace, diffText: s
   // starting new reads past it, and the transport additionally clamps every
   // in-flight read to the time left under it.
   const deadline = npmPackageDeadline(env as NodeJS.ProcessEnv);
-  const { fetchJson, fetchBytes } = createNpmFetches({
+  const { fetchJson, fetchBytes, fetchAdvisories } = createNpmFetches({
     allowedHosts,
     deadline,
     ...(signal !== undefined ? { signal } : {}),
@@ -397,6 +398,7 @@ export async function runNpmPackageProvenancePhase(ws: RunWorkspace, diffText: s
   const { markdown, comparisons } = await buildNpmPackageProvenance(changes, {
     fetchJson,
     fetchBytes,
+    fetchAdvisories,
     deadline,
   }, skipped);
   // #1821 AC1: the structured comparison FACT rides its own artifact so the
@@ -917,7 +919,7 @@ export function normalizedToOpenAiChat(response: NormalizedModelResponse): Recor
  * keeps the loop byte-for-byte pre-#1145. #1210: likewise `ghApi` — the
  * run's configured forge read capability, bound to the native loop's
  * gh_api/repo_contents executors. */
-export async function runToolHarnessPhase(ws: RunWorkspace, env: StageEnv, runDir: string, log: (line: string) => void, signal?: AbortSignal, ghApi?: HarnessDeps["ghApi"], wallClockSecCap?: number, fallbackLane?: HarnessDeps["fallbackLane"], toolIo?: HarnessDeps["toolIo"]): Promise<void> {
+export async function runToolHarnessPhase(ws: RunWorkspace, env: StageEnv, runDir: string, log: (line: string) => void, signal?: AbortSignal, ghApi?: HarnessDeps["ghApi"], wallClockSecCap?: number, fallbackLane?: HarnessDeps["fallbackLane"], toolIo?: HarnessDeps["toolIo"], checkpoint?: ReviewDependencies["checkpoint"]): Promise<void> {
   const deps: HarnessDeps & { signal?: AbortSignal } = {
     env,
     cwd: runDir,
@@ -942,6 +944,7 @@ export async function runToolHarnessPhase(ws: RunWorkspace, env: StageEnv, runDi
     // resolution (direct callers without a resolved profile).
     ...(fallbackLane !== undefined ? { fallbackLane } : {}),
     ...(toolIo !== undefined ? { toolIo } : {}),
+    ...(checkpoint !== undefined ? { checkpoint } : {}),
   };
   await runToolHarness(deps);
 }
