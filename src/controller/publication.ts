@@ -990,8 +990,23 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         updatedAtMs: nowMs,
       };
       const usageRecords: UsageRecord[] = [...usage];
+      // Freshness FIRST: an UNREADABLE head (a transient forge failure) is
+      // a retry-later, not a terminal refusal — the gate's own `stale`
+      // outcome is reserved for a PROVEN newer head. This read precedes the
+      // pending-record persistence (#1941): a pre-write transient failure
+      // must leave NO pending record, or the next pass would pass
+      // `retry: existing !== null` and probe — and on a platform that cannot
+      // reconcile an ambiguous write (GitLab), permanently refuse — a write
+      // that was never attempted.
+      const currentHead = await deps.currentHeadSha(record.job);
+      if (currentHead === null) {
+        return { kind: "retry" };
+      }
       // Persist BEFORE the forge side effect: a crash between this batch
-      // and the write leaves a resumable record, never a rerun.
+      // and the write leaves a resumable record, never a rerun. Persisting
+      // only past the pre-write freshness read keeps a pending record a
+      // promise that a write is COMMITTED — the durable basis for the
+      // `retry` probe on the next pass, and nothing weaker.
       const batch: StateMutation[] = [
         { kind: "put-publication", record: recordToPersist },
       ];
@@ -1002,25 +1017,6 @@ export function createDurablePublisher(deps: DurablePublisherDeps): JobPublisher
         await deps.store.apply(batch);
       } catch {
         // Durable persistence failed: no forge side effect may follow.
-        return { kind: "retry" };
-      }
-      // Freshness next: an UNREADABLE head (a transient forge failure) is
-      // a retry-later, not a terminal refusal — the gate's own `stale`
-      // outcome is reserved for a PROVEN newer head.
-      const currentHead = await deps.currentHeadSha(record.job);
-      if (currentHead === null) {
-        // "attempt" (not "failed"): the record stays pending — a transient
-        // forge read failure is a retry-later, and the history entry is
-        // the durable explanation.
-        await deps.store.apply([
-          {
-            kind: "record-publication-attempt",
-            jobId,
-            atMs: nowMs,
-            outcome: "attempt",
-            detail: "current head unreadable",
-          },
-        ]);
         return { kind: "retry" };
       }
       try {

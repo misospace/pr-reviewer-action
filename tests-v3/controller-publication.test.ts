@@ -230,9 +230,18 @@ class FakeForge implements ForgeWriteCapability {
   readonly calls: ForgeCall[] = [];
   private failNext = false;
   private unreconcilableNext = false;
+  private refuseOnRetry = false;
 
-  async publish(input: { job: ReviewJob; resultPayload: string }): Promise<{ publicationId: string }> {
+  async publish(input: { job: ReviewJob; resultPayload: string; retry: boolean }): Promise<{ publicationId: string }> {
     this.calls.push({ job: input.job, resultPayload: input.resultPayload });
+    // A GitLab-like capability: a RETRY pass probes for an already-landed
+    // write, gets a PERMANENT unknown, and refuses terminally. A first pass
+    // (no probe) writes.
+    if (this.refuseOnRetry && input.retry) {
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the review listing does not project review bodies",
+      );
+    }
     if (this.unreconcilableNext) {
       this.unreconcilableNext = false;
       throw new UnreconcilableVerdictPublication(
@@ -252,6 +261,10 @@ class FakeForge implements ForgeWriteCapability {
 
   unreconcilableOnce(): void {
     this.unreconcilableNext = true;
+  }
+
+  refuseRetryPasses(): void {
+    this.refuseOnRetry = true;
   }
 }
 
@@ -471,8 +484,37 @@ test("an unreadable current head fails closed: no write, retry later", async (t)
   const ok = await h.publish(makePublishingRecord("job-1"));
   assert.equal(ok.kind, "retry");
   assert.equal(h.forge.calls.length, 0);
+  // #1941: the pending record is persisted only once the pass is committed
+  // to the write, so a transient PRE-WRITE current-head failure leaves NO
+  // record — the next pass is a first pass (`retry: false`), never a probe
+  // of (and terminal refusal against) a write that was never attempted.
   const record = await h.store.getPublication("job-1");
-  assert.equal(record!.publicationState, "pending");
+  assert.equal(record, null, "a pre-write transient failure leaves no pending record");
+});
+
+test("#1941: a transient current-head failure never makes the next pass refuse a write that was never attempted", async (t) => {
+  const h = setup({ heads: [null, HEAD] });
+  t.after(() => cleanup(h));
+  writeArtifacts(h.runsRoot, "job-1");
+  // A GitLab-like capability: a RETRY pass (which probes for an already-
+  // landed ambiguous write) gets a PERMANENT unknown and refuses; a first
+  // pass writes. The transient current-head failure below must NOT turn the
+  // next pass into a retry of a write that was never attempted.
+  h.forge.refuseRetryPasses();
+  // First pass: the current-head read fails transiently — no write, retry.
+  const first = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(first.kind, "retry");
+  assert.equal(h.forge.calls.length, 0, "the transient current-head failure attempted no write");
+  // Second pass: the head is readable. The write was NEVER attempted, so
+  // this pass is a FIRST pass (`retry: false`) — it writes; the refuse-on-
+  // retry capability does not fire. (Pre-fix the first pass left a pending
+  // record, so this pass passed `retry: true`, probed, and the GitLab-like
+  // capability permanently refused a write that never existed.)
+  const second = await h.publish(makePublishingRecord("job-1"));
+  assert.equal(second.kind, "published", "the never-attempted publication publishes, not refuses");
+  assert.equal(h.forge.calls.length, 1, "the write was attempted exactly once, on the readable-head pass");
+  const published = await h.store.getPublication("job-1");
+  assert.equal(published!.publicationState, "published");
 });
 
 test("usage entries are recorded with stable ids and an identical replay does not double-count", async (t) => {
