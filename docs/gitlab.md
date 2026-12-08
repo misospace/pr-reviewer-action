@@ -137,17 +137,30 @@ native review true, sticky comment true, inline review comments true,
 commit status true, check runs false, GraphQL false. GitLab has no check
 runs and no GraphQL, so the features that need them degrade explicitly.
 
+**The operator verdict mode is refused on GitLab.** GitLab's native review
+adapter ignores `commit_id`, so the controller's verdict route (#1926)
+cannot guarantee exact-head integrity on this wire family: an instance
+config that declares a GitLab forge with `review-delivery-mode:
+review_verdict` is rejected at configuration validation, and the daemon
+fails closed at startup rather than composing an unbound native review.
+`sticky_comment` stays the GitLab delivery mode (the default, unchanged).
+This is a declared capability limit of the GitLab wire family, not a
+defect — native-verdict parity would need the adapter to bind the reviewed
+head, which it does not.
+
 **Ambiguous native writes are not reconcilable on GitLab.** GitLab's review
 listing does not project each review's body, so the controller's
 ambiguous-write probe can never adopt an already-landed native review or
 prove one absent (the probe reports this as a PERMANENT unknown, not a
-transient one). The durable verdict route therefore settles a record whose
-native write ended ambiguously TERMINALLY — it is recorded as a failed
-publication with a bounded reason, never retried forever, and the ambiguous
-write is never resubmitted blind (a resubmit is how one ambiguous write would
-become two native reviews). Sticky-comment publication is unaffected: it has
-no ambiguous-write reconciliation dependency. This is a declared capability
-gap of the GitLab wire family, not a defect.
+transient one). A durable record that nevertheless reaches the verdict
+route with an ambiguous native write settles TERMINALLY — it is recorded as
+a failed publication with a bounded reason, never retried forever, and the
+ambiguous write is never resubmitted blind (a resubmit is how one ambiguous
+write would become two native reviews); that terminal settlement is the
+bounded safety net behind the configuration refusal above. Sticky-comment
+publication is unaffected: it has
+no ambiguous-write reconciliation dependency. These are declared capability
+gaps of the GitLab wire family, not defects.
 
 The Action host does not perform the ancillary GitLab writes: it does not
 delete the re-review label, it does not add the acknowledgement reaction,

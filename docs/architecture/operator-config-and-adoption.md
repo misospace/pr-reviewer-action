@@ -101,7 +101,7 @@ reviewer-defaults:                    # the envelope repository config may narro
   inline-findings-max: 20
   review-verbosity: concise
 allow-repo-policy-overrides: false    # operator-mode equivalent of the Action input
-review-delivery-mode: sticky_comment  # sticky_comment (default) | review_verdict (#1926)
+review-delivery-mode: sticky_comment  # sticky_comment (default) | review_verdict (#1926; refused on GitLab instances, #1941)
 queue:
   max-concurrent-reviews: 4
 storage:                              # optional operator-owned paths
@@ -123,7 +123,11 @@ a native approval: the worker's disposition cannot certify one (the fork
 derivation rides the envelope; unknown fails closed AS a fork) and the
 publication cross-checks the certified-approval claim against the
 publish-time fork read and refuses on contradiction. The mode is
-instance-level; there is no repository override.
+instance-level; there is no repository override. A GitLab instance
+refuses `review_verdict` at configuration validation: the GitLab native
+review adapter ignores `commit_id`, so the verdict route cannot guarantee
+exact-head integrity there (#1941) — `sticky_comment` stays the GitLab
+mode.
 
 The `forges[].kind` closed set is `github | forgejo | gitea` (#1682).
 `gitea` is the **identity** of the Gitea wire family served by the

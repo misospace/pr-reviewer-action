@@ -664,6 +664,36 @@ test("#1926: review-delivery-mode is a closed set and defaults to sticky_comment
   expectError({ ...baseInstance(), "review-delivery-mode": true }, "must be 'sticky_comment' or 'review_verdict'");
 });
 
+test("#1941: review_verdict is refused for a GitLab instance; sticky_comment stays supported", () => {
+  // GitLab's native review adapter ignores commit_id, so the verdict route
+  // cannot guarantee exact-head integrity there: the config boundary
+  // refuses the mode instead of ever composing an unbound native review.
+  expectError(
+    { ...baseInstance(), forges: forge("gitlab"), "review-delivery-mode": "review_verdict" },
+    "exact-head integrity",
+  );
+  // The same instance keeps the default and the explicit sticky mode.
+  assert.equal(validate({ ...baseInstance(), forges: forge("gitlab") }).reviewDeliveryMode, "sticky_comment");
+  assert.equal(
+    validate({ ...baseInstance(), forges: forge("gitlab"), "review-delivery-mode": "sticky_comment" }).reviewDeliveryMode,
+    "sticky_comment",
+  );
+  // GitHub/Forgejo publication semantics are unchanged: review_verdict
+  // stays valid, and `gitea` is the Forgejo wire family, not GitLab.
+  assert.equal(
+    validate({ ...baseInstance(), forges: forge("github"), "review-delivery-mode": "review_verdict" }).reviewDeliveryMode,
+    "review_verdict",
+  );
+  assert.equal(
+    validate({ ...baseInstance(), forges: forge("forgejo"), "review-delivery-mode": "review_verdict" }).reviewDeliveryMode,
+    "review_verdict",
+  );
+  assert.equal(
+    validate({ ...baseInstance(), forges: forge("gitea"), "review-delivery-mode": "review_verdict" }).reviewDeliveryMode,
+    "review_verdict",
+  );
+});
+
 test("reviewer defaults may only set the repo-configurable envelope, with contract-valid values", () => {
   const ok = validate({ ...baseInstance(), "reviewer-defaults": { "inline-findings-max": 5, "review-verbosity": "concise" } });
   assert.deepEqual({ ...ok.reviewerDefaults }, { "inline-findings-max": "5", "review-verbosity": "concise" });

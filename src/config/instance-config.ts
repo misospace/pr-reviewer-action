@@ -854,6 +854,16 @@ export function validateInstanceConfig(value: unknown, contract: ActionContract)
   if (!Array.isArray(forgesRaw)) fail("instance config.forges", "must be a list");
   const forges = Object.freeze(forgesRaw.map((entry, index) => validateForgeIntegration(entry, `instance config.forges[${index}]`)));
   validateDuplicateNames(forges.map(({ name }) => name), "instance config.forges");
+  // #1941: GitLab's native review adapter ignores `commit_id`, so the
+  // verdict route cannot guarantee exact-head integrity on a GitLab
+  // instance. The config boundary refuses the mode — the daemon never
+  // starts with it — and `sticky_comment` stays the GitLab delivery mode.
+  if (reviewDeliveryMode === "review_verdict" && forges.some(({ kind }) => forgeFamily(kind) === "gitlab")) {
+    fail(
+      "instance config.review-delivery-mode",
+      "must be 'sticky_comment' when the instance declares a GitLab forge: the GitLab native review adapter ignores commit_id, so review_verdict cannot guarantee exact-head integrity",
+    );
+  }
   const executorsRaw = root["executor-profiles"] ?? [];
   if (!Array.isArray(executorsRaw)) fail("instance config.executor-profiles", "must be a list");
   const executors = Object.freeze(executorsRaw.map((entry, index) => validateExecutorProfile(entry, `instance config.executor-profiles[${index}]`)));

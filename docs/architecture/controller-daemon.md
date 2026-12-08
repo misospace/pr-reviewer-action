@@ -127,8 +127,11 @@ a forge-specific CLI.
   the publisher never publishes it. A payload that is not canonical JSON,
   or that carries a secret shape, is refused.
 - **Verdict delivery is a durable, self-describing payload (#1926).** When
-  the instance config selects `review-delivery-mode: review_verdict`, the
-  execution request envelope carries that mode AND the minting event's fork
+  the instance config selects `review-delivery-mode: review_verdict` (a
+  GitLab instance refuses the mode at configuration validation: its native
+  review adapter ignores `commit_id`, so exact-head integrity is not
+  guaranteed there — #1941), the execution request envelope carries that
+  mode AND the minting event's fork
   derivation; the worker gives the engine `publish-mode: review_verdict` so
   the run directory holds a verdict-bearing disposition, and the publisher
   composes a `pr-reviewer-publication/v1` envelope (review artifact + the
