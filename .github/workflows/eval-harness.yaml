@@ -111,9 +111,11 @@ jobs:
           # Serial sweep; a scheduled sweep is 4 fixtures x 2 modes x 3 runs
           # = 24 reviews. A per-review cap of 600s bounds any single hang,
           # and the sweep stops LAUNCHING new reviews at 4200s so the partial
-          # report is still written. Worst case: the last in-flight review
-          # lands at ~4200+600=80 min, inside the job limit; a cancelled job
-          # would lose every completed run and the summary (#1946).
+          # report is still written. Worst case ~4200+600=80 min MEASURED
+          # FROM THE FIRST LAUNCH: checkout, npm ci, the dist/ build, and
+          # corpus load are spent before it, so the real margin is smaller
+          # than that sum and is retuned from the first scheduled report. A
+          # cancelled job would lose every completed run and the summary.
           EVAL_REVIEW_TIMEOUT_SEC: '600'
           EVAL_SWEEP_BUDGET_SEC: '4200'
         run: |

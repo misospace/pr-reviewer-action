@@ -39,7 +39,7 @@ def _fake_clock(monkeypatch) -> dict:
     return state
 
 
-def _fake_executor(state: dict, step: int):
+def _fake_executor(state: dict, step: float, model_used: str = ""):
     calls: list[str] = []
 
     def fake_run_review_for_pr(pr_entry, mode, work_dir, model_config, **kwargs):
@@ -51,6 +51,7 @@ def _fake_executor(state: dict, step: int):
             repo_full_name=pr_entry["repo_full_name"],
             verdict="approve",
             review_markdown="No blocking findings.",
+            model_used=model_used,
         )
 
     return fake_run_review_for_pr, calls
@@ -126,9 +127,11 @@ class TestRealPRSweepBudget:
 
 
 class TestFixtureCorpusSweepBudget:
-    def _run_main(self, monkeypatch, tmp_path, budget: str | None):
+    def _run_main(
+        self, monkeypatch, tmp_path, budget: str | None, model_used: str = ""
+    ):
         state = _fake_clock(monkeypatch)
-        executor, calls = _fake_executor(state, step=50.0)
+        executor, calls = _fake_executor(state, step=50.0, model_used=model_used)
         monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
         if budget is None:
             monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
@@ -178,6 +181,78 @@ class TestFixtureCorpusSweepBudget:
         meta = report["metadata"]
         assert meta["model"] == "local-eval-model"
         assert meta["api_format"] == "openai"
+        # The fake executor wrote no analysis_engine marker, so the profile
+        # is what the harness configured, and the report says so.
+        assert meta["engine_provenance"] == "configured"
+
+    def test_engine_identity_prefers_the_observed_marker(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("AI_MODEL", "configured-model")
+        monkeypatch.setenv("AI_API_FORMAT", "openai")
+        _rc, _calls, report = self._run_main(
+            monkeypatch,
+            tmp_path,
+            budget=None,
+            model_used="local-eval-model@http://127.0.0.1:4317/v1 (anthropic)",
+        )
+
+        meta = report["metadata"]
+        assert meta["model"] == "local-eval-model"
+        assert meta["api_format"] == "anthropic"
+        assert meta["engine_provenance"] == "observed"
+        # The endpoint is operator configuration: the metadata identity is the
+        # model plus the wire family, never the URL the run dialed (#1417).
+        assert not any("127.0.0.1" in json.dumps(value) for value in meta.values())
+
+    def test_real_pr_sweep_records_the_observed_engine(self, monkeypatch, tmp_path):
+        state = _fake_clock(monkeypatch)
+        executor, _calls = _fake_executor(
+            state, step=1.0,
+            model_used="local-eval-model@http://127.0.0.1:4317/v1 (openai)",
+        )
+        monkeypatch.setattr(eval_harness, "run_review_for_pr", executor)
+        monkeypatch.delenv("EVAL_SWEEP_BUDGET_SEC", raising=False)
+
+        report = eval_harness.run_real_pr_corpus(
+            _real_pr_corpus(), ["tools_off"], tmp_path, {}, runs_per_mode=1
+        )
+
+        meta = report["metadata"]
+        assert meta["model"] == "local-eval-model"
+        assert meta["api_format"] == "openai"
+        assert meta["engine_provenance"] == "observed"
+
+
+class TestEngineIdentityParsing:
+    @pytest.mark.parametrize(
+        ("marker", "model", "api_format"),
+        [
+            ("model-a@http://127.0.0.1:8080/v1 (openai)", "model-a", "openai"),
+            ("model-a@https://api.anthropic.com (anthropic)", "model-a", "anthropic"),
+            # A routed run annotates the marker after the format group.
+            (
+                "model-a@http://h:1/v1 (openai) — escalated (primary_requested)",
+                "model-a",
+                "openai",
+            ),
+            (
+                "model-a@http://h:1/v1 (openai) — fallback (primary failed)",
+                "model-a",
+                "openai",
+            ),
+            # The #1428 fail-closed placeholder endpoint keeps its shape.
+            ("model-a@<redacted-endpoint-URL> (openai)", "model-a", "openai"),
+            # A model identifier carrying its own '@' still splits at the URL.
+            ("owner@org-model@http://h:1/v1 (openai)", "owner@org-model", "openai"),
+            # Nothing to observe: the caller falls back to configuration.
+            ("", "", ""),
+            ("model-without-endpoint (openai)", "", "openai"),
+            ("model-a@http://h:1/v1", "model-a", ""),
+        ],
+    )
+    def test_marker_parsing(self, marker, model, api_format):
+        assert eval_harness._engine_identity_from_marker(marker) == (model, api_format)
 
 
 class TestSweepBudgetSecParsing:

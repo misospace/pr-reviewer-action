@@ -647,8 +647,9 @@ def score_vulnerable_run(
         "file_only_hit": file_only_hit,
         "has_line_anchor": defect.line_range is not None,
         # #1946: the hit is a location proxy; record whether the matched
-        # finding was rendered at blocker/major severity or downgraded, and
-        # how many findings were unrelated to the anchor file entirely.
+        # finding was rendered at blocker/major severity or downgraded. The
+        # runtime normalizes every model severity to blocker/major/minor/info
+        # (src/model/verdict.ts), so anything not blocker/major is a downgrade.
         "matched_finding_severity": matched_severity if hit else None,
         "hit_major_or_blocker": hit and matched_severity in ("blocker", "major"),
         "hit_downgraded": hit and matched_severity not in ("blocker", "major"),
@@ -1751,22 +1752,60 @@ def _sweep_budget_sec() -> int | None:
     return max(60, value) if value > 0 else None
 
 
+_ENGINE_URL_SEPARATOR = re.compile(r"@(?:[A-Za-z][A-Za-z0-9+.-]*://|<redacted-endpoint-URL>)")
+_ENGINE_WIRE_FAMILY = re.compile(r"\((openai|anthropic)\)")
+
+
+def _engine_identity_from_marker(marker: str) -> tuple[str, str]:
+    """Split an `analysis_engine.txt` marker into (model, wire family).
+
+    The runtime records the engine that produced a review as
+    `model@<baseUrl> (openai|anthropic)` plus an optional route suffix
+    (`src/prompt/failure.ts`). Only the model and the wire family are eval
+    provenance; the endpoint URL between the separators is dropped, never
+    recorded (#1417). Each part is empty when the marker does not state it,
+    so callers fall back to configuration instead of guessing."""
+    separator = _ENGINE_URL_SEPARATOR.search(marker)
+    model = marker[: separator.start()].strip() if separator else ""
+    family = _ENGINE_WIRE_FAMILY.search(marker)
+    return model, (family.group(1) if family else "")
+
+
+def _observed_engine_identity(runs: list[Any]) -> tuple[str, str]:
+    """Engine identity from the first run whose artifact carried a marker."""
+    for run in runs:
+        marker = (getattr(run, "model_used", "") or "").strip()
+        if marker:
+            return _engine_identity_from_marker(marker)
+    return "", ""
+
+
 def _apply_sweep_provenance(
     report: dict[str, Any],
     model_config: dict[str, str],
     planned_runs: int,
     launched: int,
     budget_exhausted: bool,
+    runs: list[Any] | None = None,
 ) -> None:
     # #1946: the report states the profile the sweep actually selected and
     # the planned-vs-launched coverage, so a partial sweep is never mistaken
-    # for a full one.
+    # for a full one. The engine identity comes from what the runtime recorded
+    # (analysis_engine.txt), not from what the harness meant to configure;
+    # configuration is only the fallback, and the state is disclosed.
     metadata = report["metadata"]
-    metadata["model"] = model_config.get("model", "")
-    metadata["api_format"] = (
+    observed_model, observed_format = _observed_engine_identity(runs or [])
+    metadata["model"] = observed_model or model_config.get("model", "")
+    metadata["api_format"] = observed_format or (
         (model_config.get("extra_env") or {}).get("AI_API_FORMAT")
         or os.getenv("AI_API_FORMAT", "")
     )
+    if observed_model and observed_format:
+        metadata["engine_provenance"] = "observed"
+    elif observed_model or observed_format:
+        metadata["engine_provenance"] = "partial"
+    else:
+        metadata["engine_provenance"] = "configured"
     metadata["planned_runs"] = planned_runs
     metadata["not_attempted_runs"] = planned_runs - launched
     if budget_exhausted:
@@ -3425,7 +3464,19 @@ def run_real_pr_corpus(
     real_pr_report["metadata"]["requirement_trace"] = requirement_trace
     # #1946: attempted-vs-planned coverage and the selected profile, so a
     # partial sweep reads as partial coverage, not shrunken denominators.
-    _apply_sweep_provenance(real_pr_report, model_config, planned_runs, launched, budget_exhausted)
+    _apply_sweep_provenance(
+        real_pr_report,
+        model_config,
+        planned_runs,
+        launched,
+        budget_exhausted,
+        runs=[
+            run
+            for _scenario, mode_runs in scenario_runs
+            for value in mode_runs.values()
+            for run in (value if isinstance(value, list) else [value])
+        ],
+    )
     return real_pr_report
 
 
@@ -4069,7 +4120,14 @@ def main() -> int:
     report["metadata"]["corpus_source"] = str(args.corpus)
     report["metadata"]["claim_falsification"] = claim_falsification
     report["metadata"]["requirement_trace"] = args.requirement_trace == "true"
-    _apply_sweep_provenance(report, model_config, planned_runs, launched, budget_exhausted)
+    _apply_sweep_provenance(
+        report,
+        model_config,
+        planned_runs,
+        launched,
+        budget_exhausted,
+        runs=[run for bm in results for run in bm.runs],
+    )
 
     # #840: surface timeout counts per mode prominently, so a lopsided
     # timeout loss on one arm is visible without reading the full report.

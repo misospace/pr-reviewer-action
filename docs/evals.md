@@ -111,14 +111,24 @@ knobs bound the sweep so the report always exists:
   carries `metadata.planned_runs`, `metadata.not_attempted_runs`, and
   `metadata.sweep_budget_exhausted`; the weekly summary renders that as an
   explicit coverage warning, so a partial sweep is never read as a full
-  one. Rates always cover attempted runs only.
+  one. A run the budget never launched enters no mode's totals and no rate;
+  it shows up only as `not_attempted_runs`.
 
-The scheduled workflow sets both (`600s` / `4200s` inside the 90-minute
-job): 4 fixtures x 2 modes x 3 runs = 24 serial reviews, with the last
-in-flight review landing no later than ~80 minutes. A missing report is a
-summary failure, never a silent skip: a sweep that wrote no report published
-no rates. The sweep's report also records the selected profile in
-`metadata.model` / `metadata.api_format`.
+The scheduled workflow sets both (`600s` / `4200s` for a 90-minute job):
+a scheduled sweep is 4 fixtures x 2 modes x 3 runs = 24 serial reviews, and
+the review still in flight when the budget closes lands no later than
+~80 minutes **after the first review launches**. That is not 80 minutes of
+the job: checkout, `npm ci`, the `dist/` build, and corpus load are spent
+before the first launch, so the real margin under the job limit is smaller
+than `4200 + 600` suggests, and the budget is retuned from the first
+scheduled report's measured runtimes. A missing report is a summary failure,
+never a silent skip: a sweep that wrote no report published no rates. The
+report's profile is what the runtime observed rather than what the harness
+meant to configure: `metadata.model` / `metadata.api_format` are parsed from
+the `analysis_engine.txt` marker of the first run that recorded one (each
+run's own record still carries its own engine), and `metadata.engine_provenance`
+says whether that came from the marker (`observed`), only partly (`partial`),
+or from the harness's own configuration (`configured`).
 
 Two scheduled-sweep failures motivate this (#1946): the 2026-11-30 run
 errored all 80 reviews because the step environment was unbound (each child
@@ -682,8 +692,10 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   disposition.
 - Each hit also records the severity the reviewer gave the matched finding:
   `hit_major_or_blocker` when it was `blocker`/`major`, `hit_downgraded`
-  when it was `trivial`/`minor`/`medium` or carried no severity (a
-  downgraded rendering of the true defect). `unrelated_findings` counts
+  when it was `minor`/`info` or carried no severity (a downgraded rendering
+  of the true defect). Those four are the only severities a review can carry:
+  the runtime normalizes any model wording to `blocker`/`major`/`minor`/`info`
+  (`src/model/verdict.ts`). `unrelated_findings` counts
   findings whose file does not match the anchor at all; a finding that
   matches the file but misses the line window is the file-only signal, not
   an unrelated finding.
@@ -710,8 +722,8 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   `confidence`) when the corpus entry records one — the human-confirmed
   disposition of the defect. `vulnerable_completed_adjudicated` counts the
   completed vulnerable runs whose scenario has a `fixing_pr`.
-- The negative controls for all of this (a trivial same-line finding, a
-  downgraded severity, an errored run, a zero-completed mode) are
+- The negative controls for all of this (an unrelated same-line `info`
+  finding, a downgraded severity, an errored run, a zero-completed mode) are
   provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)

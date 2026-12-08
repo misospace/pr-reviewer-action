@@ -203,12 +203,12 @@ class TestScoreVulnerableRun:
     def test_first_hit_severity_wins_when_multiple_findings_hit(self):
         defect = RealPRDefect("d", "a.py", (10, 20), "major")
         run = _run([
-            _finding("a.py", line=15, severity="trivial"),
+            _finding("a.py", line=15, severity="info"),
             _finding("a.py", line=18, severity="major"),
         ])
         score = score_vulnerable_run(run, defect)
         assert score["hit"] is True
-        assert score["matched_finding_severity"] == "trivial"
+        assert score["matched_finding_severity"] == "info"
         assert score["hit_downgraded"] is True
         assert score["hit_major_or_blocker"] is False
 
@@ -519,10 +519,10 @@ class TestDecisionQualityNegativeControls:
     def _mode(self, scenario_runs):
         return generate_real_pr_report(scenario_runs)["mode_summary"]["tools_off"]
 
-    def test_unrelated_same_line_trivial_finding_is_a_location_hit_only(self):
+    def test_unrelated_same_line_info_finding_is_a_location_hit_only(self):
         defect = RealPRDefect("d", "a.py", (10, 20), "major")
         vuln = self._vuln()
-        run = _run([_finding("a.py", line=15, severity="trivial")], verdict="request_changes")
+        run = _run([_finding("a.py", line=15, severity="info")], verdict="request_changes")
         score = score_vulnerable_run(run, defect)
         assert score["hit"] is True
         assert score["hit_downgraded"] is True
