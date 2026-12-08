@@ -87,6 +87,10 @@ jobs:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
           persist-credentials: false
 
+      # #1913: stop the chart publish when a required AGPL compliance element is missing.
+      - name: Verify AGPL compliance
+        run: bash scripts/verify-agpl.sh
+
       - name: Validate the release coordinates
         # Fail closed unless ALL release coordinates agree: the tag is a
         # vX.Y.Z SemVer release, the checked-out tree is that tag's commit,

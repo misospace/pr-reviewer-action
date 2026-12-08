@@ -6,7 +6,7 @@ Distributors must convey required notices and complete corresponding source unde
 
 Canonical source: https://github.com/misospace/pr-reviewer-action. Match releases to their exact source revision. Image license metadata describes this project, not every independent OS package or tool packaged with it. The previous MIT notice remains part of the distribution notices. Bundled dependency notices and release artifact source delivery must also be maintained.
 
-Automating version-specific source offers and verifying actual published artifacts are separate follow-up work, not completed by this license declaration.
+A compliance gate, `make verify-agpl`, checks these requirements against the source tree before each release. "Compliance verification" below lists what it confirms and what it tracks as pending.
 
 ## Release provenance
 
@@ -19,3 +19,27 @@ Every published artifact is bound to an exact source revision.
 **Helm chart.** The chart is packaged from the exact tagged tree and pushed as an OCI artifact whose version equals the release version (`.github/workflows/publish-chart.yaml`). The run refuses to publish when the release coordinates disagree, and never replaces a published version. The run summary records the tag, digest and source commit.
 
 **Build and installation scripts.** Everything needed to rebuild a release lives in the same source tree: `npm run build` produces the action bundle, `deploy/images/Dockerfile` builds both runtime images — a rebuild must pass `--build-arg GIT_REVISION="$(git rev-parse HEAD)"` so the image carries the revision label above; without it the label is empty — and the chart sits in `deploy/charts/pr-reviewer`. Installation and upgrade instructions are in `README.md` and `docs/self-hosted-deployment.md`. For any artifact, resolve its recorded source commit as described above to obtain the exact corresponding source.
+
+## Compliance verification
+
+`make verify-agpl` runs `scripts/verify-agpl.sh`. The script checks the source of every published artifact family for three compliance elements:
+
+- Source provenance. Each artifact names the exact source commit it came from.
+- The section 13 source offer. A modified deployment that supports remote network interaction must offer its corresponding source to remote users.
+- Third-party notices. Each bundled dependency keeps a copy of its license and notice.
+
+The check fails closed. If an element is absent and no exception below records it, the release stops. This stops an accidental gap from shipping without a reviewer noticing.
+
+Run the script from the repository root. The release workflows `release-please.yaml`, `manual-release.yml`, `publish-images.yaml`, and `publish-chart.yaml` run it before they publish.
+
+### Exceptions
+
+An exception records a required element that is not present yet. Each entry names the reason, the tracking issue, and the resolution. When the tracking issue closes, delete the matching `agpl-exception` marker and its entry. The element then becomes hard-required, and the gate enforces it.
+
+These elements are pending while their tracking issues land:
+
+- Section 13 source offer, tracked in #1911. The offer is not configurable yet. The gate treats its absence as pending instead of failing. Resolution: #1911 adds a configurable offer, then this entry and its marker are removed.
+- Third-party notices, tracked in #1912. `THIRD-PARTY-NOTICES` is not generated in each artifact family yet. The gate treats its absence as pending instead of failing. Resolution: #1912 adds the notices file and its packaging, then this entry and its marker are removed.
+
+<!-- agpl-exception: source-offer #1911 -->
+<!-- agpl-exception: third-party-notices #1912 -->

@@ -111,6 +111,10 @@ jobs:
           # push and dispatch events.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
+      # #1913: stop the image publish when a required AGPL compliance element is missing.
+      - name: Verify AGPL compliance
+        run: bash scripts/verify-agpl.sh
+
       - name: Normalize the GHCR image owner
         # GHCR image paths must be lowercase; build the tags from the
         # lowercased owner so an uppercase owner name can never produce a
