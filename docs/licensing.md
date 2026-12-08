@@ -26,7 +26,7 @@ Every published artifact is bound to an exact source revision.
 
 - Source provenance. Each artifact names the exact source commit it came from.
 - The section 13 source offer. A modified deployment that supports remote network interaction must offer its corresponding source to remote users.
-- Third-party notices. Each bundled dependency keeps a copy of its license and notice.
+- Third-party notices. Each published family — the action, the container images, and the Helm chart — conveys a copy of the bundled dependency notices.
 
 The check fails closed. If an element is absent and no exception below records it, the release stops. This stops an accidental gap from shipping without a reviewer noticing.
 

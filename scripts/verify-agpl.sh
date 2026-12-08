@@ -24,7 +24,9 @@ ok()   { printf 'ok    %s\n' "$*"; }
 note() { printf 'note  %s (documented exception)\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; status=1; }
 
-excepted() { grep -q "agpl-exception:[[:space:]]*$1" "$DOC"; }
+# Exact element id: require whitespace or end-of-line after it, so a marker for
+# a longer id (e.g. source-offer-x) never grants a shorter one (source-offer).
+excepted() { grep -Eq "agpl-exception:[[:space:]]*$1([[:space:]]|$)" "$DOC"; }
 
 # A file that must exist and carry content in the source of every artifact
 # family. No exception is accepted for these.
@@ -66,9 +68,21 @@ require_text_or_exception source-offer \
   "the section 13 source offer is configured for modified deployments" \
   'source-offer' contracts/action-v3.yml
 
-# (c) Third-party notices are present and complete, or documented as pending.
+# (c) Third-party notices must be CONVEYED by each published artifact family,
+# not merely present in the source tree. All three family checks share the #1912
+# exception, so they pass while it is documented and each becomes hard-required
+# the moment its marker is removed.
+NOTICES="THIRD-PARTY-NOTICES"
+# The action bundle ships from the tagged source tree, so the source file is its copy.
 require_file_or_exception third-party-notices \
-  "THIRD-PARTY-NOTICES is present" THIRD-PARTY-NOTICES
+  "the source tree carries $NOTICES" "$NOTICES"
+# Both runtime images copy the notices in via the Dockerfile's shared runtime base.
+require_text_or_exception third-party-notices \
+  "container images COPY $NOTICES into the image" \
+  "COPY[[:space:]].*$NOTICES" deploy/images/Dockerfile
+# The chart packages its own directory, so it must carry its own copy.
+require_file_or_exception third-party-notices \
+  "the Helm chart carries $NOTICES" deploy/charts/pr-reviewer/$NOTICES
 
 if [ "$status" -ne 0 ]; then
   echo "verify-agpl: AGPL compliance check FAILED" >&2

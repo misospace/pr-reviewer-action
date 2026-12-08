@@ -18,9 +18,15 @@ function read(path: string): string {
   return readFileSync(path, "utf8");
 }
 
-function runGate(cwd: string): { status: number; stdout: string } {
+function runGate(cwd: string): { status: number; stdout: string; output: string } {
   const res = spawnSync("bash", [GATE], { cwd, encoding: "utf8" });
-  return { status: res.status ?? -1, stdout: res.stdout ?? "" };
+  const stdout = res.stdout ?? "";
+  // fail() reports to stderr; combine so failure lines are observable.
+  return { status: res.status ?? -1, stdout, output: stdout + (res.stderr ?? "") };
+}
+
+function failedLines(stdout: string): string[] {
+  return stdout.split("\n").filter((line) => line.startsWith("FAIL"));
 }
 
 // A minimal tree that satisfies every hard requirement and carries both
@@ -75,9 +81,84 @@ test("the gate fails closed when a hard-required notice file is removed", () => 
 test("the gate fails closed when the provenance contract is missing", () => {
   const dir = makeFixture();
   try {
-    writeFileSync(join(dir, "docs", "licensing.md"), "# Licensing\n\n## Provenance (renamed)\n");
-    const { status } = runGate(dir);
+    // Keep both pending-exception markers so the failure is isolated to provenance.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Provenance (renamed)",
+      "",
+      "<!-- agpl-exception: source-offer #1911 -->",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    const { status, output } = runGate(dir);
+    const failures = failedLines(output);
     assert.notEqual(status, 0, "a missing 'Release provenance' section must fail the gate");
+    assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /release provenance contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an exception marker must name the exact element id", () => {
+  const dir = makeFixture();
+  try {
+    // A near-miss marker (source-offer-x) must not grant the source-offer element.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: source-offer-x #1911 -->",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    const { status, output } = runGate(dir);
+    const failures = failedLines(output);
+    assert.notEqual(status, 0, "a near-miss marker must not grant source-offer");
+    assert.equal(failures.length, 1, `only source-offer must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /section 13 source offer/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each artifact family must convey the third-party notices once excepted away", () => {
+  const dir = makeFixture();
+  try {
+    // Drop the third-party-notices marker; the element becomes hard-required.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: source-offer #1911 -->",
+      "",
+    ].join("\n"));
+    // No family carries the notices yet, so all three fail.
+    const none = runGate(dir);
+    assert.equal(failedLines(none.output).length, 3, "all three families must fail without the notices");
+    // Give the action and image families their copies; the chart still lacks one.
+    writeFileSync(join(dir, "THIRD-PARTY-NOTICES"), "notices\n");
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
+    const partial = runGate(dir);
+    const failures = failedLines(partial.output);
+    assert.notEqual(partial.status, 0, "a family that omits the notices must still fail");
+    assert.equal(failures.length, 1, `only the chart must fail:\n${partial.output}`);
+    assert.match(failures[0] ?? "", /Helm chart/);
+    // Complete the third family and the gate passes.
+    mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
+    writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices\n");
+    assert.equal(runGate(dir).status, 0, "all three families conveying the notices must pass");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
