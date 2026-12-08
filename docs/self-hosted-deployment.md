@@ -23,9 +23,17 @@ it assumes nothing about your GitOps tooling, your registry, or your domain.
 Build and push:
 
 ```bash
-docker build -f deploy/images/Dockerfile --target controller -t <registry>/pr-reviewer-controller:<tag> .
-docker build -f deploy/images/Dockerfile --target worker    -t <registry>/pr-reviewer-worker:<tag>    .
+docker build -f deploy/images/Dockerfile \
+  --build-arg GIT_REVISION="$(git rev-parse HEAD)" \
+  --target controller -t <registry>/pr-reviewer-controller:<tag> .
+docker build -f deploy/images/Dockerfile \
+  --build-arg GIT_REVISION="$(git rev-parse HEAD)" \
+  --target worker -t <registry>/pr-reviewer-worker:<tag> .
 ```
+
+`GIT_REVISION` (#1910) embeds the built commit in the image's OCI
+`org.opencontainers.image.revision` label; a build without it leaves that
+label empty.
 
 Image properties:
 
@@ -91,12 +99,19 @@ How it runs:
   manual dispatches reach the publish job.
 - **Provenance.** The run summary reports each image's digest and a
   copy-paste-ready `image@sha256:...` reference plus the exact source
-  commit and the trigger. No `latest` anywhere.
+  commit and the trigger. Each `sha-<commit>` manifest is re-read and must
+  carry the OCI revision label naming that commit before any moving ref is
+  written. No `latest` anywhere.
 - **Tag immutability.** GHCR has no registry-side immutable-tag setting,
   so the job enforces it before building: it resolves each `sha-<commit>`
   tag's state and never re-pushes one that already exists. A rerun RESUMES a
   half-published pair — it reuses a target whose tag is present (keeping its
-  digest) and publishes only the missing target. The build steps push nothing
+  digest) and publishes only the missing target. Before any moving ref is
+  written, both `sha-<commit>` manifests — including a target reused on this
+  run — are re-read and their `org.opencontainers.image.revision` label must
+  name the source commit; a missing or mismatched label fails the run closed.
+  A ref published before #1910 has no label, so it cannot be resumed: publish
+  a new commit instead. The build steps push nothing
   but the immutable sha ref; EVERY moving ref (`pr-<number>` and the exact
   SemVer release alias, #1742: no floating alias of any shape), for reused
   and freshly built targets alike, is written by one guarded step that

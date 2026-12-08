@@ -153,7 +153,9 @@ jobs:
             fi
           fi
           [ "$PRERELEASE" = "true" ] && MAJOR_TAG=""
-          scripts/release/tag-with-dist.sh "$SHA" "$TAG" "$MAJOR_TAG"
+          DIST_COMMIT="$(scripts/release/tag-with-dist.sh "$SHA" "$TAG" "$MAJOR_TAG" | tail -n 1)"
+          # #1910: record the exact source revision the published tags were built from.
+          echo "::notice::Release ${TAG} was built from source SHA ${SHA}; ${TAG} points at dist commit ${DIST_COMMIT}."
 
 
       - name: Create GitHub release
