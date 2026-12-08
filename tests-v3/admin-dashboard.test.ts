@@ -237,18 +237,17 @@ test("admin-API-compatibility pin", () => {
   const entries = ADMIN_ROUTE_TABLE.filter((entry) => entry.includes("/admin/")).map((entry) => entry.split(" ")[1]!);
   const fixedPaths = new Set(["/admin/status", "/admin/runs", "/admin/rereview", "/admin/diagnostics"]);
   const referenced = new Set<string>();
-  if (/"\/admin\/runs\/"\s*\+\s*encodeURIComponent\([^)]*\)\s*\+\s*"\/cancel"/.test(DASHBOARD_JS)) {
+  // #1892: every request is built on the document-derived BASE, so the pin
+  // reads the BASE-relative literals and restores the leading slash BASE adds.
+  if (/BASE \+ "admin\/runs\/" \+ encodeURIComponent\([^)]*\) \+ "\/cancel"/.test(DASHBOARD_JS)) {
     referenced.add("/admin/runs/{runId}/cancel");
   }
-  for (const match of DASHBOARD_JS.matchAll(/[\"'](\/admin[^\"']*)[\"']/g)) {
-    const literal = match[1]!;
+  for (const match of DASHBOARD_JS.matchAll(/BASE \+ "([^"]*)"/g)) {
+    const literal = "/" + match[1]!;
+    if (!literal.startsWith("/admin")) continue;
     const path = literal.split("?", 1)[0]!;
     if (literal === path && fixedPaths.has(path)) {
       referenced.add(path);
-      continue;
-    }
-    if (/^\/admin\/runs\/[^/]+\/cancel$/.test(path)) {
-      referenced.add("/admin/runs/{runId}/cancel");
       continue;
     }
     if (literal.startsWith("/admin/runs?")) {
@@ -261,6 +260,68 @@ test("admin-API-compatibility pin", () => {
   for (const entry of entries) {
     assert.ok(referenced.has(entry), `dashboard must exercise ${entry}`);
   }
+});
+
+test("#1892: the served script reference stays inside a deployment prefix", () => {
+  // The asset tag is document-relative, so the browser resolves it against
+  // the current URL and keeps it under whatever prefix a path-stripping
+  // ingress hides from the listener. Both served spellings work.
+  assert.match(DASHBOARD_HTML, /<script src="dashboard\/app\.js"><\/script>/);
+  for (const doc of ["http://host/pr-reviewer/", "http://host/pr-reviewer/dashboard"]) {
+    assert.equal(new URL("dashboard/app.js", doc).pathname, "/pr-reviewer/dashboard/app.js");
+  }
+  for (const doc of ["http://host/", "http://host/dashboard"]) {
+    assert.equal(new URL("dashboard/app.js", doc).pathname, "/dashboard/app.js");
+  }
+  // No client path literal escapes the document-derived base any more.
+  assert.doesNotMatch(DASHBOARD_JS, /[\"']\/(admin|auth)\b/);
+});
+
+test("#1892: every request resolves under a path-prefixed deployment", async () => {
+  for (const pathname of ["/pr-reviewer/", "/pr-reviewer/dashboard"]) {
+    const p = "/pr-reviewer";
+    const h = harness({
+      pathname,
+      payloads: {
+        [p + "/admin/status"]: { readiness: { components: [] }, queue: { depthByState: {}, activeWorkersByExecutor: {} }, adoption: { repositories: [] } },
+        [p + "/admin/runs?limit=50"]: { runs: [{ runId: "prefixed-run", state: "running" }] },
+        [p + "/admin/runs/prefixed-run"]: { runId: "prefixed-run", state: "running", usage: [], publication: {} },
+        [p + "/admin/diagnostics"]: {},
+      },
+      responses: {
+        [p + "/auth/config"]: { status: 200, body: '{"mode":"token"}' },
+        [p + "/admin/runs/prefixed-run/cancel"]: { status: 200, body: '{"cancelled":true}' },
+        [p + "/admin/rereview"]: { status: 202, body: '{"jobId":"prefixed-rereview"}' },
+      },
+    });
+    await bootSettled(h);
+    assert.deepEqual(h.paths, [p + "/auth/config"], "boot fetches only the prefixed mode probe");
+    vm.runInContext("document.getElementById('token').value = 'prefix-token'; undefined", h.sandbox);
+    await h.handlerForLabel("Sign in")!();
+    assert.equal(uiStateOf(h), "authenticated", pathname);
+    await h.untilSettled(() => h.containerText("runs").includes("prefixed-run"), "prefixed runs render");
+    await h.handlerForLabel("View")!();
+    await h.untilSettled(() => h.handlerForLabel("Cancel run") !== undefined, "prefixed run detail renders its cancel control");
+    await h.handlerForLabel("Cancel run")!();
+    await h.untilSettled(() => h.paths.includes(p + "/admin/runs/prefixed-run/cancel"), "prefixed cancel request");
+    await h.listeners["#rereview:click"]![0]!();
+    await h.untilSettled(() => h.textData.includes("Rereview accepted."), "prefixed rereview request");
+    assert.ok(h.paths.includes(p + "/admin/status"), pathname);
+    for (const path of h.paths) assert.ok(path.startsWith(p + "/"), `${pathname}: ${path} escapes the prefix`);
+  }
+});
+
+test("#1892: the OIDC sign-in navigation stays under the deployment prefix", async () => {
+  const h = harness({
+    pathname: "/pr-reviewer/",
+    responses: {
+      "/pr-reviewer/auth/config": { status: 200, body: '{"mode":"oidc"}' },
+      "/pr-reviewer/auth/session": { status: 401, body: '{"authenticated":false}' },
+    },
+  });
+  await bootSettled(h);
+  await h.handlerForLabel("Sign in")!();
+  assert.equal(vm.runInContext("window.location.href", h.sandbox), "/pr-reviewer/auth/login");
 });
 const MARKERS = [
   "<img src=x onerror=alert(1)>",
@@ -285,6 +346,9 @@ interface HarnessOptions {
    *  before it decides to POST. The default is a VALID pair, so a test that
    *  exercises the API path does not have to restate it. */
   form?: { readonly prKey?: string; readonly reason?: string };
+  /** The document path the #1892 base derivation reads. The default "/" keeps
+   *  every request path root-absolute, exactly as a bare-origin deployment. */
+  pathname?: string;
 }
 function harness(options: HarnessOptions = {}) {
   const textData: string[] = [];
@@ -357,7 +421,7 @@ function harness(options: HarnessOptions = {}) {
     const status = forced?.status ?? 200;
     return { ok: status >= 200 && status < 300, status, text: async () => body };
   } });
-  sandbox.window = { location: { href: "", search: "" } };
+  sandbox.window = { location: { href: "", search: "", pathname: options.pathname ?? "/" } };
   sandbox.URLSearchParams = URLSearchParams;
   vm.runInContext(DASHBOARD_JS, sandbox);
   if (elements.has("token")) elements.get("token")!.raw.value = "token-user-input";
