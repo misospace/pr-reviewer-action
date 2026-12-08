@@ -116,7 +116,10 @@ jobs:
           # corpus load are spent before it, so the real margin is smaller
           # than that sum and is retuned from the first scheduled report. A
           # cancelled job would lose every completed run and the summary.
-          EVAL_REVIEW_TIMEOUT_SEC: '600'
+          # The 600s cap only bounds the scheduled budget arithmetic; a
+          # manual dispatch keeps the 1200s default slow local models need,
+          # so a slow-but-successful review is not scored as a timeout miss.
+          EVAL_REVIEW_TIMEOUT_SEC: ${{ github.event_name == 'schedule' && '600' || '1200' }}
           EVAL_SWEEP_BUDGET_SEC: '4200'
         run: |
           set -euo pipefail

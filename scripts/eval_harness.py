@@ -1787,6 +1787,8 @@ def _apply_sweep_provenance(
     launched: int,
     budget_exhausted: bool,
     runs: list[Any] | None = None,
+    planned_by_mode: dict[str, int] | None = None,
+    launched_by_mode: dict[str, int] | None = None,
 ) -> None:
     # #1946: the report states the profile the sweep actually selected and
     # the planned-vs-launched coverage, so a partial sweep is never mistaken
@@ -1808,6 +1810,16 @@ def _apply_sweep_provenance(
         metadata["engine_provenance"] = "configured"
     metadata["planned_runs"] = planned_runs
     metadata["not_attempted_runs"] = planned_runs - launched
+    if planned_by_mode:
+        # The serial sweep runs each mode's block per PR, so a budget stop
+        # can leave the mode arms with unequal coverage. Disclose the gap
+        # per mode, not only as the aggregate; zero entries show symmetry.
+        gaps = {
+            mode: planned - (launched_by_mode or {}).get(mode, 0)
+            for mode, planned in planned_by_mode.items()
+        }
+        if any(gaps.values()):
+            metadata["not_attempted_runs_by_mode"] = gaps
     if budget_exhausted:
         metadata["sweep_budget_exhausted"] = True
 
@@ -3386,6 +3398,8 @@ def run_real_pr_corpus(
     budget_exhausted = False
     launched = 0
     planned_runs = len(scenarios) * len(modes) * runs_per_mode
+    planned_by_mode = {mode: len(scenarios) * runs_per_mode for mode in modes}
+    launched_by_mode: dict[str, int] = {}
     context_rows: list[dict[str, Any]] = []
     scenario_runs: list[tuple[RealPRScenario, dict[str, ReviewRun | list[ReviewRun]]]] = []
     for i, scenario in enumerate(scenarios, 1):
@@ -3419,6 +3433,7 @@ def run_real_pr_corpus(
                     claim_falsification=claim_falsification, requirement_trace=requirement_trace,
                 )
                 launched += 1
+                launched_by_mode[mode] = launched_by_mode.get(mode, 0) + 1
                 reps.append(run)
                 label = mode if runs_per_mode == 1 else f"{mode} {rep + 1}/{runs_per_mode}"
                 if context_only:
@@ -3476,6 +3491,8 @@ def run_real_pr_corpus(
             for value in mode_runs.values()
             for run in (value if isinstance(value, list) else [value])
         ],
+        planned_by_mode=planned_by_mode,
+        launched_by_mode=launched_by_mode,
     )
     return real_pr_report
 
@@ -4035,6 +4052,10 @@ def main() -> int:
     budget_exhausted = False
     launched = 0
     planned_runs = len(prs) * len(args.modes) * len(deep_variants) * runs_per_mode
+    planned_by_mode = {
+        mode: len(prs) * len(deep_variants) * runs_per_mode for mode in args.modes
+    }
+    launched_by_mode: dict[str, int] = {}
     with tempfile.TemporaryDirectory(prefix="eval-harness-") as tmpdir:
         work_dir = Path(tmpdir)
 
@@ -4075,6 +4096,7 @@ def main() -> int:
                             requirement_trace=args.requirement_trace == "true",
                         )
                         launched += 1
+                        launched_by_mode[mode] = launched_by_mode.get(mode, 0) + 1
                         bm.runs.append(run)
                         base = run_label(mode, deep, args.deep_execution)
                         label = (
@@ -4127,6 +4149,8 @@ def main() -> int:
         launched,
         budget_exhausted,
         runs=[run for bm in results for run in bm.runs],
+        planned_by_mode=planned_by_mode,
+        launched_by_mode=launched_by_mode,
     )
 
     # #840: surface timeout counts per mode prominently, so a lopsided

@@ -255,9 +255,21 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
     budget_stopped = metadata.get("sweep_budget_exhausted") is True
     if budget_stopped or (not_attempted or 0) > 0:
         shown = not_attempted if not_attempted is not None else "unknown"
+        # The serial sweep can truncate the mode arms unevenly; when the
+        # harness disclosed the per-mode gap, render which arm lost coverage.
+        by_mode_raw = metadata.get("not_attempted_runs_by_mode")
+        detail = ""
+        if isinstance(by_mode_raw, dict) and by_mode_raw:
+            per_mode = ", ".join(
+                f"{mode} {value}"
+                for mode, value in by_mode_raw.items()
+                if isinstance(value, int) and not isinstance(value, bool)
+            )
+            if per_mode:
+                detail = f"; by mode: {per_mode}"
         summary_lines.append(
             f"- ⚠️ **Sweep coverage:** {shown} planned run(s) not attempted "
-            "(sweep budget); rates below cover only the attempted runs"
+            f"(sweep budget{detail}); rates below cover only the attempted runs"
         )
 
     # #1799: an operational failure and an eval assertion are different

@@ -99,6 +99,7 @@ class TestRealPRSweepBudget:
         meta = report["metadata"]
         assert meta["planned_runs"] == 4
         assert meta["not_attempted_runs"] == 2
+        assert meta["not_attempted_runs_by_mode"] == {"tools_off": 2}
         assert meta["sweep_budget_exhausted"] is True
         mm = report["mode_summary"]["tools_off"]
         assert mm["vulnerable_total"] == 2
@@ -123,12 +124,19 @@ class TestRealPRSweepBudget:
         meta = report["metadata"]
         assert meta["planned_runs"] == 4
         assert meta["not_attempted_runs"] == 0
+        assert "not_attempted_runs_by_mode" not in meta
         assert "sweep_budget_exhausted" not in meta
 
 
 class TestFixtureCorpusSweepBudget:
     def _run_main(
-        self, monkeypatch, tmp_path, budget: str | None, model_used: str = ""
+        self,
+        monkeypatch,
+        tmp_path,
+        budget: str | None,
+        model_used: str = "",
+        modes: list[str] | None = None,
+        runs_per_mode: int = 2,
     ):
         state = _fake_clock(monkeypatch)
         executor, calls = _fake_executor(state, step=50.0, model_used=model_used)
@@ -141,8 +149,8 @@ class TestFixtureCorpusSweepBudget:
         monkeypatch.setattr(sys, "argv", [
             "eval_harness.py",
             "--corpus", str(_write_fixture_corpus(tmp_path)),
-            "--modes", "tools_off",
-            "--runs-per-mode", "2",
+            "--modes", *(modes or ["tools_off"]),
+            "--runs-per-mode", str(runs_per_mode),
             "--output", str(out),
         ])
         rc = eval_harness.main()
@@ -158,9 +166,39 @@ class TestFixtureCorpusSweepBudget:
         meta = report["metadata"]
         assert meta["planned_runs"] == 4
         assert meta["not_attempted_runs"] == 2
+        assert meta["not_attempted_runs_by_mode"] == {"tools_off": 2}
         assert meta["sweep_budget_exhausted"] is True
         # Partial coverage with completed runs is not the #711 zero-completed
         # failure: the sweep exits 0 with a report on disk.
+        assert rc == 0
+
+    def test_budget_stop_discloses_unequal_mode_coverage(
+        self, monkeypatch, tmp_path
+    ):
+        """The serial sweep truncates the later mode arm: the report must
+        show the per-mode gap, not only the aggregate (#1946 review)."""
+        rc, calls, report = self._run_main(
+            monkeypatch,
+            tmp_path,
+            budget="120",
+            modes=["tools_off", "native_loop"],
+            runs_per_mode=1,
+        )
+
+        # Launch order is PR -> mode: pr1/tools_off (t=50), pr1/native_loop
+        # (t=100), pr2/tools_off (t=150); pr2/native_loop is never launched.
+        assert calls == [
+            "acme/repo#1:tools_off",
+            "acme/repo#1:native_loop",
+            "acme/repo#2:tools_off",
+        ]
+        meta = report["metadata"]
+        assert meta["planned_runs"] == 4
+        assert meta["not_attempted_runs"] == 1
+        assert meta["not_attempted_runs_by_mode"] == {
+            "tools_off": 0,
+            "native_loop": 1,
+        }
         assert rc == 0
 
     def test_unbounded_sweep_runs_everything(self, monkeypatch, tmp_path):
@@ -170,6 +208,7 @@ class TestFixtureCorpusSweepBudget:
         meta = report["metadata"]
         assert meta["planned_runs"] == 4
         assert meta["not_attempted_runs"] == 0
+        assert "not_attempted_runs_by_mode" not in meta
         assert "sweep_budget_exhausted" not in meta
         assert rc == 0
 

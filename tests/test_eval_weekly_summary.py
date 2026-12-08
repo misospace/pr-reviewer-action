@@ -149,6 +149,30 @@ class TestBoundary:
             "(sweep budget); rates below cover only the attempted runs"
         ) in body
 
+    def test_sweep_budget_stop_renders_per_mode_coverage_split(self):
+        """A budget-stopped sweep with unequal mode arms shows which arm
+        lost coverage, not just the aggregate total."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+        report["metadata"]["planned_runs"] = 24
+        report["metadata"]["not_attempted_runs"] = 6
+        report["metadata"]["not_attempted_runs_by_mode"] = {
+            "tools_off": 0,
+            "native_loop": 6,
+        }
+        report["metadata"]["sweep_budget_exhausted"] = True
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert (
+            "- ⚠️ **Sweep coverage:** 6 planned run(s) not attempted "
+            "(sweep budget; by mode: tools_off 0, native_loop 6); "
+            "rates below cover only the attempted runs"
+        ) in body
+
     def test_unbudgeted_report_renders_no_coverage_warning(self):
         """The coverage line is absent unless the report reports a stop."""
         report = generate_report(

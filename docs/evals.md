@@ -108,11 +108,14 @@ knobs bound the sweep so the report always exists:
 - `EVAL_SWEEP_BUDGET_SEC` (whole-sweep wall clock; unset = unbounded) makes
   the harness stop **launching** new reviews when the budget is spent. It
   never kills a review in flight. The partial report is still written and
-  carries `metadata.planned_runs`, `metadata.not_attempted_runs`, and
+  carries `metadata.planned_runs`, `metadata.not_attempted_runs`,
+  `metadata.not_attempted_runs_by_mode` (per-mode gaps, because the serial
+  sweep can truncate the mode arms unequally), and
   `metadata.sweep_budget_exhausted`; the weekly summary renders that as an
-  explicit coverage warning, so a partial sweep is never read as a full
-  one. A run the budget never launched enters no mode's totals and no rate;
-  it shows up only as `not_attempted_runs`.
+  explicit coverage warning with the per-mode split when present, so a
+  partial sweep is never read as a full one. A run the budget never
+  launched enters no mode's totals and no rate; it shows up only as
+  `not_attempted_runs`.
 
 The scheduled workflow sets both (`600s` / `4200s` for a 90-minute job):
 a scheduled sweep is 4 fixtures x 2 modes x 3 runs = 24 serial reviews, and
@@ -121,7 +124,10 @@ the review still in flight when the budget closes lands no later than
 the job: checkout, `npm ci`, the `dist/` build, and corpus load are spent
 before the first launch, so the real margin under the job limit is smaller
 than `4200 + 600` suggests, and the budget is retuned from the first
-scheduled report's measured runtimes. A missing report is a summary failure,
+scheduled report's measured runtimes. The 600s per-review cap is set only
+for the scheduled trigger; a manual dispatch keeps the 1200s default so a
+slow-but-successful local review is never scored as a timeout miss. A
+missing report is a summary failure,
 never a silent skip: a sweep that wrote no report published no rates. The
 report's profile is what the runtime observed rather than what the harness
 meant to configure: `metadata.model` / `metadata.api_format` are parsed from
