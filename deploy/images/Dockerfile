@@ -2,8 +2,13 @@
 # stage, two runtime targets — `controller` (the #1348 daemon) and
 # `worker` (the #733 review worker). Build from the repository root:
 #
-#   docker build -f deploy/images/Dockerfile --target controller -t pr-reviewer-controller .
-#   docker build -f deploy/images/Dockerfile --target worker -t pr-reviewer-worker .
+#   docker build -f deploy/images/Dockerfile --build-arg GIT_REVISION="$(git rev-parse HEAD)" --target controller -t pr-reviewer-controller .
+#   docker build -f deploy/images/Dockerfile --build-arg GIT_REVISION="$(git rev-parse HEAD)" --target worker -t pr-reviewer-worker .
+#
+# GIT_REVISION (#1910) is the exact source commit built; published images
+# receive it from .github/workflows/publish-images.yaml. A local build without
+# it leaves the revision label empty — the label binds an image to a commit
+# only when the builder passes one.
 #
 # The runtime bundle is the single esbuild output `dist/index.js`
 # (`scripts/build-v3.mjs`, `bundle: true`, no externals): `pg` is bundled
@@ -50,12 +55,21 @@ RUN apt-get update \
     && test -f /etc/ssl/certs/ca-certificates.crt \
     && rm -rf /var/lib/apt/lists/*
 
+# #1910: bind every published image to the exact source commit it was built
+# from, for both targets (they inherit this stage). Declared after the apt
+# layer so a new commit never invalidates it.
+ARG GIT_REVISION=""
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/misospace/pr-reviewer-action"
+      org.opencontainers.image.source="https://github.com/misospace/pr-reviewer-action" \
+      org.opencontainers.image.revision="${GIT_REVISION}"
 ENV NODE_ENV=production
 WORKDIR /app
 COPY LICENSE NOTICE /usr/share/doc/pr-reviewer-action/
 COPY LICENSES/MIT.txt /usr/share/doc/pr-reviewer-action/LICENSES/MIT.txt
+# #1912: third-party notices for the dependencies bundled into dist/index.js.
+# This COPY is in the shared runtime base, so both the controller and worker
+# targets carry the same notices.
+COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES
 
 # The bundle is self-contained (pg is compiled in); no node_modules.
 COPY --from=build /build/dist/index.js /app/dist/index.js

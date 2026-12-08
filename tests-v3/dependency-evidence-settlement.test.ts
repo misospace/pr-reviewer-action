@@ -2177,3 +2177,50 @@ test("#1822 (round 2): hostile uncovered-cell content refuses the artifact", () 
   advisoryRow.evidence = { ...baseEvidence, uncovered_cells: Array.from({ length: 13 }, () => "security_advisory:types/node") };
   assert.equal(reviewObligationsFromArtifact(base), null);
 });
+
+// #1943: the #1942-shaped scope (fast-wrap-ansi 0.2.2 → 0.2.4). The advisory
+// row settles only from the code's own completed registry lookup for both
+// exact versions.
+const FAST_WRAP = [{ slug: "fast-wrap-ansi", versions: ["0.2.2", "0.2.4"], raw_versions: ["0.2.2", "0.2.4"] }];
+const FAST_WRAP_ADVISORY_ROW = { text: "check upstream security advisories for the updated dependency version range, or report the advisory check as not performed", row_class: "objective", gate: "dependency-evidence", obligations: ["security_advisory"], dependency_scope: FAST_WRAP };
+
+function fastWrapAdvisoryState(verified: unknown[], calls: unknown[] = [], results: unknown[] = []) {
+  const ledger = buildEvidenceLedger({
+    toolCalls: [{ tool: "read_file", args: { path: "package-lock.json" }, status: "ok" }, ...calls],
+    toolResults: [{ status: "ok", result: { content: "lockfile" } }, ...results],
+    certifiedDiffPayloads: [],
+    rawDiff: null,
+    candidatePaths: [],
+    npmPackageComparisons: { schema: "npm-package-comparisons/v1", verified },
+    reviewedHeadSha: HEAD,
+  });
+  const tags = checkEvidenceTagsFromArtifact([FAST_WRAP_ADVISORY_ROW]);
+  return evaluateRowEvidence(tags[0]!, FAST_WRAP_ADVISORY_ROW.text, ledger).state;
+}
+
+test("#1943: the #1942 mechanism — a model advisory lookup naming the package but not both versions is receipt-mismatch", () => {
+  const state = fastWrapAdvisoryState(
+    [{ slug: "fast-wrap-ansi", oldVersion: "0.2.2", newVersion: "0.2.4" }],
+    [{ tool: "web_fetch", args: { url: "https://github.com/advisories?query=fast-wrap-ansi" }, status: "ok" }],
+    [{ status: "ok", result: { content: "No results", truncated: false, status: 200 } }],
+  );
+  assert.equal(state, "receipt-mismatch");
+});
+
+test("#1943: the code-owned advisory lookup settles the row through the unchanged exact-version matcher", () => {
+  assert.equal(fastWrapAdvisoryState([{ slug: "fast-wrap-ansi", oldVersion: "0.2.2", newVersion: "0.2.4", advisoriesChecked: true }]), "receipt-backed");
+});
+
+test("#1943 negatives: wrong package, wrong version, unchecked and forged flags never settle the advisory row", () => {
+  const unsettled = (verified: unknown[]): void => {
+    const state = fastWrapAdvisoryState(verified);
+    assert.ok(state === "receipt-absent" || state === "receipt-mismatch", `must not settle, got ${state}`);
+  };
+  unsettled([]);
+  unsettled([{ slug: "fast-wrap-ansi", oldVersion: "0.2.2", newVersion: "0.2.4" }]);
+  unsettled([{ slug: "fast-wrap", oldVersion: "0.2.2", newVersion: "0.2.4", advisoriesChecked: true }]);
+  unsettled([{ slug: "fast-wrap-ansi", oldVersion: "0.2.2", newVersion: "0.2.3", advisoriesChecked: true }]);
+  for (const forged of [false, "true", 1, null]) {
+    unsettled([{ slug: "fast-wrap-ansi", oldVersion: "0.2.2", newVersion: "0.2.4", advisoriesChecked: forged }]);
+  }
+});

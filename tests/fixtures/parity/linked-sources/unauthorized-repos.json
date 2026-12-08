@@ -7,7 +7,7 @@
       "https://github.com/other/thing/compare/a...b",
       "https://github.com/third/x"
     ],
-    "allowed_source_hosts": "",
+    "allowed_source_hosts": "github.com,api.github.com",
     "target_version": "",
     "ghcr_images": [
       "third/x"

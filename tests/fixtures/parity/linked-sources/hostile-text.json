@@ -7,7 +7,7 @@
       "https://artifacthub.io/blank",
       "https://github.com/x/y/releases/tag/v1"
     ],
-    "allowed_source_hosts": "artifacthub.io",
+    "allowed_source_hosts": "artifacthub.io,github.com,api.github.com",
     "target_version": "",
     "ghcr_images": [],
     "compare_shas": null,

@@ -427,6 +427,15 @@ between the two published versions without needing a Git tag.
   Provenance section. It never sets the review verdict by itself.
 - The read deadline is operator-tunable via the `npm-package-budget-sec`
   input (default 60, 0 disables).
+- For each verified comparison it also asks the registry's bulk advisory
+  endpoint about both exact versions (#1943): one credential-free POST to
+  `registry.npmjs.org`, under the same `allowed-source-hosts` gate, deadline
+  and size cap, following no redirect. The answer is rendered for the
+  reviewer to assess and is the only thing that settles the npm
+  `security_advisory` evidence row from code. A failed, malformed or
+  off-request answer is rendered as **not checked** and settles nothing; an
+  empty answer is an acquisition fact, never a statement that the package is
+  safe.
 - It never runs `npm install`, a lifecycle script, or any package code. The
   archive is unpacked in memory under hard bounds and rejects traversal,
   links, and malformed or truncated archives. Termination is strict: the

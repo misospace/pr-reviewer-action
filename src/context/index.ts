@@ -165,6 +165,7 @@ export {
   renderNpmPackageProvenance,
   type BuildNpmPackageProvenanceResult,
   type NpmDependencyDelta,
+  type NpmFetchAdvisories,
   type NpmFetchBytes,
   type NpmFetchJson,
   type NpmPackageComparison,

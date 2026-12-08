@@ -19,10 +19,11 @@
 // implementation does not contain its marker FAILS the build: a gate the
 // source does not implement must never be embedded, because embedding it
 // would let the boundary refute a claim with a file that proves nothing.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { writeFileAtomic } from "./write-atomic.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY = resolve(REPO_ROOT, "src/enforcement/action-gates.ts");
@@ -116,4 +117,4 @@ const body = [
 ].join("\n");
 
 mkdirSync(dirname(OUTPUT), { recursive: true });
-writeFileSync(OUTPUT, body);
+writeFileAtomic(OUTPUT, body);

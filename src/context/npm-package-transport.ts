@@ -13,6 +13,9 @@
  *   at `MAX_NPM_TARBALL_BYTES`. The tarball is fetched as raw bytes (not
  *   decoded), and integrity verification in the comparison layer is the final
  *   authority on what the bytes mean;
+ * - the one POST is the credential-free bulk advisory lookup at a fixed
+ *   registry URL, under the same host allowlist, deadline and JSON cap; it
+ *   follows no redirect;
  * - every in-flight read is clamped to the time left under the caller's
  *   `deadline` (`npm-package-budget-sec`), so the run never overshoots the
  *   ceiling by a whole per-request timeout (#1821 review round 3).
@@ -27,6 +30,8 @@ import { pyIntFromText } from "../evidence/pyjson.js";
 import {
   MAX_NPM_TARBALL_BYTES,
   NPM_REGISTRY_ORIGIN,
+  NPM_ADVISORIES_URL,
+  type NpmFetchAdvisories,
   type NpmFetchBytes,
   type NpmFetchJson,
 } from "./npm-package-provenance.js";
@@ -122,6 +127,7 @@ export interface NpmTransportOptions {
 export interface NpmFetches {
   fetchJson: NpmFetchJson;
   fetchBytes: NpmFetchBytes;
+  fetchAdvisories: NpmFetchAdvisories;
 }
 
 /** Build the production fetch seams over the SSRF fence. */
@@ -133,6 +139,7 @@ export function createNpmFetches(options: NpmTransportOptions): NpmFetches {
       // The fence's per-response cap is raised to the larger of JSON/tarball;
       // each reader additionally enforces its own tighter cap below.
       maxBytes: MAX_NPM_TARBALL_BYTES,
+      allowPost: true,
       timeoutMs: Math.min(NPM_FETCH_MAX_TIME_MS, options.maxTimeMs ?? NPM_FETCH_MAX_TIME_MS),
     });
   const maxTimeMs = options.maxTimeMs ?? NPM_FETCH_MAX_TIME_MS;
@@ -210,7 +217,24 @@ export function createNpmFetches(options: NpmTransportOptions): NpmFetches {
     return response.bytes;
   };
 
-  return { fetchJson, fetchBytes };
+  const fetchAdvisories: NpmFetchAdvisories = async (versionsBySlug) => {
+    if (!options.allowedHosts.has(registryHost())) throw new Error("npm package transport: advisory lookup refused: registry host not allowlisted");
+    if (deadlinePast()) throw new Error("npm package transport: advisory lookup refused: budget deadline passed");
+    const response = await fetchImpl(NPM_ADVISORIES_URL, {
+      method: "POST",
+      headers: { "User-Agent": USER_AGENT, "Content-Type": "application/json" },
+      body: JSON.stringify(versionsBySlug),
+      redirect: "manual",
+      signal: requestSignal(),
+    });
+    // A redirect is never followed: only the registry's own direct answer counts.
+    if (response.status !== 200) throw new Error("npm package transport: advisory lookup failed");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > MAX_NPM_JSON_BYTES) throw new Error("npm package transport: advisory response over the size cap");
+    return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+  };
+
+  return { fetchJson, fetchBytes, fetchAdvisories };
 }
 
 /** `DeadlineBudget.from_env("NPM_PACKAGE_BUDGET_SEC", default=60)`-shaped: a

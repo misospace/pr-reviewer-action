@@ -315,3 +315,53 @@ test("npmPackageDeadline parses like imageDigestDeadline (default 60, <=0 disabl
   assert.equal(npmPackageDeadline({ NPM_PACKAGE_BUDGET_SEC: "0" }, 0), null);
   assert.equal(npmPackageDeadline({ NPM_PACKAGE_BUDGET_SEC: "-3" }, 0), null);
 });
+
+// ── #1943: the bulk advisory lookup rides the same fence ──────────────────
+
+const ADVISORY_REQUEST = { "fast-wrap-ansi": ["0.2.2", "0.2.4"], "@types/node": ["26.6.7", "26.6.10"] };
+
+test("#1943: the advisory lookup is one credential-free POST to the fixed registry endpoint", async () => {
+  const harness = npmHarness(() => ({ status: 200, headers: {}, body: Buffer.from("{}") }));
+  assert.deepEqual(await harness.fetches.fetchAdvisories(ADVISORY_REQUEST), {});
+  assert.equal(harness.exchanged.length, 1);
+  const sent = harness.exchanged[0]!;
+  assert.deepEqual([sent.host, sent.path, sent.method], ["registry.npmjs.org", "/-/npm/v1/security/advisories/bulk", "POST"]);
+  assert.deepEqual(JSON.parse(Buffer.from(sent.body!).toString("utf8")), ADVISORY_REQUEST);
+  assert.deepEqual(Object.keys(sent.headers).sort(), ["content-type", "user-agent"], "no Authorization or cookie is ever attached");
+});
+
+test("#1943: custom and empty deny-all allowlists refuse the advisory lookup before any lookup or connection", async () => {
+  for (const allowedHosts of [new Set(["github.com"]), new Set<string>()]) {
+    const harness = npmHarness(() => {
+      throw new Error("the network must never be reached");
+    }, { allowedHosts });
+    await assert.rejects(harness.fetches.fetchAdvisories(ADVISORY_REQUEST), /registry host not allowlisted/);
+    assert.equal(harness.exchanged.length, 0);
+    assert.deepEqual(harness.lookups, []);
+  }
+});
+
+test("#1943: a redirect, an HTTP failure, a non-JSON body and a passed deadline all fail the advisory lookup", async () => {
+  const redirected = npmHarness(() => ({ status: 307, headers: { location: "https://registry.npmjs.org/elsewhere" }, body: Buffer.alloc(0) }));
+  await assert.rejects(redirected.fetches.fetchAdvisories(ADVISORY_REQUEST), /advisory lookup failed/);
+  assert.equal(redirected.exchanged.length, 1, "the redirect is not followed");
+  for (const status of [403, 404, 429, 500]) {
+    const failed = npmHarness(() => ({ status, headers: {}, body: Buffer.from("{}") }));
+    await assert.rejects(failed.fetches.fetchAdvisories(ADVISORY_REQUEST), /advisory lookup failed/);
+  }
+  const truncated = npmHarness(() => ({ status: 200, headers: {}, body: Buffer.from('{"fast-wrap-ansi":[') }));
+  await assert.rejects(truncated.fetches.fetchAdvisories(ADVISORY_REQUEST));
+  const late = npmHarness(() => {
+    throw new Error("the network must never be reached past the deadline");
+  }, { deadline: Date.now() - 1 });
+  await assert.rejects(late.fetches.fetchAdvisories(ADVISORY_REQUEST), /budget deadline passed/);
+  assert.equal(late.exchanged.length, 0);
+});
+
+test("#1943: a private-resolving registry host is refused by the SSRF fence for the POST too", async () => {
+  const harness = npmHarness(() => {
+    throw new Error("the network must never be reached");
+  }, { dns: { "registry.npmjs.org": ["10.0.0.5"] } });
+  await assert.rejects(harness.fetches.fetchAdvisories(ADVISORY_REQUEST), /public addresses/);
+  assert.equal(harness.exchanged.length, 0);
+});

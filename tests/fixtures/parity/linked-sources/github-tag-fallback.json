@@ -7,7 +7,7 @@
       "https://github.com/o/other",
       "https://github.com/o/nothing/issues/1"
     ],
-    "allowed_source_hosts": "",
+    "allowed_source_hosts": "github.com,api.github.com",
     "target_version": "9.9.9",
     "ghcr_images": [],
     "compare_shas": null,
