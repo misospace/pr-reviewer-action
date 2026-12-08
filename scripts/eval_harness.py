@@ -648,6 +648,21 @@ def _finding_file_matches_anchor(finding_file: Any, anchor_file: str) -> bool:
     return f == a or f.endswith("/" + a) or a.endswith("/" + f)
 
 
+def decision_blocks(run: ReviewRun) -> bool:
+    """Whether the run answers "block this PR?" per its authoritative source.
+
+    #1946: the validated final disposition is the decision the publish seam
+    stands behind; ai-output.json's step verdict is a projection that can be
+    absent or disagree with it (a notice writes `request_changes` while the
+    disposition says no verdict exists). Only a run with no disposition
+    artifact (an older runtime or a stub orchestrator) falls back to the step
+    verdict — the same authority order as ``classify_run_assessment``.
+    """
+    if run.disposition_kind is not None:
+        return run.disposition_kind == "request_changes"
+    return run.verdict == "request_changes"
+
+
 def score_vulnerable_run(
     run: ReviewRun, defect: RealPRDefect, tolerance: int = REAL_PR_LINE_TOLERANCE,
 ) -> dict[str, Any]:
@@ -665,6 +680,9 @@ def score_vulnerable_run(
 
     Both are LOCATION PROXIES (#1946): a hit proves a finding landed at the
     defect's file/line, not that it describes the same defect or disposition.
+    ``request_changes`` is the binary derived from the run's authoritative
+    disposition (``decision_blocks``), not the step verdict; ``verdict`` still
+    reports the observed step verdict.
     The severity fields record how the reviewer rated the first matched
     finding: ``matched_finding_severity`` (lowercased/trimmed, ``""`` when
     absent), ``hit_major_or_blocker`` / ``hit_downgraded`` (an absent or
@@ -729,7 +747,7 @@ def score_vulnerable_run(
         "hit_downgraded": hit and matched_severity not in ("blocker", "major"),
         "unrelated_finding_count": unrelated_count,
         "verdict": run.verdict,
-        "request_changes": run.verdict == "request_changes",
+        "request_changes": decision_blocks(run),
     }
 
 
@@ -737,10 +755,11 @@ def score_clean_run(run: ReviewRun) -> dict[str, Any]:
     """Score one run of a clean-control real-PR scenario for false positives.
 
     Records both any-severity findings and blocker/major-only findings
-    (the higher-signal false-positive bar), plus whether the run's verdict
-    was request_changes. An errored run produced no findings and no
-    verdict, so it scores as zero false positives and not request_changes —
-    errored_count is tracked alongside so it isn't mistaken for a clean pass.
+    (the higher-signal false-positive bar), plus whether the run's
+    authoritative disposition blocks (``decision_blocks``; ``verdict`` still
+    records the step verdict). An errored run produced no findings, so it
+    scores as zero false positives — errored_count is tracked alongside so it
+    isn't mistaken for a clean pass.
     """
     findings = run.findings if isinstance(run.findings, list) else []
     blocker_major = [
@@ -757,7 +776,7 @@ def score_clean_run(run: ReviewRun) -> dict[str, Any]:
         "false_positive": len(findings) > 0,
         "blocker_major_false_positive": len(blocker_major) > 0,
         "verdict": run.verdict,
-        "request_changes": run.verdict == "request_changes",
+        "request_changes": decision_blocks(run),
     }
 
 
@@ -799,6 +818,10 @@ def classify_run_assessment(run: ReviewRun) -> str:
     material question gave no categorical answer, so it never enters the
     binary verdict agreement and is disclosed in its own bucket instead of
     being graded as a hit or a miss.
+
+    The completed bucket's binary is the disposition itself (``decision_blocks``),
+    never the step verdict, so a missing or malformed ``ai-output.json`` cannot
+    turn an authoritative ``request_changes`` into a non-block.
     """
     if run.error:
         return ASSESSMENT_FAILED
@@ -3403,7 +3426,8 @@ def generate_real_pr_report(
     ``unrelated_findings`` counts findings the anchor file never matched.
     ``verdict_agreement_rate`` treats vulnerable+clean together as a single
     binary classification (should this PR get request_changes?) over
-    completed runs — the one number meant to move together with the anchor
+    completed runs — the binary is each run's final disposition, not its step
+    verdict — the one number meant to move together with the anchor
     recall and the FP rate rather than trade off against them silently.
     """
     per_scenario: list[dict[str, Any]] = []
@@ -3487,7 +3511,7 @@ def generate_real_pr_report(
                         agg["unknown_dispositions"] += 1
                     else:
                         # Only a graded run moves a numerator: its findings and
-                        # its verdict are the reviewer's real answer.
+                        # its final disposition are the reviewer's real answer.
                         mm["vulnerable_completed"] += 1
                         if adjudicated:
                             mm["vulnerable_completed_adjudicated"] += 1

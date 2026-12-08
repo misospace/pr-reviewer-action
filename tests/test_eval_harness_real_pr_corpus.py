@@ -51,6 +51,7 @@ from eval_harness import (
     _review_timeout_sec,
     build_parser,
     classify_run_assessment,
+    decision_blocks,
     generate_context_report,
     score_context,
     generate_real_pr_report,
@@ -965,6 +966,63 @@ class TestGradedAssessmentBuckets:
             "--corpus", str(corpus_file), "--modes", "tools_off",
         ])
         assert _main_real_pr_corpus(args) == 1
+
+    def test_disposition_decides_the_binary_when_the_step_verdict_is_missing(self):
+        # A valid request_changes disposition with a missing/malformed
+        # ai-output.json must grade as a block, never as a non-block.
+        run = _run(
+            verdict=None, disposition_kind="request_changes",
+            disposition_reason="blocker_proven",
+        )
+        assert decision_blocks(run) is True
+        assert classify_run_assessment(run) == "completed"
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        assert score_vulnerable_run(run, defect)["request_changes"] is True
+        assert score_clean_run(run)["request_changes"] is True
+
+    def test_disposition_overrides_a_disagreeing_step_verdict(self):
+        blocked = _run(
+            verdict="approve", disposition_kind="request_changes",
+            disposition_reason="requirement_unmet",
+        )
+        assert decision_blocks(blocked) is True
+        answered = _run(
+            verdict="request_changes", disposition_kind="approve",
+            disposition_reason="approval_certified",
+        )
+        assert decision_blocks(answered) is False
+
+    def test_step_verdict_is_the_fallback_without_a_disposition_artifact(self):
+        assert decision_blocks(_run(verdict="request_changes")) is True
+        assert decision_blocks(_run(verdict="approve")) is False
+
+    def test_clean_control_blocked_by_disposition_is_not_a_correct_pass(self):
+        run = _run(
+            verdict=None, disposition_kind="request_changes",
+            disposition_reason="blocker_proven",
+        )
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 1
+        assert mm["clean_request_changes"] == 1
+        assert mm["verdict_agreement_rate"] == 0.0
+
+    def test_agreement_counts_a_disposition_block_on_a_vulnerable_pr(self):
+        vuln_run = _run(
+            [_finding("a.py", line=15)], verdict=None,
+            disposition_kind="request_changes", disposition_reason="blocker_proven",
+        )
+        clean_run = _run(
+            [], verdict=None, disposition_kind="approve",
+            disposition_reason="approval_certified",
+        )
+        mm = self._mode([
+            (self._vuln(), {"tools_off": vuln_run}),
+            (self._clean(), {"tools_off": clean_run}),
+        ])
+        assert mm["vulnerable_request_changes"] == 1
+        assert mm["hits"] == 1
+        assert mm["clean_request_changes"] == 0
+        assert mm["verdict_agreement_rate"] == 1.0
 
 
 def _coherent_disposition(kind="request_changes", reason="blocker_proven", **overrides):
@@ -2306,12 +2364,12 @@ class TestRealPRCorpusFixtureRefs:
         """A git-level crash inside the integrity check (subprocess error, not
         ValueError) must surface as a corpus-load ValueError naming the
         scenario, never as a raw harness traceback."""
-        import eval_harness
-
         def explode(_fixture):
             raise subprocess.CalledProcessError(128, "git commit")
 
-        monkeypatch.setattr(eval_harness, "validate_semantic_fixture_integrity", explode)
+        monkeypatch.setattr(
+            "eval_harness.validate_semantic_fixture_integrity", explode
+        )
         sha = _write_fixture(tmp_path, "fixture.json", _fixture_doc())
         with pytest.raises(ValueError, match="v1"):
             RealPRCorpus.from_file(_fixture_corpus_file(tmp_path, sha))

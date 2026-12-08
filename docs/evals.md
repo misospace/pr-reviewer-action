@@ -727,7 +727,8 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   an unrelated finding.
 - A clean run is scored for false positives: any finding at all, and
   separately any finding at `blocker`/`major` severity (the higher-signal
-  bar), plus whether the verdict was `request_changes`.
+  bar), plus whether the run blocks — its `request_changes` binary comes from
+  the authoritative final disposition (`decision_blocks`), not the step verdict.
 - Rates divide by **graded** runs only (`vulnerable_completed` /
   `clean_completed`); `vulnerable_total` / `clean_total` keep counting
   attempts. A run is graded only when it produced a semantic assessment the
@@ -770,11 +771,15 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   `anchor_recall_strict`, `anchor_recall_file_level`, and
   `anchor_recall_major_blocker` (each over completed vulnerable runs).
   `false_positive_rate` and `blocker_major_false_positive_rate` divide by
-  completed clean runs. `verdict_agreement_rate` combines both kinds into
+  completed clean runs.   `verdict_agreement_rate` combines both kinds into
   one binary-classification accuracy (vulnerable should get
   `request_changes`, clean should not) over completed runs, so it moves
   together with the anchor recall and the FP rate instead of trading off
-  against them silently.
+  against them silently. Each completed run's binary is its final
+  disposition (`kind == request_changes`), never the `ai-output.json` step
+  verdict — a missing or malformed review artifact cannot turn an
+  authoritative block into a non-block; the step verdict is the fallback only
+  for a runtime old enough to write no disposition artifact at all.
 - Each recorded run's `score` block carries its `assessment` bucket
   (`completed` / `failed` / `admission_skip` / `no_assessment` /
   `unknown_disposition`), so a non-graded
