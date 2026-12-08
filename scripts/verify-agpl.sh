@@ -64,7 +64,7 @@ require_dir_nonempty LICENSES
 require_text \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' "$DOC"
-require_text_or_exception dockerfile-revision \
+require_text \
   "container images label org.opencontainers.image.revision" \
   'org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
@@ -77,7 +77,7 @@ require_text_or_exception dockerfile-revision \
 source_offer_configured() {
   if [ -f deploy/images/Dockerfile ] \
     && grep -Eq '^[[:space:]]*ARG[[:space:]]+SOURCE_OFFER_URL([[:space:]=]|$)' deploy/images/Dockerfile; then return 0; fi
-  if [ -d src/config ] && grep -Eq '(env|process\.env)\.SOURCE_OFFER_URL' src/config/*.ts 2>/dev/null; then return 0; fi
+  if [ -d src ] && grep -R -Eq --include='*.ts' '(env|process\.env)\.SOURCE_OFFER_URL' src 2>/dev/null; then return 0; fi
   if [ -f deploy/charts/pr-reviewer/values.yaml ] \
     && grep -Eq '^[[:space:]]*sourceOffer:' deploy/charts/pr-reviewer/values.yaml; then return 0; fi
   return 1

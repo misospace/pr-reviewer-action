@@ -123,6 +123,33 @@ test("the provenance element cannot be granted by an exception marker", () => {
   }
 });
 
+test("the dockerfile revision element cannot be granted by an exception marker", () => {
+  const dir = makeFixture();
+  try {
+    // The OCI revision label is part of the hard provenance contract: no marker waives it.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: dockerfile-revision #1910 -->",
+      "<!-- agpl-exception: source-offer #1911 -->",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, "deploy", "images", "Dockerfile"), "ARG GIT_REVISION=\n");
+    const { status, output } = runGate(dir);
+    const failures = failedLines(output);
+    assert.notEqual(status, 0, "an exception marker must not grant the revision-label element");
+    assert.equal(failures.length, 1, `only the revision element must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /org\.opencontainers\.image\.revision/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an exception marker must name the exact element id", () => {
   const dir = makeFixture();
   try {
@@ -191,14 +218,26 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
     mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
     writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"), 'sourceOffer: ""\n');
     assert.equal(runGate(dir).status, 0, "the Helm values key must satisfy the element");
-    // The controller config env read alone satisfies it.
+    // A controller config env read satisfies it wherever it lives under src/.
     rmSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"));
     mkdirSync(join(dir, "src", "config"), { recursive: true });
     writeFileSync(
       join(dir, "src", "config", "load-offer.ts"),
       "const raw = (env.SOURCE_OFFER_URL ?? '').trim();\n",
     );
-    assert.equal(runGate(dir).status, 0, "the config env read must satisfy the element");
+    assert.equal(runGate(dir).status, 0, "a src/config env read must satisfy the element");
+    // The read is not pinned to src/config: #1911 may load it in the controller entrypoint.
+    rmSync(join(dir, "src", "config", "load-offer.ts"));
+    mkdirSync(join(dir, "src", "controller"), { recursive: true });
+    writeFileSync(
+      join(dir, "src", "controller", "main.ts"),
+      "const offer = process.env.SOURCE_OFFER_URL ?? '';\n",
+    );
+    assert.equal(runGate(dir).status, 0, "a src/controller env read must satisfy the element");
+    rmSync(join(dir, "src", "controller", "main.ts"));
+    // Prose naming the token without an env access never satisfies it.
+    writeFileSync(join(dir, "src", "controller", "notes.ts"), "// SOURCE_OFFER_URL will configure the offer\n");
+    assert.notEqual(runGate(dir).status, 0, "prose must not satisfy the element");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
