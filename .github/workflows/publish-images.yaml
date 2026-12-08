@@ -124,11 +124,24 @@ jobs:
           path: agpl-gate-base
           persist-credentials: false
       - name: Verify AGPL compliance
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          if [ -f agpl-gate-base/scripts/verify-agpl.sh ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # The PR head is untrusted for this decision. Run the gate AND the
+            # exceptions registry only from the trusted base checkout, and fail
+            # closed if that base has no gate — never fall back to the PR head's
+            # own script or licensing doc, which could weaken or no-op the check.
+            if [ ! -f agpl-gate-base/scripts/verify-agpl.sh ]; then
+              echo "::error::trusted base ref ${BASE_REF} has no scripts/verify-agpl.sh; refusing to run the PR head's own compliance gate" >&2
+              exit 1
+            fi
             AGPL_DOC=agpl-gate-base/docs/licensing.md bash agpl-gate-base/scripts/verify-agpl.sh
           else
+            # push/dispatch/tag events check out the trusted commit itself, so
+            # its own gate and registry are authoritative.
             bash scripts/verify-agpl.sh
           fi
       - name: Remove the trusted gate checkout

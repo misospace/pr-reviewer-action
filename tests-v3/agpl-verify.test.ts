@@ -280,6 +280,42 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
   }
 });
 
+test("a commented-out env read does not satisfy the section 13 source offer element", () => {
+  const dir = makeFixture();
+  try {
+    // Drop the source-offer marker; the element becomes hard-required.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    mkdirSync(join(dir, "src", "controller"), { recursive: true });
+    // Every commented-out env-read form must be rejected, not grant the element.
+    for (const comment of [
+      "// process.env.SOURCE_OFFER_URL ?? '';\n",
+      "/* env.SOURCE_OFFER_URL */\n",
+      " * process.env.SOURCE_OFFER_URL\n",
+    ]) {
+      writeFileSync(join(dir, "src", "controller", "offer.ts"), comment);
+      const { status, output } = runGate(dir);
+      const failures = failedLines(output);
+      assert.notEqual(status, 0, `a commented-out read must not grant the element: ${comment.trim()}`);
+      assert.equal(failures.length, 1, `only source-offer must fail:\n${output}`);
+      assert.match(failures[0] ?? "", /section 13 source offer/);
+    }
+    // A real (non-comment) env read satisfies it.
+    writeFileSync(join(dir, "src", "controller", "offer.ts"), "const offer = process.env.SOURCE_OFFER_URL ?? '';\n");
+    assert.equal(runGate(dir).status, 0, "a real env read must satisfy the element");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("each artifact family must convey the third-party notices once excepted away", () => {
   const dir = makeFixture();
   try {
@@ -425,6 +461,30 @@ test("publish-images runs the gate from the trusted base ref on pull_request eve
     /AGPL_DOC=agpl-gate-base\/docs\/licensing\.md bash agpl-gate-base\/scripts\/verify-agpl\.sh/,
     "PR runs must execute the gate and registry from the trusted checkout",
   );
+});
+
+test("the pull_request gate fails closed instead of running the PR head's own script", () => {
+  const doc = parse(read(".github/workflows/publish-images.yaml")) as {
+    jobs: { publish: { steps: Array<{ name?: string; run?: string }> } };
+  };
+  const step = doc.jobs.publish.steps.find((s) => /Verify AGPL compliance/.test(s.name ?? ""));
+  assert.ok(step?.run, "the gate step must have a run block");
+  const run = step.run;
+  assert.match(run, /if \[ "\$EVENT_NAME" = "pull_request" \]; then/, "the gate must branch on the pull_request event");
+  // A pull_request run whose trusted base has no gate must fail closed, not fall back.
+  assert.match(
+    run,
+    /if \[ ! -f agpl-gate-base\/scripts\/verify-agpl\.sh \]; then[\s\S]*?exit 1/,
+    "a missing base gate must fail the pull_request run closed",
+  );
+  // The untrusted head's own gate is reachable only on the trusted (else) branch.
+  const elseIndex = run.search(/^\s*else\b/m);
+  assert.ok(elseIndex >= 0, "the gate must have an else branch for trusted events");
+  assert.ok(
+    !/bash scripts\/verify-agpl\.sh/.test(run.slice(0, elseIndex)),
+    "the pull_request branch must never run the PR head's own gate",
+  );
+  assert.match(run.slice(elseIndex), /bash scripts\/verify-agpl\.sh/, "trusted events run the checked-out gate");
 });
 
 test("the Makefile exposes a verify-agpl target that runs the gate", () => {
