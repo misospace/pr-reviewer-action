@@ -19,3 +19,42 @@ Every published artifact is bound to an exact source revision.
 **Helm chart.** The chart is packaged from the exact tagged tree and pushed as an OCI artifact whose version equals the release version (`.github/workflows/publish-chart.yaml`). The run refuses to publish when the release coordinates disagree, and never replaces a published version. The run summary records the tag, digest and source commit.
 
 **Build and installation scripts.** Everything needed to rebuild a release lives in the same source tree: `npm run build` produces the action bundle, `deploy/images/Dockerfile` builds both runtime images — a rebuild must pass `--build-arg GIT_REVISION="$(git rev-parse HEAD)"` so the image carries the revision label above; without it the label is empty — and the chart sits in `deploy/charts/pr-reviewer`. Installation and upgrade instructions are in `README.md` and `docs/self-hosted-deployment.md`. For any artifact, resolve its recorded source commit as described above to obtain the exact corresponding source.
+
+## Third-party notices
+
+The runtime bundle (`dist/index.js`) is built with esbuild and inlines its npm
+dependencies. Each dependency stays under its own license. `THIRD-PARTY-NOTICES`
+lists the components the bundle actually embeds, with their copyright holders
+and license text.
+
+esbuild keeps a dependency's license only when that dependency writes it into
+its own source. The shipped dependencies do not, so the build embeds the
+notices in the bundle and the same text is published as a standalone file.
+A few upstreams (pg-types, pgpass) ship no standalone license file but publish
+their complete MIT text in a version-tagged README. Because MIT requires the
+permission notice to be reproduced in redistributed copies, the generator
+embeds that upstream text verbatim, pinned to the verified package version,
+declared license, manifest author, and README source. It fails the build when
+the bundled package drifts from that pin, or when an unlisted package ships no
+license text, instead of emitting a bare declaration.
+
+`THIRD-PARTY-NOTICES` ships with every artifact family: the Action bundle, both
+container images (`/usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES`), and
+the Helm chart. A test runs `scripts/generate-third-party-notices.mjs --check`,
+so a dependency change that is not reflected in the notices fails CI.
+
+Each packaging step is proven by building the artifact, not by reading these
+files. The chart jobs in `.github/workflows/publish-chart.yaml` run `helm package`
+and make sure that the packaged chart contains the file. The image build uses the
+repository root as its build context, so the `COPY` of the root file resolves in
+the release pipeline. `tests-v3/deploy-packaging.test.ts` pins both of those
+contracts.
+
+To refresh the notices after a dependency change:
+
+```bash
+node scripts/generate-third-party-notices.mjs
+```
+
+This regenerates the root file and the chart copy from the bundled dependency
+tree. Do not edit them by hand.
