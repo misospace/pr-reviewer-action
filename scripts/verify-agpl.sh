@@ -64,9 +64,11 @@ require_text_or_exception dockerfile-revision \
   'org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
+# Anchored to an input-id declaration in the action contract, so a prose mention
+# (e.g. in an input description) never passes as "the offer is configured".
 require_text_or_exception source-offer \
   "the section 13 source offer is configured for modified deployments" \
-  'source-offer' contracts/action-v3.yml
+  '^[[:space:]]*-*[[:space:]]*id:[[:space:]]*source-offer' contracts/action-v3.yml
 
 # (c) Third-party notices must be CONVEYED by each published artifact family,
 # not merely present in the source tree. All three family checks share the #1912

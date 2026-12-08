@@ -126,6 +126,45 @@ test("an exception marker must name the exact element id", () => {
   }
 });
 
+test("a prose mention does not satisfy the section 13 source offer element", () => {
+  const dir = makeFixture();
+  try {
+    // Drop the source-offer marker; the element becomes hard-required.
+    writeFileSync(join(dir, "docs", "licensing.md"), [
+      "# Licensing",
+      "",
+      "## Release provenance",
+      "",
+      "Every published artifact is bound to an exact source revision.",
+      "",
+      "<!-- agpl-exception: third-party-notices #1912 -->",
+      "",
+    ].join("\n"));
+    // A mere mention inside an input description must not count as configured.
+    writeFileSync(join(dir, "contracts", "action-v3.yml"), [
+      "inputs:",
+      "  - id: repo",
+      '    description: "A future release will expose the source-offer setting."',
+      "",
+    ].join("\n"));
+    const prose = runGate(dir);
+    const failures = failedLines(prose.output);
+    assert.notEqual(prose.status, 0, "a prose mention must not satisfy the source-offer element");
+    assert.equal(failures.length, 1, `only source-offer must fail:\n${prose.output}`);
+    assert.match(failures[0] ?? "", /section 13 source offer/);
+    // An actual input-id declaration satisfies the element.
+    writeFileSync(join(dir, "contracts", "action-v3.yml"), [
+      "inputs:",
+      "  - id: source-offer-url",
+      '    description: "URL published in modified deployments."',
+      "",
+    ].join("\n"));
+    assert.equal(runGate(dir).status, 0, "an input-id declaration must satisfy the element");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("each artifact family must convey the third-party notices once excepted away", () => {
   const dir = makeFixture();
   try {
