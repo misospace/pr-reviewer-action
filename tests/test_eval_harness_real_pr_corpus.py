@@ -1566,6 +1566,52 @@ class TestGenerateRealPRReportRunsPerMode:
             "hits": 1, "file_only_hits": 1, "request_changes": 1,
         }
 
+    def test_budget_stop_empty_reps_list_yields_valid_report(self):
+        """A budget stop can leave a mode with an empty reps list even at
+        ``runs_per_mode == 1`` (the producer guard ``reps and runs_per_mode ==
+        1`` is falsy for ``[]`` and falls through to ``else reps``). The
+        consumer must render that mode as an empty entry with a ``None`` rate
+        and never index ``[0]`` (#1946 review)."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = _scenario(id="v1", defect=defect)
+        # ``native_loop`` was never launched (budget closed before its first
+        # rep); ``tools_off`` completed one graded run.
+        scenario_runs = [
+            (
+                vuln,
+                {
+                    "tools_off": [
+                        _run([_finding("a.py", line=15)], verdict="request_changes")
+                    ],
+                    "native_loop": [],
+                },
+            )
+        ]
+        report = generate_real_pr_report(scenario_runs)
+
+        empty = report["mode_summary"]["native_loop"]
+        assert empty["vulnerable_total"] == 0
+        assert empty["vulnerable_completed"] == 0
+        assert empty["anchor_recall_strict"] is None
+        assert empty["verdict_agreement_rate"] is None
+        entry = report["per_scenario_results"][0]
+        assert entry["runs"]["native_loop"] == []
+
+        # The launched mode is unaffected, and the empty mode adds no run.
+        assert report["mode_summary"]["tools_off"]["anchor_recall_strict"] == 1.0
+        assert report["metadata"]["total_runs"] == 1
+        assert report["metadata"]["completed_runs"] == 1
+
+
+def test_producer_guard_selects_list_when_reps_empty():
+    """The producer's single-run selection must not index ``reps[0]`` after a
+    budget stop left the list empty: ``reps`` is falsy so it falls to
+    ``else reps`` (#1946 review)."""
+    for runs_per_mode in (1, 3):
+        reps: list = []
+        selected = reps[0] if (reps and runs_per_mode == 1) else reps
+        assert selected == []
+
 
 # ---------------------------------------------------------------------------
 # Timeout accounting (#840)

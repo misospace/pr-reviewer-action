@@ -120,12 +120,16 @@ knobs bound the sweep so the report always exists:
 The scheduled workflow sets both, with the budget **job-relative** (a
 90-minute job): a step records the job-start epoch, and the harness step
 launches with `EVAL_SWEEP_BUDGET_SEC = 5400 - in-flight cap - 300s tail -
-elapsed setup`, clamped to at most `4200s` and failing fast (never running
-unbounded) if setup leaves less than a minute. The in-flight margin is the
-per-review cap — 600s scheduled, 1200s manual — so the review still in
-flight when the budget closes, the partial-report write, the artifact
-upload and the summary provably fit inside the job timeout even after a
-slow `npm ci` / build. A scheduled sweep is 4 fixtures x 2 modes x 3 runs =
+300s slack - elapsed setup`, clamped to at most `4200s` and failing fast
+(never running unbounded) if setup leaves less than a minute. The in-flight
+margin is the per-review cap — 600s scheduled, 1200s manual — so the review
+still in flight when the budget closes, the partial-report write, the
+artifact upload and the summary fit inside the job timeout even after a slow
+`npm ci` / build. The separate **slack** keeps that sum strictly under the
+5400s limit rather than landing exactly on it: a slow report write or artifact
+upload that overruns the tail estimate then still has room, instead of pushing
+the job onto the timeout where GitHub cancels the run and the just-written
+partial report is lost. A scheduled sweep is 4 fixtures x 2 modes x 3 runs =
 24 serial reviews. The 600s per-review cap is set only
 for the scheduled trigger; a manual dispatch keeps the 1200s default so a
 slow-but-successful local review is never scored as a timeout miss. A

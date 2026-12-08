@@ -350,6 +350,61 @@ def test_sweep_budget_is_job_relative_not_static() -> None:
     assert "in_flight=600" in run_block and "in_flight=1200" in run_block
 
 
+def test_sweep_budget_leaves_slack_below_the_job_limit() -> None:
+    """Worst case must stay strictly under the job limit, never land on it (#1946).
+
+    ``elapsed + budget + in_flight + report_tail`` has to leave real headroom:
+    a slow report write or artifact upload that overruns the tail estimate must
+    not push the job onto the 90-minute limit, where GitHub cancels the run and
+    the just-written partial report is lost. A reserve that sums to exactly the
+    limit (the prior head) is the regression this pins.
+    """
+    workflow_text = WORKFLOW.read_text(encoding="utf-8")
+    run_block = _extract_run_block("Run eval harness", workflow_text)
+    job_limit = (
+        int(yaml.safe_load(workflow_text)["jobs"]["run-eval-harness"]["timeout-minutes"]) * 60
+    )
+
+    slack = re.search(r"^\s*slack=(\d+)\s*$", run_block, flags=re.MULTILINE)
+    report_tail = re.search(r"^\s*report_tail=(\d+)\s*$", run_block, flags=re.MULTILINE)
+    assert slack is not None, (
+        "the sweep budget must reserve a named slack term so the worst case "
+        "stays under the job limit instead of landing exactly on it (#1946)"
+    )
+    assert report_tail is not None, (
+        "the report-write/upload tail must be a named term so the worst-case "
+        "sum is auditable"
+    )
+    slack_s, tail_s = int(slack.group(1)), int(report_tail.group(1))
+    assert slack_s > 0
+
+    # The slack must actually be subtracted, not merely declared — otherwise
+    # reintroducing `job - in_flight - tail - elapsed` (zero slack) would pass.
+    formula = re.search(r"sweep_budget=\$\(\((.+?)\)\)", run_block)
+    assert formula is not None
+    assert re.search(r"-\s*slack\b", formula.group(1)), (
+        "the sweep-budget formula must subtract the slack term, not just define it"
+    )
+
+    cap = re.search(r'sweep_budget" -gt (\d+)', run_block)
+    cap_s = int(cap.group(1)) if cap else job_limit
+    # Worst case, per event and across a range of setup times, must be strictly
+    # under the job limit. The setup-guard path (< 60s) is skipped: it fails the
+    # job before any sweep launches, so it cannot overrun.
+    for in_flight in (600, 1200):
+        for elapsed in (0, 300, 1200, 3000):
+            uncapped = job_limit - in_flight - tail_s - slack_s - elapsed
+            if uncapped < 60:
+                continue
+            sweep = min(uncapped, cap_s)
+            worst = elapsed + sweep + in_flight + tail_s
+            assert worst < job_limit, (
+                f"worst case {worst}s (in_flight={in_flight}, elapsed={elapsed}) "
+                f"reaches the {job_limit}s job limit; a slow report write/upload "
+                "would be cancelled before the partial report lands"
+            )
+
+
 def test_report_upload_still_runs_after_failed_harness_step() -> None:
     """The eval-report artifact must upload even on an all-errored sweep.
 

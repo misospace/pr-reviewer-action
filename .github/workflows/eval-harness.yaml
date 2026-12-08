@@ -137,14 +137,19 @@ jobs:
           : "${JOB_START_EPOCH:?recorded by the Record job start step}"
           elapsed=$(( $(date -u +%s) - JOB_START_EPOCH ))
           # The in-flight margin mirrors EVAL_REVIEW_TIMEOUT_SEC above: the
-          # worst-case review still running when the budget closes, plus a
-          # 300s tail for report write, artifact upload and summary.
+          # worst-case review still running when the budget closes. The report
+          # tail covers the report write, artifact upload and summary; a slow
+          # upload can overrun that estimate, so a hard slack keeps the worst
+          # case strictly under the limit instead of landing exactly on it,
+          # where GitHub cancels the job and the just-written report is lost.
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             in_flight=600
           else
             in_flight=1200
           fi
-          sweep_budget=$(( 5400 - in_flight - 300 - elapsed ))
+          report_tail=300
+          slack=300
+          sweep_budget=$(( 5400 - in_flight - report_tail - slack - elapsed ))
           if [ "$sweep_budget" -lt 60 ]; then
             echo "::error::Setup used ${elapsed}s of the 90-minute job; no sweep time is left. Failing instead of running unbounded into the job timeout."
             exit 1
@@ -153,7 +158,7 @@ jobs:
             sweep_budget=4200
           fi
           export EVAL_SWEEP_BUDGET_SEC="$sweep_budget"
-          echo "Sweep budget ${sweep_budget}s: setup used ${elapsed}s of the 5400s job limit (in-flight cap ${in_flight}s + 300s report tail)."
+          echo "Sweep budget ${sweep_budget}s: setup used ${elapsed}s of the 5400s job limit (in-flight cap ${in_flight}s + ${report_tail}s report tail + ${slack}s slack)."
 
           CORPUS="${{ inputs.corpus || 'evals/corpus-agentic.json' }}"
           MODES="${{ inputs.modes || 'tools_off native_loop' }}"
