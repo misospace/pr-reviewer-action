@@ -117,14 +117,16 @@ knobs bound the sweep so the report always exists:
   launched enters no mode's totals and no rate; it shows up only as
   `not_attempted_runs`.
 
-The scheduled workflow sets both (`600s` / `4200s` for a 90-minute job):
-a scheduled sweep is 4 fixtures x 2 modes x 3 runs = 24 serial reviews, and
-the review still in flight when the budget closes lands no later than
-~80 minutes **after the first review launches**. That is not 80 minutes of
-the job: checkout, `npm ci`, the `dist/` build, and corpus load are spent
-before the first launch, so the real margin under the job limit is smaller
-than `4200 + 600` suggests, and the budget is retuned from the first
-scheduled report's measured runtimes. The 600s per-review cap is set only
+The scheduled workflow sets both, with the budget **job-relative** (a
+90-minute job): a step records the job-start epoch, and the harness step
+launches with `EVAL_SWEEP_BUDGET_SEC = 5400 - in-flight cap - 300s tail -
+elapsed setup`, clamped to at most `4200s` and failing fast (never running
+unbounded) if setup leaves less than a minute. The in-flight margin is the
+per-review cap — 600s scheduled, 1200s manual — so the review still in
+flight when the budget closes, the partial-report write, the artifact
+upload and the summary provably fit inside the job timeout even after a
+slow `npm ci` / build. A scheduled sweep is 4 fixtures x 2 modes x 3 runs =
+24 serial reviews. The 600s per-review cap is set only
 for the scheduled trigger; a manual dispatch keeps the 1200s default so a
 slow-but-successful local review is never scored as a timeout miss. A
 missing report is a summary failure,

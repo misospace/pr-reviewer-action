@@ -75,6 +75,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Record job start
+        # Anchor for the job-relative sweep budget below (#1946).
+        run: echo "JOB_START_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -110,17 +114,14 @@ jobs:
           # Budget arithmetic for this job's 90-minute limit (#1946).
           # Serial sweep; a scheduled sweep is 4 fixtures x 2 modes x 3 runs
           # = 24 reviews. A per-review cap of 600s bounds any single hang,
-          # and the sweep stops LAUNCHING new reviews at 4200s so the partial
-          # report is still written. Worst case ~4200+600=80 min MEASURED
-          # FROM THE FIRST LAUNCH: checkout, npm ci, the dist/ build, and
-          # corpus load are spent before it, so the real margin is smaller
-          # than that sum and is retuned from the first scheduled report. A
-          # cancelled job would lose every completed run and the summary.
+          # and the sweep budget computed in the script below stops LAUNCHING
+          # new reviews early enough that the in-flight review, the partial
+          # report write, the artifact upload and the summary all fit inside
+          # the job timeout. A cancelled job loses every completed run.
           # The 600s cap only bounds the scheduled budget arithmetic; a
           # manual dispatch keeps the 1200s default slow local models need,
           # so a slow-but-successful review is not scored as a timeout miss.
           EVAL_REVIEW_TIMEOUT_SEC: ${{ github.event_name == 'schedule' && '600' || '1200' }}
-          EVAL_SWEEP_BUDGET_SEC: '4200'
         run: |
           set -euo pipefail
 
@@ -128,6 +129,31 @@ jobs:
           : "${AI_BASE_URL:?Configure LITELLM_URL}"
           : "${AI_API_KEY:?Configure LITELLM_API_KEY}"
           : "${AI_API_FORMAT:?Configure FALLBACK_FORMAT}"
+
+          # #1946: the sweep budget must be job-relative, not measured from
+          # the first launch alone — checkout, npm ci and the dist/ build
+          # spend the same 90 minutes, and a fixed budget plus one in-flight
+          # review overrun a slow-setup job before the report is written.
+          : "${JOB_START_EPOCH:?recorded by the Record job start step}"
+          elapsed=$(( $(date -u +%s) - JOB_START_EPOCH ))
+          # The in-flight margin mirrors EVAL_REVIEW_TIMEOUT_SEC above: the
+          # worst-case review still running when the budget closes, plus a
+          # 300s tail for report write, artifact upload and summary.
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            in_flight=600
+          else
+            in_flight=1200
+          fi
+          sweep_budget=$(( 5400 - in_flight - 300 - elapsed ))
+          if [ "$sweep_budget" -lt 60 ]; then
+            echo "::error::Setup used ${elapsed}s of the 90-minute job; no sweep time is left. Failing instead of running unbounded into the job timeout."
+            exit 1
+          fi
+          if [ "$sweep_budget" -gt 4200 ]; then
+            sweep_budget=4200
+          fi
+          export EVAL_SWEEP_BUDGET_SEC="$sweep_budget"
+          echo "Sweep budget ${sweep_budget}s: setup used ${elapsed}s of the 5400s job limit (in-flight cap ${in_flight}s + 300s report tail)."
 
           CORPUS="${{ inputs.corpus || 'evals/corpus-agentic.json' }}"
           MODES="${{ inputs.modes || 'tools_off native_loop' }}"

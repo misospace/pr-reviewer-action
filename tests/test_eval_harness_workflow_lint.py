@@ -299,6 +299,57 @@ def test_summary_step_remains_schedule_only() -> None:
     )
 
 
+def _harness_step() -> dict:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["run-eval-harness"]["steps"]
+    step = next((s for s in steps if s.get("name") == "Run eval harness"), None)
+    assert step is not None, "the `Run eval harness` step must exist"
+    return step
+
+
+def test_record_job_start_step_precedes_the_harness_and_feeds_github_env() -> None:
+    """The job-relative budget needs a timestamp written before any setup."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["run-eval-harness"]["steps"]
+    names = [s.get("name") for s in steps]
+    assert "Record job start" in names, (
+        "the job must record its start epoch before setup so the sweep "
+        "budget can be job-relative (#1946)"
+    )
+    assert names.index("Record job start") < names.index("Run eval harness")
+    record = steps[names.index("Record job start")]
+    assert "JOB_START_EPOCH" in (record.get("run") or "")
+    assert "GITHUB_ENV" in (record.get("run") or "")
+
+
+def test_sweep_budget_is_job_relative_not_static() -> None:
+    """A fixed sweep budget overruns the job when setup is slow (#1946).
+
+    The budget must be computed in the step from JOB_START_EPOCH against
+    the job's own timeout, keep an in-flight margin matching each event's
+    per-review cap, and never be a static step-env value.
+    """
+    step = _harness_step()
+    assert "EVAL_SWEEP_BUDGET_SEC" not in (step.get("env") or {}), (
+        "EVAL_SWEEP_BUDGET_SEC must be computed job-relative, not pinned "
+        "to a static value that setup time eats into"
+    )
+    run_block = _extract_run_block("Run eval harness", WORKFLOW.read_text(encoding="utf-8"))
+    assert "JOB_START_EPOCH" in run_block, (
+        "the sweep budget must subtract elapsed setup from the job limit"
+    )
+    assert "export EVAL_SWEEP_BUDGET_SEC" in run_block
+    timeout = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "run-eval-harness"
+    ]["timeout-minutes"]
+    assert str(int(timeout) * 60) in run_block, (
+        "the budget arithmetic must use the job's own timeout in seconds"
+    )
+    # The in-flight margin must cover the worst-case per-review cap of
+    # both events (600 scheduled / 1200 manual).
+    assert "in_flight=600" in run_block and "in_flight=1200" in run_block
+
+
 def test_report_upload_still_runs_after_failed_harness_step() -> None:
     """The eval-report artifact must upload even on an all-errored sweep.
 
