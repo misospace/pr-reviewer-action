@@ -135,11 +135,13 @@ def _int_counter(value: Any) -> int | None:
     return value
 
 
-def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int, int]:
+def _failure_counts(
+    report: dict[str, Any],
+) -> tuple[int, int, int, int, int]:
     """The operational/assertion split of a sweep (#1799, #1946).
 
     Returns ``(replay_failures, admission_skips, assertion_failures,
-    no_assessments)``:
+    no_assessments, unknown_dispositions)``:
 
       - a replay failure is a run whose pinned replay input did not
         materialize, so the reviewer never saw the scenario,
@@ -147,7 +149,9 @@ def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int, int]:
       - an assertion failure is a completed run that reviewed the scenario
         without the expected evidence; only this one tracks review quality,
       - a no-assessment run finished but abstained (a model-unavailable
-        notice or an unavailable/unreadable disposition left no review).
+        notice or an unavailable/unreadable disposition left no review),
+      - an unknown-disposition run reviewed but left a materially relevant
+        question unresolved (the runtime's `partial` projection).
 
     The counters are optional. A report from a harness that predates them
     falls back to the per-mode blocks, and then to zero.
@@ -171,6 +175,7 @@ def _failure_counts(report: dict[str, Any]) -> tuple[int, int, int, int]:
         total("admission_skipped_runs", "admission_skips"),
         total("assertion_failed_runs", "capability_failures"),
         total("no_assessment_runs", "no_assessment"),
+        total("unknown_disposition_runs", "unknown_dispositions"),
     )
 
 
@@ -284,6 +289,7 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
         admission_skips,
         assertion_failures,
         no_assessments,
+        unknown_dispositions,
     ) = _failure_counts(report)
     if replay_failures:
         summary_lines.append(
@@ -300,6 +306,12 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
             f"- **No-assessment runs:** {no_assessments} run(s) finished without a "
             "gradeable review (an availability notice or an unavailable "
             "disposition), so they say nothing about review quality"
+        )
+    if unknown_dispositions:
+        summary_lines.append(
+            f"- **Unknown dispositions:** {unknown_dispositions} run(s) reviewed "
+            "but left a materially relevant question unresolved, so they "
+            "answered no verdict question"
         )
     if assertion_failures:
         summary_lines.append(
@@ -370,6 +382,16 @@ def render_weekly_summary(report: dict[str, Any], run_stamp: str) -> str:
             cause = (
                 "Every harness run abstained without a gradeable review; no "
                 "pass rates exist. Failing the job (issue #711)."
+            )
+        elif (
+            unknown_dispositions
+            and not replay_failures
+            and not admission_skips
+            and not no_assessments
+        ):
+            cause = (
+                "Every harness run left a materially relevant question "
+                "unresolved; no pass rates exist. Failing the job (issue #711)."
             )
         else:
             cause = (

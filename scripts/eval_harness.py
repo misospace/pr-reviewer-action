@@ -124,6 +124,11 @@ ASSESSMENT_COMPLETED = "completed"
 ASSESSMENT_FAILED = "failed"
 ASSESSMENT_ADMISSION_SKIP = "admission_skip"
 ASSESSMENT_NO_ASSESSMENT = "no_assessment"
+# The runtime's own `partial` projection (`reviewResultFromDisposition`): the
+# review ran but left a materially relevant question unresolved
+# (`incomplete` / `material_unknown`), so it never answers the binary verdict
+# question. Disclosed in its own bucket, never graded.
+ASSESSMENT_UNKNOWN_DISPOSITION = "unknown_disposition"
 
 # The engine marker BOTH model-failure notices write
 # (src/prompt/failure.ts `MODEL_UNAVAILABLE_ENGINE`). Its presence means the
@@ -771,7 +776,10 @@ def classify_run_assessment(run: ReviewRun) -> str:
         assessment;
       - ``no_assessment`` — the pipeline finished but abstained: the
         model-unavailable notice, a degraded no-evidence verdict, a run with no
-        usable verdict, or an unreadable disposition.
+        usable verdict, or an unreadable disposition;
+      - ``unknown_disposition`` — the review ran but left a materially
+        relevant question unresolved (`incomplete` under
+        `material_unknown`).
 
     The artifact verdict is never the authority on this, because an abstention
     still writes one: both notices the runtime emits (the availability notice
@@ -782,10 +790,15 @@ def classify_run_assessment(run: ReviewRun) -> str:
     notice's own engine marker (#1678) vetoes the case the disposition alone
     cannot name — an `incomplete` disposition over a contract failure.
 
-    An `incomplete` disposition is otherwise a COMPLETED assessment: the review
-    ran and answered, and what it withheld (a material unknown, or a
-    certification gate such as a non-verdict-bearing publish mode) rides with
-    the run's own disposition fields.
+    The disposition's REASON decides the `incomplete` split, mirroring the
+    runtime's own metadata projection (`reviewResultFromDisposition`):
+    `approval_withheld` projects `clean` — the review completed and answered,
+    only a certification gate (a non-verdict-bearing publish mode) withheld
+    the native approval — so it is a COMPLETED assessment. `material_unknown`
+    projects `partial`, the same reading as `unavailable`: an unresolved
+    material question gave no categorical answer, so it never enters the
+    binary verdict agreement and is disclosed in its own bucket instead of
+    being graded as a hit or a miss.
     """
     if run.error:
         return ASSESSMENT_FAILED
@@ -796,11 +809,14 @@ def classify_run_assessment(run: ReviewRun) -> str:
     if MODEL_UNAVAILABLE_MARKER in run.model_used:
         return ASSESSMENT_NO_ASSESSMENT
     if run.disposition_kind is not None:
-        return (
-            ASSESSMENT_NO_ASSESSMENT
-            if run.disposition_kind == "unavailable"
-            else ASSESSMENT_COMPLETED
-        )
+        if run.disposition_kind == "unavailable":
+            return ASSESSMENT_NO_ASSESSMENT
+        if (
+            run.disposition_kind == "incomplete"
+            and run.disposition_reason == "material_unknown"
+        ):
+            return ASSESSMENT_UNKNOWN_DISPOSITION
+        return ASSESSMENT_COMPLETED
     # No disposition artifact (an older runtime or a stub orchestrator): the
     # artifact verdict is then the only evidence an answer exists at all.
     return (
@@ -2947,8 +2963,11 @@ def generate_report(
             "capability_failures": 0,
             # #1946: a run that finished without a gradeable review (a
             # model-unavailable notice, an unavailable disposition, an
-            # unreadable one) is neither successful nor an assertion miss.
+            # unreadable one) is neither successful nor an assertion miss;
+            # the runtime's `partial` projection (a material unknown left
+            # unresolved) gets its own bucket alongside it.
             "no_assessment": 0,
+            "unknown_dispositions": 0,
             # Capability checks (agentic-evidence-chain criterion). Counted only
             # for scenarios that declare expected_evidence; pass_rate is the
             # headline number for the home-ops#7462-style regression.
@@ -3029,6 +3048,12 @@ def generate_report(
                 # alone cannot see this; counting it successful would report
                 # a model-down sweep's "completed" runs as reviews.
                 mm["no_assessment"] += 1
+            elif classify_run_assessment(run) == ASSESSMENT_UNKNOWN_DISPOSITION:
+                # #1946: the review ran but left a material question
+                # unresolved (the runtime's `partial` projection) — it gave
+                # no categorical answer, so it is neither successful nor an
+                # assertion miss.
+                mm["unknown_dispositions"] += 1
             else:
                 mm["successful_runs"] += 1
                 mm["total_tokens_input"] += run.tokens_input
@@ -3262,16 +3287,23 @@ def generate_report(
             # (the pinned replay input never materialized);
             # `admission_skipped_runs` are runs the runtime refused to
             # review (no review, no error);
-            # `no_assessment_runs` are runs that finished but abstained
-            # (#1946), and `completed_runs` plus `errored_runs` plus
-            # `admission_skipped_runs` plus `no_assessment_runs` partitions
-            # `total_runs`;
+            # `no_assessment_runs` are runs that finished but abstained and
+            # `unknown_disposition_runs` are reviews that left a material
+            # question unresolved (#1946); completed + errored +
+            # admission-skipped + no-assessment + unknown-disposition
+            # partitions `total_runs`;
             # `assertion_failed_runs` are completed runs whose expected
             # evidence did not show up — the only counter that says anything
             # about review quality.
             "replay_failed_runs": replay_failed_runs,
             "admission_skipped_runs": admission_skipped_runs,
             "no_assessment_runs": no_assessment_runs,
+            "unknown_disposition_runs": sum(
+                1
+                for bm in results
+                for r in bm.runs
+                if classify_run_assessment(r) == ASSESSMENT_UNKNOWN_DISPOSITION
+            ),
             "assertion_failed_runs": sum(
                 mm["capability_failures"] for mm in mode_metrics.values()
             ),
@@ -3296,16 +3328,19 @@ def generate_report(
 def _new_real_pr_mode_summary() -> dict[str, Any]:
     # #1946: *_total counts ATTEMPTED runs, and every rate divides by the
     # GRADED side only. A run is graded when it produced a semantic assessment
-    # (classify_run_assessment); the three non-graded buckets — an operational
+    # (classify_run_assessment); the four non-graded buckets — an operational
     # failure (`*_failed`/`*_errors`), an admission skip (`*_admission_skips`),
-    # and a runtime abstention with no usable verdict (`*_no_assessment`) — stay
-    # visible in their own counters instead of diluting the rates.
+    # a runtime abstention with no usable verdict (`*_no_assessment`), and the
+    # runtime's `partial` projection with an unresolved material question
+    # (`*_unknown_dispositions`) — stay visible in their own counters instead
+    # of diluting the rates.
     return {
         "vulnerable_total": 0,
         "vulnerable_completed": 0,
         "vulnerable_failed": 0,
         "vulnerable_admission_skips": 0,
         "vulnerable_no_assessment": 0,
+        "vulnerable_unknown_dispositions": 0,
         "vulnerable_errors": 0,
         "vulnerable_timeouts": 0,
         "hits": 0,
@@ -3320,6 +3355,7 @@ def _new_real_pr_mode_summary() -> dict[str, Any]:
         "clean_failed": 0,
         "clean_admission_skips": 0,
         "clean_no_assessment": 0,
+        "clean_unknown_dispositions": 0,
         "clean_errors": 0,
         "clean_timeouts": 0,
         "any_finding_false_positives": 0,
@@ -3352,10 +3388,12 @@ def generate_real_pr_report(
     ``clean_completed``), where completed means the run produced a semantic
     assessment the reviewer stands behind (``classify_run_assessment``): not an
     operational failure (``run.error``, a timeout included), not an admission
-    skip, and not a runtime abstention whose ``ai-output.json`` still carries a
-    notice verdict. Every non-graded attempt stays visible in its own
-    ``*_total`` / ``*_failed`` / ``*_errors`` / ``*_admission_skips`` /
-    ``*_no_assessment`` counters instead of diluting the rates or, worse,
+    skip, not a runtime abstention whose ``ai-output.json`` still carries a
+    notice verdict, and not the runtime's ``partial`` projection
+    (``incomplete``/``material_unknown``). Every non-graded attempt stays
+    visible in its own ``*_total`` / ``*_failed`` / ``*_errors`` /
+    ``*_admission_skips`` / ``*_no_assessment`` / ``*_unknown_dispositions``
+    counters instead of diluting the rates or, worse,
     answering for the reviewer (#1946). A zero completed denominator yields
     ``None``, never 0. The
     anchor-recall rates are LOCATION PROXIES: a hit proves a finding landed
@@ -3422,6 +3460,7 @@ def generate_real_pr_report(
                 "timeouts": 0,
                 "admission_skips": 0,
                 "no_assessment": 0,
+                "unknown_dispositions": 0,
             }
             if kind == "vulnerable":
                 agg.update(hits=0, file_only_hits=0, request_changes=0)
@@ -3443,6 +3482,9 @@ def generate_real_pr_report(
                     elif assessment == ASSESSMENT_NO_ASSESSMENT:
                         mm["vulnerable_no_assessment"] += 1
                         agg["no_assessment"] += 1
+                    elif assessment == ASSESSMENT_UNKNOWN_DISPOSITION:
+                        mm["vulnerable_unknown_dispositions"] += 1
+                        agg["unknown_dispositions"] += 1
                     else:
                         # Only a graded run moves a numerator: its findings and
                         # its verdict are the reviewer's real answer.
@@ -3476,6 +3518,9 @@ def generate_real_pr_report(
                     elif assessment == ASSESSMENT_NO_ASSESSMENT:
                         mm["clean_no_assessment"] += 1
                         agg["no_assessment"] += 1
+                    elif assessment == ASSESSMENT_UNKNOWN_DISPOSITION:
+                        mm["clean_unknown_dispositions"] += 1
+                        agg["unknown_dispositions"] += 1
                     else:
                         mm["clean_completed"] += 1
                         if score["false_positive"]:
@@ -3550,14 +3595,15 @@ def generate_real_pr_report(
             "clean_scenarios": sum(1 for s, _ in scenario_runs if s.expected_clean),
             "total_runs": total_runs,
             # #1946: `completed_runs` counts GRADED assessments only, and the
-            # other three buckets of the same total are counted by name — they
-            # are no longer folded into "completed" (an admission skip) or into
-            # "errored" (an abstention), so `errored_runs` is no longer
-            # `total_runs - completed_runs`.
+            # other four buckets of the same total are counted by name — they
+            # are no longer folded into "completed" (an admission skip, or a
+            # material unknown) or into "errored" (an abstention), so
+            # `errored_runs` is no longer `total_runs - completed_runs`.
             "completed_runs": assessments.count(ASSESSMENT_COMPLETED),
             "errored_runs": assessments.count(ASSESSMENT_FAILED),
             "admission_skipped_runs": assessments.count(ASSESSMENT_ADMISSION_SKIP),
             "no_assessment_runs": assessments.count(ASSESSMENT_NO_ASSESSMENT),
+            "unknown_disposition_runs": assessments.count(ASSESSMENT_UNKNOWN_DISPOSITION),
             # #875 A/B provenance (same key as the fixture-corpus report):
             # which equivalent-paths arm produced this report.
             "equivalent_paths": equivalent_paths,
@@ -4248,6 +4294,8 @@ def _main_real_pr_corpus(args: argparse.Namespace) -> int:
             cause = "every run was refused by the runtime's admission gate"
         elif _all_of("no_assessment_runs"):
             cause = "every run abstained without a usable verdict"
+        elif _all_of("unknown_disposition_runs"):
+            cause = "every run left a materially relevant question unresolved"
         else:
             cause = "no run produced a gradeable semantic assessment"
         print(
@@ -4529,12 +4577,18 @@ def main() -> int:
         replay_failures = report["metadata"].get("replay_failed_runs", 0)
         admission_skips = report["metadata"].get("admission_skipped_runs", 0)
         no_assessments = report["metadata"].get("no_assessment_runs", 0)
+        unknown_dispositions = report["metadata"].get("unknown_disposition_runs", 0)
         if isinstance(replay_failures, int) and replay_failures == total_runs:
             cause = "every run failed to materialize its pinned replay input"
         elif isinstance(admission_skips, int) and admission_skips == total_runs:
             cause = "every run was refused by the runtime's admission gate"
         elif isinstance(no_assessments, int) and no_assessments == total_runs:
             cause = "every run abstained without a gradeable review (#1946)"
+        elif (
+            isinstance(unknown_dispositions, int)
+            and unknown_dispositions == total_runs
+        ):
+            cause = "every run left a materially relevant question unresolved (#1946)"
         else:
             cause = "every run errored"
         print(

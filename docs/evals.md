@@ -88,10 +88,13 @@ The `eval-harness` workflow has two triggers:
   `both`, default `false` — the deep-review specialist A/B; absent inputs,
   i.e. the scheduled run, default to standard-only), `telemetry-issue`
   (default `1801` — the issue that receives the weekly summary).
-- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`, with 3
-  runs per mode (the dispatch input defaults to 10; the scheduled sample is
-  right-sized to what serial local reviews can finish inside the job —
-  #1946). The scheduled run additionally posts a Markdown summary to
+- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`, with the
+  sample capped at 3 runs per mode (the dispatch input defaults to 10).
+  The cap shrinks the planned sweep to 24 reviews so more of them fit the
+  job-relative budget; it does not claim they all do — the budget stops
+  launching early and reports the shortfall as partial coverage, and the
+  first sweeps' measured runtimes show how many actually fit (#1946). The
+  scheduled run additionally posts a Markdown summary to
   `GITHUB_STEP_SUMMARY` and as a comment on the tracker issue, so
   regressions are discoverable from the issue tracker. The tracker is issue
   #1801. Issue #472 opened the workflow and closed in August 2026, so it
@@ -460,7 +463,7 @@ the release; inspect the artifact, reproduce locally with the command
 above, then fix the prompt or routing regression in the action before
 re-running.
 
-The report separates four ways a run can fail (#1799, #1946):
+The report separates five ways a run can say nothing or something (#1799, #1946):
 
 - A replay failure means the pinned replay input did not materialize. The
   reviewer never saw the scenario, so the run says nothing about review
@@ -470,17 +473,23 @@ The report separates four ways a run can fail (#1799, #1946):
 - A no-assessment run finished but abstained: a model-unavailable notice, an
   `unavailable` disposition, or an unreadable one left nothing a scorer may
   read as a review. It is neither successful nor an assertion miss.
+- An unknown-disposition run reviewed but left a materially relevant question
+  unresolved (`incomplete` under `material_unknown` — the runtime's own
+  `partial` projection). It answered no verdict question, so it is neither
+  successful nor an assertion miss.
 - An assertion failure means the run reviewed the scenario and the expected
   evidence did not show up. Only this failure tracks review quality.
 
 The counters live in `metadata.replay_failed_runs`,
-`metadata.admission_skipped_runs`, `metadata.no_assessment_runs`, and
-`metadata.assertion_failed_runs`. Each mode block carries `replay_failures`,
-`admission_skips`, `no_assessment`, and `capability_failures`. A run that the
-gate refused, and a run that only produced an abstention notice, never counts
-as a completed run (`metadata.completed_runs` uses the same disposition-aware
-classifier as the real-PR report), so a sweep that reviewed nothing fails the
-job instead of publishing a healthy partial pass rate.
+`metadata.admission_skipped_runs`, `metadata.no_assessment_runs`,
+`metadata.unknown_disposition_runs`, and `metadata.assertion_failed_runs`.
+Each mode block carries `replay_failures`, `admission_skips`, `no_assessment`,
+`unknown_dispositions`, and `capability_failures`. A run that the gate
+refused, a run that only produced an abstention notice, and a run whose
+disposition left a material question unresolved never count as completed
+(`metadata.completed_runs` uses the same disposition-aware classifier as the
+real-PR report), so a sweep that reviewed nothing fails the job instead of
+publishing a healthy partial pass rate.
 
 ## Specialist corpus & deep A/B
 
@@ -722,14 +731,20 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
 - Rates divide by **graded** runs only (`vulnerable_completed` /
   `clean_completed`); `vulnerable_total` / `clean_total` keep counting
   attempts. A run is graded only when it produced a semantic assessment the
-  reviewer stands behind (`classify_run_assessment`); the three ways an attempt
+  reviewer stands behind (`classify_run_assessment`); the four ways an attempt
   can say nothing about review quality each keep their own counters:
   `*_failed` / `*_errors` / `*_timeouts` for an operational failure,
   `*_admission_skips` for a run the runtime refused to review (it reports no
-  error, so an error check alone cannot separate it from an assessment), and
-  `*_no_assessment` for a run that finished but abstained. `metadata` carries
-  the same four buckets as `completed_runs`, `errored_runs`,
-  `admission_skipped_runs` and `no_assessment_runs`, which partition
+  error, so an error check alone cannot separate it from an assessment),
+  `*_no_assessment` for a run that finished but abstained, and
+  `*_unknown_dispositions` for the runtime's `partial` projection
+  (`incomplete`/`material_unknown`: the review left a materially relevant
+  question unresolved, so it answered neither side of the binary verdict
+  question). `incomplete/approval_withheld` — completed and answered, with
+  only a certification gate withholding the native approval — stays graded,
+  matching the runtime's `clean` projection for it. `metadata` carries the
+  same buckets as `completed_runs`, `errored_runs`, `admission_skipped_runs`,
+  `no_assessment_runs` and `unknown_disposition_runs`, which partition
   `total_runs`. A rate whose completed denominator is zero is `null`, never 0,
   and the CLI fails the run when nothing was graded — naming the cause the way
   the fixture path does (#1799).
@@ -739,14 +754,18 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   `request_changes` step verdict whose disposition says no review was produced,
   so counting it would credit a never-reviewed vulnerable PR with a
   `request_changes` catch and let a never-reviewed control PR answer as a clean
-  pass. Kind `unavailable` (and a missing or incoherent disposition record) is
-  therefore never graded; kind `incomplete` **is** — the review ran and
-  answered, and what it withheld (a material unknown, or a certification gate
-  such as a non-verdict-bearing publish mode) is disclosed with the run's own
-  `disposition_kind` / `disposition_reason`. A notice is also refused by its
-  own engine marker, so the case the disposition alone cannot name (a
-  closing-contract failure settling as `incomplete`) stays ungraded, and so does
-  one from a runtime old enough to write no disposition artifact at all.
+   pass. Kind `unavailable` (and a missing or incoherent disposition record) is
+   therefore never graded. Kind `incomplete` splits on its reason, mirroring
+   the runtime's own metadata projection (`reviewResultFromDisposition`):
+   `approval_withheld` projects `clean` — the review ran and answered, only a
+   certification gate (such as a non-verdict-bearing publish mode) withheld
+   the native approval — so it **is** graded; `material_unknown` projects
+   `partial`, the same reading as `unavailable`, so the run answered no
+   verdict question and lands in `*_unknown_dispositions` instead of being
+   graded as a hit or a miss. A notice is also refused by its
+   own engine marker, so the case the disposition alone cannot name (a
+   closing-contract failure settling as `incomplete`) stays ungraded, and so does
+   one from a runtime old enough to write no disposition artifact at all.
   The recall-style rates are named for what they measure:
   `anchor_recall_strict`, `anchor_recall_file_level`, and
   `anchor_recall_major_blocker` (each over completed vulnerable runs).
@@ -757,7 +776,8 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   together with the anchor recall and the FP rate instead of trading off
   against them silently.
 - Each recorded run's `score` block carries its `assessment` bucket
-  (`completed` / `failed` / `admission_skip` / `no_assessment`), so a non-graded
+  (`completed` / `failed` / `admission_skip` / `no_assessment` /
+  `unknown_disposition`), so a non-graded
   run's hit/verdict fields stay readable as raw artifact evidence while being
   visibly excluded from every rate.
 - Vulnerable scenario entries carry an `adjudication` block (`fixing_pr`,

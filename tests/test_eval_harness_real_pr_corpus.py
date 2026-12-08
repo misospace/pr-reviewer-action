@@ -668,6 +668,36 @@ class TestDecisionQualityNegativeControls:
         ])
         assert _main_real_pr_corpus(args) == 1
 
+    def test_all_material_unknown_sweep_exits_1_naming_the_cause(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """Nothing graded because every review left a material question
+        unresolved: the guard fails, and it names that cause."""
+        corpus_file = tmp_path / "corpus.json"
+        corpus_file.write_text(json.dumps({
+            "real_pr_corpus": {
+                "vulnerable": [],
+                "clean": [{
+                    "id": "c1", "repo_full_name": "acme/repo", "number": 2,
+                    "head_sha": GOOD_SHA, "expected_clean": True,
+                }],
+            }
+        }), encoding="utf-8")
+        monkeypatch.setattr(
+            "eval_harness.run_review_for_pr",
+            lambda pr_entry, mode, work_dir, model_config, **kwargs: ReviewRun(
+                mode=mode, pr_number=pr_entry["number"],
+                repo_full_name=pr_entry["repo_full_name"], verdict="approve",
+                disposition_kind="incomplete",
+                disposition_reason="material_unknown",
+            ),
+        )
+        args = build_parser().parse_args([
+            "--corpus", str(corpus_file), "--modes", "tools_off",
+        ])
+        assert _main_real_pr_corpus(args) == 1
+        assert "materially relevant question" in capsys.readouterr().err
+
     def test_adjudication_surfaces_fixing_pr_and_confidence(self):
         fixing_pr = {"number": 99, "sha": "c" * 40, "title": "fix it"}
         vuln = self._vuln(raw={"fixing_pr": fixing_pr, "confidence": "high"})
@@ -778,9 +808,10 @@ class TestGradedAssessmentBuckets:
         assert mm["clean_completed"] == 0
 
     def test_incomplete_disposition_is_a_completed_assessment(self):
-        # The review ran and answered; what it withheld (a certification gate
-        # such as a non-verdict-bearing publish mode, or a material unknown)
-        # rides with the run instead of silently shrinking the sample.
+        # incomplete/approval_withheld projects `clean`
+        # (reviewResultFromDisposition): the review ran and answered, only a
+        # certification gate (a non-verdict-bearing publish mode) withheld the
+        # native approval. Grading it keeps the clean sample whole.
         withheld = _run(
             verdict="approve", disposition_kind="incomplete",
             disposition_reason="approval_withheld",
@@ -794,14 +825,63 @@ class TestGradedAssessmentBuckets:
         assert run_out["disposition_kind"] == "incomplete"
         assert run_out["disposition_reason"] == "approval_withheld"
 
-    def test_incomplete_material_unknown_on_vulnerable_pr_stays_a_measured_miss(self):
-        withheld = _run(
+    def test_material_unknown_vulnerable_pr_is_its_own_bucket_not_a_miss(self):
+        # incomplete/material_unknown is the runtime's own `partial`
+        # projection — the same reading as `unavailable`. The review asked a
+        # question instead of answering, so it must not be graded as a miss
+        # nor dilute the recall denominator; it is disclosed by name.
+        unknown = _run(
             [], verdict="approve", disposition_kind="incomplete",
             disposition_reason="material_unknown",
         )
-        mm = self._mode([(self._vuln(), {"tools_off": withheld})])
-        assert mm["vulnerable_completed"] == 1
-        assert mm["anchor_recall_strict"] == 0.0
+        assert classify_run_assessment(unknown) == "unknown_disposition"
+        report = generate_real_pr_report([(self._vuln(), {"tools_off": unknown})])
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_total"] == 1
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_unknown_dispositions"] == 1
+        assert mm["vulnerable_no_assessment"] == 0
+        assert mm["anchor_recall_strict"] is None
+        assert mm["verdict_agreement_rate"] is None
+        meta = report["metadata"]
+        assert meta["completed_runs"] == 0
+        assert meta["unknown_disposition_runs"] == 1
+
+    def test_material_unknown_clean_pr_is_not_a_correct_answer(self):
+        unknown = _run(
+            [], verdict="approve", disposition_kind="incomplete",
+            disposition_reason="material_unknown",
+        )
+        report = generate_real_pr_report([(self._clean(), {"tools_off": unknown})])
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["clean_total"] == 1
+        assert mm["clean_completed"] == 0
+        assert mm["clean_unknown_dispositions"] == 1
+        assert mm["false_positive_rate"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_five_buckets_partition_total_runs(self):
+        mixed = {
+            "tools_off": [
+                _run(verdict="approve"),
+                _run(verdict="boom", error="x"),
+                _admission_skip(),
+                _notice_run(),
+                _run(verdict="approve", disposition_kind="incomplete",
+                     disposition_reason="material_unknown"),
+            ],
+        }
+        meta = generate_real_pr_report([(self._clean(), mixed)])["metadata"]
+        assert meta["total_runs"] == 5
+        buckets = (
+            meta["completed_runs"]
+            + meta["errored_runs"]
+            + meta["admission_skipped_runs"]
+            + meta["no_assessment_runs"]
+            + meta["unknown_disposition_runs"]
+        )
+        assert buckets == meta["total_runs"]
+        assert meta["unknown_disposition_runs"] == 1
 
     def test_errored_run_carrying_artifact_findings_contributes_no_numerator(self):
         defect_run = _run(
@@ -1754,6 +1834,7 @@ class TestGenerateRealPRReportRunsPerMode:
         assert entry["runs_aggregate"]["tools_off"] == {
             "runs": 3, "errors": 1, "timeouts": 0,
             "admission_skips": 0, "no_assessment": 0,
+            "unknown_dispositions": 0,
             "hits": 1, "file_only_hits": 1, "request_changes": 1,
         }
 

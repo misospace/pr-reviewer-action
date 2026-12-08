@@ -325,6 +325,30 @@ class TestAllErrored:
         assert "Every harness run errored" not in body
         assert "- **No-assessment runs:** 3 run(s)" in body
 
+    def test_material_unknown_sweep_names_the_question(self):
+        """The runtime's `partial` projection is disclosed by name and fails
+        the sweep, never counted completed nor claimed to have errored."""
+        unknowns = [
+            ReviewRun(
+                mode="native_loop", pr_number=7462,
+                repo_full_name="joryirving/home-ops",
+                verdict="approve", disposition_kind="incomplete",
+                disposition_reason="material_unknown",
+            )
+            for _ in range(2)
+        ]
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=unknowns)],
+            _agentic_corpus(),
+        )
+
+        assert all_runs_errored(report) is True
+        body = render_weekly_summary(report, STAMP)
+        assert "materially relevant question unresolved" in body
+        assert "Every harness run errored" not in body
+        assert "- **Unknown dispositions:** 2 run(s)" in body
+
     def test_partial_failure_is_not_all_errored(self):
         runs = [_chained_run(), _chained_run()]
         bad = _chained_run()

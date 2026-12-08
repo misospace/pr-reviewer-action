@@ -715,6 +715,33 @@ class TestCompletedRunCounts:
         assert report["metadata"]["completed_runs"] == 1
         assert report["metadata"]["errored_runs"] == 1
 
+    def test_material_unknown_run_gets_its_own_bucket(self):
+        """The runtime's `partial` projection (incomplete/material_unknown)
+        answers no verdict question: not successful, not completed, not an
+        assertion failure — disclosed by name."""
+        corpus = BenchmarkCorpus(prs=[{
+            "number": 1,
+            "repo_full_name": "test/repo",
+            "url": "https://github.com/test/repo/pull/1",
+            "known_findings": [],
+        }])
+        unknown = ReviewRun(
+            mode="tools_off", pr_number=1, repo_full_name="test/repo",
+            verdict="approve", disposition_kind="incomplete",
+            disposition_reason="material_unknown",
+        )
+        report = generate_report(
+            [BenchmarkResult(pr_number=1, repo_full_name="test/repo",
+                             runs=[unknown])],
+            corpus,
+        )
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["unknown_disposition_runs"] == 1
+        block = report["mode_summary"]["tools_off"]
+        assert block["unknown_dispositions"] == 1
+        assert block["successful_runs"] == 0
+        assert block["no_assessment"] == 0
+
     def test_notice_run_is_not_completed_but_no_assessment(self):
         """#1946: a no-error run that produced no review (neither a verdict
         nor a disposition) is disclosed as no-assessment, never completed."""
@@ -790,6 +817,13 @@ class TestMainExitCode:
                     verdict="request_changes",
                     model_used="model@https://infer.local (openai) (model unavailable)",
                 )
+            if outcome == "unknown":
+                return ReviewRun(
+                    mode=mode, pr_number=pr["number"],
+                    repo_full_name=pr["repo_full_name"],
+                    verdict="approve", disposition_kind="incomplete",
+                    disposition_reason="material_unknown",
+                )
             return ReviewRun(
                 mode=mode, pr_number=pr["number"], repo_full_name=pr["repo_full_name"],
                 error=outcome, verdict=None if outcome else "approve",
@@ -844,6 +878,17 @@ class TestMainExitCode:
         report = json.loads(output_path.read_text(encoding="utf-8"))
         assert report["metadata"]["completed_runs"] == 0
         assert report["metadata"]["no_assessment_runs"] == 2
+
+    def test_all_material_unknowns_fail_naming_the_cause(self, monkeypatch, tmp_path, capsys):
+        exit_code, output_path = self._run_main(
+            monkeypatch, tmp_path, ["unknown", "unknown"]
+        )
+        assert exit_code == 1
+        err = capsys.readouterr().err
+        assert "materially relevant question" in err
+        assert "every run errored" not in err
+        report = json.loads(output_path.read_text(encoding="utf-8"))
+        assert report["metadata"]["unknown_disposition_runs"] == 2
 
 
 if __name__ == "__main__":
