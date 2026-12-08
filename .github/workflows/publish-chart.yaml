@@ -173,6 +173,13 @@ jobs:
             echo "expected /tmp/charts/pr-reviewer-${CHART_VERSION}.tgz was not produced" >&2
             exit 1
           }
+          # #1912: the chart is a distribution artifact and must carry the
+          # third-party notices, so verify they are actually inside the package
+          # operators install rather than only present in the source tree.
+          tar tzf "/tmp/charts/pr-reviewer-${CHART_VERSION}.tgz" | grep -F 'pr-reviewer/THIRD-PARTY-NOTICES' > /dev/null || {
+            echo "packaged chart is missing THIRD-PARTY-NOTICES (#1912)" >&2
+            exit 1
+          }
 
       - name: Log in to GHCR
         env:
@@ -290,6 +297,12 @@ jobs:
           chart_version="$(awk '/^version:/ { gsub(/"/, "", $2); print $2; exit }' deploy/charts/pr-reviewer/Chart.yaml)"
           [ -f "/tmp/charts/pr-reviewer-${chart_version}.tgz" ] || {
             echo "expected /tmp/charts/pr-reviewer-${chart_version}.tgz was not produced" >&2
+            exit 1
+          }
+          # #1912: the PR path asserts the same packaging contract the release
+          # publish enforces, so a notices regression fails before merge.
+          tar tzf "/tmp/charts/pr-reviewer-${chart_version}.tgz" | grep -F 'pr-reviewer/THIRD-PARTY-NOTICES' > /dev/null || {
+            echo "packaged chart is missing THIRD-PARTY-NOTICES (#1912)" >&2
             exit 1
           }
           echo "packaged /tmp/charts/pr-reviewer-${chart_version}.tgz (validation only; nothing was pushed)"

@@ -66,6 +66,10 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY LICENSE NOTICE /usr/share/doc/pr-reviewer-action/
 COPY LICENSES/MIT.txt /usr/share/doc/pr-reviewer-action/LICENSES/MIT.txt
+# #1912: third-party notices for the dependencies bundled into dist/index.js.
+# This COPY is in the shared runtime base, so both the controller and worker
+# targets carry the same notices.
+COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES
 
 # The bundle is self-contained (pg is compiled in); no node_modules.
 COPY --from=build /build/dist/index.js /app/dist/index.js
