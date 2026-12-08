@@ -29,6 +29,13 @@ chart-injected objects and library-rendered objects never diverge).
 The chart's fully-qualified resource name (mirrors the common library's
 fullname logic: overrides win, then release-name containment, then
 release-chart).
+
+Lowercased to match bjw-s.common.lib.determineResourceNameFromValues, which
+lowercases every object name it renders. Every name derived here must carry the
+same normalization: an uppercase controller.fullnameOverride is not rejected by
+Helm, and an un-normalized name here desyncs the chart-injected objects (worker
+RBAC Role/RoleBinding subjects, Secret mounts) from the library-rendered ones —
+so the helper, not each caller, owns the lowercase rule.
 */}}
 {{- define "pr-reviewer.fullname" -}}
 {{- $name := include "pr-reviewer.name" . -}}
@@ -40,12 +47,14 @@ release-chart).
 {{- $fullname = printf "%s-%s" .Release.Name $name -}}
 {{- end -}}
 {{- end -}}
-{{- $fullname | trunc 63 | trimSuffix "-" -}}
+{{- $fullname | trunc 63 | trimSuffix "-" | lower -}}
 {{- end -}}
 
 {{/*
 Fully-qualified resource name computed from explicit parts (for custom
-templates that render outside the component-scoped context).
+templates that render outside the component-scoped context). Lowercased by the
+same rule as pr-reviewer.fullname so the RBAC/Service names these templates
+emit match the common-library-derived controller names (#1807).
 */}}
 {{- define "pr-reviewer.resource-fullname" -}}
 {{- $name := index . "nameOverride" | default (index . "chartName") -}}
@@ -59,7 +68,7 @@ templates that render outside the component-scoped context).
 {{- $fullname = printf "%s-%s" $releaseName $name -}}
 {{- end -}}
 {{- end -}}
-{{- $fullname | trunc 63 | trimSuffix "-" -}}
+{{- $fullname | trunc 63 | trimSuffix "-" | lower -}}
 {{- end -}}
 
 {{/*
@@ -140,7 +149,7 @@ Secret material uses secretKeyRef. */}}
 {{- $kubeExecutor := index . "workerExecutorKubernetes" -}}
 {{- $sharedVolumesJson := index . "sharedVolumesJson" | default "" -}}
 {{- $v := $ctx.Values -}}
-{{- $fullname := include "pr-reviewer.fullname" $ctx | lower -}}
+{{- $fullname := include "pr-reviewer.fullname" $ctx -}}
 - name: PR_REVIEWER_INSTANCE_CONFIG
   value: /config/instance-config.yaml
 {{- if $kubeExecutor }}
@@ -362,7 +371,7 @@ readiness:
 {{- if and $std.enabled (regexMatch "//" $intakePath) -}}{{ fail "webhook.path must not contain empty path segments (//): PathPrefix matching splits on '/', so //hook never matches /hook and the rendered intake rule would be silently dead" }}{{- end -}}
 {{- if and $std.enabled (regexMatch "(^|/)\\.\\.?(/|$)" $intakePath) -}}{{ fail "webhook.path must not contain dot segments (. or ..): normalizing infrastructure rewrites such request paths before matching, so the rendered intake rule would be silently dead" }}{{- end -}}
 {{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride) -}}
-{{- dict "enabled" ($std.enabled | default false) "port" ($advanced.port | default 8080) "path" $intakePath "secretRefName" ($std.existingSecret | default "") "secretRefKey" "webhook-secret" "inlineSecret" ($std.secret | default "") "serviceName" (printf "%s-webhook" $fullname | lower) | toYaml -}}
+{{- dict "enabled" ($std.enabled | default false) "port" ($advanced.port | default 8080) "path" $intakePath "secretRefName" ($std.existingSecret | default "") "secretRefKey" "webhook-secret" "inlineSecret" ($std.secret | default "") "serviceName" (printf "%s-webhook" $fullname) | toYaml -}}
 {{- end -}}
 
 {{- define "pr-reviewer.std.admin" -}}
@@ -388,7 +397,7 @@ readiness:
 {{- if and $std.enabled $std.existingSecret $std.secret -}}{{ fail "dashboard.existingSecret and dashboard.secret are mutually exclusive" }}{{- end -}}
 {{- if and $std.enabled (not .Values.controller.enabled) -}}{{ fail "dashboard.enabled requires controller.enabled" }}{{- end -}}
 {{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride) -}}
-{{- dict "enabled" ($std.enabled | default false) "dashboard" ($std.enabled | default false) "port" ($advanced.port | default 8081) "tokenRefName" ($std.existingSecret | default "") "tokenRefKey" "token" "inlineToken" ($std.secret | default "") "serviceName" (printf "%s-admin" $fullname | lower) "authMode" "token" | toYaml -}}
+{{- dict "enabled" ($std.enabled | default false) "dashboard" ($std.enabled | default false) "port" ($advanced.port | default 8081) "tokenRefName" ($std.existingSecret | default "") "tokenRefKey" "token" "inlineToken" ($std.secret | default "") "serviceName" (printf "%s-admin" $fullname) "authMode" "token" | toYaml -}}
 {{- end -}}
 
 {{- define "pr-reviewer.std.route" -}}
@@ -732,7 +741,7 @@ dict "ctx" <component context> "root" <chart root>
 {{- $kubeExecutor := index . "workerExecutorKubernetes" -}}
 {{- $workerExecutor := index . "workerExecutor" -}}
 {{- $v := $ctx.Values -}}
-{{- $fullname := include "pr-reviewer.fullname" $ctx | lower -}}
+{{- $fullname := include "pr-reviewer.fullname" $ctx -}}
 {{- $stdWebhook := include "pr-reviewer.std.webhook" $root | fromYaml -}}
 {{- $stdAdmin := include "pr-reviewer.std.admin" $root | fromYaml -}}
 {{- if $stdWebhook.enabled -}}

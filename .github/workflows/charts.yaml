@@ -722,6 +722,40 @@ jobs:
             exit 1
           fi
 
+      - name: Render (uppercase controller.fullnameOverride #1807)
+        run: |
+          set -euo pipefail
+          # The common library lowercases every object name it renders
+          # (bjw-s.common.lib.determineResourceNameFromValues), but Helm does
+          # not validate controller.fullnameOverride, so every chart-derived
+          # name must carry the same lowercase rule. Without it worker-rbac
+          # emits an uppercase (API-rejected) Role/RoleBinding and a subject
+          # that no longer names the lowercased controller ServiceAccount, and
+          # the instance-config Secret drifts from the Secret the pod mounts.
+          github_example=deploy/charts/pr-reviewer/examples/values-kubernetes-executor.yaml
+          helm template pr-reviewer deploy/charts/pr-reviewer \
+            --namespace pr-reviewer -f "$github_example" \
+            --set controller.fullnameOverride=UpperCtrl \
+            > /var/tmp/render-uppercase-override.yaml
+          # No derived object name may retain the uppercase spelling.
+          if grep -n "UpperCtrl" /var/tmp/render-uppercase-override.yaml; then
+            echo "::error::uppercase controller.fullnameOverride leaked into rendered object names" >&2
+            exit 1
+          fi
+          # The RoleBinding subject must name the ServiceAccount the library
+          # actually rendered; both are the lowercased fullname.
+          sa_name="$(awk 'BEGIN{RS="---"} /# Source: pr-reviewer\/templates\/controller\.yaml/{n=split($0,L,"\n");isSA=0;for(i=1;i<=n;i++)if(L[i]=="kind: ServiceAccount")isSA=1;if(isSA){for(i=1;i<=n;i++)if(L[i]~/^  name: /){sub(/^  name: /,"",L[i]);print L[i];exit}}}' /var/tmp/render-uppercase-override.yaml)"
+          subject_name="$(awk 'BEGIN{RS="---"} /# Source: pr-reviewer\/templates\/worker-rbac\.yaml/{n=split($0,L,"\n");isRB=0;for(i=1;i<=n;i++)if(L[i]=="kind: RoleBinding")isRB=1;if(isRB){s=0;c=0;for(i=1;i<=n;i++){if(L[i]=="subjects:")s=1;else if(s&&L[i]~/^  - kind: ServiceAccount/)c=1;else if(c&&L[i]~/^    name: /){sub(/^    name: /,"",L[i]);print L[i];exit}}}}' /var/tmp/render-uppercase-override.yaml)"
+          if [ "$sa_name" != "upperctrl" ] || [ "$subject_name" != "upperctrl" ]; then
+            echo "::error::controller ServiceAccount and the worker RoleBinding subject must both be the lowercased fullname; got sa=$sa_name subject=$subject_name" >&2
+            exit 1
+          fi
+          # The worker RBAC objects and the instance-config Secret/its mount
+          # carry the lowercased fullname prefix.
+          grep -q 'name: upperctrl-worker-executor$' /var/tmp/render-uppercase-override.yaml
+          grep -q 'name: upperctrl-instance-config$' /var/tmp/render-uppercase-override.yaml
+          grep -q 'secretName: upperctrl-instance-config$' /var/tmp/render-uppercase-override.yaml
+
       - name: Render (worker model-endpoint egress #1709)
         run: |
           set -euo pipefail

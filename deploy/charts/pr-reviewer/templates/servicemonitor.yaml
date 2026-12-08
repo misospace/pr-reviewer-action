@@ -40,7 +40,7 @@ needed. The listener's ingress is still bounded by the NetworkPolicy.
   "releaseName" .Release.Name
   "chartName" .Chart.Name
   "nameOverride" .Values.controller.nameOverride
-  "fullnameOverride" .Values.controller.fullnameOverride) | lower }}
+  "fullnameOverride" .Values.controller.fullnameOverride) }}
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
