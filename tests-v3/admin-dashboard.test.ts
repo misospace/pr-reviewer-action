@@ -312,16 +312,40 @@ test("#1892: every request resolves under a path-prefixed deployment", async () 
 });
 
 test("#1892: the OIDC sign-in navigation stays under the deployment prefix", async () => {
-  const h = harness({
-    pathname: "/pr-reviewer/",
-    responses: {
-      "/pr-reviewer/auth/config": { status: 200, body: '{"mode":"oidc"}' },
-      "/pr-reviewer/auth/session": { status: 401, body: '{"authenticated":false}' },
-    },
-  });
-  await bootSettled(h);
-  await h.handlerForLabel("Sign in")!();
-  assert.equal(vm.runInContext("window.location.href", h.sandbox), "/pr-reviewer/auth/login");
+  // A document path starting "//" is a network-path reference: the collapsed
+  // base must keep even this navigation on the deployment's own origin.
+  for (const [pathname, prefix] of [["/pr-reviewer/", "/pr-reviewer"], ["//evil.example/dashboard", "/evil.example"]] as const) {
+    const h = harness({
+      pathname,
+      responses: {
+        [prefix + "/auth/config"]: { status: 200, body: '{"mode":"oidc"}' },
+        [prefix + "/auth/session"]: { status: 401, body: '{"authenticated":false}' },
+      },
+    });
+    await bootSettled(h);
+    await h.handlerForLabel("Sign in")!();
+    assert.equal(vm.runInContext("window.location.href", h.sandbox), prefix + "/auth/login");
+  }
+});
+
+test("#1892: requests from a double-slash document path stay same-origin", async () => {
+  // The harness answers a fetch by exact path, so the expected paths prove
+  // the leading-slash collapse ran: an uncollapsed base would instead have
+  // issued protocol-relative "//evil.example/..." requests.
+  for (const [pathname, expected] of [["//evil.example/dashboard", "/evil.example/auth/config"], ["//", "/auth/config"]] as const) {
+    const h = harness({
+      pathname,
+      responses: {
+        "/evil.example/auth/config": { status: 200, body: '{"mode":"token"}' },
+        "/auth/config": { status: 200, body: '{"mode":"token"}' },
+      },
+    });
+    await bootSettled(h);
+    assert.deepEqual(h.paths, [expected], pathname);
+    for (const path of h.paths) {
+      assert.equal(new URL(path, "https://controller.example").origin, "https://controller.example", `${pathname}: ${path} escapes the origin`);
+    }
+  }
 });
 const MARKERS = [
   "<img src=x onerror=alert(1)>",

@@ -265,7 +265,11 @@ const DASHBOARD_JS = `"use strict";
   // behind a prefix-stripping ingress whose prefix the server never sees.
   // Every navigation and request is built on it, so a prefixed deployment
   // works end to end while the served shell stays a constant.
-  const BASE = window.location.pathname.replace(/[^/]*$/, "");
+  // Leading slashes are collapsed: a document path starting with two slashes
+  // is a network-path reference, and an uncollapsed base would resolve every
+  // BASE-relative URL against another origin. The CSP blocks the fetches; the
+  // sign-in navigation is the escape its guard cannot catch.
+  const BASE = window.location.pathname.replace(/[^/]*$/, "").replace(/^\\/+/, "/");
   let token = "";
   let authMode = "token";
   let csrfToken = "";

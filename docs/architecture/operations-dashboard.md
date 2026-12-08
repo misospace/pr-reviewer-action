@@ -125,6 +125,16 @@ document-relative for the same reason. The served bytes stay
 compile-time constants, so zero dynamic data and the CSP fence are
 untouched.
 
+The operator must route the prefix with its trailing slash
+(`/<prefix>/`). At a bare `/<prefix>` the client cannot tell the prefix
+from an ordinary path segment, so its requests resolve against the
+origin root; `controller-admin-api.md` states the same requirement for
+the OIDC redirect base. The client also collapses leading slashes in
+the derived base: a document URL like `https://host//<prefix>/dashboard`
+is a network-path reference to another host, and without the collapse
+every `BASE`-relative URL would leave the deployment's own origin
+instead of staying same-origin under the prefix.
+
 ## The CSP fence
 
 Every dashboard response carries:
