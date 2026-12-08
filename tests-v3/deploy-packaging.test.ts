@@ -1956,32 +1956,37 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
       `the ${target} build must pass the resolved SOURCE_SHA as GIT_REVISION`,
     );
   }
-  // #1910 review: wrong build-arg wiring must fail the publish RUN, not only
-  // show up in the summary text — a dedicated step reads the revision label
-  // back out of each freshly pushed image. It runs after every push and
-  // BEFORE the moving-ref writer, and consumes the resolver's per-target
-  // state so a #1741 resume never re-verifies a reused ref it did not push.
-  const labelStep = publish.steps.find((step) => (step.run ?? "").includes("buildx imagetools inspect"));
-  assert.ok(labelStep, "the publish job must verify the revision label of the images it pushed");
+  // #1910/#1939 review: wrong or missing build-arg wiring must fail the
+  // publish RUN on every attempt, not only show up in the summary text. A
+  // dedicated step re-reads the revision label of BOTH sha manifests —
+  // freshly pushed and reused on a resume alike — and runs after every push
+  // and BEFORE the moving-ref writer, so a rejected push cannot be promoted
+  // by a rerun.
+  const labelStep = publish.steps.find((step) =>
+    (step.run ?? "").includes("deploy/images/verify-sha-tag-revision.sh"),
+  );
+  assert.ok(labelStep, "the publish job must re-verify the revision label of both sha manifests");
   assert.deepEqual(labelStep.env, {
     GHCR_OWNER: "${{ env.GHCR_OWNER }}",
     SOURCE_SHA: "${{ env.SOURCE_SHA }}",
-    CONTROLLER_STATE: "${{ steps.sha_state.outputs.controller_state }}",
-    WORKER_STATE: "${{ steps.sha_state.outputs.worker_state }}",
   });
-  const labelRun = labelStep.run ?? "";
+  assert.equal(labelStep.if, undefined, "the label check must run for reused and freshly pushed targets alike");
+  const verifyScript = read("deploy/images/verify-sha-tag-revision.sh");
   assert.match(
-    labelRun,
+    verifyScript,
     /--format '\{\{ index \.Image\.Config\.Labels "org\.opencontainers\.image\.revision" \}\}'/,
-    "the label check must read the OCI revision label from the pushed manifest config",
+    "the label check must read the OCI revision label from the manifest config",
+  );
+  assert.doesNotMatch(
+    verifyScript,
+    /_STATE|return 0/,
+    "the label check must not skip a target based on its resolved state",
   );
   for (const target of ["controller", "worker"]) {
     assert.match(
-      labelRun,
-      new RegExp(
-        `"ghcr\\.io/\\$\\{GHCR_OWNER\\}/pr-reviewer-${target}:sha-\\$\\{SOURCE_SHA\\}" "\\$${target.toUpperCase()}_STATE"`,
-      ),
-      `the label check must inspect the freshly pushed ${target} sha ref, gated on its resolved state`,
+      verifyScript,
+      new RegExp(`verify_target ${target}`),
+      `the label check must verify the ${target} sha ref`,
     );
   }
   assert.ok(
@@ -2047,22 +2052,24 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
     /org\.opencontainers\.image\.revision=\$\{SOURCE_SHA\}/,
     "the summary must state the OCI revision label binding (#1910)",
   );
-  // #1939 review: the readback skips reused targets, so the label claim must
-  // cover only what this run pushed and verified — never an unconditional
-  // "both images" that a resume run of a legacy pair would overstate.
-  assert.doesNotMatch(summaryBlock, /Both images carry the OCI label/);
-  for (const target of ["CONTROLLER", "WORKER"]) {
-    assert.match(
-      summaryStep,
-      new RegExp(`\\[ "\\$${target}_STATE" = "absent" \\] && VERIFIED=`),
-      `the summary's verified-label list must include ${target.toLowerCase()} only when this run pushed it`,
-    );
-  }
-  assert.match(summaryBlock, /if \[ -n "\$VERIFIED" \]/, "the label claim must fire only for verified targets");
+  // #1939 review: verification now covers reused manifests too, so the
+  // summary may state the binding for the whole pair — and must claim no
+  // ref went unchecked.
+  assert.doesNotMatch(summaryStep, /VERIFIED=/);
   assert.match(
     summaryBlock,
-    /Reused \$\{REUSED\} ref\(s\) were not re-read/,
-    "the summary must disclose reused refs the readback skipped",
+    /Both \\?`sha-\$\{SOURCE_SHA\}\\?` manifests were read back and carry the OCI label/,
+    "the summary must state the verified binding for both manifests",
+  );
+  assert.match(
+    summaryBlock,
+    /each reused manifest was re-read and verified/,
+    "the summary must state that reused manifests were verified, not assumed",
+  );
+  assert.doesNotMatch(
+    summaryBlock,
+    /not verified here/,
+    "the summary must not disclose an unverified reused ref: it is now checked",
   );
   for (const target of ["controller", "worker"]) {
     assert.match(
@@ -2540,6 +2547,207 @@ test("#1741 r2: only the run that still owns the moving-ref coordinate may retag
   assert.notEqual(bogus.status, 0, "a non-numeric PR ref refuses the run");
   assert.deepEqual(bogus.calls, [], "no registry write for an unresolvable coordinate");
   assert.deepEqual(bogus.apiCalls, [], "no API call for an unresolvable coordinate");
+});
+
+// #1910/#1939 review: a label gate that only inspects freshly pushed refs is
+// bypassable on resume — the first attempt pushes the mislabelled immutable
+// tag, fails the check, and the second attempt sees it as `present`. This
+// provider-free harness runs the real resolver, verifier and moving-ref
+// writer against a stubbed `docker`, so a rejected artifact can never be
+// promoted regardless of which attempt observes it.
+const VERIFY_REVISION = "deploy/images/verify-sha-tag-revision.sh";
+const REVISION_SOURCE_SHA = "f".repeat(40);
+const REVISION_WRONG_SHA = "1".repeat(40);
+
+function runPublishAttempt(options: {
+  controllerPresent: boolean;
+  workerPresent: boolean;
+  controllerRevision: "match" | "wrong" | "empty";
+  workerRevision: "match" | "wrong" | "empty";
+}): {
+  resolverStatus: number | null;
+  verifyStatus: number | null;
+  verifyOutput: string;
+  outputs: Record<string, string>;
+  aliasCalls: string[];
+} {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "revision-gate-"));
+  const callsFile = join(dir, "calls.txt");
+  const aliasFile = join(dir, "aliases.txt");
+  const apiCallsFile = join(dir, "api-calls.txt");
+  const outFile = join(dir, "github_output.txt");
+  const docker = join(dir, "docker");
+  writeFileSync(
+    docker,
+    [
+      "#!/usr/bin/env bash",
+      'printf "%s\\n" "$*" >> "$CALLS_FILE"',
+      'sub="$1"; shift',
+      'tag=""',
+      'for a in "$@"; do case "$a" in ghcr.io/*) tag="$a";; esac; done',
+      'case "$tag" in *pr-reviewer-worker*) which=worker;; *) which=controller;; esac',
+      'presence_var="${which^^}_PRESENCE"',
+      'revision_var="${which^^}_REVISION"',
+      'digest_var="${which^^}_DIGEST"',
+      'if [ "$sub" = "manifest" ]; then',
+      '  if [ "${!presence_var}" = "present" ]; then echo \'{"schemaVersion":2}\'; exit 0; fi',
+      '  echo "errors: MANIFEST_UNKNOWN: manifest unknown"; exit 1',
+      "fi",
+      'if [ "$sub" = "buildx" ] && [ "$1" = "imagetools" ]; then',
+      '  verb="$2"',
+      '  if [ "$verb" = "inspect" ]; then',
+      '    fmt=0; for a in "${@:3}"; do [ "$a" = "--format" ] && fmt=1; done',
+      '    if [ "$fmt" = "1" ]; then',
+      '      case "${!revision_var}" in',
+      '        match) printf "%s" "$SOURCE_SHA";;',
+      '        wrong) printf "%s" "$REVISION_WRONG_SHA";;',
+      '        empty) :;;',
+      "      esac",
+      "      exit 0",
+      "    fi",
+      '    echo "Digest: ${!digest_var}"; exit 0',
+      "  fi",
+      '  if [ "$verb" = "create" ]; then printf "CREATE %s\\n" "$*" >> "$ALIAS_FILE"; exit 0; fi',
+      "fi",
+      "exit 1",
+    ].join("\n"),
+  );
+  chmodSync(docker, 0o755);
+  writeCurlStub(dir);
+
+  const env = {
+    PATH: `${dir}:${process.env.PATH}`,
+    HOME: process.env.HOME,
+    GHCR_OWNER: "o",
+    SOURCE_SHA: REVISION_SOURCE_SHA,
+    CONTROLLER_TAG: `ghcr.io/o/pr-reviewer-controller:sha-${REVISION_SOURCE_SHA}`,
+    WORKER_TAG: `ghcr.io/o/pr-reviewer-worker:sha-${REVISION_SOURCE_SHA}`,
+    CONTROLLER_PRESENCE: options.controllerPresent ? "present" : "absent",
+    WORKER_PRESENCE: options.workerPresent ? "present" : "absent",
+    CONTROLLER_REVISION: options.controllerRevision,
+    WORKER_REVISION: options.workerRevision,
+    CONTROLLER_DIGEST: CTRL_DIGEST,
+    WORKER_DIGEST: WORKER_DIGEST,
+    CALLS_FILE: callsFile,
+    ALIAS_FILE: aliasFile,
+    GITHUB_OUTPUT: outFile,
+    CURL_CALLS_FILE: apiCallsFile,
+    LIVE_SHA: REVISION_SOURCE_SHA,
+    TAG_OBJECT_SHA,
+    PR_REF: "pr-7",
+    RELEASE_VERSION: "",
+    GITHUB_REPOSITORY: "o/r",
+    GITHUB_TOKEN: FAKE_TOKEN,
+  };
+  const resolver = spawnSync("bash", [RESOLVER], { encoding: "utf8", env });
+  const outputs: Record<string, string> = {};
+  try {
+    for (const line of readFileSync(outFile, "utf8").split("\n")) {
+      const i = line.indexOf("=");
+      if (i > 0) outputs[line.slice(0, i)!] = line.slice(i + 1);
+    }
+  } catch {
+    /* no output written */
+  }
+  const verify = spawnSync("bash", [VERIFY_REVISION], { encoding: "utf8", env });
+  // Model the workflow: the moving-ref writer runs only after the verify step
+  // succeeds. The structural test above pins that order in the YAML.
+  if (verify.status === 0) {
+    spawnSync("bash", [MOVING_REFS], {
+      encoding: "utf8",
+      env: {
+        ...env,
+        CONTROLLER_STATE: outputs["controller_state"]!,
+        WORKER_STATE: outputs["worker_state"]!,
+      },
+    });
+  }
+  let aliasCalls: string[] = [];
+  try {
+    aliasCalls = readFileSync(aliasFile, "utf8").split("\n").filter((line) => line.length > 0);
+  } catch {
+    /* no alias written */
+  }
+  return {
+    resolverStatus: resolver.status,
+    verifyStatus: verify.status,
+    verifyOutput: `${verify.stdout ?? ""}${verify.stderr ?? ""}`,
+    outputs,
+    aliasCalls,
+  };
+}
+
+test("#1939 revision gate re-checks reused manifests; mislabelled artifacts never reach aliases", () => {
+  for (const [controllerRevision, workerRevision] of [
+    ["wrong", "match"],
+    ["empty", "match"],
+    ["match", "wrong"],
+    ["match", "empty"],
+  ] as const) {
+    // Attempt 1: neither sha ref exists, so both are built and pushed; one
+    // push carries the bad label. The run must fail before aliases.
+    const first = runPublishAttempt({
+      controllerPresent: false,
+      workerPresent: false,
+      controllerRevision,
+      workerRevision,
+    });
+    assert.equal(first.resolverStatus, 0, "the first attempt resolves both targets as absent");
+    assert.notEqual(
+      first.verifyStatus,
+      0,
+      `a ${controllerRevision}/${workerRevision} label pair fails the first attempt`,
+    );
+    assert.match(first.verifyOutput, /revision label '.*', not source commit/, "the failure names the revision label");
+    assert.deepEqual(first.aliasCalls, [], "a mislabelled first push writes no moving ref");
+
+    // Attempt 2: both immutable tags now exist, so the resolver reuses them.
+    // The same bad label must fail the resume instead of being promoted.
+    const second = runPublishAttempt({
+      controllerPresent: true,
+      workerPresent: true,
+      controllerRevision,
+      workerRevision,
+    });
+    assert.equal(second.resolverStatus, 0, "the resume resolves the pushed refs as present");
+    assert.deepEqual(
+      { controller: second.outputs["controller_state"], worker: second.outputs["worker_state"] },
+      { controller: "present", worker: "present" },
+      "the resume reuses both immutable tags",
+    );
+    assert.notEqual(
+      second.verifyStatus,
+      0,
+      `a ${controllerRevision}/${workerRevision} label pair fails the resume`,
+    );
+    assert.match(second.verifyOutput, /revision label '.*', not source commit/, "the resume failure names the revision label");
+    assert.deepEqual(second.aliasCalls, [], "the rejected artifact is never moved to a moving ref");
+  }
+
+  // Control: a correctly labelled partial resume still finishes the pair and
+  // republishes both targets' moving refs at the immutable manifests.
+  const resume = runPublishAttempt({
+    controllerPresent: true,
+    workerPresent: false,
+    controllerRevision: "match",
+    workerRevision: "match",
+  });
+  assert.equal(resume.resolverStatus, 0, "the partial resume resolves present/absent");
+  assert.equal(resume.verifyStatus, 0, "a correctly labelled reused manifest passes verification");
+  assert.match(
+    resume.verifyOutput,
+    /carries org\.opencontainers\.image\.revision=/,
+    "the passing control actually read a matching label",
+  );
+  assert.equal(resume.aliasCalls.length, 2, "the verified resume republishes both targets' aliases");
+  assert.ok(
+    resume.aliasCalls.some((call) => call.includes("pr-reviewer-controller:pr-7")),
+    "the reused controller is aliased from its preserved manifest",
+  );
+  assert.ok(
+    resume.aliasCalls.some((call) => call.includes("pr-reviewer-worker:pr-7")),
+    "the missing worker is aliased after being pushed and verified",
+  );
 });
 
 test("#1704 image coordinates are documented for PR, main, and release flows", () => {

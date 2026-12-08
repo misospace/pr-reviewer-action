@@ -96,7 +96,12 @@ listener binds loopback by default and the chart sets
   half-published controller/worker pair — it reuses a target whose tag is
   present (reporting its existing digest) and publishes only the missing
   target, so a run that failed after pushing one image can finish the pair
-  for that commit without cutting a new one. The build steps push nothing
+  for that commit without cutting a new one. Before any moving ref is
+  written, both `sha-<commit>` manifests — including a target reused on this
+  run — are re-read and their `org.opencontainers.image.revision` label must
+  name the source commit; a missing or mismatched label fails the run closed.
+  A ref published before #1910 has no label, so it cannot be resumed: publish
+  a new commit instead. The build steps push nothing
   but the immutable `sha-<commit>` ref: EVERY moving ref (`pr-<number>` and
   the exact SemVer release alias, #1742: no floating alias of any shape),
   for reused and freshly built targets alike, is written by a separate
