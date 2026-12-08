@@ -800,6 +800,38 @@ class TestGradedAssessmentBuckets:
         assert mm["clean_no_assessment"] == 1
         assert mm["verdict_agreement_rate"] is None
 
+    def test_finished_attempt_without_the_artifact_pair_is_not_a_clean_pass(self, tmp_path):
+        # Round 8 (#1946): an authoritative attempt that wrote ai-output.json
+        # but no final-disposition.json is unusable, so the clean control is
+        # disclosed as no_assessment, never as a measured correct pass.
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "review_markdown": "clean", "findings": []}),
+            encoding="utf-8",
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_total"] == 1
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["clean_request_changes_rate"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_unusable_review_artifact_never_grades_with_empty_findings(self, tmp_path):
+        # The mirror case: a coherent approve disposition but no readable
+        # ai-output.json. Grading it would read "no findings" as a clean pass.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["any_finding_false_positives"] == 0
+        assert mm["false_positive_rate"] is None
+
     def test_run_with_no_verdict_at_all_is_not_graded(self):
         # No disposition artifact and no verdict: nothing was answered.
         run = _run(verdict=None)
@@ -1072,9 +1104,12 @@ class TestFinalDispositionArtifact:
     def _write(self, tmp_path, text):
         (tmp_path / "final-disposition.json").write_text(text, encoding="utf-8")
 
-    def _populate(self, tmp_path):
+    def _write_output(self, tmp_path, payload):
+        (tmp_path / "ai-output.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _populate(self, tmp_path, authoritative=False):
         run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
-        populate_review_output(run, tmp_path)
+        populate_review_output(run, tmp_path, authoritative_runtime=authoritative)
         return run
 
     def test_absent_artifact_leaves_the_disposition_unset(self, tmp_path):
@@ -1210,6 +1245,81 @@ class TestFinalDispositionArtifact:
         run = self._populate(tmp_path)
         assert run.disposition_kind == "unavailable"
         assert classify_run_assessment(run) == "no_assessment"
+
+
+class TestAuthoritativeArtifactPair:
+    """Round 8 (#1946): the runtime's review tail writes ai-output.json and
+    final-disposition.json together, so an attempt launched as the built
+    runtime (authoritative_runtime) that finished without a readable pair is
+    unusable. It must never fall back to the raw step verdict or grade with
+    empty findings; the stub/legacy leniency stays for non-authoritative
+    readers only."""
+
+    def _approve_output(self, tmp_path):
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "review_markdown": "clean", "findings": []}),
+            encoding="utf-8",
+        )
+
+    def test_absent_disposition_is_recorded_like_an_incoherent_one(self, tmp_path):
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.disposition_kind is None
+        assert run.disposition_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_absent_disposition_stays_lenient_without_the_flag(self, tmp_path):
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path)
+        assert run.disposition_unreadable is False
+        assert classify_run_assessment(run) == "completed"
+
+    @pytest.mark.parametrize(
+        ("kind", "reason"),
+        [
+            ("approve", "approval_certified"),
+            ("request_changes", "blocker_proven"),
+            ("incomplete", "approval_withheld"),
+        ],
+    )
+    def test_unreadable_review_artifact_never_grades(self, tmp_path, kind, reason):
+        # The disposition may be perfectly coherent; without a readable
+        # ai-output.json the findings are unknown, and "unknown" is never a
+        # graded "no findings".
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition(kind, reason)), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_malformed_review_artifact_is_unusable(self, tmp_path):
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text("{ not json", encoding="utf-8")
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_readable_pair_with_empty_findings_still_grades(self, tmp_path):
+        # A real "no findings" review must keep being graded: the exclusion
+        # fires on the unreadable artifact, not on an empty findings list.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is False
+        assert run.disposition_unreadable is False
+        assert classify_run_assessment(run) == "completed"
 
 
 class TestDispositionVocabularyMirror:

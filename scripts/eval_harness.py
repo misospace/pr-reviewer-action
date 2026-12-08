@@ -227,13 +227,18 @@ class ReviewRun:
     timed_out: bool = False
     # #1946: the run's authoritative #1656 final disposition
     # (final-disposition.json). `disposition_kind` stays None when the
-    # artifact is absent (an older runtime or a stub orchestrator), and
-    # `disposition_unreadable` marks one that is present but not a coherent
-    # record — the publish seam abstains on that state, so the scorer must
-    # not read it as a review either.
+    # artifact is absent from a non-authoritative attempt (an older runtime
+    # or a stub orchestrator); under `authoritative_runtime` an absent or
+    # incoherent record sets `disposition_unreadable` — the publish seam
+    # abstains on that state, so the scorer must not read it as a review
+    # either.
     disposition_kind: str | None = None
     disposition_reason: str | None = None
     disposition_unreadable: bool = False
+    # The review artifact (ai-output.json) was absent or unreadable on an
+    # authoritative attempt. Its findings would read as "no findings", so a
+    # finished-but-unusable run must never be graded (#1946 review round 8).
+    review_output_unreadable: bool = False
     model_used: str = ""
     # Structured trace from tool-harness.json: each is {tool, args, status}.
     # Populated for native_loop (and any harness mode that emits tool_calls);
@@ -302,6 +307,8 @@ class ReviewRun:
             d["disposition_reason"] = self.disposition_reason
         if self.disposition_unreadable:
             d["disposition_unreadable"] = True
+        if self.review_output_unreadable:
+            d["review_output_unreadable"] = True
         if self.artifacts:
             d["artifacts"] = self.artifacts
         if self.primary_findings:
@@ -795,7 +802,7 @@ def classify_run_assessment(run: ReviewRun) -> str:
         assessment;
       - ``no_assessment`` — the pipeline finished but abstained: the
         model-unavailable notice, a degraded no-evidence verdict, a run with no
-        usable verdict, or an unreadable disposition;
+        usable verdict, or an unreadable or missing authoritative disposition;
       - ``unknown_disposition`` — the review ran but left a materially
         relevant question unresolved (`incomplete` under
         `material_unknown`).
@@ -821,13 +828,19 @@ def classify_run_assessment(run: ReviewRun) -> str:
 
     The completed bucket's binary is the disposition itself (``decision_blocks``),
     never the step verdict, so a missing or malformed ``ai-output.json`` cannot
-    turn an authoritative ``request_changes`` into a non-block.
+    turn an authoritative ``request_changes`` into a non-block. And on an
+    authoritative attempt (``populate_review_output`` with
+    ``authoritative_runtime``) neither half of the artifact pair may be absent
+    or unreadable: the review tail writes ``ai-output.json`` and
+    ``final-disposition.json`` together, so a finished attempt missing either
+    one is unusable, never a graded answer with "no findings" or a bare step
+    verdict (#1946 review round 8).
     """
     if run.error:
         return ASSESSMENT_FAILED
     if run.failure_class == FAILURE_CLASS_ADMISSION_SKIP:
         return ASSESSMENT_ADMISSION_SKIP
-    if run.disposition_unreadable:
+    if run.disposition_unreadable or run.review_output_unreadable:
         return ASSESSMENT_NO_ASSESSMENT
     if MODEL_UNAVAILABLE_MARKER in run.model_used:
         return ASSESSMENT_NO_ASSESSMENT
@@ -1891,7 +1904,9 @@ def _read_final_disposition(path: Path) -> tuple[str | None, str | None, bool]:
     return kind, reason, False
 
 
-def populate_review_output(run: ReviewRun, repo_path: Path) -> None:
+def populate_review_output(
+    run: ReviewRun, repo_path: Path, authoritative_runtime: bool = False
+) -> None:
     """Read a run's review artifacts into the ReviewRun. Never raises.
 
     The validated review artifact is ai-output.json in the run's private
@@ -1909,12 +1924,22 @@ def populate_review_output(run: ReviewRun, repo_path: Path) -> None:
     model-unavailable notice writes a `request_changes` step verdict while its
     disposition says no review was produced. Which state is gradeable is the
     disposition's call, never the notice's.
+
+    `authoritative_runtime=True` marks an attempt launched as this repo's
+    built runtime (no test seam substituted). Its review tail writes
+    `ai-output.json` and `final-disposition.json` together, so an attempt that
+    finished without a readable pair produced nothing gradeable: an absent
+    disposition is recorded like an incoherent one, and an unreadable review
+    artifact sets `review_output_unreadable`. Without the flag the historical
+    leniency stays (an older runtime or a stub orchestrator has no such pair).
     """
     try:
         kind, reason, unreadable = _read_final_disposition(repo_path / "final-disposition.json")
         run.disposition_kind = kind
         run.disposition_reason = reason
         run.disposition_unreadable = unreadable
+        if authoritative_runtime and kind is None and not unreadable:
+            run.disposition_unreadable = True
 
         payload = _read_json_soft(repo_path / "ai-output.json")
         if isinstance(payload, dict):
@@ -1934,6 +1959,8 @@ def populate_review_output(run: ReviewRun, repo_path: Path) -> None:
             if "verdict_source" in payload:
                 vs = payload["verdict_source"]
                 run.verdict_source = vs if isinstance(vs, str) else None
+        elif authoritative_runtime:
+            run.review_output_unreadable = True
 
 
         model_text = ""
@@ -2731,7 +2758,9 @@ def run_review_for_pr(
             # in the run's private artifact directory (PR_REVIEWER_RUN_DIR),
             # not verdict.json and never repo_path.
             if result.returncode == 0:
-                populate_review_output(run, run_dir)
+                populate_review_output(
+                    run, run_dir, authoritative_runtime=review_script is None
+                )
                 run.primary_findings = _load_review_artifact_findings(run_dir / "ai-output.primary.json")
                 if not run.review_markdown:
                     run.review_markdown = result.stdout[:2000] if result.stdout else ""
@@ -2764,6 +2793,10 @@ def run_review_for_pr(
                     run.skip_reason = output_lines.get(
                         "skip-reason", output_lines.get("skip_reason", "")
                     ).strip() or "unspecified"
+                    # The skip path writes no review artifacts by design, so
+                    # their absence is the skip itself, not an unreadable pair.
+                    run.disposition_unreadable = False
+                    run.review_output_unreadable = False
                 if run.route == "escalated":
                     run.stage = "escalation"
                 elif run.route in {"primary", "fast", "smart", "legacy"}:

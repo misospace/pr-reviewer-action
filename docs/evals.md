@@ -767,6 +767,14 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
    own engine marker, so the case the disposition alone cannot name (a
    closing-contract failure settling as `incomplete`) stays ungraded, and so does
    one from a runtime old enough to write no disposition artifact at all.
+   For a run launched as this repository's built runtime the two review
+   artifacts are a pair: the runtime writes `ai-output.json` and
+   `final-disposition.json` in the same review tail. A finished run from that
+   runtime that lacks a readable copy of either one produced nothing
+   gradeable, so it is recorded as no assessment. It never falls back to the
+   step verdict, and its findings are never read as "no findings". This
+   pair rule does not apply to a stub orchestrator or an older runtime, which
+   keep the lenient step-verdict fallback (#1946 review round 8).
   The recall-style rates are named for what they measure:
   `anchor_recall_strict`, `anchor_recall_file_level`, and
   `anchor_recall_major_blocker` (each over completed vulnerable runs).
@@ -792,7 +800,9 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
 - The negative controls for all of this (an unrelated same-line `info`
   finding, a downgraded severity, an errored run, a zero-completed mode, an
   admission skip or a model-unavailable notice answering for the reviewer, an
-  unreadable disposition record, a non-graded run still carrying artifact
+  unreadable disposition record, a finished built-runtime run missing either
+  half of the `ai-output.json`/`final-disposition.json` pair, a non-graded run
+  still carrying artifact
   findings) are provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)
