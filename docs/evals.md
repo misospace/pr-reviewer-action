@@ -708,13 +708,34 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
 - A clean run is scored for false positives: any finding at all, and
   separately any finding at `blocker`/`major` severity (the higher-signal
   bar), plus whether the verdict was `request_changes`.
-- Rates divide by **completed** runs only (`vulnerable_completed` /
+- Rates divide by **graded** runs only (`vulnerable_completed` /
   `clean_completed`); `vulnerable_total` / `clean_total` keep counting
-  attempts. An errored run — a timeout included — never produced a review
-  to score, so it stays out of the rate denominators instead of diluting
-  them; its attempt is still visible in the `*_failed` / `*_errors` /
-  `*_timeouts` counters, to tell "the model missed it" from "the run
-  crashed." A rate whose completed denominator is zero is `null`, never 0.
+  attempts. A run is graded only when it produced a semantic assessment the
+  reviewer stands behind (`classify_run_assessment`); the three ways an attempt
+  can say nothing about review quality each keep their own counters:
+  `*_failed` / `*_errors` / `*_timeouts` for an operational failure,
+  `*_admission_skips` for a run the runtime refused to review (it reports no
+  error, so an error check alone cannot separate it from an assessment), and
+  `*_no_assessment` for a run that finished but abstained. `metadata` carries
+  the same four buckets as `completed_runs`, `errored_runs`,
+  `admission_skipped_runs` and `no_assessment_runs`, which partition
+  `total_runs`. A rate whose completed denominator is zero is `null`, never 0,
+  and the CLI fails the run when nothing was graded — naming the cause the way
+  the fixture path does (#1799).
+  The authority for this is the runtime's `final-disposition.json`
+  (`src/disposition/final.ts`), not `ai-output.json`'s verdict, because an
+  abstention still writes a verdict: the model-unavailable notice publishes a
+  `request_changes` step verdict whose disposition says no review was produced,
+  so counting it would credit a never-reviewed vulnerable PR with a
+  `request_changes` catch and let a never-reviewed control PR answer as a clean
+  pass. Kind `unavailable` (and a missing or incoherent disposition record) is
+  therefore never graded; kind `incomplete` **is** — the review ran and
+  answered, and what it withheld (a material unknown, or a certification gate
+  such as a non-verdict-bearing publish mode) is disclosed with the run's own
+  `disposition_kind` / `disposition_reason`. A notice is also refused by its
+  own engine marker, so the case the disposition alone cannot name (a
+  closing-contract failure settling as `incomplete`) stays ungraded, and so does
+  one from a runtime old enough to write no disposition artifact at all.
   The recall-style rates are named for what they measure:
   `anchor_recall_strict`, `anchor_recall_file_level`, and
   `anchor_recall_major_blocker` (each over completed vulnerable runs).
@@ -724,13 +745,19 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   `request_changes`, clean should not) over completed runs, so it moves
   together with the anchor recall and the FP rate instead of trading off
   against them silently.
+- Each recorded run's `score` block carries its `assessment` bucket
+  (`completed` / `failed` / `admission_skip` / `no_assessment`), so a non-graded
+  run's hit/verdict fields stay readable as raw artifact evidence while being
+  visibly excluded from every rate.
 - Vulnerable scenario entries carry an `adjudication` block (`fixing_pr`,
   `confidence`) when the corpus entry records one — the human-confirmed
   disposition of the defect. `vulnerable_completed_adjudicated` counts the
   completed vulnerable runs whose scenario has a `fixing_pr`.
 - The negative controls for all of this (an unrelated same-line `info`
-  finding, a downgraded severity, an errored run, a zero-completed mode) are
-  provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
+  finding, a downgraded severity, an errored run, a zero-completed mode, an
+  admission skip or a model-unavailable notice answering for the reviewer, an
+  unreadable disposition record, a non-graded run still carrying artifact
+  findings) are provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)
 
