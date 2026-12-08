@@ -57,6 +57,7 @@ export type {
   ExecutionStatusReport,
   Executor,
   ProjectedWorkerCredential,
+  ReviewDeliveryMode,
   WorkerCredentialRefusalCode,
   WorkerCredentialResolution,
   WorkerCredentialResolver,

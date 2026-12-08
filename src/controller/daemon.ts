@@ -184,9 +184,23 @@ export interface ControllerForgeCapability {
     readonly baseSha: string;
     readonly fork: boolean;
   } | null>;
-  /** The durable-result forge write (platform capability, never a CLI). */
-  publish(input: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+  /** The durable-result forge write (platform capability, never a CLI).
+   * A legacy payload renders as the fenced sticky comment; a
+   * verdict-publication envelope (#1926) renders through the shared
+   * publisher as a native review bound to `resultHeadSha`. `retry` marks
+   * a pass after an earlier pending one, so an ambiguous landed write is
+   * probed before a second submission. `nativeUnbound` discloses that the
+   * verdict review landed through the body-only fallback (#1249) — no
+   * commit binding — so the durable record never claims a head-bound
+   * verdict it cannot prove. */
+  publish(input: {
+    readonly job: ReviewJob;
+    readonly resultPayload: string;
+    readonly resultHeadSha: string;
+    readonly retry: boolean;
+  }): Promise<{
     readonly publicationId: string;
+    readonly nativeUnbound?: true;
   }>;
 }
 
@@ -1931,6 +1945,10 @@ export async function startControllerDaemon(
       });
     },
     credentialRefs: (job, runId) => options.credentialRefs(job, runId),
+    // #1926: the instance's delivery mode is stamped on the durable
+    // request envelope; the publication half re-reads THAT, never the
+    // live config, so a flip only affects generations built after it.
+    reviewDeliveryMode: options.instance.reviewDeliveryMode,
     ...(options.createWorkspace !== undefined ? { createWorkspace: options.createWorkspace } : {}),
     // #1855: the resume-context resolver. Off ⇒ no callback ⇒ no
     // envelope field. The eligibility gate mirrors what the store's

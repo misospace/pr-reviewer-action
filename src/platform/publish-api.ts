@@ -57,6 +57,12 @@ export interface PublishReviewRef {
    * do not carry it (GitHub never deletes; minimization is the hide
    * mechanism). */
   official?: boolean;
+  /** #1941: the commit the forge bound the review event to. Used by the
+   * ambiguous-write probe to distinguish a head-bound native verdict from
+   * the #1249 body-only fallback (whose event carries no `commit_id`).
+   * Absent or different from the reviewed head is UNBOUND, never silently
+   * read as head-bound. */
+  commit_id?: string;
 }
 
 export interface ManagedInlineCommentRef {
@@ -244,6 +250,12 @@ export interface PublishPlatformApi {
   readonly platform: PublishPlatformName;
   /** #588: the platform's native pull-review surface. */
   readonly nativeReviewSurface: NativeReviewSurface;
+  /** #1941: whether {@link listReviews} projects each review's BODY. The
+   * ambiguous-write probe can prove ABSENCE only when the complete listing
+   * carries the bodies it matches on; a seam that omits them (GitLab) makes
+   * every "no match" UNKNOWN, never a proven non-write. Absent means false:
+   * a seam must opt in explicitly, the fail-closed direction. */
+  readonly reviewListingProjectsBodies?: boolean;
   /** #588: why the current pull head could not be determined, when the
    * platform knows — e.g. it has no trustworthy current-head source yet, so
    * the #451 publication-boundary re-check can never be satisfied. Absent →
@@ -373,6 +385,9 @@ export class GitHubPublishApi implements PublishPlatformApi {
   /** #588: GitHub hosts native pull reviews (the review event and its
    * inline review comments), so the publish step takes the native path. */
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  /** #1941: `GET /pulls/:n/reviews` returns each review's body and
+   * `commit_id`, so the probe can prove absence and head binding. */
+  readonly reviewListingProjectsBodies = true;
   /** #1176: GitHub needs no deletion surface — GraphQL minimization (#1144)
    * hides a superseded review's body without destroying anything, while
    * deletion would also destroy the review's inline findings. The cleanup
@@ -977,6 +992,9 @@ export class ForgejoPublishApi implements PublishPlatformApi {
   /** #588: Forgejo hosts native pull reviews (the review event and its
    * inline review comments), so the publish step takes the native path. */
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  /** #1941: the review listing carries body and `commit_id` rows, so the
+   * probe can prove absence and head binding on the Gitea family too. */
+  readonly reviewListingProjectsBodies = true;
   /** #1176: Forgejo offers author-side deletion of a submitted review
    * (`DELETE /repos/{owner}/{repo}/pulls/{index}/reviews/{id}`), which the
    * cleanup layer may substitute for the GraphQL hide Forgejo cannot do.
@@ -1491,6 +1509,11 @@ export class GitLabPublishApi implements PublishPlatformApi {
    * the native path; an instance too old for the REST reviews endpoint gets
    * a bounded createReview failure, not a faked success. */
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  /** #1941: GitLab's review rows do NOT project review bodies (see
+   * {@link GitLabPublishApi.listReviews}), so the ambiguous-write probe can
+   * never prove absence here — an unreadable publication stays UNKNOWN and
+   * defers instead of risking a duplicate review. */
+  readonly reviewListingProjectsBodies = false;
   /** GitHub hides superseded review bodies with GraphQL minimization and
    * Forgejo deletes the review row outright. GitLab's review-deletion
    * endpoint is recent and its side effects on the MR's approval state are

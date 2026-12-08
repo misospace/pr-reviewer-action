@@ -169,6 +169,9 @@ export class TangledPublishApi implements PublishPlatformApi {
    * and its inline review comments do not exist there. The publish step
    * therefore publishes the review body as the managed top-level AT-Proto
    * record and states the degradation explicitly. */
+  /** #1941: Tangled has no native review surface, so its listing projects no
+   * review bodies; the probe stays fail-closed here. */
+  readonly reviewListingProjectsBodies = false;
   readonly nativeReviewSurface: NativeReviewSurface = {
     supported: false,
     reason: "Tangled has no native pull-review surface",

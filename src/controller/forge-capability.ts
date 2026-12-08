@@ -47,7 +47,14 @@ import {
   GitHubPublishApi,
   ForgejoPublishApi,
   GitLabPublishApi,
+  type PublishPlatformApi,
 } from "../platform/publish-api.js";
+import {
+  classifyPublicationPayload,
+  publishVerdictThroughSharedPath,
+  type PublicationEnvelope,
+} from "./publication-envelope.js";
+import { probePublishedNativeReview } from "../publish/native-write-probe.js";
 import { GitHubAppAuthenticator, isValidInstallationId } from "../ingress/github-app-auth.js";
 import { GitHubAppCapabilityClient } from "../ingress/github-app-client.js";
 import { ForgejoIngressClient } from "../ingress/api-client.js";
@@ -152,6 +159,147 @@ export function durableResultPayloadFitsCeiling(resultPayload: string): boolean 
   return Buffer
     .byteLength(assembleDurableResultBody(CONTROLLER_STICKY_MARKER, resultPayload), "utf8")
     <= FORGE_COMMENT_MAX_BYTES;
+}
+
+/** #1926: publication id prefixes for NATIVE-review writes (the durable
+ * record says which surface the id names). */
+const GITHUB_REVIEW_PUBLICATION_PREFIX = "github-review:";
+const FORGEJO_REVIEW_PUBLICATION_PREFIX = "forgejo-review:";
+const GITLAB_REVIEW_PUBLICATION_PREFIX = "gitlab-review:";
+
+/** #1941: a verdict publication reached an outcome that can NEVER be
+ * reconciled on this platform. The seam structurally cannot project the
+ * review bodies this publication's handoff is matched on (GitLab), so no
+ * later attempt can adopt or disprove the already-sent ambiguous native
+ * write. The durable publisher recognizes this typed error and settles the
+ * record TERMINALLY (the existing refused-settlement semantics) instead of
+ * retrying forever; the ambiguous write is NEVER resubmitted blind. It is
+ * distinct from a transient deferral (an unreadable listing, an unprovable
+ * identity), which a later attempt may resolve and which keeps the retry
+ * contract. */
+export class UnreconcilableVerdictPublication extends Error {
+  /** Brand checked by the durable publisher's forge-write catch. */
+  readonly unreconcilableVerdict = true;
+}
+
+/** #1926: publish a durable verdict-publication envelope through the SHARED
+ * publisher (`publishReview` in `review_verdict` mode) — the same code the
+ * Action runs — instead of the fenced sticky comment. Each platform
+ * composition supplies the authenticated `PublishPlatformApi` and its own
+ * PR identity read; disposition mapping, fork fail-closed, body ceilings,
+ * and the native event are the shared publisher's, never re-derived here.
+ *
+ * `retry` (the publisher's later pass over a still-pending record) probes
+ * for THIS publication's own already-landed review first: the ambiguous
+ * write — accepted createReview, lost response — must not become two
+ * native reviews. The probe adopts only a review whose parsed handoff
+ * names this publication AND whose forge-reported author is the
+ * authenticated publisher; a review it cannot prove its own is not its
+ * own. An unreadable/incomplete listing or an unresolvable publisher
+ * identity is UNKNOWN, not absence: the pass then THROWS instead of
+ * submitting again, and the durable publisher's own bounded
+ * attempt/terminal policy decides what happens next — a blind resubmit on
+ * an unknown probe is how one ambiguous write becomes two native reviews.
+ *
+ * Every failure THROWS: the durable publisher records the attempt and
+ * retries from the same payload (a superseded head throws too — the gate
+ * settles it terminally on the next pass, and the envelope never re-binds
+ * to a moved head).
+ *
+ * The receipt names the landed write exactly: a success whose response
+ * carried no review id is confirmed through the same probe (never recorded
+ * as an `<prefix>unknown` id the durable record cannot locate), and an
+ * id still unconfirmable DEFERS — the next pass reconciles. A review that
+ * landed through the body-only fallback (#1249) carries
+ * `nativeUnbound: true`: the event has no commit binding, and the durable
+ * record must disclose that rather than silently claim a head-bound
+ * verdict (the Action path's attestation demotes the same landing). */
+async function publishVerdictPayload(
+  envelope: PublicationEnvelope,
+  api: PublishPlatformApi,
+  options: {
+    readonly platform: "github" | "forgejo" | "gitlab";
+    readonly repoFullName: string;
+    readonly prNumber: number;
+    readonly resultHeadSha: string;
+    readonly retry: boolean;
+    readonly reviewIdPrefix: string;
+    readIdentity(): Promise<{ readonly baseSha: string; readonly fork: boolean } | null>;
+  },
+): Promise<{ readonly publicationId: string; readonly nativeUnbound?: true }> {
+  if (options.retry) {
+    const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    if (probe.kind === "landed") {
+      // #1941 review: the adopted review's forge-reported commit binding
+      // decides whether this is a head-bound verdict or a body-only fallback
+      // landing. An unbound adoption MUST carry the disclosure — otherwise a
+      // lost response to the #1249 fallback would be recorded as a clean,
+      // head-bound native verdict.
+      return {
+        publicationId: `${options.reviewIdPrefix}${probe.review.id}`,
+        ...(probe.headBound ? {} : { nativeUnbound: true as const }),
+      };
+    }
+    if (probe.kind === "unknown") {
+      // #1941: a PERMANENT unknown (the seam structurally cannot project the
+      // bodies this handoff matches on) can never reconcile, so the pass
+      // throws the typed terminal error — the durable publisher settles the
+      // record terminally instead of retrying forever. A TRANSIENT unknown
+      // keeps the existing deferral contract (a later attempt may resolve
+      // it); neither path resubmits the ambiguous write.
+      if (probe.permanent === true) {
+        throw new UnreconcilableVerdictPublication(
+          `verdict publication unreconcilable: ${probe.reason}`,
+        );
+      }
+      throw new Error(`verdict publication retry deferred: ${probe.reason}`);
+    }
+  }
+  const identity = await options.readIdentity();
+  if (identity === null) {
+    throw new Error("verdict publication refused: the pull request identity is unreadable");
+  }
+  if (identity.fork && envelope.finalDisposition?.kind === "approve") {
+    // Fail-closed cross-check, never an event rewrite: a CERTIFIED approval
+    // asserts a same-repository head (the engine refuses to certify one
+    // with unknown or fork scope). A publish-time fork read that disagrees
+    // with the reviewed identity means the repository moved under the run
+    // — refuse the write (retryable) and let the exact-head gate settle
+    // the contradiction, rather than stamping an approval onto a fork.
+    throw new Error("verdict publication refused: a certified approval contradicts the current fork identity");
+  }
+  const result = await publishVerdictThroughSharedPath(envelope, {
+    prNumber: String(options.prNumber),
+    baseSha: identity.baseSha,
+    headSha: options.resultHeadSha,
+    isForkPr: identity.fork,
+    platform: options.platform,
+    commentMarker: CONTROLLER_STICKY_MARKER,
+  }, api);
+  if (result.status === "superseded") {
+    throw new Error("verdict publication superseded: the pull request head moved");
+  }
+  if (result.status !== "published") {
+    throw new Error(`verdict publication failed: ${result.error ?? "unknown error"}`);
+  }
+  const nativeUnbound = result.native?.fellBack === true;
+  if (result.nativeReviewId === undefined) {
+    const confirm = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    if (confirm.kind !== "landed") {
+      throw new Error(
+        "verdict publication deferred: the forge reported no review id and the landed-write probe"
+        + ` could not confirm it (${confirm.kind === "unknown" ? confirm.reason : "proven absent"})`,
+      );
+    }
+    return {
+      publicationId: `${options.reviewIdPrefix}${confirm.review.id}`,
+      ...(nativeUnbound || !confirm.headBound ? { nativeUnbound: true as const } : {}),
+    };
+  }
+  return {
+    publicationId: `${options.reviewIdPrefix}${result.nativeReviewId}`,
+    ...(nativeUnbound ? { nativeUnbound: true as const } : {}),
+  };
 }
 
 /** The PR identity projection the daemon's forced rereview reads (#1772):
@@ -423,9 +571,46 @@ function composeGitHub(input: ForgeCompositionInput): ComposedForge {
         await readPullRequestAuthenticated(target.repoFullName, target.prNumber, target.installationId),
       );
     },
-    async publish(input_: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+    async publish(input_: {
+      readonly job: ReviewJob;
+      readonly resultPayload: string;
+      readonly resultHeadSha: string;
+      readonly retry: boolean;
+    }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
+      const classified = classifyPublicationPayload(input_.resultPayload);
+      if (classified.kind === "invalid") {
+        // Defense in depth: the publisher's replay branch refuses this
+        // shape before the write is ever attempted.
+        throw new Error("durable publication payload is a corrupt verdict-publication envelope");
+      }
+      if (classified.kind === "envelope") {
+        const token = await tokenFor(input_.job.installationId);
+        const api = new GitHubPublishApi({
+          repo: input_.job.repoFullName,
+          prNumber: String(input_.job.prNumber),
+          token: bearer(token),
+          baseUrl: apiBaseUrl,
+          ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+        });
+        return publishVerdictPayload(classified.envelope, api, {
+          platform: "github",
+          repoFullName: input_.job.repoFullName,
+          prNumber: input_.job.prNumber,
+          resultHeadSha: input_.resultHeadSha,
+          retry: input_.retry,
+          reviewIdPrefix: GITHUB_REVIEW_PUBLICATION_PREFIX,
+          readIdentity: async () => prIdentityFromPayload(
+            await readPullRequestAuthenticated(
+              input_.job.repoFullName,
+              input_.job.prNumber,
+              input_.job.installationId,
+            ),
+          ),
+        });
+      }
       const client = clientFor(input_.job.installationId);
       const written = await client.upsertIssueComment(
         input_.job.repoFullName,
@@ -673,8 +858,14 @@ function composeForgejo(input: ForgeCompositionInput): ComposedForge {
       });
       return prIdentityFromPayload(await adapter.getPr());
     },
-    async publish(input_: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+    async publish(input_: {
+      readonly job: ReviewJob;
+      readonly resultPayload: string;
+      readonly resultHeadSha: string;
+      readonly retry: boolean;
+    }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
       const api = new ForgejoPublishApi({
         repo: input_.job.repoFullName,
@@ -684,6 +875,31 @@ function composeForgejo(input: ForgeCompositionInput): ComposedForge {
         forge: identity,
         ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
       });
+      const classified = classifyPublicationPayload(input_.resultPayload);
+      if (classified.kind === "invalid") {
+        throw new Error("durable publication payload is a corrupt verdict-publication envelope");
+      }
+      if (classified.kind === "envelope") {
+        return publishVerdictPayload(classified.envelope, api, {
+          platform: "forgejo",
+          repoFullName: input_.job.repoFullName,
+          prNumber: input_.job.prNumber,
+          resultHeadSha: input_.resultHeadSha,
+          retry: input_.retry,
+          reviewIdPrefix: FORGEJO_REVIEW_PUBLICATION_PREFIX,
+          readIdentity: async () => {
+            const adapter = new ForgejoAdapter({
+              repo: input_.job.repoFullName,
+              prNumber: String(input_.job.prNumber),
+              baseUrl: endpoint,
+              token,
+              forge: identity,
+              ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+            });
+            return prIdentityFromPayload(await adapter.getPr());
+          },
+        });
+      }
       const written = await api.upsertStickyComment(
         CONTROLLER_STICKY_MARKER,
         renderDurableResultBody(CONTROLLER_STICKY_MARKER, input_.resultPayload),
@@ -920,10 +1136,32 @@ function composeGitLab(input: ForgeCompositionInput): ComposedForge {
       // sibling methods use, one derivation.
       return prIdentityFromPayload(await readPr(target.repoFullName, target.prNumber));
     },
-    async publish(input_: { readonly job: ReviewJob; readonly resultPayload: string }): Promise<{
+    async publish(input_: {
+      readonly job: ReviewJob;
+      readonly resultPayload: string;
+      readonly resultHeadSha: string;
+      readonly retry: boolean;
+    }): Promise<{
       readonly publicationId: string;
+      readonly nativeUnbound?: true;
     }> {
       const api = publishApiFor(input_.job.repoFullName, String(input_.job.prNumber));
+      const classified = classifyPublicationPayload(input_.resultPayload);
+      if (classified.kind === "invalid") {
+        throw new Error("durable publication payload is a corrupt verdict-publication envelope");
+      }
+      if (classified.kind === "envelope") {
+        return publishVerdictPayload(classified.envelope, api, {
+          platform: "gitlab",
+          repoFullName: input_.job.repoFullName,
+          prNumber: input_.job.prNumber,
+          resultHeadSha: input_.resultHeadSha,
+          retry: input_.retry,
+          reviewIdPrefix: GITLAB_REVIEW_PUBLICATION_PREFIX,
+          readIdentity: () => readPr(input_.job.repoFullName, input_.job.prNumber)
+            .then((pr) => prIdentityFromPayload(pr)),
+        });
+      }
       const written = await api.upsertStickyComment(
         CONTROLLER_STICKY_MARKER,
         renderDurableResultBody(CONTROLLER_STICKY_MARKER, input_.resultPayload),
