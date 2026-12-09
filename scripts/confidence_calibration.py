@@ -804,7 +804,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     scripts_dir = Path(__file__).resolve().parent
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
-    import eval_harness  # noqa: PLC0415  (lazy by design; see comment above)
+    from eval_harness import run_review_for_pr  # noqa: PLC0415  (lazy by design; see comment above)
 
     # Only create the work dir once every pre-flight refusal has passed.
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -854,7 +854,7 @@ def cmd_review(args: argparse.Namespace) -> int:
             **({"title": sample["entry"]["title"]} if sample["entry"].get("title") else {}),
         }
         try:
-            run = eval_harness.run_review_for_pr(sample["entry"], args.mode, entry_work, model_config)
+            run = run_review_for_pr(sample["entry"], args.mode, entry_work, model_config)
             record["run_dir"] = str(run.run_dir) if run.run_dir else None
             record["ok"] = run.error is None
             record["error"] = run.error

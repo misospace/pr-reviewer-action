@@ -88,13 +88,74 @@ The `eval-harness` workflow has two triggers:
   `both`, default `false` — the deep-review specialist A/B; absent inputs,
   i.e. the scheduled run, default to standard-only), `telemetry-issue`
   (default `1801` — the issue that receives the weekly summary).
-- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`. The
+- **`schedule`** — weekly Monday 06:00 UTC sweep against `main`, with the
+  sample capped at 3 runs per mode (the dispatch input defaults to 10).
+  The cap shrinks the planned sweep to 24 reviews so more of them fit the
+  job-relative budget; it does not claim they all do — the budget stops
+  launching early and reports the shortfall as partial coverage, and the
+  first sweeps' measured runtimes show how many actually fit (#1946). The
   scheduled run additionally posts a Markdown summary to
   `GITHUB_STEP_SUMMARY` and as a comment on the tracker issue, so
   regressions are discoverable from the issue tracker. The tracker is issue
   #1801. Issue #472 opened the workflow and closed in August 2026, so it
   must not stay the destination for the weekly telemetry (#1799). Change the
   destination with the `telemetry-issue` input.
+
+### Sweep budgets and partial reports (#1946)
+
+A cancelled CI job loses everything it had not written. Two environment
+knobs bound the sweep so the report always exists:
+
+- `EVAL_REVIEW_TIMEOUT_SEC` (per-review wall clock, default 1200s) caps any
+  single hung review.
+- `EVAL_SWEEP_BUDGET_SEC` (whole-sweep wall clock; unset = unbounded) makes
+  the harness stop **launching** new reviews when the budget is spent. It
+  never kills a review in flight. The partial report is still written and
+  carries `metadata.planned_runs`, `metadata.not_attempted_runs`,
+  `metadata.not_attempted_runs_by_mode` (per-mode gaps, because the serial
+  sweep can truncate the mode arms unequally), and
+  `metadata.sweep_budget_exhausted`; the weekly summary renders that as an
+  explicit coverage warning with the per-mode split when present, so a
+  partial sweep is never read as a full one. A run the budget never
+  launched enters no mode's totals and no rate; it shows up only as
+  `not_attempted_runs`.
+
+The `eval-harness` workflow sets both for **both triggers**
+(`workflow_dispatch` and `schedule`), with the budget **job-relative** (a
+90-minute job): a step records the job-start epoch, and the harness step
+launches with `EVAL_SWEEP_BUDGET_SEC = 5400 - in-flight cap - 300s tail -
+300s slack - elapsed setup`, clamped to at most `4200s` and failing fast
+(never running unbounded) if setup leaves less than a minute. A manual
+sweep is bounded the same way: an over-long dispatch is truncated at the
+budget and reported as partial coverage, instead of being cancelled at the
+job timeout with nothing written. The in-flight margin is the per-review
+cap — 600s scheduled, 1200s manual — so the review
+still in flight when the budget closes, the partial-report write, the
+artifact upload and the summary fit inside the job timeout even after a slow
+`npm ci` / build. The separate **slack** keeps that sum strictly under the
+5400s limit rather than landing exactly on it: a slow report write or artifact
+upload that overruns the tail estimate then still has room, instead of pushing
+the job onto the timeout where GitHub cancels the run and the just-written
+partial report is lost. A scheduled sweep is 4 fixtures x 2 modes x 3 runs =
+24 serial reviews. The 600s per-review cap is set only
+for the scheduled trigger; a manual dispatch keeps the 1200s default so a
+slow-but-successful local review is never scored as a timeout miss. A
+missing report is a summary failure,
+never a silent skip: a sweep that wrote no report published no rates. The
+report's profile is what the runtime observed rather than what the harness
+meant to configure: `metadata.model` / `metadata.api_format` are parsed from
+the `analysis_engine.txt` marker of the first run that recorded one (each
+run's own record still carries its own engine), and `metadata.engine_provenance`
+says whether that came from the marker (`observed`), only partly (`partial`),
+or from the harness's own configuration (`configured`).
+
+Two scheduled-sweep failures motivate this (#1946): the 2026-11-30 run
+errored all 80 reviews because the step environment was unbound (each child
+reported `Required input 'ai-base-url' is missing`; fixed by #1884 and now
+regression-pinned provider-free in
+`tests/test_eval_harness_provider_free_runtime.py`), and the 2026-12-07 run
+could not fit 80 local reviews in 90 minutes and was cancelled with no
+report.
 
 For CI, the workflow uses the existing local fallback profile: repository
 variables `FALLBACK_MODEL`, `FALLBACK_FORMAT`, and `LITELLM_URL`, plus the
@@ -394,9 +455,14 @@ evidence from a reproduced defect.
 ## Interpreting the report
 
 Per-mode results live under `mode_summary` in the generated report. The
-headline per-mode number is `capability_pass_rate` (fraction of
-expected-evidence-scoring runs that closed the evidence chain; `None` when
-no scenario in the corpus declared `expected_evidence` for the mode). The
+headline per-mode number is `capability_pass_rate`: its denominator is the
+mode's **completed assessments** of scenarios that declared
+`expected_evidence`, and its numerator counts those that closed the evidence
+chain (#1946 review round 9 — numerator and denominator grade one
+population). An attempt that errored, was skipped, or abstained enters
+neither side and is disclosed by its own bucket, so a sweep that graded no
+declaring run reads `None` ("not measured"), never a pass or a miss earned
+by a run that reviewed nothing. The
 weekly scheduled sweep renders these rates via
 `scripts/eval_weekly_summary.py` (#715), which reads the canonical
 `report["mode_summary"][mode]` blocks — never a parallel structure — and
@@ -406,21 +472,32 @@ the release; inspect the artifact, reproduce locally with the command
 above, then fix the prompt or routing regression in the action before
 re-running.
 
-The report separates three ways a run can fail (#1799):
+The report separates five ways a run can say nothing or something (#1799, #1946):
 
 - A replay failure means the pinned replay input did not materialize. The
   reviewer never saw the scenario, so the run says nothing about review
   quality.
 - An admission skip means the runtime's admission gate refused the run. No
   review exists.
+- A no-assessment run finished but abstained: a model-unavailable notice, an
+  `unavailable` disposition, or an unreadable one left nothing a scorer may
+  read as a review. It is neither successful nor an assertion miss.
+- An unknown-disposition run reviewed but left a materially relevant question
+  unresolved (`incomplete` under `material_unknown` — the runtime's own
+  `partial` projection). It answered no verdict question, so it is neither
+  successful nor an assertion miss.
 - An assertion failure means the run reviewed the scenario and the expected
   evidence did not show up. Only this failure tracks review quality.
 
 The counters live in `metadata.replay_failed_runs`,
-`metadata.admission_skipped_runs`, and `metadata.assertion_failed_runs`. Each
-mode block carries `replay_failures`, `admission_skips`, and
-`capability_failures`. A run that the gate refused never counts as a
-completed run, so a sweep that reviewed nothing fails the job instead of
+`metadata.admission_skipped_runs`, `metadata.no_assessment_runs`,
+`metadata.unknown_disposition_runs`, and `metadata.assertion_failed_runs`.
+Each mode block carries `replay_failures`, `admission_skips`, `no_assessment`,
+`unknown_dispositions`, and `capability_failures`. A run that the gate
+refused, a run that only produced an abstention notice, and a run whose
+disposition left a material question unresolved never count as completed
+(`metadata.completed_runs` uses the same disposition-aware classifier as the
+real-PR report), so a sweep that reviewed nothing fails the job instead of
 publishing a healthy partial pass rate.
 
 ## Specialist corpus & deep A/B
@@ -645,17 +722,104 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
   (±10) on each side. It's a looser **file-only hit** when the file matches
   regardless of line — credit for "found the right file, missed the exact
   line," and the only signal available for the anchors with no line number.
+  A hit is a location proxy: it proves the finding landed at the defect's
+  file and line, not that it describes the same defect or the same
+  disposition.
+- Each hit also records the severity the reviewer gave the matched finding:
+  `hit_major_or_blocker` when it was `blocker`/`major`, `hit_downgraded`
+  when it was `minor`/`info` or carried no severity (a downgraded rendering
+  of the true defect). Those four are the only severities a review can carry:
+  the runtime normalizes any model wording to `blocker`/`major`/`minor`/`info`
+  (`src/model/verdict.ts`). `unrelated_findings` counts
+  findings whose file does not match the anchor at all; a finding that
+  matches the file but misses the line window is the file-only signal, not
+  an unrelated finding.
 - A clean run is scored for false positives: any finding at all, and
   separately any finding at `blocker`/`major` severity (the higher-signal
-  bar), plus whether the verdict was `request_changes`.
-- The report's `recall_strict` / `recall_file_level` / `false_positive_rate`
-  all divide by the **total** run count for that kind, counting an errored
-  run as a miss (a crash didn't catch the defect either) rather than
-  excluding it — see each mode block's own errored counts to tell "the
-  model missed it" from "the run crashed." `verdict_agreement_rate` combines
-  both kinds into one binary-classification accuracy (vulnerable should get
-  `request_changes`, clean should not), so it moves together with recall and
-  the FP rate instead of trading off against them silently.
+  bar), plus whether the run blocks — its `request_changes` binary comes from
+  the authoritative final disposition (`decision_blocks`), not the step verdict.
+- Rates divide by **graded** runs only (`vulnerable_completed` /
+  `clean_completed`); `vulnerable_total` / `clean_total` keep counting
+  attempts. A run is graded only when it produced a semantic assessment the
+  reviewer stands behind (`classify_run_assessment`); the four ways an attempt
+  can say nothing about review quality each keep their own counters:
+  `*_failed` / `*_errors` / `*_timeouts` for an operational failure,
+  `*_admission_skips` for a run the runtime refused to review (it reports no
+  error, so an error check alone cannot separate it from an assessment),
+  `*_no_assessment` for a run that finished but abstained, and
+  `*_unknown_dispositions` for the runtime's `partial` projection
+  (`incomplete`/`material_unknown`: the review left a materially relevant
+  question unresolved, so it answered neither side of the binary verdict
+  question). `incomplete/approval_withheld` — completed and answered, with
+  only a certification gate withholding the native approval — stays graded,
+  matching the runtime's `clean` projection for it. `metadata` carries the
+  same buckets as `completed_runs`, `errored_runs`, `admission_skipped_runs`,
+  `no_assessment_runs` and `unknown_disposition_runs`, which partition
+  `total_runs`. A rate whose completed denominator is zero is `null`, never 0,
+  and the CLI fails the run when nothing was graded — naming the cause the way
+  the fixture path does (#1799).
+  The authority for this is the runtime's `final-disposition.json`
+  (`src/disposition/final.ts`), not `ai-output.json`'s verdict, because an
+  abstention still writes a verdict: the model-unavailable notice publishes a
+  `request_changes` step verdict whose disposition says no review was produced,
+  so counting it would credit a never-reviewed vulnerable PR with a
+  `request_changes` catch and let a never-reviewed control PR answer as a clean
+   pass. Kind `unavailable` (and a missing or incoherent disposition record) is
+   therefore never graded. Kind `incomplete` splits on its reason, mirroring
+   the runtime's own metadata projection (`reviewResultFromDisposition`):
+   `approval_withheld` projects `clean` — the review ran and answered, only a
+   certification gate (such as a non-verdict-bearing publish mode) withheld
+   the native approval — so it **is** graded; `material_unknown` projects
+   `partial`, the same reading as `unavailable`, so the run answered no
+   verdict question and lands in `*_unknown_dispositions` instead of being
+   graded as a hit or a miss. A notice is also refused by its
+   own engine marker, so the case the disposition alone cannot name (a
+   closing-contract failure settling as `incomplete`) stays ungraded, and so does
+   one from a runtime old enough to write no disposition artifact at all.
+    For a run launched as this repository's built runtime the two review
+    artifacts are a pair: the runtime writes `ai-output.json` and
+    `final-disposition.json` in the same review tail. A finished run from that
+    runtime that lacks a readable copy of either one produced nothing
+    gradeable, so it is recorded as no assessment. Wrong shape counts as
+    unreadable: the production `ai-output.json` always carries a
+    `VerdictValue` verdict and a `findings` array
+    (`src/enforcement/artifact.ts`), so a syntactically valid `{}` or a
+    `{"findings": null}` next to a coherent disposition is a broken write,
+    never a completed review with zero findings — an explicitly empty
+    `findings` array stays valid. It never falls back to the
+    step verdict, and its findings are never read as "no findings". This
+    pair rule does not apply to a stub orchestrator or an older runtime, which
+    keep the lenient step-verdict fallback (#1946 review rounds 8/9).
+  The recall-style rates are named for what they measure:
+  `anchor_recall_strict`, `anchor_recall_file_level`, and
+  `anchor_recall_major_blocker` (each over completed vulnerable runs).
+  `false_positive_rate` and `blocker_major_false_positive_rate` divide by
+  completed clean runs.   `verdict_agreement_rate` combines both kinds into
+  one binary-classification accuracy (vulnerable should get
+  `request_changes`, clean should not) over completed runs, so it moves
+  together with the anchor recall and the FP rate instead of trading off
+  against them silently. Each completed run's binary is its final
+  disposition (`kind == request_changes`), never the `ai-output.json` step
+  verdict — a missing or malformed review artifact cannot turn an
+  authoritative block into a non-block; the step verdict is the fallback only
+  for a runtime old enough to write no disposition artifact at all.
+- Each recorded run's `score` block carries its `assessment` bucket
+  (`completed` / `failed` / `admission_skip` / `no_assessment` /
+  `unknown_disposition`), so a non-graded
+  run's hit/verdict fields stay readable as raw artifact evidence while being
+  visibly excluded from every rate.
+- Vulnerable scenario entries carry an `adjudication` block (`fixing_pr`,
+  `confidence`) when the corpus entry records one — the human-confirmed
+  disposition of the defect. `vulnerable_completed_adjudicated` counts the
+  completed vulnerable runs whose scenario has a `fixing_pr`.
+- The negative controls for all of this (an unrelated same-line `info`
+  finding, a downgraded severity, an errored run, a zero-completed mode, an
+  admission skip or a model-unavailable notice answering for the reviewer, an
+   unreadable disposition record, a finished built-runtime run missing either
+   half of the `ai-output.json`/`final-disposition.json` pair or writing it in
+   a valid-JSON wrong shape, a non-graded run
+   still carrying artifact
+   findings) are provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)
 

@@ -42,9 +42,14 @@ TALOS_EVIDENCE = {
 
 
 def _chained_run(mode="native_loop"):
-    """A run that fully closes the Talos evidence chain."""
+    """A completed assessment that fully closes the Talos evidence chain.
+
+    The verdict marks it gradeable: the capability aggregate (#1946 round 9)
+    only scores runs the scorer classifies as completed, and a stub with no
+    verdict and no disposition is an attempt, not an assessment."""
     return ReviewRun(
         mode=mode, pr_number=7462, repo_full_name="joryirving/home-ops",
+        verdict="approve",
         review_markdown="Verified against the Talos support matrix: k8s v1.36 is supported.",
         tool_calls=[
             {"tool": "read_file", "args": {"path": "talos/main/machineconfig.yaml.j2"}, "status": "ok"},
@@ -194,6 +199,78 @@ class TestCapabilityRateAggregation:
         report = generate_report(results, corpus)
         assert report["mode_summary"]["tools_off"]["capability_pass_rate"] is None
         assert "capability_pass_rate" not in report["per_pr_results"][0]
+
+
+class TestCapabilityCompletedOnly:
+    """#1946 round 9: the capability rate grades exactly one population —
+    completed assessments. An attempt that never rendered a review enters
+    neither numerator nor denominator (its own bucket discloses it), so a
+    model-down sweep reads as \"not measured\", never as a partial pass."""
+
+    PR = {
+        "number": 7462, "repo_full_name": "joryirving/home-ops",
+        "url": "https://github.com/joryirving/home-ops/pull/7462",
+        "known_findings": [], "expected_evidence": TALOS_EVIDENCE,
+    }
+
+    def _report(self, runs):
+        corpus = BenchmarkCorpus(prs=[self.PR])
+        results = [
+            BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops", runs=runs),
+        ]
+        return generate_report(results, corpus)
+
+    @staticmethod
+    def _attempts():
+        """Ungraded runs whose tool trace still closes the evidence chain."""
+        notice = _chained_run()
+        notice.verdict = "request_changes"
+        notice.model_used = "(model unavailable) — fallback (primary failed)"
+        notice.disposition_kind = "unavailable"
+        notice.disposition_reason = "review_failed"
+        unreadable = _chained_run()
+        unreadable.review_output_unreadable = True
+        errored = _chained_run()
+        errored.error = "Review timed out"
+        skipped = _chained_run()
+        skipped.failure_class = "admission_skip"
+        return notice, unreadable, errored, skipped
+
+    def test_attempt_closing_the_chain_earns_no_capability_credit(self):
+        notice, unreadable, errored, skipped = self._attempts()
+        report = self._report([_chained_run(), notice, unreadable, errored, skipped])
+        mm = report["mode_summary"]["native_loop"]
+        assert mm["capability_runs"] == 1
+        assert mm["capability_passes"] == 1
+        assert mm["capability_failures"] == 0
+        assert mm["capability_pass_rate"] == 1.0
+        # The attempts are disclosed by their own operational buckets.
+        assert mm["no_assessment"] == 2
+        assert mm["admission_skips"] == 1
+        assert mm["errors"] == 1
+
+    def test_completed_assertion_failure_is_the_only_failure(self):
+        graded_fail = _chained_run()
+        graded_fail.tool_calls = []
+        graded_fail.review_markdown = "Patch bump, looks routine. Approve."
+        mm = self._report([graded_fail])["mode_summary"]["native_loop"]
+        assert mm["capability_runs"] == 1
+        assert mm["capability_passes"] == 0
+        assert mm["capability_failures"] == 1
+        assert mm["capability_pass_rate"] == 0.0
+
+    def test_all_attempts_sweep_is_not_measured(self):
+        report = self._report(list(self._attempts()))
+        mm = report["mode_summary"]["native_loop"]
+        assert mm["capability_runs"] == 0
+        assert mm["capability_passes"] == 0
+        assert mm["capability_failures"] == 0
+        assert mm["capability_pass_rate"] is None
+        entry = report["per_pr_results"][0]
+        assert "capability_pass_rate" not in entry
+        # The per-run detail stays observable: the notice's evidence check is
+        # visible for diagnosis even though it never enters the aggregate.
+        assert "capability" in entry["native_loop"]
 
 
 # ---------------------------------------------------------------------------
@@ -702,7 +779,8 @@ class TestCompletedRunCounts:
             pr_number=1,
             repo_full_name="test/repo",
             runs=[
-                ReviewRun(mode="tools_off", pr_number=1, repo_full_name="test/repo"),
+                ReviewRun(mode="tools_off", pr_number=1, repo_full_name="test/repo",
+                          verdict="approve"),
                 ReviewRun(mode="native_loop", pr_number=1, repo_full_name="test/repo",
                           error="Review failed (exit 1): boom"),
             ],
@@ -713,6 +791,60 @@ class TestCompletedRunCounts:
         assert report["metadata"]["total_runs"] == 2
         assert report["metadata"]["completed_runs"] == 1
         assert report["metadata"]["errored_runs"] == 1
+
+    def test_material_unknown_run_gets_its_own_bucket(self):
+        """The runtime's `partial` projection (incomplete/material_unknown)
+        answers no verdict question: not successful, not completed, not an
+        assertion failure — disclosed by name."""
+        corpus = BenchmarkCorpus(prs=[{
+            "number": 1,
+            "repo_full_name": "test/repo",
+            "url": "https://github.com/test/repo/pull/1",
+            "known_findings": [],
+        }])
+        unknown = ReviewRun(
+            mode="tools_off", pr_number=1, repo_full_name="test/repo",
+            verdict="approve", disposition_kind="incomplete",
+            disposition_reason="material_unknown",
+        )
+        report = generate_report(
+            [BenchmarkResult(pr_number=1, repo_full_name="test/repo",
+                             runs=[unknown])],
+            corpus,
+        )
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["unknown_disposition_runs"] == 1
+        block = report["mode_summary"]["tools_off"]
+        assert block["unknown_dispositions"] == 1
+        assert block["successful_runs"] == 0
+        assert block["no_assessment"] == 0
+
+    def test_notice_run_is_not_completed_but_no_assessment(self):
+        """#1946: a no-error run that produced no review (neither a verdict
+        nor a disposition) is disclosed as no-assessment, never completed."""
+        corpus = BenchmarkCorpus(prs=[{
+            "number": 1,
+            "repo_full_name": "test/repo",
+            "url": "https://github.com/test/repo/pull/1",
+            "known_findings": [],
+        }])
+        results = [BenchmarkResult(
+            pr_number=1,
+            repo_full_name="test/repo",
+            runs=[ReviewRun(
+                mode="tools_off", pr_number=1, repo_full_name="test/repo",
+                verdict="request_changes",
+                model_used="model@https://infer.local (openai) (model unavailable)",
+            )],
+        )]
+
+        report = generate_report(results, corpus)
+
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["errored_runs"] == 0
+        assert report["metadata"]["no_assessment_runs"] == 1
+        assert report["mode_summary"]["tools_off"]["no_assessment"] == 1
+        assert report["mode_summary"]["tools_off"]["successful_runs"] == 0
 
     def test_count_completed_runs_falls_back_for_pre_711_reports(self):
         report = {
@@ -751,9 +883,27 @@ class TestMainExitCode:
         calls = iter(outcomes)
 
         def fake_run_review_for_pr(pr, mode, work_dir, model_config, **kwargs):
+            outcome = next(calls)
+            # A completed fixture review carries a verdict; a run without one
+            # is an abstention, not a success (#1946). "abstain" models the
+            # model-unavailable notice: no error, notice engine marker set.
+            if outcome == "abstain":
+                return ReviewRun(
+                    mode=mode, pr_number=pr["number"],
+                    repo_full_name=pr["repo_full_name"],
+                    verdict="request_changes",
+                    model_used="model@https://infer.local (openai) (model unavailable)",
+                )
+            if outcome == "unknown":
+                return ReviewRun(
+                    mode=mode, pr_number=pr["number"],
+                    repo_full_name=pr["repo_full_name"],
+                    verdict="approve", disposition_kind="incomplete",
+                    disposition_reason="material_unknown",
+                )
             return ReviewRun(
                 mode=mode, pr_number=pr["number"], repo_full_name=pr["repo_full_name"],
-                error=next(calls),
+                error=outcome, verdict=None if outcome else "approve",
             )
 
         monkeypatch.setattr("eval_harness.run_review_for_pr", fake_run_review_for_pr)
@@ -791,6 +941,31 @@ class TestMainExitCode:
         assert exit_code == 0
         report = json.loads(output_path.read_text(encoding="utf-8"))
         assert report["metadata"]["completed_runs"] == 2
+
+    def test_all_abstentions_fail_naming_the_cause(self, monkeypatch, tmp_path, capsys):
+        """#1946: all-notice sweep exits 1 like an all-errored one, but the
+        guard names the abstention instead of claiming every run errored."""
+        exit_code, output_path = self._run_main(
+            monkeypatch, tmp_path, ["abstain", "abstain"]
+        )
+        assert exit_code == 1
+        err = capsys.readouterr().err
+        assert "abstained" in err
+        assert "every run errored" not in err
+        report = json.loads(output_path.read_text(encoding="utf-8"))
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["no_assessment_runs"] == 2
+
+    def test_all_material_unknowns_fail_naming_the_cause(self, monkeypatch, tmp_path, capsys):
+        exit_code, output_path = self._run_main(
+            monkeypatch, tmp_path, ["unknown", "unknown"]
+        )
+        assert exit_code == 1
+        err = capsys.readouterr().err
+        assert "materially relevant question" in err
+        assert "every run errored" not in err
+        report = json.loads(output_path.read_text(encoding="utf-8"))
+        assert report["metadata"]["unknown_disposition_runs"] == 2
 
 
 if __name__ == "__main__":

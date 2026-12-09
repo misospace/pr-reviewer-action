@@ -1202,6 +1202,7 @@ class TestGenerateReportSpecialists:
         run = ReviewRun(
             mode="native_loop", pr_number=611,
             repo_full_name="misospace/pr-reviewer-action",
+            verdict="approve",
             review_markdown="Verified against the support matrix.",
         )
         results = [BenchmarkResult(

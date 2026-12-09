@@ -29,7 +29,14 @@ _SCRIPTS_DIR = ROOT / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import eval_harness
+from eval_harness import (
+    ReviewRun,
+    _refuse_unrecognized_arguments,
+    _resolve_forge_token,
+    build_parser,
+    main,
+    run_review_for_pr,
+)
 
 
 HARNESS = _SCRIPTS_DIR / "eval_harness.py"
@@ -242,7 +249,7 @@ class TestCredentialArgumentsRefused:
 
     def test_inline_credential_argument_is_refused_without_echoing_it(self) -> None:
         """The `--flag=value` form is refused too, and its value is dropped."""
-        message = eval_harness._refuse_unrecognized_arguments(
+        message = _refuse_unrecognized_arguments(
             [f"--api-key={API_KEY_SECRET}", "--modes", "tools_off"]
         )
 
@@ -259,7 +266,7 @@ class TestCredentialArgumentsRefused:
         argument too. argparse's own "unrecognized arguments" message echoes
         the value, which is why the harness refuses the argument itself.
         """
-        message = eval_harness._refuse_unrecognized_arguments(
+        message = _refuse_unrecognized_arguments(
             ["--api-k", API_KEY_SECRET]
         )
 
@@ -274,7 +281,7 @@ class TestCredentialArgumentsRefused:
         An unknown argument may be a credential the operator mistyped, so
         the refusal names no argument at all.
         """
-        message = eval_harness._refuse_unrecognized_arguments(
+        message = _refuse_unrecognized_arguments(
             ["--not-a-flag", "some-value"]
         )
 
@@ -283,12 +290,12 @@ class TestCredentialArgumentsRefused:
         assert "some-value" not in message
 
     def test_clean_argv_is_not_rejected(self) -> None:
-        assert eval_harness._refuse_unrecognized_arguments([]) is None
+        assert _refuse_unrecognized_arguments([]) is None
 
     def test_parser_exposes_no_credential_option(self) -> None:
         option_strings = {
             option
-            for action in eval_harness.build_parser()._actions
+            for action in build_parser()._actions
             for option in action.option_strings
         }
 
@@ -314,10 +321,10 @@ class TestCredentialsTravelInTheEnvironment:
             "model": "dummy-model",
             "base_url": "http://localhost:9/v1",
             "api_key": os.environ.get("AI_API_KEY", ""),
-            "github_token": eval_harness._resolve_forge_token(),
+            "github_token": _resolve_forge_token(),
         }
 
-        run = eval_harness.run_review_for_pr(
+        run = run_review_for_pr(
             PR_ENTRY, "native_loop", tmp_path, model_config,
             deep_review=False, review_script=script,
         )
@@ -359,7 +366,7 @@ class TestCredentialsTravelInTheEnvironment:
             "github_token": "",
         }
 
-        run = eval_harness.run_review_for_pr(
+        run = run_review_for_pr(
             PR_ENTRY, "native_loop", tmp_path, model_config,
             deep_review=False, review_script=script,
         )
@@ -384,7 +391,7 @@ class TestCredentialsTravelInTheEnvironment:
         entrypoint = tmp_path / "dist" / "index.js"
         entrypoint.parent.mkdir()
         entrypoint.write_text("// test placeholder\n", encoding="utf-8")
-        monkeypatch.setattr(eval_harness, "RUNTIME_ENTRYPOINT", entrypoint)
+        monkeypatch.setattr("eval_harness.RUNTIME_ENTRYPOINT", entrypoint)
         shim_dir = tmp_path / "bin"
         shim_dir.mkdir()
         shim = shim_dir / "node"
@@ -398,10 +405,10 @@ class TestCredentialsTravelInTheEnvironment:
             "model": "dummy-model",
             "base_url": "http://localhost:9/v1",
             "api_key": os.environ.get("AI_API_KEY", ""),
-            "github_token": eval_harness._resolve_forge_token(),
+            "github_token": _resolve_forge_token(),
         }
 
-        run = eval_harness.run_review_for_pr(
+        run = run_review_for_pr(
             PR_ENTRY, "tools_off", tmp_path, model_config,
         )
 
@@ -433,9 +440,10 @@ class TestMainResolvesCredentialsFromEnvironment:
 
         def fake_run_review_for_pr(pr, mode, work_dir, model_config, **kwargs):
             captured["model_config"] = model_config
-            return eval_harness.ReviewRun(
+            return ReviewRun(
                 mode=mode, pr_number=pr["number"],
                 repo_full_name=pr["repo_full_name"],
+                verdict="approve",
             )
 
         corpus_path = tmp_path / "corpus.json"
@@ -450,7 +458,7 @@ class TestMainResolvesCredentialsFromEnvironment:
             encoding="utf-8",
         )
         output_path = tmp_path / "report.json"
-        monkeypatch.setattr(eval_harness, "run_review_for_pr", fake_run_review_for_pr)
+        monkeypatch.setattr("eval_harness.run_review_for_pr", fake_run_review_for_pr)
         monkeypatch.setattr(sys, "argv", [
             "eval_harness.py",
             "--corpus", str(corpus_path),
@@ -458,7 +466,7 @@ class TestMainResolvesCredentialsFromEnvironment:
             "--output", str(output_path),
         ])
 
-        exit_code = eval_harness.main()
+        exit_code = main()
 
         assert exit_code == 0
         model_config = captured["model_config"]
@@ -471,7 +479,7 @@ class TestMainResolvesCredentialsFromEnvironment:
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
         monkeypatch.setenv("GH_TOKEN", TOKEN_SECRET)
 
-        assert eval_harness._resolve_forge_token() == TOKEN_SECRET
+        assert _resolve_forge_token() == TOKEN_SECRET
 
 
 if __name__ == "__main__":

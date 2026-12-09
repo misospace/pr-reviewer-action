@@ -78,6 +78,69 @@ FAILURE_CLASS_REPLAY = "replay_materialization"
 FAILURE_CLASS_OPERATIONAL = "operational"
 FAILURE_CLASS_ADMISSION_SKIP = "admission_skip"
 
+# The #1656 authoritative disposition the runtime writes for every completed
+# pipeline run (`final-disposition.json`, src/disposition/final.ts). Closed
+# vocabularies, mirrored here so an incoherent artifact is never read as a
+# review; a test pins these mirrors to the TypeScript source.
+FINAL_DISPOSITION_KINDS = ("request_changes", "approve", "incomplete", "unavailable")
+FINAL_DISPOSITION_REASONS = (
+    "blocker_proven",
+    "requirement_unmet",
+    "approval_certified",
+    "material_unknown",
+    "approval_withheld",
+    "no_verdict",
+    "review_failed",
+    "degraded_no_evidence",
+    "disposition_unreadable",
+)
+FINAL_DISPOSITION_NATIVE_EVENTS = ("REQUEST_CHANGES", "COMMENT", "APPROVE")
+
+# The persisted step verdict the runtime writes into `ai-output.json`
+# (VerdictValue, src/model/types.ts). A mirrored closed vocabulary: an
+# authoritative artifact carrying anything else is the wrong shape, not a
+# usable answer; a test pins this mirror to the TypeScript source.
+ARTIFACT_VERDICT_VALUES = ("approve", "request_changes")
+MATERIAL_DISPOSITION_CODES = (
+    "unread_affected_path",
+    "exact_head_evidence_unavailable",
+    "required_ci_failing",
+    "upstream_source_unavailable",
+    "unverified_blocking_claim",
+    "mandatory_requirement_unresolved",
+    "investigation_unavailable",
+    "reviewer_declared_unknown",
+    "verdict_contract_incomplete",
+)
+ADVISORY_DISPOSITION_CODES = (
+    "proof_shape_mismatch",
+    "citation_allocation_failed",
+    "stale_thread_bookkeeping",
+    "generic_scrutiny_row_missing",
+    "serialization_diagnostic",
+    "investigation_floor_unmet",
+    "investigation_partial",
+)
+DISPOSITION_SUBJECT_MAX_CHARS = 200
+
+# How a real-PR run contributes to the report. A run is only gradeable when
+# it produced a semantic assessment; every other state says something about
+# the sweep, never about review quality (#1946).
+ASSESSMENT_COMPLETED = "completed"
+ASSESSMENT_FAILED = "failed"
+ASSESSMENT_ADMISSION_SKIP = "admission_skip"
+ASSESSMENT_NO_ASSESSMENT = "no_assessment"
+# The runtime's own `partial` projection (`reviewResultFromDisposition`): the
+# review ran but left a materially relevant question unresolved
+# (`incomplete` / `material_unknown`), so it never answers the binary verdict
+# question. Disclosed in its own bucket, never graded.
+ASSESSMENT_UNKNOWN_DISPOSITION = "unknown_disposition"
+
+# The engine marker BOTH model-failure notices write
+# (src/prompt/failure.ts `MODEL_UNAVAILABLE_ENGINE`). Its presence means the
+# step verdict in ai-output.json is a notice, not a review.
+MODEL_UNAVAILABLE_MARKER = "(model unavailable)"
+
 
 # ---------------------------------------------------------------------------
 # Data models
@@ -168,6 +231,21 @@ class ReviewRun:
     # distinct from other error causes so a lopsided timeout loss on one
     # arm/mode is visible in the report instead of blending into "errors".
     timed_out: bool = False
+    # #1946: the run's authoritative #1656 final disposition
+    # (final-disposition.json). `disposition_kind` stays None when the
+    # artifact is absent from a non-authoritative attempt (an older runtime
+    # or a stub orchestrator); under `authoritative_runtime` an absent or
+    # incoherent record sets `disposition_unreadable` — the publish seam
+    # abstains on that state, so the scorer must not read it as a review
+    # either.
+    disposition_kind: str | None = None
+    disposition_reason: str | None = None
+    disposition_unreadable: bool = False
+    # The review artifact (ai-output.json) was absent, unreadable, or a
+    # valid-JSON wrong shape (no findings array / no production verdict) on an
+    # authoritative attempt. Its findings would read as "no findings", so a
+    # finished-but-unusable run must never be graded (#1946 review rounds 8/9).
+    review_output_unreadable: bool = False
     model_used: str = ""
     # Structured trace from tool-harness.json: each is {tool, args, status}.
     # Populated for native_loop (and any harness mode that emits tool_calls);
@@ -228,6 +306,16 @@ class ReviewRun:
             d["failure_class"] = self.failure_class
         if self.skip_reason is not None:
             d["skip_reason"] = self.skip_reason
+        # Additive for the same reason: the disposition appears only when the
+        # run's artifact carried (or failed to carry) one (#1946).
+        if self.disposition_kind is not None:
+            d["disposition_kind"] = self.disposition_kind
+        if self.disposition_reason is not None:
+            d["disposition_reason"] = self.disposition_reason
+        if self.disposition_unreadable:
+            d["disposition_unreadable"] = True
+        if self.review_output_unreadable:
+            d["review_output_unreadable"] = True
         if self.artifacts:
             d["artifacts"] = self.artifacts
         if self.primary_findings:
@@ -574,6 +662,21 @@ def _finding_file_matches_anchor(finding_file: Any, anchor_file: str) -> bool:
     return f == a or f.endswith("/" + a) or a.endswith("/" + f)
 
 
+def decision_blocks(run: ReviewRun) -> bool:
+    """Whether the run answers "block this PR?" per its authoritative source.
+
+    #1946: the validated final disposition is the decision the publish seam
+    stands behind; ai-output.json's step verdict is a projection that can be
+    absent or disagree with it (a notice writes `request_changes` while the
+    disposition says no verdict exists). Only a run with no disposition
+    artifact (an older runtime or a stub orchestrator) falls back to the step
+    verdict — the same authority order as ``classify_run_assessment``.
+    """
+    if run.disposition_kind is not None:
+        return run.disposition_kind == "request_changes"
+    return run.verdict == "request_changes"
+
+
 def score_vulnerable_run(
     run: ReviewRun, defect: RealPRDefect, tolerance: int = REAL_PR_LINE_TOLERANCE,
 ) -> dict[str, Any]:
@@ -589,6 +692,19 @@ def score_vulnerable_run(
     line). An errored run scores as a miss on every field (it produced no
     findings to check).
 
+    Both are LOCATION PROXIES (#1946): a hit proves a finding landed at the
+    defect's file/line, not that it describes the same defect or disposition.
+    ``request_changes`` is the binary derived from the run's authoritative
+    disposition (``decision_blocks``), not the step verdict; ``verdict`` still
+    reports the observed step verdict.
+    The severity fields record how the reviewer rated the first matched
+    finding: ``matched_finding_severity`` (lowercased/trimmed, ``""`` when
+    absent), ``hit_major_or_blocker`` / ``hit_downgraded`` (an absent or
+    empty severity counts as downgraded), and ``unrelated_finding_count`` —
+    findings whose file does not match the anchor at all (a finding that
+    matches the file but misses the line window is the file_only signal,
+    not an unrelated finding).
+
     A directory anchor (``defect.file`` ending in ``/``, see
     ``_finding_file_matches_anchor``) has no single line to check a
     finding against, so a matching finding is always a file-level
@@ -599,6 +715,8 @@ def score_vulnerable_run(
     """
     hit = False
     file_only_hit = False
+    matched_severity: str | None = None
+    unrelated_count = 0
     if not run.error and defect.file:
         findings = run.findings if isinstance(run.findings, list) else []
         lo_hi = defect.line_range
@@ -607,20 +725,26 @@ def score_vulnerable_run(
             if not isinstance(finding, dict):
                 continue
             if not _finding_file_matches_anchor(finding.get("file"), defect.file):
+                unrelated_count += 1
                 continue
             file_only_hit = True
+            finding_hit = False
             if lo_hi is None or is_dir_anchor:
                 # No line to check against (either the defect has no
                 # line_range, or the anchor is a directory and there's no
                 # single line a directory match could be checked
                 # against) — the file-level match is the whole signal.
+                finding_hit = True
+            else:
+                line = finding.get("line")
+                if isinstance(line, int) and not isinstance(line, bool):
+                    lo, hi = lo_hi
+                    if (lo - tolerance) <= line <= (hi + tolerance):
+                        finding_hit = True
+            if finding_hit:
+                if not hit:
+                    matched_severity = str(finding.get("severity") or "").strip().lower()
                 hit = True
-                continue
-            line = finding.get("line")
-            if isinstance(line, int) and not isinstance(line, bool):
-                lo, hi = lo_hi
-                if (lo - tolerance) <= line <= (hi + tolerance):
-                    hit = True
     return {
         "errored": bool(run.error),
         "error": run.error,
@@ -628,8 +752,16 @@ def score_vulnerable_run(
         "hit": hit,
         "file_only_hit": file_only_hit,
         "has_line_anchor": defect.line_range is not None,
+        # #1946: the hit is a location proxy; record whether the matched
+        # finding was rendered at blocker/major severity or downgraded. The
+        # runtime normalizes every model severity to blocker/major/minor/info
+        # (src/model/verdict.ts), so anything not blocker/major is a downgrade.
+        "matched_finding_severity": matched_severity if hit else None,
+        "hit_major_or_blocker": hit and matched_severity in ("blocker", "major"),
+        "hit_downgraded": hit and matched_severity not in ("blocker", "major"),
+        "unrelated_finding_count": unrelated_count,
         "verdict": run.verdict,
-        "request_changes": run.verdict == "request_changes",
+        "request_changes": decision_blocks(run),
     }
 
 
@@ -637,10 +769,11 @@ def score_clean_run(run: ReviewRun) -> dict[str, Any]:
     """Score one run of a clean-control real-PR scenario for false positives.
 
     Records both any-severity findings and blocker/major-only findings
-    (the higher-signal false-positive bar), plus whether the run's verdict
-    was request_changes. An errored run produced no findings and no
-    verdict, so it scores as zero false positives and not request_changes —
-    errored_count is tracked alongside so it isn't mistaken for a clean pass.
+    (the higher-signal false-positive bar), plus whether the run's
+    authoritative disposition blocks (``decision_blocks``; ``verdict`` still
+    records the step verdict). An errored run produced no findings, so it
+    scores as zero false positives — errored_count is tracked alongside so it
+    isn't mistaken for a clean pass.
     """
     findings = run.findings if isinstance(run.findings, list) else []
     blocker_major = [
@@ -657,13 +790,84 @@ def score_clean_run(run: ReviewRun) -> dict[str, Any]:
         "false_positive": len(findings) > 0,
         "blocker_major_false_positive": len(blocker_major) > 0,
         "verdict": run.verdict,
-        "request_changes": run.verdict == "request_changes",
+        "request_changes": decision_blocks(run),
     }
 
 
 # ---------------------------------------------------------------------------
 # Corpus helpers
 # ---------------------------------------------------------------------------
+
+def classify_run_assessment(run: ReviewRun) -> str:
+    """Which bucket a real-PR run belongs to in a decision-quality report (#1946).
+
+    Only ``ASSESSMENT_COMPLETED`` says anything about review quality:
+
+      - ``failed`` — the run errored (a timeout included), so no review exists;
+      - ``admission_skip`` — the runtime refused to review. It reports NO
+        error, so an error check alone cannot separate it from a real
+        assessment;
+      - ``no_assessment`` — the pipeline finished but abstained: the
+        model-unavailable notice, a degraded no-evidence verdict, a run with no
+        usable verdict, or an unreadable or missing authoritative disposition;
+      - ``unknown_disposition`` — the review ran but left a materially
+        relevant question unresolved (`incomplete` under
+        `material_unknown`).
+
+    The artifact verdict is never the authority on this, because an abstention
+    still writes one: both notices the runtime emits (the availability notice
+    and the closing-contract notice) carry a `request_changes` step verdict
+    while the authoritative disposition says no review or no verdict exists,
+    and the availability notice's disposition can even read as a clean
+    non-answer on a control PR. So the disposition's kind decides, and the
+    notice's own engine marker (#1678) vetoes the case the disposition alone
+    cannot name — an `incomplete` disposition over a contract failure.
+
+    The disposition's REASON decides the `incomplete` split, mirroring the
+    runtime's own metadata projection (`reviewResultFromDisposition`):
+    `approval_withheld` projects `clean` — the review completed and answered,
+    only a certification gate (a non-verdict-bearing publish mode) withheld
+    the native approval — so it is a COMPLETED assessment. `material_unknown`
+    projects `partial`, the same reading as `unavailable`: an unresolved
+    material question gave no categorical answer, so it never enters the
+    binary verdict agreement and is disclosed in its own bucket instead of
+    being graded as a hit or a miss.
+
+    The completed bucket's binary is the disposition itself (``decision_blocks``),
+    never the step verdict, so a missing or malformed ``ai-output.json`` cannot
+    turn an authoritative ``request_changes`` into a non-block. And on an
+    authoritative attempt (``populate_review_output`` with
+    ``authoritative_runtime``) neither half of the artifact pair may be absent
+    or unreadable: the review tail writes ``ai-output.json`` and
+    ``final-disposition.json`` together, so a finished attempt missing either
+    one is unusable, never a graded answer with "no findings" or a bare step
+    verdict (#1946 review round 8).
+    """
+    if run.error:
+        return ASSESSMENT_FAILED
+    if run.failure_class == FAILURE_CLASS_ADMISSION_SKIP:
+        return ASSESSMENT_ADMISSION_SKIP
+    if run.disposition_unreadable or run.review_output_unreadable:
+        return ASSESSMENT_NO_ASSESSMENT
+    if MODEL_UNAVAILABLE_MARKER in run.model_used:
+        return ASSESSMENT_NO_ASSESSMENT
+    if run.disposition_kind is not None:
+        if run.disposition_kind == "unavailable":
+            return ASSESSMENT_NO_ASSESSMENT
+        if (
+            run.disposition_kind == "incomplete"
+            and run.disposition_reason == "material_unknown"
+        ):
+            return ASSESSMENT_UNKNOWN_DISPOSITION
+        return ASSESSMENT_COMPLETED
+    # No disposition artifact (an older runtime or a stub orchestrator): the
+    # artifact verdict is then the only evidence an answer exists at all.
+    return (
+        ASSESSMENT_COMPLETED
+        if run.verdict in ARTIFACT_VERDICT_VALUES
+        else ASSESSMENT_NO_ASSESSMENT
+    )
+
 
 def load_known_findings(pr_entry: dict[str, Any]) -> list[KnownFinding]:
     """Extract known-good findings from a corpus PR entry."""
@@ -1593,7 +1797,123 @@ def _load_review_artifact_findings(path: Path) -> list[dict[str, Any]]:
     return findings
 
 
-def populate_review_output(run: ReviewRun, repo_path: Path) -> None:
+def _parse_disposition_evidence(
+    payload: dict[str, Any],
+    key: str,
+    codes: tuple[str, ...],
+    polarity: str,
+) -> list[dict[str, Any]] | None:
+    """Mirror of parseEvidenceList: every entry must carry the list's own
+    materiality and a code from its closed set. None = malformed record."""
+    if key not in payload:
+        return []
+    value = payload[key]
+    if not isinstance(value, list):
+        return None
+    entries: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        code = item.get("code")
+        if not isinstance(code, str) or code not in codes:
+            return None
+        if item.get("ruledBy") not in ("deterministic", "reviewer"):
+            return None
+        if item.get("materiality") != polarity:
+            return None
+        subject = item.get("subject")
+        if not isinstance(subject, str) or len(subject) > DISPOSITION_SUBJECT_MAX_CHARS:
+            return None
+        entries.append(
+            {
+                "code": code,
+                "ruledBy": item["ruledBy"],
+                "materiality": polarity,
+                "subject": subject,
+            }
+        )
+    return entries
+
+
+def _read_final_disposition(path: Path) -> tuple[str | None, str | None, bool]:
+    """The run's authoritative disposition as ``(kind, reason, unreadable)``.
+
+    ``(None, None, False)`` when the artifact is absent, ``(None, None, True)``
+    when it is present but incoherent — the state the publish seam refuses to
+    re-derive into a verdict, so a scorer must abstain on it too. The
+    validation mirrors ``parseFinalDisposition`` (src/disposition/final.ts)
+    field for field: closed vocabularies, boolean flags, the strictly derived
+    certification flag, the complete native-event mapping, and the kind /
+    reason / evidence pairings the decision table guarantees.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None, None, False
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None, None, True
+    if not isinstance(payload, dict):
+        return None, None, True
+    kind = payload.get("kind")
+    reason = payload.get("reason")
+    if not isinstance(kind, str) or kind not in FINAL_DISPOSITION_KINDS:
+        return None, None, True
+    if not isinstance(reason, str) or reason not in FINAL_DISPOSITION_REASONS:
+        return None, None, True
+    native_event = payload.get("nativeEvent")
+    if not isinstance(native_event, str) or native_event not in FINAL_DISPOSITION_NATIVE_EVENTS:
+        return None, None, True
+    blocker_proven = payload.get("blockerProven")
+    approval_certified = payload.get("approvalCertified")
+    if not isinstance(blocker_proven, bool) or not isinstance(approval_certified, bool):
+        return None, None, True
+    if not isinstance(payload.get("recommendation"), str):
+        return None, None, True
+    if not isinstance(payload.get("statement"), str):
+        return None, None, True
+    material = _parse_disposition_evidence(
+        payload, "materialUnknowns", MATERIAL_DISPOSITION_CODES, "material"
+    )
+    advisory = _parse_disposition_evidence(
+        payload, "advisoryDiagnostics", ADVISORY_DISPOSITION_CODES, "advisory"
+    )
+    if material is None or advisory is None:
+        return None, None, True
+    if kind == "request_changes" and (not blocker_proven or material):
+        return None, None, True
+    if kind != "request_changes" and blocker_proven:
+        return None, None, True
+    if kind == "unavailable" and material:
+        return None, None, True
+    if reason == "material_unknown" and (kind != "incomplete" or not material):
+        return None, None, True
+    if reason == "approval_withheld" and (kind != "incomplete" or material):
+        return None, None, True
+    if reason == "disposition_unreadable" and kind != "unavailable":
+        return None, None, True
+    if reason in ("no_verdict", "review_failed", "degraded_no_evidence") and kind != "unavailable":
+        return None, None, True
+    if reason in ("blocker_proven", "requirement_unmet") and kind != "request_changes":
+        return None, None, True
+    if approval_certified != (kind == "approve"):
+        return None, None, True
+    if (reason == "approval_certified") != (kind == "approve"):
+        return None, None, True
+    expected_event = (
+        "REQUEST_CHANGES" if kind == "request_changes"
+        else "APPROVE" if kind == "approve"
+        else "COMMENT"
+    )
+    if native_event != expected_event:
+        return None, None, True
+    return kind, reason, False
+
+
+def populate_review_output(
+    run: ReviewRun, repo_path: Path, authoritative_runtime: bool = False
+) -> None:
     """Read a run's review artifacts into the ReviewRun. Never raises.
 
     The validated review artifact is ai-output.json in the run's private
@@ -1605,26 +1925,67 @@ def populate_review_output(run: ReviewRun, repo_path: Path) -> None:
     that matches the analysis_engine marker (a string containing
     'escalated' or 'smart' -> smart first, 'fallback' -> fallback first,
     else primary first) and falling through the remaining tiers fail-soft.
+
+    #1946: ai-output.json's verdict is read ALONGSIDE the authoritative
+    `final-disposition.json`, because the two can disagree — a
+    model-unavailable notice writes a `request_changes` step verdict while its
+    disposition says no review was produced. Which state is gradeable is the
+    disposition's call, never the notice's.
+
+    `authoritative_runtime=True` marks an attempt launched as this repo's
+    built runtime (no test seam substituted). Its review tail writes
+    `ai-output.json` and `final-disposition.json` together, so an attempt that
+    finished without a readable pair produced nothing gradeable: an absent
+    disposition is recorded like an incoherent one, and an unreadable review
+    artifact sets `review_output_unreadable`. Unreadable includes the
+    valid-JSON wrong shape: the production artifact always carries a
+    `VerdictValue` verdict and a findings ARRAY (src/enforcement/artifact.ts),
+    so an authoritative `{}` or `{"findings": null}` is not a usable review —
+    an explicitly empty array stays valid. Without the flag the historical
+    leniency stays (an older runtime or a stub orchestrator has no such pair).
     """
     try:
+        kind, reason, unreadable = _read_final_disposition(repo_path / "final-disposition.json")
+        run.disposition_kind = kind
+        run.disposition_reason = reason
+        run.disposition_unreadable = unreadable
+        if authoritative_runtime and kind is None and not unreadable:
+            run.disposition_unreadable = True
+
         payload = _read_json_soft(repo_path / "ai-output.json")
         if isinstance(payload, dict):
-            run.verdict = payload.get("verdict")
-            markdown = payload.get("review_markdown", "")
-            run.review_markdown = (
-                markdown if isinstance(markdown, str) else str(markdown)
-            )
             raw_findings = payload.get("findings")
-            findings: list[dict[str, Any]] = []
-            if isinstance(raw_findings, list):
-                for item in raw_findings:
-                    norm = _normalize_harness_finding(item)
-                    if norm is not None:
-                        findings.append(norm)
-            run.findings = findings
-            if "verdict_source" in payload:
-                vs = payload["verdict_source"]
-                run.verdict_source = vs if isinstance(vs, str) else None
+            if (
+                authoritative_runtime
+                and (
+                    payload.get("verdict") not in ARTIFACT_VERDICT_VALUES
+                    or not isinstance(raw_findings, list)
+                )
+            ):
+                # Valid JSON, wrong shape: the production artifact
+                # (src/enforcement/artifact.ts) always carries a VerdictValue
+                # verdict and a findings ARRAY. An authoritative `{}` or
+                # `{"findings": null}` is a broken write, never a graded
+                # "no findings" — the empty-array review stays valid.
+                run.review_output_unreadable = True
+            else:
+                run.verdict = payload.get("verdict")
+                markdown = payload.get("review_markdown", "")
+                run.review_markdown = (
+                    markdown if isinstance(markdown, str) else str(markdown)
+                )
+                findings: list[dict[str, Any]] = []
+                if isinstance(raw_findings, list):
+                    for item in raw_findings:
+                        norm = _normalize_harness_finding(item)
+                        if norm is not None:
+                            findings.append(norm)
+                run.findings = findings
+                if "verdict_source" in payload:
+                    vs = payload["verdict_source"]
+                    run.verdict_source = vs if isinstance(vs, str) else None
+        elif authoritative_runtime:
+            run.review_output_unreadable = True
 
 
         model_text = ""
@@ -1711,6 +2072,91 @@ def _review_timeout_sec() -> int:
         return max(30, int(os.getenv("EVAL_REVIEW_TIMEOUT_SEC", "1200")))
     except ValueError:
         return 1200
+
+
+def _sweep_budget_sec() -> int | None:
+    """Whole-sweep wall-clock budget (EVAL_SWEEP_BUDGET_SEC; unset = unbounded).
+    #1946: a scheduled sweep that outlives the job is cancelled before it can
+    write its report, losing every completed run. With a budget the harness
+    stops launching new reviews, records the remainder as not-attempted, and
+    still writes the partial report."""
+    try:
+        value = int(os.getenv("EVAL_SWEEP_BUDGET_SEC", ""))
+    except ValueError:
+        return None
+    return max(60, value) if value > 0 else None
+
+
+_ENGINE_URL_SEPARATOR = re.compile(r"@(?:[A-Za-z][A-Za-z0-9+.-]*://|<redacted-endpoint-URL>)")
+_ENGINE_WIRE_FAMILY = re.compile(r"\((openai|anthropic)\)")
+
+
+def _engine_identity_from_marker(marker: str) -> tuple[str, str]:
+    """Split an `analysis_engine.txt` marker into (model, wire family).
+
+    The runtime records the engine that produced a review as
+    `model@<baseUrl> (openai|anthropic)` plus an optional route suffix
+    (`src/prompt/failure.ts`). Only the model and the wire family are eval
+    provenance; the endpoint URL between the separators is dropped, never
+    recorded (#1417). Each part is empty when the marker does not state it,
+    so callers fall back to configuration instead of guessing."""
+    separator = _ENGINE_URL_SEPARATOR.search(marker)
+    model = marker[: separator.start()].strip() if separator else ""
+    family = _ENGINE_WIRE_FAMILY.search(marker)
+    return model, (family.group(1) if family else "")
+
+
+def _observed_engine_identity(runs: list[Any]) -> tuple[str, str]:
+    """Engine identity from the first run whose artifact carried a marker."""
+    for run in runs:
+        marker = (getattr(run, "model_used", "") or "").strip()
+        if marker:
+            return _engine_identity_from_marker(marker)
+    return "", ""
+
+
+def _apply_sweep_provenance(
+    report: dict[str, Any],
+    model_config: dict[str, str],
+    planned_runs: int,
+    launched: int,
+    budget_exhausted: bool,
+    runs: list[Any] | None = None,
+    planned_by_mode: dict[str, int] | None = None,
+    launched_by_mode: dict[str, int] | None = None,
+) -> None:
+    # #1946: the report states the profile the sweep actually selected and
+    # the planned-vs-launched coverage, so a partial sweep is never mistaken
+    # for a full one. The engine identity comes from what the runtime recorded
+    # (analysis_engine.txt), not from what the harness meant to configure;
+    # configuration is only the fallback, and the state is disclosed.
+    metadata = report["metadata"]
+    observed_model, observed_format = _observed_engine_identity(runs or [])
+    metadata["model"] = observed_model or model_config.get("model", "")
+    metadata["api_format"] = observed_format or (
+        (model_config.get("extra_env") or {}).get("AI_API_FORMAT")
+        or os.getenv("AI_API_FORMAT", "")
+    )
+    if observed_model and observed_format:
+        metadata["engine_provenance"] = "observed"
+    elif observed_model or observed_format:
+        metadata["engine_provenance"] = "partial"
+    else:
+        metadata["engine_provenance"] = "configured"
+    metadata["planned_runs"] = planned_runs
+    metadata["not_attempted_runs"] = planned_runs - launched
+    if planned_by_mode:
+        # The serial sweep runs each mode's block per PR, so a budget stop
+        # can leave the mode arms with unequal coverage. Disclose the gap
+        # per mode, not only as the aggregate; zero entries show symmetry.
+        gaps = {
+            mode: planned - (launched_by_mode or {}).get(mode, 0)
+            for mode, planned in planned_by_mode.items()
+        }
+        if any(gaps.values()):
+            metadata["not_attempted_runs_by_mode"] = gaps
+    if budget_exhausted:
+        metadata["sweep_budget_exhausted"] = True
 
 
 def _fixture_pr_object(pr_json: dict[str, Any], repo_full_name: str | None) -> dict[str, Any]:
@@ -2337,7 +2783,9 @@ def run_review_for_pr(
             # in the run's private artifact directory (PR_REVIEWER_RUN_DIR),
             # not verdict.json and never repo_path.
             if result.returncode == 0:
-                populate_review_output(run, run_dir)
+                populate_review_output(
+                    run, run_dir, authoritative_runtime=review_script is None
+                )
                 run.primary_findings = _load_review_artifact_findings(run_dir / "ai-output.primary.json")
                 if not run.review_markdown:
                     run.review_markdown = result.stdout[:2000] if result.stdout else ""
@@ -2370,6 +2818,10 @@ def run_review_for_pr(
                     run.skip_reason = output_lines.get(
                         "skip-reason", output_lines.get("skip_reason", "")
                     ).strip() or "unspecified"
+                    # The skip path writes no review artifacts by design, so
+                    # their absence is the skip itself, not an unreadable pair.
+                    run.disposition_unreadable = False
+                    run.review_output_unreadable = False
                 if run.route == "escalated":
                     run.stage = "escalation"
                 elif run.route in {"primary", "fast", "smart", "legacy"}:
@@ -2590,8 +3042,18 @@ def generate_report(
             "replay_failures": 0,
             "admission_skips": 0,
             "capability_failures": 0,
+            # #1946: a run that finished without a gradeable review (a
+            # model-unavailable notice, an unavailable disposition, an
+            # unreadable one) is neither successful nor an assertion miss;
+            # the runtime's `partial` projection (a material unknown left
+            # unresolved) gets its own bucket alongside it.
+            "no_assessment": 0,
+            "unknown_dispositions": 0,
             # Capability checks (agentic-evidence-chain criterion). Counted only
-            # for scenarios that declare expected_evidence; pass_rate is the
+            # for scenarios that declare expected_evidence AND runs the scorer
+            # grades as completed (#1946 round 9): an attempt that never
+            # rendered a review can neither earn a pass nor an assertion miss,
+            # and is disclosed by its own bucket instead. pass_rate is the
             # headline number for the home-ops#7462-style regression.
             "capability_runs": 0,
             "capability_passes": 0,
@@ -2653,6 +3115,7 @@ def generate_report(
             active_modes.add(run.mode)
             mm = mode_metrics.setdefault(run.mode, _new_mode_metrics())
             mm["runs"] += 1
+            assessment = classify_run_assessment(run)
             if run.error:
                 mm["errors"] += 1
                 if run.timed_out:
@@ -2664,6 +3127,18 @@ def generate_report(
                 # Counting it as successful would report a healthy partial
                 # pass rate for a sweep that never reviewed anything.
                 mm["admission_skips"] += 1
+            elif assessment == ASSESSMENT_NO_ASSESSMENT:
+                # #1946: the pipeline finished but abstained (availability
+                # notice, unavailable/unreadable disposition). An error check
+                # alone cannot see this; counting it successful would report
+                # a model-down sweep's "completed" runs as reviews.
+                mm["no_assessment"] += 1
+            elif classify_run_assessment(run) == ASSESSMENT_UNKNOWN_DISPOSITION:
+                # #1946: the review ran but left a material question
+                # unresolved (the runtime's `partial` projection) — it gave
+                # no categorical answer, so it is neither successful nor an
+                # assertion miss.
+                mm["unknown_dispositions"] += 1
             else:
                 mm["successful_runs"] += 1
                 mm["total_tokens_input"] += run.tokens_input
@@ -2691,19 +3166,27 @@ def generate_report(
 
             cap = evaluate_capability(run, expected_evidence)
             if cap is not None:
-                mm["capability_runs"] += 1
-                tally = pr_capability.setdefault(run.mode, {"runs": 0, "passes": 0})
-                tally["runs"] += 1
-                if cap["passed"]:
-                    mm["capability_passes"] += 1
-                    tally["passes"] += 1
-                elif not run.error and run.failure_class != FAILURE_CLASS_ADMISSION_SKIP:
-                    # An eval assertion failure: the run reviewed the
-                    # scenario and the expected evidence did not show up. A
-                    # run that failed operationally (or never reviewed
-                    # anything) is not an assertion failure, so it stays out
-                    # of this counter.
-                    mm["capability_failures"] += 1
+                if assessment == ASSESSMENT_COMPLETED:
+                    # #1946 round 9: numerator and denominator share the
+                    # completed-only gate. A pass earned by an ungraded
+                    # attempt (notice, unreadable artifact, skip, error)
+                    # would credit capability the sweep never assessed,
+                    # while its failure was already counted only when
+                    # completed — the rate's two sides must grade the same
+                    # population.
+                    mm["capability_runs"] += 1
+                    tally = pr_capability.setdefault(
+                        run.mode, {"runs": 0, "passes": 0}
+                    )
+                    tally["runs"] += 1
+                    if cap["passed"]:
+                        mm["capability_passes"] += 1
+                        tally["passes"] += 1
+                    else:
+                        # An eval assertion failure: the run reviewed the
+                        # scenario and the expected evidence did not show
+                        # up.
+                        mm["capability_failures"] += 1
 
             # Specialist checks (deep-review #610), by grading scope:
             # effectiveness is tallied for standard AND deep runs (the
@@ -2790,9 +3273,12 @@ def generate_report(
             mm["avg_tokens_input"] = 0
             mm["avg_tokens_output"] = 0
             mm["avg_wall_clock_sec"] = 0
-        # Headline agentic-capability number: fraction of capability-scored runs
-        # that closed the expected evidence chain. None when no scenario in the
-        # corpus declared expected_evidence for this mode.
+        # Headline agentic-capability number: fraction of the mode's
+        # COMPLETED assessments of scenarios declaring expected_evidence that
+        # closed the expected evidence chain (#1946 round 9 — attempts are
+        # excluded, not silently failed or passed). None when the mode graded
+        # no declaring run, including a sweep where every attempt was an
+        # error, skip, or abstention.
         mm["capability_pass_rate"] = (
             round(mm["capability_passes"] / mm["capability_runs"], 4)
             if mm["capability_runs"] > 0
@@ -2855,11 +3341,21 @@ def generate_report(
 
     semantic_report = evaluate_live_semantics(corpus.semantic_corpus, results)
     total_runs = sum(len(bm.runs) for bm in results)
+    # #1946: "completed" means a gradeable assessment, decided by the same
+    # disposition-aware classifier the real-PR report uses — an availability
+    # notice or an unavailable/unreadable disposition left no review to call
+    # completed, even though the run reported no error.
     completed_runs = sum(
         1
         for bm in results
         for r in bm.runs
-        if not r.error and r.failure_class != FAILURE_CLASS_ADMISSION_SKIP
+        if classify_run_assessment(r) == ASSESSMENT_COMPLETED
+    )
+    no_assessment_runs = sum(
+        1
+        for bm in results
+        for r in bm.runs
+        if classify_run_assessment(r) == ASSESSMENT_NO_ASSESSMENT
     )
     replay_failed_runs = sum(
         1 for bm in results for r in bm.runs if r.failure_class == FAILURE_CLASS_REPLAY
@@ -2888,11 +3384,23 @@ def generate_report(
             # (the pinned replay input never materialized);
             # `admission_skipped_runs` are runs the runtime refused to
             # review (no review, no error);
+            # `no_assessment_runs` are runs that finished but abstained and
+            # `unknown_disposition_runs` are reviews that left a material
+            # question unresolved (#1946); completed + errored +
+            # admission-skipped + no-assessment + unknown-disposition
+            # partitions `total_runs`;
             # `assertion_failed_runs` are completed runs whose expected
             # evidence did not show up — the only counter that says anything
             # about review quality.
             "replay_failed_runs": replay_failed_runs,
             "admission_skipped_runs": admission_skipped_runs,
+            "no_assessment_runs": no_assessment_runs,
+            "unknown_disposition_runs": sum(
+                1
+                for bm in results
+                for r in bm.runs
+                if classify_run_assessment(r) == ASSESSMENT_UNKNOWN_DISPOSITION
+            ),
             "assertion_failed_runs": sum(
                 mm["capability_failures"] for mm in mode_metrics.values()
             ),
@@ -2915,14 +3423,36 @@ def generate_report(
 # ---------------------------------------------------------------------------
 
 def _new_real_pr_mode_summary() -> dict[str, Any]:
+    # #1946: *_total counts ATTEMPTED runs, and every rate divides by the
+    # GRADED side only. A run is graded when it produced a semantic assessment
+    # (classify_run_assessment); the four non-graded buckets — an operational
+    # failure (`*_failed`/`*_errors`), an admission skip (`*_admission_skips`),
+    # a runtime abstention with no usable verdict (`*_no_assessment`), and the
+    # runtime's `partial` projection with an unresolved material question
+    # (`*_unknown_dispositions`) — stay visible in their own counters instead
+    # of diluting the rates.
     return {
         "vulnerable_total": 0,
+        "vulnerable_completed": 0,
+        "vulnerable_failed": 0,
+        "vulnerable_admission_skips": 0,
+        "vulnerable_no_assessment": 0,
+        "vulnerable_unknown_dispositions": 0,
         "vulnerable_errors": 0,
         "vulnerable_timeouts": 0,
         "hits": 0,
         "file_only_hits": 0,
+        "hit_major_or_blocker": 0,
+        "hit_downgraded": 0,
+        "unrelated_findings": 0,
         "vulnerable_request_changes": 0,
+        "vulnerable_completed_adjudicated": 0,
         "clean_total": 0,
+        "clean_completed": 0,
+        "clean_failed": 0,
+        "clean_admission_skips": 0,
+        "clean_no_assessment": 0,
+        "clean_unknown_dispositions": 0,
         "clean_errors": 0,
         "clean_timeouts": 0,
         "any_finding_false_positives": 0,
@@ -2945,25 +3475,34 @@ def generate_real_pr_report(
     (``--runs-per-mode N``, #839): every run in the list is scored
     individually and folded into the same ``mode_summary`` counters, so a
     mode run 3x contributes 3x to ``vulnerable_total``/``clean_total`` and
-    the rates below are per-RUN pass rates across all repetitions, not
+    the rates below are per-RUN rates across all repetitions, not
     per-scenario. The per-scenario ``runs[mode]`` entry mirrors this: a
     single scored run dict when N=1 (unchanged shape), or a list of N
     scored run dicts when N>1, plus a small ``aggregate`` block summarizing
     that scenario's own repeats.
 
-    Rates are DELIBERATELY denominated differently by design, both spelled
-    out in each mode block so a reader never has to guess:
-      - recall (strict/file-level) divides by the TOTAL vulnerable runs for
-        that mode, counting an errored run as a miss — a crash didn't catch
-        the defect either.
-      - false-positive and request-changes rates divide by the total run
-        count for that kind (vulnerable or clean) as well, for the same
-        reason: an errored run is scored, not excluded.
-      - verdict_agreement_rate treats vulnerable+clean together as a single
-        binary classification (should this PR get request_changes?) and
-        reports the combined accuracy — the one number meant to move
-        together with recall and the FP rate rather than trade off against
-        them silently.
+    Rates divide by COMPLETED runs only (``vulnerable_completed`` /
+    ``clean_completed``), where completed means the run produced a semantic
+    assessment the reviewer stands behind (``classify_run_assessment``): not an
+    operational failure (``run.error``, a timeout included), not an admission
+    skip, not a runtime abstention whose ``ai-output.json`` still carries a
+    notice verdict, and not the runtime's ``partial`` projection
+    (``incomplete``/``material_unknown``). Every non-graded attempt stays
+    visible in its own ``*_total`` / ``*_failed`` / ``*_errors`` /
+    ``*_admission_skips`` / ``*_no_assessment`` / ``*_unknown_dispositions``
+    counters instead of diluting the rates or, worse,
+    answering for the reviewer (#1946). A zero completed denominator yields
+    ``None``, never 0. The
+    anchor-recall rates are LOCATION PROXIES: a hit proves a finding landed
+    at the defect's file/line, not that the finding describes the same
+    defect or disposition. ``hit_major_or_blocker`` / ``hit_downgraded``
+    split hits by the severity the reviewer actually rendered, and
+    ``unrelated_findings`` counts findings the anchor file never matched.
+    ``verdict_agreement_rate`` treats vulnerable+clean together as a single
+    binary classification (should this PR get request_changes?) over
+    completed runs — the binary is each run's final disposition, not its step
+    verdict — the one number meant to move together with the anchor
+    recall and the FP rate rather than trade off against them silently.
     """
     per_scenario: list[dict[str, Any]] = []
     mode_summary: dict[str, dict[str, Any]] = {}
@@ -2993,6 +3532,19 @@ def generate_real_pr_report(
                 "line_range": list(scenario.defect.line_range) if scenario.defect.line_range else None,
                 "severity": scenario.defect.severity,
             }
+        # #1946: surface the corpus's own adjudication — the human-confirmed
+        # fixing PR and its confidence — on every vulnerable scenario; the
+        # adjudicated counter only counts a non-empty fixing_pr.
+        adjudication: dict[str, Any] | None = None
+        adjudicated = False
+        if kind == "vulnerable":
+            raw = scenario.raw if isinstance(scenario.raw, dict) else {}
+            fixing_pr = raw.get("fixing_pr")
+            confidence = raw.get("confidence")
+            adjudicated = bool(fixing_pr)
+            if fixing_pr is not None or confidence is not None:
+                adjudication = {"fixing_pr": fixing_pr, "confidence": confidence}
+            entry["adjudication"] = adjudication
         runs_out: dict[str, Any] = {}
         runs_aggregate: dict[str, Any] = {}
         for mode, run_or_runs in mode_runs.items():
@@ -3000,50 +3552,93 @@ def generate_real_pr_report(
             modes_seen.add(mode)
             mm = mode_summary.setdefault(mode, _new_real_pr_mode_summary())
             scored_dicts: list[dict[str, Any]] = []
-            agg = {"runs": len(runs), "errors": 0, "timeouts": 0}
+            agg = {
+                "runs": len(runs),
+                "errors": 0,
+                "timeouts": 0,
+                "admission_skips": 0,
+                "no_assessment": 0,
+                "unknown_dispositions": 0,
+            }
             if kind == "vulnerable":
                 agg.update(hits=0, file_only_hits=0, request_changes=0)
             else:
                 agg.update(false_positives=0, blocker_major_false_positives=0, request_changes=0)
             for run in runs:
                 run_dict = run.to_dict()
+                assessment = classify_run_assessment(run)
                 if kind == "vulnerable" and scenario.defect is not None:
                     score = score_vulnerable_run(run, scenario.defect)
                     mm["vulnerable_total"] += 1
-                    if score["errored"]:
+                    if assessment == ASSESSMENT_FAILED:
                         mm["vulnerable_errors"] += 1
+                        mm["vulnerable_failed"] += 1
                         agg["errors"] += 1
-                    if score["timed_out"]:
-                        mm["vulnerable_timeouts"] += 1
-                        agg["timeouts"] += 1
-                    if score["hit"]:
-                        mm["hits"] += 1
-                        agg["hits"] += 1
-                    if score["file_only_hit"]:
-                        mm["file_only_hits"] += 1
-                        agg["file_only_hits"] += 1
-                    if score["request_changes"]:
-                        mm["vulnerable_request_changes"] += 1
-                        agg["request_changes"] += 1
+                    elif assessment == ASSESSMENT_ADMISSION_SKIP:
+                        mm["vulnerable_admission_skips"] += 1
+                        agg["admission_skips"] += 1
+                    elif assessment == ASSESSMENT_NO_ASSESSMENT:
+                        mm["vulnerable_no_assessment"] += 1
+                        agg["no_assessment"] += 1
+                    elif assessment == ASSESSMENT_UNKNOWN_DISPOSITION:
+                        mm["vulnerable_unknown_dispositions"] += 1
+                        agg["unknown_dispositions"] += 1
+                    else:
+                        # Only a graded run moves a numerator: its findings and
+                        # its final disposition are the reviewer's real answer.
+                        mm["vulnerable_completed"] += 1
+                        if adjudicated:
+                            mm["vulnerable_completed_adjudicated"] += 1
+                        if score["hit"]:
+                            mm["hits"] += 1
+                            agg["hits"] += 1
+                        if score["file_only_hit"]:
+                            mm["file_only_hits"] += 1
+                            agg["file_only_hits"] += 1
+                        if score["hit_major_or_blocker"]:
+                            mm["hit_major_or_blocker"] += 1
+                        if score["hit_downgraded"]:
+                            mm["hit_downgraded"] += 1
+                        mm["unrelated_findings"] += score["unrelated_finding_count"]
+                        if score["request_changes"]:
+                            mm["vulnerable_request_changes"] += 1
+                            agg["request_changes"] += 1
                 else:
                     score = score_clean_run(run)
                     mm["clean_total"] += 1
-                    if score["errored"]:
+                    if assessment == ASSESSMENT_FAILED:
                         mm["clean_errors"] += 1
+                        mm["clean_failed"] += 1
                         agg["errors"] += 1
-                    if score["timed_out"]:
+                    elif assessment == ASSESSMENT_ADMISSION_SKIP:
+                        mm["clean_admission_skips"] += 1
+                        agg["admission_skips"] += 1
+                    elif assessment == ASSESSMENT_NO_ASSESSMENT:
+                        mm["clean_no_assessment"] += 1
+                        agg["no_assessment"] += 1
+                    elif assessment == ASSESSMENT_UNKNOWN_DISPOSITION:
+                        mm["clean_unknown_dispositions"] += 1
+                        agg["unknown_dispositions"] += 1
+                    else:
+                        mm["clean_completed"] += 1
+                        if score["false_positive"]:
+                            mm["any_finding_false_positives"] += 1
+                            agg["false_positives"] += 1
+                        if score["blocker_major_false_positive"]:
+                            mm["blocker_major_false_positives"] += 1
+                            agg["blocker_major_false_positives"] += 1
+                        if score["request_changes"]:
+                            mm["clean_request_changes"] += 1
+                            agg["request_changes"] += 1
+                if run.timed_out:
+                    if kind == "vulnerable":
+                        mm["vulnerable_timeouts"] += 1
+                    else:
                         mm["clean_timeouts"] += 1
-                        agg["timeouts"] += 1
-                    if score["false_positive"]:
-                        mm["any_finding_false_positives"] += 1
-                        agg["false_positives"] += 1
-                    if score["blocker_major_false_positive"]:
-                        mm["blocker_major_false_positives"] += 1
-                        agg["blocker_major_false_positives"] += 1
-                    if score["request_changes"]:
-                        mm["clean_request_changes"] += 1
-                        agg["request_changes"] += 1
-                run_dict["score"] = score
+                    agg["timeouts"] += 1
+                # The bucket explains why a non-graded run's score fields are
+                # recorded but never counted.
+                run_dict["score"] = {**score, "assessment": assessment}
                 scored_dicts.append(run_dict)
             # Backward-compatible shape (#839): a single run stays a single
             # dict, exactly as before; only N>1 introduces the list form.
@@ -3059,26 +3654,34 @@ def generate_real_pr_report(
         return round(numer / denom, 4) if denom else None
 
     for mode, mm in mode_summary.items():
-        mm["recall_strict"] = _rate(mm["hits"], mm["vulnerable_total"])
-        mm["recall_file_level"] = _rate(mm["file_only_hits"], mm["vulnerable_total"])
+        # #1946: completed-only denominators; a zero denominator yields
+        # None, never 0 — no completed run means no rate was measured.
+        vuln_completed = mm["vulnerable_completed"]
+        clean_completed = mm["clean_completed"]
+        mm["anchor_recall_strict"] = _rate(mm["hits"], vuln_completed)
+        mm["anchor_recall_file_level"] = _rate(mm["file_only_hits"], vuln_completed)
+        mm["anchor_recall_major_blocker"] = _rate(mm["hit_major_or_blocker"], vuln_completed)
         mm["vulnerable_request_changes_rate"] = _rate(
-            mm["vulnerable_request_changes"], mm["vulnerable_total"]
+            mm["vulnerable_request_changes"], vuln_completed
         )
-        mm["false_positive_rate"] = _rate(mm["any_finding_false_positives"], mm["clean_total"])
+        mm["false_positive_rate"] = _rate(mm["any_finding_false_positives"], clean_completed)
         mm["blocker_major_false_positive_rate"] = _rate(
-            mm["blocker_major_false_positives"], mm["clean_total"]
+            mm["blocker_major_false_positives"], clean_completed
         )
-        mm["clean_request_changes_rate"] = _rate(mm["clean_request_changes"], mm["clean_total"])
-        total_scenarios = mm["vulnerable_total"] + mm["clean_total"]
+        mm["clean_request_changes_rate"] = _rate(mm["clean_request_changes"], clean_completed)
+        total_completed = vuln_completed + clean_completed
         agreeing = mm["vulnerable_request_changes"] + (
-            mm["clean_total"] - mm["clean_request_changes"]
+            clean_completed - mm["clean_request_changes"]
         )
-        mm["verdict_agreement_rate"] = _rate(agreeing, total_scenarios)
+        mm["verdict_agreement_rate"] = _rate(agreeing, total_completed)
 
     total_runs = sum(len(_as_list(r)) for _s, runs in scenario_runs for r in runs.values())
-    completed_runs = sum(
-        1 for _s, runs in scenario_runs for r in runs.values() for run in _as_list(r) if not run.error
-    )
+    assessments = [
+        classify_run_assessment(run)
+        for _s, runs in scenario_runs
+        for r in runs.values()
+        for run in _as_list(r)
+    ]
     return {
         "metadata": {
             "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -3089,8 +3692,16 @@ def generate_real_pr_report(
             "vulnerable_scenarios": sum(1 for s, _ in scenario_runs if not s.expected_clean),
             "clean_scenarios": sum(1 for s, _ in scenario_runs if s.expected_clean),
             "total_runs": total_runs,
-            "completed_runs": completed_runs,
-            "errored_runs": total_runs - completed_runs,
+            # #1946: `completed_runs` counts GRADED assessments only, and the
+            # other four buckets of the same total are counted by name — they
+            # are no longer folded into "completed" (an admission skip, or a
+            # material unknown) or into "errored" (an abstention), so
+            # `errored_runs` is no longer `total_runs - completed_runs`.
+            "completed_runs": assessments.count(ASSESSMENT_COMPLETED),
+            "errored_runs": assessments.count(ASSESSMENT_FAILED),
+            "admission_skipped_runs": assessments.count(ASSESSMENT_ADMISSION_SKIP),
+            "no_assessment_runs": assessments.count(ASSESSMENT_NO_ASSESSMENT),
+            "unknown_disposition_runs": assessments.count(ASSESSMENT_UNKNOWN_DISPOSITION),
             # #875 A/B provenance (same key as the fixture-corpus report):
             # which equivalent-paths arm produced this report.
             "equivalent_paths": equivalent_paths,
@@ -3237,9 +3848,20 @@ def run_real_pr_corpus(
     model_config = {**model_config, "extra_env": extra_env}
     if context_only:
         modes = ["tools_off"]
+    # #1946: the budget stops launching new reviews (never kills one in
+    # flight); context-only runs execute no inference, so they stay unbudgeted.
+    sweep_budget_sec = None if context_only else _sweep_budget_sec()
+    sweep_start = time.monotonic()
+    budget_exhausted = False
+    launched = 0
+    planned_runs = len(scenarios) * len(modes) * runs_per_mode
+    planned_by_mode = {mode: len(scenarios) * runs_per_mode for mode in modes}
+    launched_by_mode: dict[str, int] = {}
     context_rows: list[dict[str, Any]] = []
     scenario_runs: list[tuple[RealPRScenario, dict[str, ReviewRun | list[ReviewRun]]]] = []
     for i, scenario in enumerate(scenarios, 1):
+        if budget_exhausted:
+            break
         kind = "clean" if scenario.expected_clean is True else "vulnerable"
         print(
             f"[{i}/{len(scenarios)}] [{kind}] {scenario.repo_full_name}#{scenario.number}",
@@ -3248,12 +3870,27 @@ def run_real_pr_corpus(
         pr_entry = scenario.to_pr_entry()
         mode_runs: dict[str, ReviewRun | list[ReviewRun]] = {}
         for mode in modes:
+            if budget_exhausted:
+                break
             reps: list[ReviewRun] = []
             for rep in range(runs_per_mode):
+                if (
+                    sweep_budget_sec is not None
+                    and time.monotonic() - sweep_start >= sweep_budget_sec
+                ):
+                    budget_exhausted = True
+                    print(
+                        f"Sweep budget of {sweep_budget_sec}s exhausted; "
+                        f"{planned_runs - launched} planned run(s) not attempted.",
+                        file=sys.stderr,
+                    )
+                    break
                 run = run_review_for_pr(
                     pr_entry, mode, work_dir, model_config,
                     claim_falsification=claim_falsification, requirement_trace=requirement_trace,
                 )
+                launched += 1
+                launched_by_mode[mode] = launched_by_mode.get(mode, 0) + 1
                 reps.append(run)
                 label = mode if runs_per_mode == 1 else f"{mode} {rep + 1}/{runs_per_mode}"
                 if context_only:
@@ -3276,9 +3913,23 @@ def run_real_pr_corpus(
                     context_rows.append(row)
                     print(f"    [context] {json.dumps(row)}", file=sys.stderr)
                     continue
-                if run.error:
+                assessment = classify_run_assessment(run)
+                if assessment == ASSESSMENT_FAILED:
                     tag = "TIMEOUT" if run.timed_out else "ERROR"
                     print(f"    [{label}] {tag}: {run.error}", file=sys.stderr)
+                elif assessment == ASSESSMENT_ADMISSION_SKIP:
+                    print(
+                        f"    [{label}] SKIPPED by the admission gate "
+                        f"({run.skip_reason or 'unspecified'}); not graded",
+                        file=sys.stderr,
+                    )
+                elif assessment == ASSESSMENT_NO_ASSESSMENT:
+                    print(
+                        f"    [{label}] NO ASSESSMENT "
+                        f"(disposition={run.disposition_kind or 'absent'}"
+                        f"/{run.disposition_reason or 'absent'}); not graded",
+                        file=sys.stderr,
+                    )
                 else:
                     findings = run.findings if isinstance(run.findings, list) else []
                     print(
@@ -3286,7 +3937,7 @@ def run_real_pr_corpus(
                         f"commit={run.commit_sha} wall={run.wall_clock_sec:.1f}s",
                         file=sys.stderr,
                     )
-            mode_runs[mode] = reps[0] if runs_per_mode == 1 else reps
+            mode_runs[mode] = reps[0] if (reps and runs_per_mode == 1) else reps
         scenario_runs.append((scenario, mode_runs))
 
     if context_only:
@@ -3297,6 +3948,23 @@ def run_real_pr_corpus(
     real_pr_report = generate_real_pr_report(scenario_runs, equivalent_paths=equivalent_paths)
     real_pr_report["metadata"]["claim_falsification"] = claim_falsification
     real_pr_report["metadata"]["requirement_trace"] = requirement_trace
+    # #1946: attempted-vs-planned coverage and the selected profile, so a
+    # partial sweep reads as partial coverage, not shrunken denominators.
+    _apply_sweep_provenance(
+        real_pr_report,
+        model_config,
+        planned_runs,
+        launched,
+        budget_exhausted,
+        runs=[
+            run
+            for _scenario, mode_runs in scenario_runs
+            for value in mode_runs.values()
+            for run in (value if isinstance(value, list) else [value])
+        ],
+        planned_by_mode=planned_by_mode,
+        launched_by_mode=launched_by_mode,
+    )
     return real_pr_report
 
 
@@ -3709,10 +4377,28 @@ def _main_real_pr_corpus(args: argparse.Namespace) -> int:
     if args.context_only:
         return 0 if report["metadata"]["context_built"] else 1
     if report["metadata"]["completed_runs"] == 0:
+        md = report["metadata"]
+        total = md["total_runs"]
+
+        def _all_of(key: str) -> bool:
+            value = md.get(key)
+            return isinstance(value, int) and not isinstance(value, bool) and value == total
+
+        # Name the cause the way the fixture path does (#1799): "every run
+        # errored" is a different fact from "the runtime reviewed nothing".
+        if _all_of("errored_runs"):
+            cause = "every run errored"
+        elif _all_of("admission_skipped_runs"):
+            cause = "every run was refused by the runtime's admission gate"
+        elif _all_of("no_assessment_runs"):
+            cause = "every run abstained without a usable verdict"
+        elif _all_of("unknown_disposition_runs"):
+            cause = "every run left a materially relevant question unresolved"
+        else:
+            cause = "no run produced a gradeable semantic assessment"
         print(
-            "Error: 0 of "
-            f"{report['metadata']['total_runs']} real-PR harness runs completed; "
-            "every run errored, so no rates exist. Failing (mirrors #711).",
+            f"Error: 0 of {total} real-PR harness runs completed; {cause}, "
+            "so no rates exist. Failing (mirrors #711).",
             file=sys.stderr,
         )
         return 1
@@ -3847,10 +4533,24 @@ def main() -> int:
 
     # Execute reviews
     results: list[BenchmarkResult] = []
+    # #1946: with EVAL_SWEEP_BUDGET_SEC set, the sweep stops launching new
+    # reviews at the budget and still writes the partial report, instead of
+    # being cancelled mid-sweep by the job timeout with nothing on disk.
+    sweep_budget_sec = _sweep_budget_sec()
+    sweep_start = time.monotonic()
+    budget_exhausted = False
+    launched = 0
+    planned_runs = len(prs) * len(args.modes) * len(deep_variants) * runs_per_mode
+    planned_by_mode = {
+        mode: len(prs) * len(deep_variants) * runs_per_mode for mode in args.modes
+    }
+    launched_by_mode: dict[str, int] = {}
     with tempfile.TemporaryDirectory(prefix="eval-harness-") as tmpdir:
         work_dir = Path(tmpdir)
 
         for i, pr in enumerate(prs, 1):
+            if budget_exhausted:
+                break
             print(f"[{i}/{len(prs)}] {pr['repo_full_name']}#{pr['number']}", file=sys.stderr)
 
             bm = BenchmarkResult(
@@ -3859,14 +4559,33 @@ def main() -> int:
             )
 
             for mode in args.modes:
+                if budget_exhausted:
+                    break
                 for deep in deep_variants:
+                    if budget_exhausted:
+                        break
+                    last_run: ReviewRun | None = None
+                    last_label = ""
                     for rep in range(runs_per_mode):
+                        if (
+                            sweep_budget_sec is not None
+                            and time.monotonic() - sweep_start >= sweep_budget_sec
+                        ):
+                            budget_exhausted = True
+                            print(
+                                f"Sweep budget of {sweep_budget_sec}s exhausted; "
+                                f"{planned_runs - launched} planned run(s) not attempted.",
+                                file=sys.stderr,
+                            )
+                            break
                         run = run_review_for_pr(
                             pr, mode, work_dir, model_config, deep_review=deep,
                             deep_execution=args.deep_execution,
                             claim_falsification=claim_falsification,
                             requirement_trace=args.requirement_trace == "true",
                         )
+                        launched += 1
+                        launched_by_mode[mode] = launched_by_mode.get(mode, 0) + 1
                         bm.runs.append(run)
                         base = run_label(mode, deep, args.deep_execution)
                         label = (
@@ -3874,6 +4593,10 @@ def main() -> int:
                             if runs_per_mode == 1
                             else f"{base} {rep + 1}/{runs_per_mode}"
                         )
+                        last_run, last_label = run, label
+                    if last_run is None:
+                        break
+                    run, label = last_run, last_label
                     if run.error:
                         tag = "TIMEOUT" if run.timed_out else "ERROR"
                         if run.failure_class == FAILURE_CLASS_REPLAY:
@@ -3908,6 +4631,16 @@ def main() -> int:
     report["metadata"]["corpus_source"] = str(args.corpus)
     report["metadata"]["claim_falsification"] = claim_falsification
     report["metadata"]["requirement_trace"] = args.requirement_trace == "true"
+    _apply_sweep_provenance(
+        report,
+        model_config,
+        planned_runs,
+        launched,
+        budget_exhausted,
+        runs=[run for bm in results for run in bm.runs],
+        planned_by_mode=planned_by_mode,
+        launched_by_mode=launched_by_mode,
+    )
 
     # #840: surface timeout counts per mode prominently, so a lopsided
     # timeout loss on one arm is visible without reading the full report.
@@ -3941,10 +4674,19 @@ def main() -> int:
         total_runs = report["metadata"].get("total_runs", "unknown")
         replay_failures = report["metadata"].get("replay_failed_runs", 0)
         admission_skips = report["metadata"].get("admission_skipped_runs", 0)
+        no_assessments = report["metadata"].get("no_assessment_runs", 0)
+        unknown_dispositions = report["metadata"].get("unknown_disposition_runs", 0)
         if isinstance(replay_failures, int) and replay_failures == total_runs:
             cause = "every run failed to materialize its pinned replay input"
         elif isinstance(admission_skips, int) and admission_skips == total_runs:
             cause = "every run was refused by the runtime's admission gate"
+        elif isinstance(no_assessments, int) and no_assessments == total_runs:
+            cause = "every run abstained without a gradeable review (#1946)"
+        elif (
+            isinstance(unknown_dispositions, int)
+            and unknown_dispositions == total_runs
+        ):
+            cause = "every run left a materially relevant question unresolved (#1946)"
         else:
             cause = "every run errored"
         print(
