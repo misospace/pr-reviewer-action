@@ -165,6 +165,25 @@ const MIGRATION_3_STATEMENTS: readonly string[] = [
   `ALTER TABLE cp_runs ADD COLUMN base_sha text`,
 ];
 
+/** Migration 4 (#1871): the per-run investigation-evidence ledger, stored
+ * as the canonical JSONB encoding of the validated record plus the two
+ * projection columns the per-run listing and the operator's age purge
+ * need. Like migration 2, no column holds evidence content (only its
+ * digest and sanitized summaries ride inside the record) and no column is
+ * credential/secret-shaped. Deliberately NOT tied to run lifecycle: the
+ * ledger outlives a terminal transition on purpose, so an operator can
+ * still see what an interrupted or completed run read. */
+const MIGRATION_4_STATEMENTS: readonly string[] = [
+  `CREATE TABLE cp_investigation_evidence (
+  evidence_id text PRIMARY KEY,
+  run_id text NOT NULL,
+  recorded_at_ms bigint NOT NULL,
+  evidence jsonb NOT NULL
+)`,
+  `CREATE INDEX cp_investigation_evidence_run_id_idx ON cp_investigation_evidence (run_id)`,
+  `CREATE INDEX cp_investigation_evidence_recorded_at_idx ON cp_investigation_evidence (recorded_at_ms)`,
+];
+
 /** The full forward migration list, ordered by version. New migrations
  * append at the end with the next version number — never rewrite
  * history. */
@@ -172,6 +191,7 @@ export const CONTROL_PLANE_MIGRATIONS: readonly ControlPlaneMigration[] = [
   { version: 1, statements: MIGRATION_1_STATEMENTS },
   { version: 2, statements: MIGRATION_2_STATEMENTS },
   { version: 3, statements: MIGRATION_3_STATEMENTS },
+  { version: 4, statements: MIGRATION_4_STATEMENTS },
 ];
 
 /** The planner: which migrations must run to take a database whose

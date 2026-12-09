@@ -35,6 +35,7 @@ validators are the one definition of a valid record for EVERY backend.
 | `IdempotencyKeyRecord` | webhook/poll/manual convergence and redelivery protection (binding + expiry) |
 | `PublicationRecord` | forge-write state: destination reference, publication id, the REQUIRED durable `resultPayload` (canonical JSON of the normalized review result, bounded at the forge comment cap) so a retry replays the write WITHOUT rerunning the model, retry attempt + bounded 32-entry history |
 | `UsageRecord` | normalized usage per (route, role): request counts, input/cache-read/cache-write/output tokens, cost in micros + provenance |
+| `InvestigationEvidenceRecord` | (#1871) what an investigation read, per run: source (`tool`/`provider`/`web`/`context`) + its name, repo-relative path, what was read, the exact revision, a sha256 digest of the sanitized content, and the #1015 representation + redaction count. NO content — the digest stands in for it |
 
 **Never persisted** (normative, enforced structurally — a test scans
 both the record surfaces and the migration DDL for secret-shaped
@@ -74,6 +75,49 @@ never enter durable state. A caller with a real basis labels it
 mix sources report `"mixed"` rather than claiming any single
 provenance. Usage accounting is durable product state, not raw prompt
 retention: aggregation is queryable over counts alone.
+
+## The investigation-evidence ledger (#1871)
+
+`InvestigationEvidenceRecord` says what an investigation read: where the
+evidence came from, the path it was about, the revision it was seen at, a
+digest of the sanitized bytes, and the #1015 marker saying whether those
+bytes were committed source, sanitized source, or untrusted text. The
+content itself is never stored.
+
+This child only persists the record. Nothing reads it back to decide
+anything, and it is never resume or verdict authority — #1872 surfaces it
+later.
+
+Four rules are worth stating because they differ from the checkpoint
+next door:
+
+- **Idempotent by id, not fenced by lease.** `evidenceId` is the caller's
+  idempotency identity (like `usageId`), so a retry replays instead of
+  duplicating. A checkpoint write is fenced against the writer's live run
+  lease because a resume will trust it; a provenance ledger entry carries
+  no such trust, so it follows the usage precedent.
+- **No TTL, and it survives the run.** A checkpoint is dropped the moment
+  its run turns terminal — nothing resumable should outlive a generation.
+  Evidence is the opposite case: it matters most after the run ended,
+  including an interrupted one. Removal is operator-requested
+  (`purgeInvestigationEvidence`), by run or by age. A filter that names
+  neither selector is refused, so there is no unscoped purge.
+- **The path must be repository-relative.** The record claims a repository
+  path, so the validator enforces the same grammar the checkout guard and
+  the negative-evidence rules use: no absolute path, no drive prefix, no
+  backslash, no `.` or `..` segment. A hostile read argument naming
+  `/etc/passwd` is refused rather than stored as a repository path.
+
+- **A name is a name.** `sourceId` names a tool, provider, or host, so a
+  URL carrying userinfo (`https://user:pass@host`) is refused — that is
+  where a credential hides when a field is documented as a host. A record
+  with an unpaired surrogate is refused too: the database rewrites it, so
+  the row would not be the record that was validated.
+
+The representation and redaction count must agree: `committed_source`
+claims zero redactions, `sanitized_source` claims at least one. A record
+that breaks that is a contradiction about provenance, so the validator
+refuses it instead of picking a side.
 
 ## Transactional semantics
 

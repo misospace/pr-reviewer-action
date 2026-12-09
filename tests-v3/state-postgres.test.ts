@@ -25,11 +25,14 @@ import {
   PostgresQueueSnapshotStore,
 runControlPlaneMigrations,
 seedControlPlaneStore,
-StateConflictError,
-StateRecordValidationError,
-validateReviewCheckpoint,
-type CheckpointScope,
-type ControlPlaneStore,
+  StateConflictError,
+  StateRecordValidationError,
+  validateInvestigationEvidence,
+  validateReviewCheckpoint,
+  type CheckpointScope,
+  type ControlPlaneStore,
+  type InvestigationEvidencePurgeFilter,
+  type InvestigationEvidenceRecord,
   type PublicationRecord,
   type ReviewCheckpointRecord,
   type RunRecord,
@@ -213,6 +216,31 @@ function makeCheckpoint(
   });
   assert.notEqual(record, null, "checkpoint fixture must validate");
   return record as ReviewCheckpointRecord;
+}
+
+/** A valid ledger entry: `committed_source` with zero redactions, the
+ * coupling the #1015 producers promise and the evidence validator
+ * enforces rather than repairs. */
+function makeEvidence(
+  overrides: Partial<InvestigationEvidenceRecord> = {},
+): InvestigationEvidenceRecord {
+  const record = validateInvestigationEvidence({
+    evidenceId: "run-1:0",
+    runId: "run-1",
+    source: "tool",
+    sourceId: "read_file",
+    path: "src/a.ts",
+    query: "read a",
+    revision: "abcdef1234567",
+    contentDigest: "a".repeat(64),
+    representation: "committed_source",
+    redactionCount: 0,
+    summary: "a exists",
+    recordedAtMs: T0,
+    ...overrides,
+  });
+  assert.notEqual(record, null, "investigation-evidence fixture must validate");
+  return record as InvestigationEvidenceRecord;
 }
 
 async function createAndClaimRun(
@@ -489,6 +517,127 @@ async function runConformanceBattery(
     );
   });
 
+  await testFn("conformance: recorded evidence lists per run in recorded order", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await store.apply([
+      // Inserted newest-first: the listing order must come from the
+      // recorded stamp, not from write order.
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:2", recordedAtMs: T0 + 20 }) },
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:1", recordedAtMs: T0 + 10 }) },
+      { kind: "record-investigation-evidence", record: makeEvidence() },
+      // Another run's ledger is invisible to this listing.
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-2:0", runId: "run-2" }) },
+    ]);
+    const listed = await store.listInvestigationEvidence("run-1");
+    assert.deepEqual(
+      listed.map((entry) => entry.evidenceId),
+      ["run-1:0", "run-1:1", "run-1:2"],
+    );
+    assert.equal(listed[0]!.runId, "run-1");
+    // An unknown run lists empty — there is no unbounded listing.
+    assert.deepEqual(await store.listInvestigationEvidence("run-unknown"), []);
+  });
+
+  await testFn("conformance: evidence replays idempotently by evidenceId and conflicts on divergence", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    const first = makeEvidence();
+    await store.apply([{ kind: "record-investigation-evidence", record: first }]);
+    // The restart/retry replay: the same ledger entry, unchanged.
+    await store.apply([{ kind: "record-investigation-evidence", record: first }]);
+    assert.equal((await store.listInvestigationEvidence("run-1")).length, 1);
+    // A divergent body under the same id is a conflict, and the stored
+    // entry stays exactly as it was (the ledger cannot be rewritten).
+    await assert.rejects(
+      () =>
+        store.apply([
+          {
+            kind: "record-investigation-evidence",
+            record: makeEvidence({ summary: "A DIVERGENT INVESTIGATION" }),
+          },
+        ]),
+      StateConflictError,
+    );
+    const listed = await store.listInvestigationEvidence("run-1");
+    assert.equal(listed.length, 1);
+    assert.deepEqual(listed[0], first);
+  });
+
+  await testFn("conformance: evidence ties on recordedAtMs order by id byte order", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    // Ids differing only in case: a locale collation would rank
+    // "run-1:B" BEFORE "run-1:a", so this pins the byte-order tie-break.
+    await store.apply([
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:a", recordedAtMs: T0 }) },
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:B", recordedAtMs: T0 }) },
+    ]);
+    const listed = await store.listInvestigationEvidence("run-1");
+    assert.deepEqual(
+      listed.map((entry) => entry.evidenceId),
+      ["run-1:B", "run-1:a"],
+    );
+  });
+
+  await testFn("conformance: evidence purge is scoped to exactly its filter", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await store.apply([
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:0", recordedAtMs: T0 }) },
+      // Exactly at the horizon: an age purge is inclusive of its boundary.
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:1", recordedAtMs: T0 + 50 }) },
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-2:0", runId: "run-2", recordedAtMs: T0 + 500 }) },
+    ]);
+    // By age: everything recorded at or before the horizon, ACROSS runs.
+    assert.equal(await store.purgeInvestigationEvidence({ beforeMs: T0 + 50 }), 2);
+    assert.deepEqual((await store.listInvestigationEvidence("run-1")).map((e) => e.evidenceId), []);
+    assert.deepEqual((await store.listInvestigationEvidence("run-2")).map((e) => e.evidenceId), ["run-2:0"]);
+    // By run: exactly that run's rows, and nothing of the survivor's.
+    assert.equal(await store.purgeInvestigationEvidence({ runId: "run-2" }), 1);
+    assert.deepEqual(await store.listInvestigationEvidence("run-1"), []);
+    assert.deepEqual(await store.listInvestigationEvidence("run-2"), []);
+    assert.equal(await store.purgeInvestigationEvidence({ runId: "run-2" }), 0);
+    // An unscoped purge is not an option: it REJECTS and deletes NOTHING.
+    await assert.rejects(
+      () => store.purgeInvestigationEvidence({} as unknown as InvestigationEvidencePurgeFilter),
+      /malformed/,
+    );
+  });
+
+  await testFn("conformance: a terminal transition keeps the run's evidence while dropping its checkpoint", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await createAndClaimRun(store, "run-1", "job-1");
+    await store.apply([
+      { kind: "put-checkpoint", record: makeCheckpoint(), leaseOwner: "worker-a", nowMs: T0 + 1 },
+      { kind: "record-investigation-evidence", record: makeEvidence() },
+    ]);
+    await store.apply([
+      { kind: "transition-run", runId: "run-1", from: "queued", to: "failed", nowMs: T0 + 2 },
+    ]);
+    // The contrast the ledger exists for: the resumable state dies with
+    // the run, the account of what it read does not.
+    assert.equal(await store.getCheckpoint(checkpointScope(), T0 + 3), null);
+    assert.equal((await store.listInvestigationEvidence("run-1")).length, 1);
+  });
+
+  await testFn("conformance: listUsageForRun returns only that run's usage in recorded order", async () => {
+    await hooks.beforeEach?.();
+    const store = await makeStore();
+    await store.apply([
+      { kind: "record-usage", entry: makeUsage("run-1:1", "run-1", { recordedAtMs: T0 + 10 }) },
+      { kind: "record-usage", entry: makeUsage("run-1:0", "run-1") },
+      { kind: "record-usage", entry: makeUsage("run-2:0", "run-2", { recordedAtMs: T0 + 50 }) },
+    ]);
+    const listed = await store.listUsageForRun("run-1");
+    assert.deepEqual(
+      listed.map((entry) => entry.usageId),
+      ["run-1:0", "run-1:1"],
+    );
+    assert.deepEqual(await store.listUsageForRun("run-unknown"), []);
+  });
+
   await testFn("conformance: transition-run validates patch fields fail closed", async () => {
     await hooks.beforeEach?.();
     const store = await makeStore();
@@ -622,6 +771,27 @@ async function runConformanceBattery(
       () => store.apply([{ kind: "record-usage", entry: { bogus: true } as unknown as UsageRecord }]),
       /malformed/,
     );
+    await assert.rejects(
+      () =>
+        store.apply([
+          {
+            kind: "record-investigation-evidence",
+            record: { bogus: true } as unknown as InvestigationEvidenceRecord,
+          },
+        ]),
+      /malformed/,
+    );
+    // The representation/redaction coupling is enforced at the write
+    // boundary: "committed" bytes claiming redactions is a contradiction,
+    // never something a backend coerces into a valid record.
+    await assert.rejects(
+      () =>
+        store.apply([
+          { kind: "record-investigation-evidence", record: { ...makeEvidence(), redactionCount: 3 } },
+        ]),
+      /malformed/,
+    );
+    assert.deepEqual(await store.listInvestigationEvidence("run-1"), []);
   });
 
   await testFn("conformance: export round-trips through the in-memory seeder", async () => {
@@ -631,11 +801,19 @@ async function runConformanceBattery(
       { kind: "create-run", record: makeRun("run-1", "job-1") },
       { kind: "record-usage", entry: makeUsage("run-1:0", "run-1") },
       { kind: "claim-idempotency", key: "evt-1", binding: "job-1", nowMs: T0, expiresAtMs: 0 },
+      { kind: "record-investigation-evidence", record: makeEvidence() },
+      { kind: "record-investigation-evidence", record: makeEvidence({ evidenceId: "run-1:1", recordedAtMs: T0 + 10 }) },
     ]);
     const mirror = seedControlPlaneStore(await store.exportState());
     const mirrorUsage = await mirror.aggregateUsage();
     assert.equal(mirrorUsage.totals.requestCount, 1);
     assert.equal((await mirror.getRun("run-1"))!.jobId, "job-1");
+    assert.deepEqual(
+      (await mirror.listInvestigationEvidence("run-1")).map((entry) => entry.evidenceId),
+      ["run-1:0", "run-1:1"],
+    );
+    // The seeded ledger is live state, not export baggage: it purges.
+    assert.equal(await mirror.purgeInvestigationEvidence({ runId: "run-1" }), 2);
   });
 
   await testFn("conformance: fenced checkpoint put reads back at the exact scope only", async () => {
@@ -1164,8 +1342,8 @@ pgTest("pg: migrations upgrade a frozen copy of the shipped v1 schema to the fre
       [T0],
     );
 
-    assert.deepEqual(await runControlPlaneMigrations(fresh), [1, 2, 3]);
-    assert.deepEqual(await runControlPlaneMigrations(frozen), [2, 3]);
+    assert.deepEqual(await runControlPlaneMigrations(fresh), [1, 2, 3, 4]);
+    assert.deepEqual(await runControlPlaneMigrations(frozen), [2, 3, 4]);
 
     const shape = async (pool: Pool) =>
       (
@@ -1220,6 +1398,6 @@ async function truncateAll(pool: Pool): Promise<void> {
   await pool.query(`
     TRUNCATE cp_installations, cp_adopted_repositories, cp_runs,
              cp_idempotency_keys, cp_publications, cp_usage, cp_queue_snapshot,
-             cp_review_checkpoints
+             cp_review_checkpoints, cp_investigation_evidence
   `);
 }

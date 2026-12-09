@@ -2244,6 +2244,9 @@ function controlPlaneWithSlowRelease(
     heartbeatRun: (runId, owner, nowMs, ttlMs) => inner.heartbeatRun(runId, owner, nowMs, ttlMs),
     getCheckpoint: (scope, nowMs) => inner.getCheckpoint(scope, nowMs),
     purgeExpiredCheckpoints: (nowMs) => inner.purgeExpiredCheckpoints(nowMs),
+    listInvestigationEvidence: (runId) => inner.listInvestigationEvidence(runId),
+    purgeInvestigationEvidence: (filter) => inner.purgeInvestigationEvidence(filter),
+    listUsageForRun: (runId) => inner.listUsageForRun(runId),
     getInstallation: (installationId: string): Promise<InstallationRecord | null> =>
       inner.getInstallation(installationId),
     getAdoptedRepository: (
