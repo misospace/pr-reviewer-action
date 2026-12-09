@@ -47,7 +47,7 @@ export interface AdminRouteContext {
  * and outside the `/admin/` namespace, so the every-route-here-is-authenticated
  * rule stays intact (see `src/admin/dashboard.ts`). */
 export const ADMIN_ROUTE_TABLE = Object.freeze([
-  "GET /healthz", "GET /readyz", "GET /metrics", "GET /admin/status", "GET /admin/runs", "GET /admin/runs/{runId}", "POST /admin/runs/{runId}/cancel", "POST /admin/rereview", "GET /admin/diagnostics",
+  "GET /healthz", "GET /readyz", "GET /metrics", "GET /admin/status", "GET /admin/runs", "GET /admin/runs/{runId}", "POST /admin/runs/{runId}/cancel", "POST /admin/rereview", "GET /admin/diagnostics", "GET /admin/source-offer",
 ]);
 const JSON = "application/json; charset=utf-8";
 const fixed = (status: number, body: unknown): AdminRouteResponse => ({ status, body, contentType: JSON });
@@ -269,6 +269,9 @@ export async function dispatchAdminRoute(context: AdminRouteContext, request: Ad
     return fixed(200, await context.deps.listRuns(query));
   }
   if (method === "GET" && pathname === "/admin/diagnostics") return fixed(200, redactDiagnostics(await context.deps.diagnostics()));
+  // #1911: the AGPL §13 corresponding-source offer. Startup-validated config,
+  // never request-derived; "" answers the unconfigured state honestly.
+  if (method === "GET" && pathname === "/admin/source-offer") return fixed(200, { sourceOfferUrl: context.deps.sourceOfferUrl() });
   if (method === "POST" && pathname === "/admin/rereview") {
     if (request.contentType?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return fixed(415, { error: "content type required" });
     const body = request.body;

@@ -104,6 +104,7 @@ Authorization policy facts an operator relies on:
 | `/admin/runs/{runId}/cancel` | POST | cancel a non-terminal run |
 | `/admin/rereview` | POST | force rereview: body `{"prKey": ..., "reason"?: ...}` (`reason` optional, #1774) |
 | `/admin/diagnostics` | GET | redacted configuration diagnostics |
+| `/admin/source-offer` | GET | the configured §13 corresponding-source offer URL (#1911): `{"sourceOfferUrl": "..."}` — startup-validated config, `""` when unconfigured |
 
 Mutations require `Content-Type: application/json` and accept at most
 `maxBodyBytes` (default 8 KiB); oversized bodies get a fixed `413`.

@@ -240,12 +240,12 @@ interface PostOptions {
 async function post(
   url: string,
   opts: PostOptions,
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; headers: Headers }> {
   const headers: Record<string, string> = { "x-gitea-event": opts.event };
   if (opts.eventType !== undefined) headers["x-gitea-event-type"] = opts.eventType;
   headers["x-gitea-signature"] = computeForgejoWebhookSignature(SECRET, opts.body);
   const res = await fetch(url, { method: "POST", headers, body: opts.body });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), headers: res.headers };
 }
 
 // ── 1. the host itself is the binding: a follow-up is consumed end to end ──
@@ -506,6 +506,65 @@ test("the operator host refuses a composition that brings its own budget backend
     () => createOperatorHost({ secret: SECRET, durableStateDir, followUp: withLedgerPath }),
     /budget backend belongs to the operator host/,
   );
+});
+
+test("the operator host re-validates the source offer at construction — an unvalidatable value is refused before any request is served", async (t) => {
+  const { adapter } = makeAdapter(QUESTION);
+  const followUp = makeFollowUpOptions(adapter);
+  // The daemon validates the offer at its startup boundary, but this seam
+  // composes EVERY intake: a CR/LF or beyond-Latin-1 value would make the
+  // intakes' setHeader throw at response time and hang the delivery. The
+  // refusal names the rule and never echoes the rejected value.
+  const refusals: Array<[string, string]> = [
+    ["https://x.test/a\r\nInjected-Header: 1", "whitespace or control characters"],
+    ["https://example.test/日本語", "beyond Latin-1"],
+    ["notaurl", "explicit http:// or https:// form"],
+  ];
+  for (const [bad, reason] of refusals) {
+    assert.throws(
+      () =>
+        createOperatorHost({
+          secret: SECRET,
+          durableStateDir: makeDurableStateDir(t),
+          followUp,
+          sourceOfferUrl: bad,
+        }),
+      (err: unknown) =>
+        err instanceof TypeError &&
+        err.message.includes("OperatorHostOptions:") &&
+        err.message.includes(reason),
+      bad,
+    );
+  }
+  let message = "";
+  try {
+    createOperatorHost({
+      secret: SECRET,
+      durableStateDir: makeDurableStateDir(t),
+      followUp,
+      sourceOfferUrl: "https://x.test/a\r\nInjected-Header: 1",
+    });
+  } catch (err) {
+    message = err instanceof Error ? err.message : String(err);
+  }
+  assert.ok(!message.includes("Injected-Header"), "the refusal never echoes the rejected value");
+});
+
+test("a configured source offer rides the host's intake responses as a Link header", async (t) => {
+  const { adapter } = makeAdapter(QUESTION);
+  const host = createOperatorHost({
+    secret: SECRET,
+    durableStateDir: makeDurableStateDir(t),
+    followUp: makeFollowUpOptions(adapter),
+    dispatch: () => undefined,
+    sourceOfferUrl: "https://source.example.test/fork",
+  });
+  const h = await startTestHandler(host.handler);
+  t.after(() => h.close());
+  const body = JSON.stringify(makeForgejoSyncPayload());
+  const res = await post(h.url, { event: "pull_request", body });
+  assert.equal(res.status, 202);
+  assert.equal(res.headers.get("link"), '<https://source.example.test/fork>; rel="alternate"');
 });
 
 test("the operator host refuses to be composed without a usable durable state location", async (t) => {

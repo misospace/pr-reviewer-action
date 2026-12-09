@@ -113,9 +113,9 @@ jobs:
 
       # #1913: stop the image publish when a required AGPL compliance element
       # is missing. A pull_request checkout is untrusted for this decision —
-      # the same head being published could weaken the gate or add exception
-      # markers — so PR runs execute the gate AND the exceptions registry from
-      # the trusted base ref while still checking the PR head working tree.
+      # the same head being published could weaken the gate — so PR runs
+      # execute the gate from the trusted base ref while still checking the
+      # PR head working tree.
       - name: Fetch the trusted compliance gate
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,18 +130,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            # The PR head is untrusted for this decision. Run the gate AND the
-            # exceptions registry only from the trusted base checkout, and fail
-            # closed if that base has no gate — never fall back to the PR head's
-            # own script or licensing doc, which could weaken or no-op the check.
+            # The PR head is untrusted for this decision. Run the gate only
+            # from the trusted base checkout, and fail closed if that base has
+            # no gate — never fall back to the PR head's own script, which
+            # could weaken or no-op the check.
             if [ ! -f agpl-gate-base/scripts/verify-agpl.sh ]; then
               echo "::error::trusted base ref ${BASE_REF} has no scripts/verify-agpl.sh; refusing to run the PR head's own compliance gate" >&2
               exit 1
             fi
-            AGPL_DOC=agpl-gate-base/docs/licensing.md bash agpl-gate-base/scripts/verify-agpl.sh
+            bash agpl-gate-base/scripts/verify-agpl.sh
           else
             # push/dispatch/tag events check out the trusted commit itself, so
-            # its own gate and registry are authoritative.
+            # its own gate is authoritative.
             bash scripts/verify-agpl.sh
           fi
       - name: Remove the trusted gate checkout
@@ -282,8 +282,11 @@ jobs:
           provenance: false
           # #1910: embed the exact source commit in the image's OCI revision
           # label — the same SOURCE_SHA the immutable tag names.
-          build-args:
+          # #1911: the §13 corresponding-source offer names this build's ACTUAL
+          # source repository (the revision label pins the exact commit).
+          build-args: |
             GIT_REVISION=${{ env.SOURCE_SHA }}
+            SOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-controller:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -305,8 +308,10 @@ jobs:
           push: true
           provenance: false
           # #1910: same SOURCE_SHA revision label as the controller target.
-          build-args:
+          # #1911: same §13 source-offer binding as the controller target.
+          build-args: |
             GIT_REVISION=${{ env.SOURCE_SHA }}
+            SOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-worker:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -460,8 +465,11 @@ jobs:
           provenance: false
           # #1910: same revision binding as the publish builds, so the
           # label assertions below exercise the shipped contract.
-          build-args:
+          # #1911: a FORK build offers the FORK — the actual source of this
+          # build — never the unmodified upstream.
+          build-args: |
             GIT_REVISION=${{ github.event.pull_request.head.sha }}
+            SOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}
           tags: pr-reviewer-controller:ci
           cache-from: type=gha
 
@@ -476,8 +484,10 @@ jobs:
           load: true
           provenance: false
           # #1910: same revision binding as the publish builds.
-          build-args:
+          # #1911: same fork-offer binding as the controller target.
+          build-args: |
             GIT_REVISION=${{ github.event.pull_request.head.sha }}
+            SOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}
           tags: pr-reviewer-worker:ci
           cache-from: type=gha
 

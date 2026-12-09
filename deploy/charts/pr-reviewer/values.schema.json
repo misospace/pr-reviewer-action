@@ -113,6 +113,7 @@
           }
         },
         "checkpoints": { "type": "boolean" },
+        "sourceOffer": { "type": "string", "maxLength": 2048, "description": "AGPL §13 corresponding-source offer URL (#1911): http(s), no credentials, no query/fragment; rendered as PR_REVIEWER_SOURCE_OFFER_URL only when set. A modified deployment points it at its own corresponding source — never at unmodified upstream in place of the deployed version's." },
         "reconcile": {
           "type": "object",
           "additionalProperties": false,

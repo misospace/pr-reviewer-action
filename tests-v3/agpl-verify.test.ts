@@ -1,8 +1,8 @@
 /** #1913 structural and behavioral gates for the artifact-level AGPL
  * compliance check. The gate is a dependency-free shell script; these tests
  * run it directly (the sandbox has no `make`) and assert the Makefile wrapper,
- * the documented-exception registry in docs/licensing.md, and that every
- * release workflow runs the gate before it publishes. */
+ * the hard-required compliance surface documented in docs/licensing.md, and
+ * that every release workflow runs the gate before it publishes. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -44,8 +44,6 @@ function makeFixture(): string {
     "",
     "Every published artifact is bound to an exact source revision.",
     "",
-    "<!-- agpl-exception: source-offer #1911 -->",
-    "",
   ].join("\n"));
   writeFileSync(join(dir, "LICENSE"), "AGPL-3.0-only placeholder\n");
   writeFileSync(join(dir, "NOTICE"), "pr-reviewer-action NOTICE placeholder\n");
@@ -58,6 +56,10 @@ function makeFixture(): string {
   );
   mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
   writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices placeholder\n");
+  // The fixture conveys the §13 offer through the Helm value (the real chart
+  // ships `sourceOffer: ""`), so the offer element passes without the retired
+  // exception marker. Tests that exercise the offer surfaces remove it.
+  writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"), 'sourceOffer: ""\n');
   return dir;
 }
 
@@ -231,72 +233,17 @@ test("the provenance heading inside an HTML comment does not satisfy the element
   }
 });
 
-test("the provenance heading is checked in the verified tree, not the pinned registry", () => {
+test("the provenance heading is checked in the verified tree", () => {
   const dir = makeFixture();
   try {
-    // The pinned trusted registry still carries the heading and the
-    // source-offer marker, so the only possible failure is the heading being
-    // dropped from the checked-out tree — exactly what a PR must not publish.
-    mkdirSync(join(dir, "trusted"), { recursive: true });
-    writeFileSync(
-      join(dir, "trusted", "licensing.md"),
-      "# Licensing\n\n## Release provenance\n\n<!-- agpl-exception: source-offer #1911 -->\n",
-    );
-    writeFileSync(join(dir, "docs", "licensing.md"), "# Licensing\n\n## Provenance (renamed)\n\n<!-- agpl-exception: source-offer #1911 -->\n");
-    const pinned = spawnSync("bash", [GATE], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, AGPL_DOC: "trusted/licensing.md" },
-    });
-    const output = (pinned.stdout ?? "") + (pinned.stderr ?? "");
-    const failures = failedLines(output);
-    assert.notEqual(pinned.status, 0, "a tree without the provenance heading must fail even when the pinned registry has it");
-    assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+    // The only possible failure is the heading being dropped from the
+    // checked-out tree — exactly what a PR must not publish.
+    writeFileSync(join(dir, "docs", "licensing.md"), "# Licensing\n\n## Provenance (renamed)\n");
+    const result = runGate(dir);
+    assert.notEqual(result.status, 0, "a tree without the provenance heading must fail");
+    const failures = failedLines(result.output);
+    assert.equal(failures.length, 1, `only the provenance element must fail:\n${result.output}`);
     assert.match(failures[0] ?? "", /release provenance contract/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("an untrusted licensing.md cannot grant exceptions when AGPL_DOC pins the trusted copy", () => {
-  const dir = makeFixture();
-  try {
-    // The untrusted tree doc carries markers; the pinned trusted doc carries none.
-    mkdirSync(join(dir, "trusted"), { recursive: true });
-    writeFileSync(join(dir, "trusted", "licensing.md"), "# Licensing\n\n## Release provenance\n");
-    const pinned = spawnSync("bash", [GATE], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, AGPL_DOC: "trusted/licensing.md" },
-    });
-    const output = (pinned.stdout ?? "") + (pinned.stderr ?? "");
-    assert.notEqual(pinned.status, 0, "markers in the untrusted doc must not count once AGPL_DOC pins another");
-    assert.match(output, /section 13 source offer/);
-    assert.match(output, /THIRD-PARTY-NOTICES/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("an exception marker must name the exact element id", () => {
-  const dir = makeFixture();
-  try {
-    // A near-miss marker (source-offer-x) must not grant the source-offer element.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-      "<!-- agpl-exception: source-offer-x #1911 -->",
-      "",
-    ].join("\n"));
-    const { status, output } = runGate(dir);
-    const failures = failedLines(output);
-    assert.notEqual(status, 0, "a near-miss marker must not grant source-offer");
-    assert.equal(failures.length, 1, `only source-offer must fail:\n${output}`);
-    assert.match(failures[0] ?? "", /section 13 source offer/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -305,25 +252,18 @@ test("an exception marker must name the exact element id", () => {
 test("only #1911's offer surfaces satisfy the section 13 source offer element", () => {
   const dir = makeFixture();
   try {
-    // Drop the source-offer marker; the element becomes hard-required. The
-    // notices are hard-required too, and the fixture conveys them in all
-    // three families, so no marker is needed for them.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-    ].join("\n"));
+    // Remove the fixture's Helm offer surface; the element is hard-required
+    // (#1911 landed) and starts unsatisfied. The notices are hard-required
+    // too, and the fixture conveys them in all three families.
+    rmSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"));
     const assertOnlyOfferFails = (result: { status: number; output: string }) => {
-      assert.notEqual(result.status, 0, "the offer element must fail without a surface or exception");
+      assert.notEqual(result.status, 0, "the offer element must fail without a surface");
       const failures = failedLines(result.output);
       assert.equal(failures.length, 1, `only source-offer must fail:\n${result.output}`);
       assert.match(failures[0] ?? "", /section 13 source offer/);
     };
     // Prose and comments never count, on any surface.
-    writeFileSync(join(dir, "README.md"), "The SOURCE_OFFER_URL env var will configure the offer.\n");
+    writeFileSync(join(dir, "README.md"), "The PR_REVIEWER_SOURCE_OFFER_URL env var will configure the offer.\n");
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
       'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
@@ -348,25 +288,18 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
     mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
     writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"), 'sourceOffer: ""\n');
     assert.equal(runGate(dir).status, 0, "the Helm values key must satisfy the element");
-    // A controller config env read satisfies it wherever it lives under src/.
+    // The controller-config env read — #1911's real surface
+    // (src/controller/main.ts) — satisfies it wherever it lives under src/.
     rmSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"));
-    mkdirSync(join(dir, "src", "config"), { recursive: true });
-    writeFileSync(
-      join(dir, "src", "config", "load-offer.ts"),
-      "const raw = (env.SOURCE_OFFER_URL ?? '').trim();\n",
-    );
-    assert.equal(runGate(dir).status, 0, "a src/config env read must satisfy the element");
-    // The read is not pinned to src/config: #1911 may load it in the controller entrypoint.
-    rmSync(join(dir, "src", "config", "load-offer.ts"));
     mkdirSync(join(dir, "src", "controller"), { recursive: true });
     writeFileSync(
       join(dir, "src", "controller", "main.ts"),
-      "const offer = process.env.SOURCE_OFFER_URL ?? '';\n",
+      "const offer = process.env.PR_REVIEWER_SOURCE_OFFER_URL ?? '';\n",
     );
     assert.equal(runGate(dir).status, 0, "a src/controller env read must satisfy the element");
     rmSync(join(dir, "src", "controller", "main.ts"));
     // Prose naming the token without an env access never satisfies it.
-    writeFileSync(join(dir, "src", "controller", "notes.ts"), "// SOURCE_OFFER_URL will configure the offer\n");
+    writeFileSync(join(dir, "src", "controller", "notes.ts"), "// PR_REVIEWER_SOURCE_OFFER_URL will configure the offer\n");
     assert.notEqual(runGate(dir).status, 0, "prose must not satisfy the element");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -376,24 +309,16 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
 test("a commented-out env read does not satisfy the section 13 source offer element", () => {
   const dir = makeFixture();
   try {
-    // Drop the source-offer marker; the element becomes hard-required. The
-    // notices are hard-required too, and the fixture conveys them in all
-    // three families, so no marker is needed for them.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-    ].join("\n"));
+    // Remove the fixture's Helm offer surface; the element is hard-required
+    // (#1911 landed) and only the env read under test can satisfy it.
+    rmSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"));
     mkdirSync(join(dir, "src", "controller"), { recursive: true });
     // Every commented-out env-read form must be rejected, not grant the element.
     for (const comment of [
-      "// process.env.SOURCE_OFFER_URL ?? '';\n",
-      "/* env.SOURCE_OFFER_URL */\n",
-      " * process.env.SOURCE_OFFER_URL\n",
-      "const ready = true; // process.env.SOURCE_OFFER_URL\n",
+      "// process.env.PR_REVIEWER_SOURCE_OFFER_URL ?? '';\n",
+      "/* env.PR_REVIEWER_SOURCE_OFFER_URL */\n",
+      " * process.env.PR_REVIEWER_SOURCE_OFFER_URL\n",
+      "const ready = true; // process.env.PR_REVIEWER_SOURCE_OFFER_URL\n",
     ]) {
       writeFileSync(join(dir, "src", "controller", "offer.ts"), comment);
       const { status, output } = runGate(dir);
@@ -403,13 +328,13 @@ test("a commented-out env read does not satisfy the section 13 source offer elem
       assert.match(failures[0] ?? "", /section 13 source offer/);
     }
     // A real (non-comment) env read satisfies it.
-    writeFileSync(join(dir, "src", "controller", "offer.ts"), "const offer = process.env.SOURCE_OFFER_URL ?? '';\n");
+    writeFileSync(join(dir, "src", "controller", "offer.ts"), "const offer = process.env.PR_REVIEWER_SOURCE_OFFER_URL ?? '';\n");
     assert.equal(runGate(dir).status, 0, "a real env read must satisfy the element");
     // A path or division earlier on the same line is not a comment marker, so
     // it must not block a real read.
     writeFileSync(
       join(dir, "src", "controller", "offer.ts"),
-      'const offer = joinWith("/", base, process.env.SOURCE_OFFER_URL ?? "");\n',
+      'const offer = joinWith("/", base, process.env.PR_REVIEWER_SOURCE_OFFER_URL ?? "");\n',
     );
     assert.equal(runGate(dir).status, 0, "a plain slash before the read must not block the match");
     // Pinned fail-closed limit: a `//`-scheme URL string earlier on the line
@@ -417,7 +342,7 @@ test("a commented-out env read does not satisfy the section 13 source offer elem
     // visibly rather than guessing — the reader moves the read to its own line.
     writeFileSync(
       join(dir, "src", "controller", "offer.ts"),
-      'log("https://example.test", process.env.SOURCE_OFFER_URL ?? "");\n',
+      'log("https://example.test", process.env.PR_REVIEWER_SOURCE_OFFER_URL ?? "");\n',
     );
     assert.notEqual(runGate(dir).status, 0, "an earlier // must block the match (fail-closed)");
   } finally {
@@ -510,43 +435,15 @@ test("a trailing comment satisfies neither the revision label nor the image noti
   }
 });
 
-test("a pending element passes only while an exception documents it", () => {
-  const dir = makeFixture();
-  try {
-    // The source offer is absent here; the marker is what grants the pass.
-    assert.equal(runGate(dir).status, 0, "baseline fixture must pass");
-    // Delete the marker; the still-absent element now has no exception.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-    ].join("\n"));
-    const { status, output } = runGate(dir);
-    assert.notEqual(status, 0, "removing the marker must fail the still-absent element");
-    const failures = failedLines(output);
-    assert.equal(failures.length, 1, `only source-offer must fail:\n${output}`);
-    assert.match(failures[0] ?? "", /section 13 source offer/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("docs/licensing.md carries the exceptions registry with tracking issues", () => {
+test("docs/licensing.md documents the hard-required surface and carries no exception registry", () => {
   const doc = read("docs/licensing.md");
   assert.match(doc, /^## Compliance verification$/m);
-  assert.match(doc, /^### Exceptions$/m);
-  assert.match(
-    doc,
-    /agpl-exception:\s*source-offer\s*#\d+/,
-    "source-offer must be registered as an exception with a tracking issue",
-  );
-  // #1912 landed (#1940): the notices element is hard-required, no longer an
-  // exception, and the merged licensing policy section stays in place.
-  assert.doesNotMatch(doc, /agpl-exception:\s*third-party-notices/);
+  // main's actual licensing sections survive the #1911 integration.
+  assert.match(doc, /^## Section 13 source offer$/m);
   assert.match(doc, /^## Third-party notices$/m);
+  // The exception model is retired: no registry section, no markers.
+  assert.doesNotMatch(doc, /^### Exceptions$/m);
+  assert.doesNotMatch(doc, /agpl-exception:/);
 });
 
 // Each release workflow must run the gate before any publish/tag/push step.
@@ -580,8 +477,8 @@ test("publish-images runs the gate from the trusted base ref on pull_request eve
   );
   assert.match(
     source,
-    /AGPL_DOC=agpl-gate-base\/docs\/licensing\.md bash agpl-gate-base\/scripts\/verify-agpl\.sh/,
-    "PR runs must execute the gate and registry from the trusted checkout",
+    /bash agpl-gate-base\/scripts\/verify-agpl\.sh/,
+    "PR runs must execute the gate from the trusted checkout",
   );
 });
 

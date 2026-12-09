@@ -122,7 +122,7 @@ interface PostOptions {
 async function post(
   url: string,
   opts: PostOptions = {},
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; headers: Headers }> {
   const headers: Record<string, string> = {};
   if (opts.event !== undefined) headers["x-github-event"] = opts.event;
   if (opts.signature !== undefined) headers["x-hub-signature-256"] = opts.signature;
@@ -131,7 +131,7 @@ async function post(
     headers,
     body: opts.body ?? null,
   });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), headers: res.headers };
 }
 
 function sign(body: string, secret: string = SECRET): string {
@@ -734,3 +734,23 @@ function fakeRouter(sink: CanonicalForgeEvent[]): OperatorEventRouter {
     },
   };
 }
+
+// ── #1911: the §13 corresponding-source offer rides the intake responses ────
+
+test("a configured source offer rides every intake response as a Link header", async (t) => {
+  const h = await startTestHandler({ sourceOfferUrl: "https://source.example.test/fork" });
+  t.after(() => h.close());
+  // The header is set at the single settle point, so fixed refusals carry the
+  // same public offer as accepted deliveries — and no operational data.
+  const refused = await post(h.url, { event: "pull_request", body: "{}" });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.headers.get("link"), '<https://source.example.test/fork>; rel="alternate"');
+});
+
+test("an unconfigured deployment serves no offer Link header", async (t) => {
+  const h = await startTestHandler();
+  t.after(() => h.close());
+  const res = await post(h.url, { event: "pull_request", body: "{}" });
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get("link"), null);
+});
