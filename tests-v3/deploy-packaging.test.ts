@@ -38,13 +38,13 @@ function chartControllerEnvNames(): string[] {
 
 const DOCKERFILE = "deploy/images/Dockerfile";
 
-test("chart dependency: bjw-s common pinned to exactly 5.3.0", () => {
+test("chart dependency: bjw-s common pinned to exactly 5.4.0", () => {
   const chart = parse(read("deploy/charts/pr-reviewer/Chart.yaml")) as ChartYaml;
   assert.equal(chart.apiVersion, "v2");
   assert.equal(chart.name, "pr-reviewer");
   const common = chart.dependencies.filter((dep) => dep.name === "common");
   assert.equal(common.length, 1);
-  assert.equal(common[0]!.version, "5.3.0");
+  assert.equal(common[0]!.version, "5.4.0");
   assert.equal(common[0]!.repository, "https://bjw-s-labs.github.io/helm-charts");
 });
 
