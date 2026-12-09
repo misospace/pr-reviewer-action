@@ -308,6 +308,7 @@ test("a commented-out env read does not satisfy the section 13 source offer elem
       "// process.env.SOURCE_OFFER_URL ?? '';\n",
       "/* env.SOURCE_OFFER_URL */\n",
       " * process.env.SOURCE_OFFER_URL\n",
+      "const ready = true; // process.env.SOURCE_OFFER_URL\n",
     ]) {
       writeFileSync(join(dir, "src", "controller", "offer.ts"), comment);
       const { status, output } = runGate(dir);
@@ -377,6 +378,33 @@ test("a commented-out COPY does not satisfy the image notices element", () => {
         "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
     );
     assert.equal(runGate(dir).status, 0, "a real COPY instruction must satisfy the element");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a trailing comment satisfies neither the revision label nor the image notices", () => {
+  const dir = makeFixture();
+  try {
+    // Both needles appear only after a `#` on otherwise-real instruction lines.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL pr-reviewer.action="true" # org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY dist /app # THIRD-PARTY-NOTICES\n",
+    );
+    const commented = runGate(dir);
+    const failures = failedLines(commented.output);
+    assert.notEqual(commented.status, 0, "a trailing comment must not grant either Dockerfile element");
+    assert.equal(failures.length, 2, `only the two Dockerfile elements must fail:\n${commented.output}`);
+    assert.match(failures.join("\n"), /org\.opencontainers\.image\.revision/);
+    assert.match(failures.join("\n"), /container images COPY/);
+    // Real instruction lines satisfy both elements.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
+    assert.equal(runGate(dir).status, 0, "real instruction lines must satisfy both elements");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

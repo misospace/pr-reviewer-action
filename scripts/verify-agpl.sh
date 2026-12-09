@@ -52,23 +52,26 @@ require_dir_nonempty LICENSES
 require_text \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' "$DOC"
-# Anchored: the key must sit on an instruction or continuation line, so a
-# commented-out LABEL does not satisfy the provenance contract.
+# Anchored, and no `#` may precede the key on its line: the key must sit on an
+# instruction or continuation line, so neither a commented-out LABEL nor a
+# trailing comment naming the key satisfies the provenance contract.
 require_text \
   "container images label org.opencontainers.image.revision" \
-  '^[[:space:]]*([^#[:space:]].*)?org\.opencontainers\.image\.revision' deploy/images/Dockerfile
+  '^[[:space:]]*[^#]*org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
 # #1911's settled design ships the offer as a controller config field read from
 # SOURCE_OFFER_URL, a Dockerfile build arg, and a Helm value — never an action
-# input, so the contract is not the surface to check. Each grep is anchored to
-# a real declaration (instruction, non-comment env read, values key), so prose,
+# input, so the contract is not the surface to check. Each grep is anchored to a
+# real declaration (instruction, non-comment env read, values key), so prose,
 # commented-out reads, and input descriptions never pass as "the offer is
-# configured".
+# configured". The env-read anchor also rejects a comment marker anywhere before
+# the needle, so a read that only appears in a trailing comment fails too.
 source_offer_configured() {
   if [ -f deploy/images/Dockerfile ] \
     && grep -Eq '^[[:space:]]*ARG[[:space:]]+SOURCE_OFFER_URL([[:space:]=]|$)' deploy/images/Dockerfile; then return 0; fi
-  if [ -d src ] && grep -R -Eq --include='*.ts' '^[[:space:]]*([^/*[:space:]].*)?(env|process\.env)\.SOURCE_OFFER_URL' src 2>/dev/null; then return 0; fi
+  if [ -d src ] \
+    && grep -R -Eq --include='*.ts' '^[[:space:]]*([^/*#[:space:]][^/*#]*)?(env|process\.env)\.SOURCE_OFFER_URL' src 2>/dev/null; then return 0; fi
   if [ -f deploy/charts/pr-reviewer/values.yaml ] \
     && grep -Eq '^[[:space:]]*sourceOffer:' deploy/charts/pr-reviewer/values.yaml; then return 0; fi
   return 1
@@ -85,10 +88,11 @@ NOTICES="THIRD-PARTY-NOTICES"
 # The action bundle ships from the tagged source tree, so the source file is its copy.
 require_file "$NOTICES" "the source tree carries $NOTICES"
 # Both runtime images copy the notices in via the Dockerfile's shared runtime
-# base. Anchored to an instruction line, so a commented-out or prose COPY never counts.
+# base. Anchored to an instruction line with no `#` before the needle, so a
+# commented-out COPY, prose, or a trailing comment never counts.
 require_text \
   "container images COPY $NOTICES into the image" \
-  "^[[:space:]]*COPY[[:space:]].*$NOTICES" deploy/images/Dockerfile
+  "^[[:space:]]*COPY[[:space:]][^#]*$NOTICES" deploy/images/Dockerfile
 # The chart packages its own directory, so it must carry its own copy.
 require_file deploy/charts/pr-reviewer/$NOTICES "the Helm chart carries $NOTICES"
 
