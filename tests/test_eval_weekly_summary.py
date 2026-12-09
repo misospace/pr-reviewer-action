@@ -70,6 +70,7 @@ def _chained_run(mode="native_loop") -> ReviewRun:
     """A run that fully closes the Talos evidence chain."""
     return ReviewRun(
         mode=mode, pr_number=7462, repo_full_name="joryirving/home-ops",
+        verdict="approve",
         review_markdown="Verified against the Talos support matrix: k8s v1.36 is supported.",
         tool_calls=[
             {"tool": "read_file", "args": {"path": "talos/main/machineconfig.yaml.j2"}, "status": "ok"},
@@ -130,6 +131,60 @@ class TestBoundary:
         # The wrong-structure read must never come back: no line pretends a
         # rate was found when mode_summary holds none.
         assert "pass_rate=None" not in body
+
+    def test_sweep_budget_stop_renders_coverage_warning(self):
+        """#1946: a budget-stopped partial sweep states its missing coverage."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+        report["metadata"]["planned_runs"] = 24
+        report["metadata"]["not_attempted_runs"] = 8
+        report["metadata"]["sweep_budget_exhausted"] = True
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert (
+            "- ⚠️ **Sweep coverage:** 8 planned run(s) not attempted "
+            "(sweep budget); rates below cover only the attempted runs"
+        ) in body
+
+    def test_sweep_budget_stop_renders_per_mode_coverage_split(self):
+        """A budget-stopped sweep with unequal mode arms shows which arm
+        lost coverage, not just the aggregate total."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+        report["metadata"]["planned_runs"] = 24
+        report["metadata"]["not_attempted_runs"] = 6
+        report["metadata"]["not_attempted_runs_by_mode"] = {
+            "tools_off": 0,
+            "native_loop": 6,
+        }
+        report["metadata"]["sweep_budget_exhausted"] = True
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert (
+            "- ⚠️ **Sweep coverage:** 6 planned run(s) not attempted "
+            "(sweep budget; by mode: tools_off 0, native_loop 6); "
+            "rates below cover only the attempted runs"
+        ) in body
+
+    def test_unbudgeted_report_renders_no_coverage_warning(self):
+        """The coverage line is absent unless the report reports a stop."""
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=[_chained_run()])],
+            _agentic_corpus(),
+        )
+
+        body = render_weekly_summary(report, STAMP)
+
+        assert "Sweep coverage" not in body
 
     def test_summary_rates_equal_mode_summary_values(self):
         """Every rendered rate equals report["mode_summary"][mode].
@@ -239,10 +294,63 @@ class TestAllErrored:
             "Failing the job (issue #711)."
         ) in body
         assert "- **Runs completed:** 0/3" in body
-        # Errored runs are scored as failed capability checks by the
-        # producer, so the canonical rate is 0.0 — the footer explains why
-        # the job fails.
-        assert "- ⚠️ **native_loop** pass_rate=0.0" in body
+        # #1946 round 9: an errored run is an attempt, never a score — it
+        # earns neither a capability failure nor a rate. The mode reads
+        # "not measured", and the zero-completed banner is what fails the job.
+        assert (
+            "- ❓ **native_loop** pass_rate=n/a "
+            "(no capability checks scored for this mode)"
+        ) in body
+
+    def test_notice_only_sweep_names_abstention_not_errors(self):
+        """#1946: a model-down sweep of availability notices completed no
+        review; the summary must say the runs abstained, not that they
+        errored, and disclose the bucket."""
+        notices = [
+            ReviewRun(
+                mode="native_loop", pr_number=7462,
+                repo_full_name="joryirving/home-ops",
+                verdict="request_changes",
+                review_markdown="Review could not run.",
+                model_used="model@https://infer.local (openai) (model unavailable)",
+            )
+            for _ in range(3)
+        ]
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=notices)],
+            _agentic_corpus(),
+        )
+
+        assert all_runs_errored(report) is True
+        body = render_weekly_summary(report, STAMP)
+        assert "abstained without a gradeable review" in body
+        assert "Every harness run errored" not in body
+        assert "- **No-assessment runs:** 3 run(s)" in body
+
+    def test_material_unknown_sweep_names_the_question(self):
+        """The runtime's `partial` projection is disclosed by name and fails
+        the sweep, never counted completed nor claimed to have errored."""
+        unknowns = [
+            ReviewRun(
+                mode="native_loop", pr_number=7462,
+                repo_full_name="joryirving/home-ops",
+                verdict="approve", disposition_kind="incomplete",
+                disposition_reason="material_unknown",
+            )
+            for _ in range(2)
+        ]
+        report = generate_report(
+            [BenchmarkResult(pr_number=7462, repo_full_name="joryirving/home-ops",
+                             runs=unknowns)],
+            _agentic_corpus(),
+        )
+
+        assert all_runs_errored(report) is True
+        body = render_weekly_summary(report, STAMP)
+        assert "materially relevant question unresolved" in body
+        assert "Every harness run errored" not in body
+        assert "- **Unknown dispositions:** 2 run(s)" in body
 
     def test_partial_failure_is_not_all_errored(self):
         runs = [_chained_run(), _chained_run()]
@@ -526,11 +634,33 @@ class TestCliFixtures:
             "Failing the job (issue #711)."
         ) in body
 
-    def test_missing_report_is_a_skip_not_a_failure(self, tmp_path: Path):
+    def test_missing_report_fails_the_summary(self, tmp_path: Path):
+        """#1946: a scheduled sweep with no report published no rates, so
+        the summary fails loudly instead of skipping silently."""
         result = _run_cli("--report", str(tmp_path / "absent.json"))
 
-        assert result.returncode == 0
-        assert "skipping summary" in result.stdout
+        assert result.returncode == 1
+        assert "never wrote one" in result.stderr
+
+    def test_missing_report_writes_step_summary_reason(self, tmp_path: Path):
+        summary_file = tmp_path / "step-summary.md"
+        summary_file.write_text("existing\n", encoding="utf-8")
+
+        result = subprocess.run(
+            [sys.executable, str(_SCRIPTS_DIR / "eval_weekly_summary.py"),
+             "--report", str(tmp_path / "absent.json")],
+            capture_output=True, text=True, cwd=_ROOT, check=False,
+            env={
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+            },
+        )
+
+        assert result.returncode == 1
+        appended = summary_file.read_text(encoding="utf-8")
+        assert appended.startswith("existing\n")
+        assert "No eval report at" in appended
+        assert "Failing (issue #1946)" in appended
 
     def test_step_summary_env_is_appended(self, tmp_path: Path):
         summary_file = tmp_path / "step-summary.md"

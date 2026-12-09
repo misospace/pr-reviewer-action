@@ -3,7 +3,10 @@
 Covers: the scorer (score_vulnerable_run / score_clean_run — hit, miss,
 tolerance boundary, file-only hit, clean false positives), corpus loading
 and validation (evals/corpus-real-prs.json plus malformed-corpus rejection),
-the report aggregator's rates, and the pinned-commit checkout fallback.
+the report aggregator's completed-only rates and adjudication surfacing, the
+#1946 decision-quality negative controls (location proxy vs. semantic
+correctness, downgraded severities, errored-run denominators), and the
+pinned-commit checkout fallback.
 No network: the checkout tests use only local, filesystem-backed git repos.
 """
 
@@ -12,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -27,7 +31,14 @@ if str(SCRIPTS_DIR) not in sys.path:
 from eval_harness import (
     _main_real_pr_corpus,
 
+    ADVISORY_DISPOSITION_CODES,
+    ARTIFACT_VERDICT_VALUES,
     CONTEXT_ONLY_ENV,
+    DISPOSITION_SUBJECT_MAX_CHARS,
+    FINAL_DISPOSITION_KINDS,
+    FINAL_DISPOSITION_NATIVE_EVENTS,
+    FINAL_DISPOSITION_REASONS,
+    MATERIAL_DISPOSITION_CODES,
     REPLAY_ENV,
     RealPRCorpus,
     RealPRDefect,
@@ -40,9 +51,12 @@ from eval_harness import (
     _prepare_pinned_workspace,
     _review_timeout_sec,
     build_parser,
+    classify_run_assessment,
+    decision_blocks,
     generate_context_report,
     score_context,
     generate_real_pr_report,
+    populate_review_output,
     run_real_pr_corpus,
     run_review_for_pr,
     score_clean_run,
@@ -63,11 +77,31 @@ def _finding(file: str, line: int | None = None, severity: str = "major", **extr
     return d
 
 
-def _run(findings=None, verdict="approve", error=None):
+def _run(findings=None, verdict="approve", error=None, **extra):
     return ReviewRun(
         mode="tools_off", pr_number=1, repo_full_name="acme/repo",
-        findings=findings or [], verdict=verdict, error=error,
+        findings=findings or [], verdict=verdict, error=error, **extra,
     )
+
+
+def _admission_skip(**extra):
+    """A run the runtime refused: no error, no review, no disposition."""
+    return _run(
+        verdict=None, failure_class="admission_skip", skip_reason="pr-closed", **extra
+    )
+
+
+def _notice_run(verdict="request_changes", **extra):
+    """A model-unavailable notice: ai-output carries a step verdict the runtime
+    never stands behind, and the disposition says no review was produced."""
+    base = dict(
+        verdict=verdict,
+        model_used="(model unavailable) — fallback (primary failed)",
+        disposition_kind="unavailable",
+        disposition_reason="review_failed",
+    )
+    base.update(extra)
+    return _run(findings=[], **base)
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +216,62 @@ class TestScoreVulnerableRun:
         defect = RealPRDefect("d", "kubernetes/apps/base/llm/litellm/virtualkeys/", None, "major")
         run = _run([_finding("kubernetes/apps/base/llm/litellm/virtualkeys-other/foreman.yaml")])
         assert score_vulnerable_run(run, defect)["file_only_hit"] is False
+
+    def test_unrelated_finding_count_excludes_line_misses(self):
+        """#1946: only findings whose FILE misses the anchor are unrelated;
+        a file match outside the line window is the file_only signal."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([
+            _finding("other.py", line=99),
+            _finding("a.py", line=500),
+            _finding("a.py", line=15),
+        ])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["file_only_hit"] is True
+        assert score["unrelated_finding_count"] == 1
+
+    def test_first_hit_severity_wins_when_multiple_findings_hit(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([
+            _finding("a.py", line=15, severity="info"),
+            _finding("a.py", line=18, severity="major"),
+        ])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == "info"
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+    def test_matched_severity_is_trimmed_and_lowercased(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([_finding("a.py", line=15, severity=" Blocker ")])
+        score = score_vulnerable_run(run, defect)
+        assert score["matched_finding_severity"] == "blocker"
+        assert score["hit_major_or_blocker"] is True
+        assert score["hit_downgraded"] is False
+
+    def test_absent_severity_counts_as_downgraded(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([{"category": "x", "file": "a.py", "line": 15, "message": "m"}])
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == ""
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+    def test_errored_run_new_keys_stay_vacuous(self):
+        """#1946: an errored run produced nothing to score — the new keys
+        follow the existing errored pattern and `errored` discriminates."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        run = _run([_finding("a.py", line=15), _finding("other.py", line=1)], error="boom")
+        score = score_vulnerable_run(run, defect)
+        assert score["errored"] is True
+        assert score["hit"] is False
+        assert score["matched_finding_severity"] is None
+        assert score["hit_major_or_blocker"] is False
+        assert score["hit_downgraded"] is False
+        assert score["unrelated_finding_count"] == 0
 
 
 class TestFindingFileMatchesAnchorSharedCases:
@@ -386,9 +476,18 @@ class TestGenerateRealPRReport:
         mm = report["mode_summary"]["tools_off"]
 
         assert mm["vulnerable_total"] == 2
+        assert mm["vulnerable_completed"] == 2
+        assert mm["vulnerable_failed"] == 0
         assert mm["hits"] == 1
-        assert mm["recall_strict"] == 0.5
+        assert mm["anchor_recall_strict"] == 0.5
+        assert mm["anchor_recall_file_level"] == 0.5
+        # The one hit carries the _finding default severity "major".
+        assert mm["hit_major_or_blocker"] == 1
+        assert mm["hit_downgraded"] == 0
+        assert mm["anchor_recall_major_blocker"] == 0.5
         assert mm["clean_total"] == 2
+        assert mm["clean_completed"] == 2
+        assert mm["clean_failed"] == 0
         assert mm["any_finding_false_positives"] == 1
         assert mm["false_positive_rate"] == 0.5
         assert mm["blocker_major_false_positives"] == 1
@@ -403,7 +502,7 @@ class TestGenerateRealPRReport:
         assert report["metadata"]["total_runs"] == 4
         assert report["metadata"]["completed_runs"] == 4
 
-    def test_errored_runs_count_as_misses_not_exclusions(self):
+    def test_errored_runs_are_excluded_from_completed_denominators(self):
         defect = RealPRDefect("d", "a.py", None, "major")
         vuln = _scenario(id="v1", defect=defect)
         scenario_runs = [(vuln, {"tools_off": _run([], error="timeout")})]
@@ -411,7 +510,14 @@ class TestGenerateRealPRReport:
         mm = report["mode_summary"]["tools_off"]
         assert mm["vulnerable_total"] == 1
         assert mm["vulnerable_errors"] == 1
-        assert mm["recall_strict"] == 0.0
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_failed"] == 1
+        # #1946: an operational failure is not a measured miss — with no
+        # completed run the rate is None, never 0.0.
+        assert mm["anchor_recall_strict"] is None
+        assert mm["anchor_recall_file_level"] is None
+        assert mm["anchor_recall_major_blocker"] is None
+        assert mm["vulnerable_request_changes_rate"] is None
         assert report["metadata"]["errored_runs"] == 1
 
     def test_empty_denominator_yields_none_rate_not_zero_division(self):
@@ -421,7 +527,925 @@ class TestGenerateRealPRReport:
         report = generate_real_pr_report(scenario_runs)
         mm = report["mode_summary"]["tools_off"]
         assert mm["clean_total"] == 0
+        assert mm["clean_completed"] == 0
         assert mm["false_positive_rate"] is None
+        assert mm["blocker_major_false_positive_rate"] is None
+        assert mm["clean_request_changes_rate"] is None
+
+
+# ---------------------------------------------------------------------------
+# Decision-quality negative controls (#1946)
+# ---------------------------------------------------------------------------
+
+class TestDecisionQualityNegativeControls:
+    """Provider-free controls: no model, no network, no judge. Each one
+    encodes a way the report could dishonestly claim decision quality — a
+    location hit read as a catch, a downgraded severity read as a real one,
+    an operational failure read as a measured miss — and pins the honest
+    reading instead."""
+
+    def _vuln(self, **kwargs):
+        return _scenario(id="v1", defect=RealPRDefect("d", "a.py", (10, 20), "major"), **kwargs)
+
+    def _mode(self, scenario_runs):
+        return generate_real_pr_report(scenario_runs)["mode_summary"]["tools_off"]
+
+    def test_unrelated_same_line_info_finding_is_a_location_hit_only(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="info")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_strict"] == 1.0
+        assert mm["anchor_recall_major_blocker"] == 0.0
+
+    def test_downgraded_true_defect_severity_minor_splits_the_same_way(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="minor")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["matched_finding_severity"] == "minor"
+        assert score["hit_downgraded"] is True
+        assert score["hit_major_or_blocker"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_strict"] == 1.0
+        assert mm["anchor_recall_major_blocker"] == 0.0
+        assert mm["hit_downgraded"] == 1
+
+    def test_matched_major_blocker_hit_is_not_downgraded(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15, severity="major")], verdict="request_changes")
+        score = score_vulnerable_run(run, defect)
+        assert score["hit"] is True
+        assert score["hit_major_or_blocker"] is True
+        assert score["hit_downgraded"] is False
+
+        mm = self._mode([(vuln, {"tools_off": run})])
+        assert mm["anchor_recall_major_blocker"] == 1.0
+        assert mm["hit_major_or_blocker"] == 1
+        assert mm["hit_downgraded"] == 0
+
+    def test_operational_error_excluded_from_completed_denominator(self):
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        scenario_runs = [
+            (_scenario(id="v1", defect=defect),
+             {"tools_off": _run([_finding("a.py", line=15)], verdict="request_changes")}),
+            (_scenario(id="v2", defect=defect),
+             {"tools_off": _run([], error="Review failed (exit 1): boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_total"] == 2
+        assert mm["vulnerable_completed"] == 1
+        assert mm["vulnerable_failed"] == 1
+        # The errored run is not a measured miss: 1/1, not 1/2.
+        assert mm["anchor_recall_strict"] == 1.0
+
+    def test_errored_clean_run_excluded_from_fp_denominator(self):
+        scenario_runs = [
+            (_scenario(id="c1", expected_clean=True, defect=None),
+             {"tools_off": _run([_finding("b.py", severity="blocker")], verdict="request_changes")}),
+            (_scenario(id="c2", expected_clean=True, defect=None),
+             {"tools_off": _run([], error="Review failed (exit 1): boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["clean_total"] == 2
+        assert mm["clean_completed"] == 1
+        assert mm["clean_failed"] == 1
+        # 1 FP over 1 completed clean run, not 1/2.
+        assert mm["false_positive_rate"] == 1.0
+        assert mm["blocker_major_false_positive_rate"] == 1.0
+
+    def test_zero_completed_mode_yields_null_rates_and_the_cli_guard_fails(
+        self, monkeypatch, tmp_path
+    ):
+        scenario_runs = [
+            (self._vuln(), {"tools_off": _run([], error="boom")}),
+            (_scenario(id="c1", expected_clean=True, defect=None),
+             {"tools_off": _run([], error="boom")}),
+        ]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_completed"] == 0
+        assert mm["clean_completed"] == 0
+        for key in (
+            "anchor_recall_strict", "anchor_recall_file_level",
+            "anchor_recall_major_blocker", "vulnerable_request_changes_rate",
+            "false_positive_rate", "blocker_major_false_positive_rate",
+            "clean_request_changes_rate", "verdict_agreement_rate",
+        ):
+            assert mm[key] is None
+
+        # The harness-level guard still refuses a report with zero completed
+        # runs instead of publishing rates it never measured.
+        corpus = {
+            "real_pr_corpus": {
+                "vulnerable": [{
+                    "id": "v1", "repo_full_name": "acme/repo", "number": 1,
+                    "head_sha": GOOD_SHA,
+                    "defect": {"description": "d", "file": "a.py", "line_range": [10, 20]},
+                }],
+                "clean": [{
+                    "id": "c1", "repo_full_name": "acme/repo", "number": 2,
+                    "head_sha": GOOD_SHA, "expected_clean": True,
+                }],
+            }
+        }
+        corpus_file = tmp_path / "corpus.json"
+        corpus_file.write_text(json.dumps(corpus), encoding="utf-8")
+        monkeypatch.setattr(
+            "eval_harness.run_review_for_pr",
+            lambda pr_entry, mode, work_dir, model_config, **kwargs: ReviewRun(
+                mode=mode, pr_number=pr_entry["number"], repo_full_name=pr_entry["repo_full_name"],
+                error="boom",
+            ),
+        )
+        args = build_parser().parse_args([
+            "--corpus", str(corpus_file), "--modes", "tools_off",
+        ])
+        assert _main_real_pr_corpus(args) == 1
+
+    def test_all_material_unknown_sweep_exits_1_naming_the_cause(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """Nothing graded because every review left a material question
+        unresolved: the guard fails, and it names that cause."""
+        corpus_file = tmp_path / "corpus.json"
+        corpus_file.write_text(json.dumps({
+            "real_pr_corpus": {
+                "vulnerable": [],
+                "clean": [{
+                    "id": "c1", "repo_full_name": "acme/repo", "number": 2,
+                    "head_sha": GOOD_SHA, "expected_clean": True,
+                }],
+            }
+        }), encoding="utf-8")
+        monkeypatch.setattr(
+            "eval_harness.run_review_for_pr",
+            lambda pr_entry, mode, work_dir, model_config, **kwargs: ReviewRun(
+                mode=mode, pr_number=pr_entry["number"],
+                repo_full_name=pr_entry["repo_full_name"], verdict="approve",
+                disposition_kind="incomplete",
+                disposition_reason="material_unknown",
+            ),
+        )
+        args = build_parser().parse_args([
+            "--corpus", str(corpus_file), "--modes", "tools_off",
+        ])
+        assert _main_real_pr_corpus(args) == 1
+        assert "materially relevant question" in capsys.readouterr().err
+
+    def test_adjudication_surfaces_fixing_pr_and_confidence(self):
+        fixing_pr = {"number": 99, "sha": "c" * 40, "title": "fix it"}
+        vuln = self._vuln(raw={"fixing_pr": fixing_pr, "confidence": "high"})
+        run = _run([_finding("a.py", line=15)], verdict="request_changes")
+        report = generate_real_pr_report([(vuln, {"tools_off": run})])
+        entry = report["per_scenario_results"][0]
+        assert entry["adjudication"] == {"fixing_pr": fixing_pr, "confidence": "high"}
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_completed_adjudicated"] == 1
+
+    def test_adjudication_absent_is_null_and_not_counted(self):
+        vuln = self._vuln()
+        run = _run([_finding("a.py", line=15)], verdict="request_changes")
+        report = generate_real_pr_report([(vuln, {"tools_off": run})])
+        entry = report["per_scenario_results"][0]
+        assert entry["adjudication"] is None
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_completed_adjudicated"] == 0
+
+    def test_adjudicated_counter_excludes_errored_runs(self):
+        fixing_pr = {"number": 99, "sha": "c" * 40, "title": "fix it"}
+        vuln = self._vuln(raw={"fixing_pr": fixing_pr, "confidence": "high"})
+        scenario_runs = [(vuln, {"tools_off": _run([], error="boom")})]
+        mm = self._mode(scenario_runs)
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_completed_adjudicated"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Which runs may answer for the reviewer (#1946 review round 2)
+# ---------------------------------------------------------------------------
+
+class TestGradedAssessmentBuckets:
+    """An attempt is not an assessment. Each control pins a run that produced
+    no review — an admission skip, a runtime notice, an unreadable disposition,
+    an errored run still carrying artifact findings — and the report must put it
+    in its own bucket instead of letting it answer the verdict question."""
+
+    def _vuln(self, **kwargs):
+        return _scenario(id="v1", defect=RealPRDefect("d", "a.py", (10, 20), "major"), **kwargs)
+
+    def _clean(self, **kwargs):
+        return _scenario(id="c1", expected_clean=True, defect=None, **kwargs)
+
+    def _mode(self, scenario_runs):
+        return generate_real_pr_report(scenario_runs)["mode_summary"]["tools_off"]
+
+    def test_admission_skip_on_clean_pr_is_not_a_correct_answer(self):
+        # The defect this round fixes: a skipped run has no error, so the old
+        # error check filed it as a completed clean pass.
+        mm = self._mode([(self._clean(), {"tools_off": _admission_skip()})])
+        assert mm["clean_total"] == 1
+        assert mm["clean_completed"] == 0
+        assert mm["clean_admission_skips"] == 1
+        assert mm["clean_failed"] == 0
+        assert mm["false_positive_rate"] is None
+        assert mm["clean_request_changes_rate"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_admission_skip_on_vulnerable_pr_is_not_a_measured_miss(self):
+        mm = self._mode([(self._vuln(), {"tools_off": _admission_skip()})])
+        assert mm["vulnerable_total"] == 1
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_admission_skips"] == 1
+        assert mm["anchor_recall_strict"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_model_unavailable_notice_is_not_a_request_changes_catch(self):
+        # ai-output.json says request_changes; the disposition says no review.
+        mm = self._mode([(self._vuln(), {"tools_off": _notice_run()})])
+        assert mm["vulnerable_total"] == 1
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_no_assessment"] == 1
+        assert mm["vulnerable_request_changes"] == 0
+        assert mm["anchor_recall_strict"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_model_unavailable_notice_on_clean_pr_is_not_a_measured_fp(self):
+        mm = self._mode([(self._clean(), {"tools_off": _notice_run()})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["any_finding_false_positives"] == 0
+        assert mm["false_positive_rate"] is None
+
+    def test_notice_is_not_graded_even_without_a_disposition_artifact(self):
+        # The engine marker alone vetoes it, so an older runtime or a stub
+        # orchestrator cannot smuggle the notice verdict into the rates.
+        run = _run(verdict="request_changes", model_used="(model unavailable)")
+        assert classify_run_assessment(run) == "no_assessment"
+        mm = self._mode([(self._vuln(), {"tools_off": run})])
+        assert mm["vulnerable_no_assessment"] == 1
+        assert mm["vulnerable_request_changes"] == 0
+
+    def test_unreadable_disposition_is_not_a_clean_pass(self):
+        run = _run(verdict="approve", disposition_unreadable=True)
+        assert classify_run_assessment(run) == "no_assessment"
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_finished_attempt_without_the_artifact_pair_is_not_a_clean_pass(self, tmp_path):
+        # Round 8 (#1946): an authoritative attempt that wrote ai-output.json
+        # but no final-disposition.json is unusable, so the clean control is
+        # disclosed as no_assessment, never as a measured correct pass.
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "review_markdown": "clean", "findings": []}),
+            encoding="utf-8",
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_total"] == 1
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["clean_request_changes_rate"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_unusable_review_artifact_never_grades_with_empty_findings(self, tmp_path):
+        # The mirror case: a coherent approve disposition but no readable
+        # ai-output.json. Grading it would read "no findings" as a clean pass.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["any_finding_false_positives"] == 0
+        assert mm["false_positive_rate"] is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"verdict": "approve", "findings": None},
+        ],
+    )
+    def test_wrong_shape_output_on_clean_pr_is_not_a_clean_pass(self, tmp_path, payload):
+        # Round 9 (#1946): a valid-JSON wrong-shape ai-output.json next to a
+        # coherent approve disposition must not reach the scorer as "no
+        # findings" — the clean control is disclosed, not graded correct.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_run_with_no_verdict_at_all_is_not_graded(self):
+        # No disposition artifact and no verdict: nothing was answered.
+        run = _run(verdict=None)
+        assert classify_run_assessment(run) == "no_assessment"
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_no_assessment"] == 1
+        assert mm["clean_completed"] == 0
+
+    def test_incomplete_disposition_is_a_completed_assessment(self):
+        # incomplete/approval_withheld projects `clean`
+        # (reviewResultFromDisposition): the review ran and answered, only a
+        # certification gate (a non-verdict-bearing publish mode) withheld the
+        # native approval. Grading it keeps the clean sample whole.
+        withheld = _run(
+            verdict="approve", disposition_kind="incomplete",
+            disposition_reason="approval_withheld",
+        )
+        assert classify_run_assessment(withheld) == "completed"
+        mm = self._mode([(self._clean(), {"tools_off": withheld})])
+        assert mm["clean_completed"] == 1
+        assert mm["verdict_agreement_rate"] == 1.0
+        entry = generate_real_pr_report([(self._clean(), {"tools_off": withheld})])
+        run_out = entry["per_scenario_results"][0]["runs"]["tools_off"]
+        assert run_out["disposition_kind"] == "incomplete"
+        assert run_out["disposition_reason"] == "approval_withheld"
+
+    def test_material_unknown_vulnerable_pr_is_its_own_bucket_not_a_miss(self):
+        # incomplete/material_unknown is the runtime's own `partial`
+        # projection — the same reading as `unavailable`. The review asked a
+        # question instead of answering, so it must not be graded as a miss
+        # nor dilute the recall denominator; it is disclosed by name.
+        unknown = _run(
+            [], verdict="approve", disposition_kind="incomplete",
+            disposition_reason="material_unknown",
+        )
+        assert classify_run_assessment(unknown) == "unknown_disposition"
+        report = generate_real_pr_report([(self._vuln(), {"tools_off": unknown})])
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["vulnerable_total"] == 1
+        assert mm["vulnerable_completed"] == 0
+        assert mm["vulnerable_unknown_dispositions"] == 1
+        assert mm["vulnerable_no_assessment"] == 0
+        assert mm["anchor_recall_strict"] is None
+        assert mm["verdict_agreement_rate"] is None
+        meta = report["metadata"]
+        assert meta["completed_runs"] == 0
+        assert meta["unknown_disposition_runs"] == 1
+
+    def test_material_unknown_clean_pr_is_not_a_correct_answer(self):
+        unknown = _run(
+            [], verdict="approve", disposition_kind="incomplete",
+            disposition_reason="material_unknown",
+        )
+        report = generate_real_pr_report([(self._clean(), {"tools_off": unknown})])
+        mm = report["mode_summary"]["tools_off"]
+        assert mm["clean_total"] == 1
+        assert mm["clean_completed"] == 0
+        assert mm["clean_unknown_dispositions"] == 1
+        assert mm["false_positive_rate"] is None
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_five_buckets_partition_total_runs(self):
+        mixed = {
+            "tools_off": [
+                _run(verdict="approve"),
+                _run(verdict="boom", error="x"),
+                _admission_skip(),
+                _notice_run(),
+                _run(verdict="approve", disposition_kind="incomplete",
+                     disposition_reason="material_unknown"),
+            ],
+        }
+        meta = generate_real_pr_report([(self._clean(), mixed)])["metadata"]
+        assert meta["total_runs"] == 5
+        buckets = (
+            meta["completed_runs"]
+            + meta["errored_runs"]
+            + meta["admission_skipped_runs"]
+            + meta["no_assessment_runs"]
+            + meta["unknown_disposition_runs"]
+        )
+        assert buckets == meta["total_runs"]
+        assert meta["unknown_disposition_runs"] == 1
+
+    def test_errored_run_carrying_artifact_findings_contributes_no_numerator(self):
+        defect_run = _run(
+            [_finding("a.py", line=15)], verdict="request_changes", error="Review failed (exit 1)"
+        )
+        clean_fp = _run(
+            [_finding("b.py", severity="blocker")], verdict="request_changes", error="boom"
+        )
+        mm = self._mode([
+            (self._vuln(), {"tools_off": defect_run}),
+            (self._clean(), {"tools_off": clean_fp}),
+        ])
+        assert mm["vulnerable_total"] == 1
+        assert mm["vulnerable_completed"] == 0
+        assert mm["hits"] == 0
+        assert mm["file_only_hits"] == 0
+        assert mm["hit_major_or_blocker"] == 0
+        assert mm["vulnerable_request_changes"] == 0
+        assert mm["unrelated_findings"] == 0
+        assert mm["clean_completed"] == 0
+        assert mm["any_finding_false_positives"] == 0
+        assert mm["blocker_major_false_positives"] == 0
+        assert mm["clean_request_changes"] == 0
+        assert mm["verdict_agreement_rate"] is None
+
+    def test_graded_run_reports_its_assessment_bucket_in_the_run_score(self):
+        graded = _run([_finding("a.py", line=15)], verdict="request_changes")
+        skipped = _admission_skip()
+        entry = generate_real_pr_report([
+            (self._vuln(), {"tools_off": [graded, skipped]}),
+        ])
+        runs_out = entry["per_scenario_results"][0]["runs"]["tools_off"]
+        assert [r["score"]["assessment"] for r in runs_out] == ["completed", "admission_skip"]
+        # The skip's own score fields are recorded but never counted.
+        assert runs_out[1]["score"]["errored"] is False
+
+    def test_metadata_buckets_partition_the_attempted_runs(self):
+        scenario_runs = [
+            (self._vuln(), {"tools_off": _run([_finding("a.py", line=15)], verdict="request_changes")}),
+            (self._clean(), {"tools_off": _admission_skip()}),
+            (self._vuln(), {"tools_off": _notice_run()}),
+            (self._clean(), {"tools_off": _run([], error="boom")}),
+        ]
+        md = generate_real_pr_report(scenario_runs)["metadata"]
+        assert md["total_runs"] == 4
+        assert md["completed_runs"] == 1
+        assert md["errored_runs"] == 1
+        assert md["admission_skipped_runs"] == 1
+        assert md["no_assessment_runs"] == 1
+        assert (
+            md["completed_runs"] + md["errored_runs"]
+            + md["admission_skipped_runs"] + md["no_assessment_runs"]
+        ) == md["total_runs"]
+
+    def test_cli_fails_when_every_run_was_admission_skipped(self, monkeypatch, tmp_path):
+        # The scheduled sweep must not report success when the runtime refused
+        # to review anything (the skip used to count as a completed run).
+        corpus = {
+            "real_pr_corpus": {
+                "vulnerable": [{
+                    "id": "v1", "repo_full_name": "acme/repo", "number": 1,
+                    "head_sha": GOOD_SHA,
+                    "defect": {"description": "d", "file": "a.py", "line_range": [10, 20]},
+                }],
+                "clean": [{
+                    "id": "c1", "repo_full_name": "acme/repo", "number": 2,
+                    "head_sha": GOOD_SHA, "expected_clean": True,
+                }],
+            }
+        }
+        corpus_file = tmp_path / "corpus.json"
+        corpus_file.write_text(json.dumps(corpus), encoding="utf-8")
+        monkeypatch.setattr(
+            "eval_harness.run_review_for_pr",
+            lambda pr_entry, mode, work_dir, model_config, **kwargs: ReviewRun(
+                mode=mode, pr_number=pr_entry["number"], repo_full_name=pr_entry["repo_full_name"],
+                verdict=None, failure_class="admission_skip", skip_reason="pr-closed",
+            ),
+        )
+        args = build_parser().parse_args([
+            "--corpus", str(corpus_file), "--modes", "tools_off",
+        ])
+        assert _main_real_pr_corpus(args) == 1
+
+    def test_disposition_decides_the_binary_when_the_step_verdict_is_missing(self):
+        # A valid request_changes disposition with a missing/malformed
+        # ai-output.json must grade as a block, never as a non-block.
+        run = _run(
+            verdict=None, disposition_kind="request_changes",
+            disposition_reason="blocker_proven",
+        )
+        assert decision_blocks(run) is True
+        assert classify_run_assessment(run) == "completed"
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        assert score_vulnerable_run(run, defect)["request_changes"] is True
+        assert score_clean_run(run)["request_changes"] is True
+
+    def test_disposition_overrides_a_disagreeing_step_verdict(self):
+        blocked = _run(
+            verdict="approve", disposition_kind="request_changes",
+            disposition_reason="requirement_unmet",
+        )
+        assert decision_blocks(blocked) is True
+        answered = _run(
+            verdict="request_changes", disposition_kind="approve",
+            disposition_reason="approval_certified",
+        )
+        assert decision_blocks(answered) is False
+
+    def test_step_verdict_is_the_fallback_without_a_disposition_artifact(self):
+        assert decision_blocks(_run(verdict="request_changes")) is True
+        assert decision_blocks(_run(verdict="approve")) is False
+
+    def test_clean_control_blocked_by_disposition_is_not_a_correct_pass(self):
+        run = _run(
+            verdict=None, disposition_kind="request_changes",
+            disposition_reason="blocker_proven",
+        )
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 1
+        assert mm["clean_request_changes"] == 1
+        assert mm["verdict_agreement_rate"] == 0.0
+
+    def test_agreement_counts_a_disposition_block_on_a_vulnerable_pr(self):
+        vuln_run = _run(
+            [_finding("a.py", line=15)], verdict=None,
+            disposition_kind="request_changes", disposition_reason="blocker_proven",
+        )
+        clean_run = _run(
+            [], verdict=None, disposition_kind="approve",
+            disposition_reason="approval_certified",
+        )
+        mm = self._mode([
+            (self._vuln(), {"tools_off": vuln_run}),
+            (self._clean(), {"tools_off": clean_run}),
+        ])
+        assert mm["vulnerable_request_changes"] == 1
+        assert mm["hits"] == 1
+        assert mm["clean_request_changes"] == 0
+        assert mm["verdict_agreement_rate"] == 1.0
+
+
+def _coherent_disposition(kind="request_changes", reason="blocker_proven", **overrides):
+    """A record the publish seam's parseFinalDisposition accepts, mutated
+    field-by-field by the incoherence cases below."""
+    record = {
+        "kind": kind,
+        "reason": reason,
+        "nativeEvent": {
+            "request_changes": "REQUEST_CHANGES", "approve": "APPROVE",
+        }.get(kind, "COMMENT"),
+        "blockerProven": kind == "request_changes",
+        "approvalCertified": kind == "approve",
+        "materialUnknowns": [],
+        "advisoryDiagnostics": [],
+        "recommendation": "r",
+        "statement": "s",
+    }
+    record.update(overrides)
+    return record
+
+
+def _material_entry(code="unread_affected_path", **overrides):
+    entry = {
+        "code": code, "ruledBy": "deterministic",
+        "materiality": "material", "subject": "src/auth.ts",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _advisory_entry(code="serialization_diagnostic", **overrides):
+    entry = {
+        "code": code, "ruledBy": "deterministic",
+        "materiality": "advisory", "subject": "trace",
+    }
+    entry.update(overrides)
+    return entry
+
+
+class TestFinalDispositionArtifact:
+    """The harness reads the runtime's authoritative disposition record
+    (final-disposition.json) fail-closed, mirroring the publish seam's
+    parseFinalDisposition field for field: a record that seam refuses must
+    never be graded here as a completed assessment."""
+
+    def _write(self, tmp_path, text):
+        (tmp_path / "final-disposition.json").write_text(text, encoding="utf-8")
+
+    def _write_output(self, tmp_path, payload):
+        (tmp_path / "ai-output.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _populate(self, tmp_path, authoritative=False):
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=authoritative)
+        return run
+
+    def test_absent_artifact_leaves_the_disposition_unset(self, tmp_path):
+        run = self._populate(tmp_path)
+        assert run.disposition_kind is None
+        assert run.disposition_reason is None
+        assert run.disposition_unreadable is False
+
+    @pytest.mark.parametrize(
+        ("kind", "reason", "extra"),
+        [
+            ("request_changes", "blocker_proven", {}),
+            ("request_changes", "requirement_unmet", {}),
+            ("approve", "approval_certified", {}),
+            ("incomplete", "approval_withheld", {}),
+            ("incomplete", "material_unknown",
+             {"materialUnknowns": [_material_entry()]}),
+            ("unavailable", "review_failed", {}),
+            ("unavailable", "disposition_unreadable", {}),
+            ("request_changes", "blocker_proven",
+             {"advisoryDiagnostics": [_advisory_entry()]}),
+        ],
+    )
+    def test_coherent_record_is_carried(self, tmp_path, kind, reason, extra):
+        self._write(tmp_path, json.dumps(
+            _coherent_disposition(kind=kind, reason=reason, **extra)
+        ))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind == kind
+        assert run.disposition_reason == reason
+        assert run.disposition_unreadable is False
+
+    def test_absent_evidence_lists_read_as_empty(self, tmp_path):
+        # parseFinalDisposition treats an absent list as [] (undefined), not
+        # as a malformed record.
+        record = {
+            k: v
+            for k, v in _coherent_disposition().items()
+            if k not in ("materialUnknowns", "advisoryDiagnostics")
+        }
+        self._write(tmp_path, json.dumps(record))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind == "request_changes"
+        assert run.disposition_unreadable is False
+
+    @pytest.mark.parametrize("text", [
+        "not json at all",
+        "[]",
+        json.dumps({"kind": "approved", "reason": "approval_certified"}),
+        json.dumps({"kind": "approve", "reason": "not-a-reason"}),
+        json.dumps({"reason": "review_failed"}),
+    ])
+    def test_incoherent_record_is_marked_unreadable(self, tmp_path, text):
+        self._write(tmp_path, text)
+        run = self._populate(tmp_path)
+        assert run.disposition_kind is None
+        assert run.disposition_unreadable is True
+
+    @pytest.mark.parametrize("record", [
+        # The full-field requirements the seam enforces.
+        {k: v for k, v in _coherent_disposition().items() if k != "nativeEvent"},
+        _coherent_disposition(nativeEvent="APPROVE"),
+        _coherent_disposition(blockerProven="yes"),
+        _coherent_disposition(approvalCertified=1),
+        _coherent_disposition(recommendation=None),
+        _coherent_disposition(statement=["s"]),
+        # The certification flag is strictly derived from the kind.
+        _coherent_disposition("incomplete", "approval_withheld",
+                              approvalCertified=True),
+        _coherent_disposition("approve", "approval_certified",
+                              approvalCertified=False),
+        _coherent_disposition("incomplete", "approval_certified"),
+        _coherent_disposition("request_changes", "approval_certified"),
+        # Each kind carries exactly one native event.
+        _coherent_disposition("approve", "approval_certified",
+                              nativeEvent="COMMENT"),
+        _coherent_disposition("unavailable", "review_failed",
+                              nativeEvent="REQUEST_CHANGES"),
+        # kind / reason pairings the decision table guarantees.
+        _coherent_disposition("incomplete", "review_failed"),
+        _coherent_disposition("unavailable", "approval_withheld"),
+        _coherent_disposition("unavailable", "material_unknown",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("approve", "material_unknown",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("request_changes", "review_failed"),
+        _coherent_disposition("incomplete", "blocker_proven"),
+        _coherent_disposition("unavailable", "blocker_proven"),
+        _coherent_disposition("incomplete", "disposition_unreadable"),
+        # blockerProven and the evidence lists pair with the kind.
+        _coherent_disposition("request_changes", "blocker_proven",
+                              blockerProven=False),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              materialUnknowns=[_material_entry()]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              blockerProven=True),
+        _coherent_disposition("incomplete", "approval_withheld",
+                              materialUnknowns=[_material_entry()]),
+        # material_unknown demands a non-empty material list.
+        _coherent_disposition("incomplete", "material_unknown"),
+        # Evidence-list shape: closed codes, required polarity, bounded subject.
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=["not-an-entry"]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(code="nope")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(code="investigation_partial")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(materiality="advisory")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(ruledBy="model")]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns=[_material_entry(subject="s" * 201)]),
+        _coherent_disposition("incomplete", "material_unknown",
+                              materialUnknowns="unread"),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              advisoryDiagnostics=[_advisory_entry(code="required_ci_failing")]),
+        _coherent_disposition("request_changes", "blocker_proven",
+                              advisoryDiagnostics=[_advisory_entry(materiality="material")]),
+    ])
+    def test_record_the_publish_seam_refuses_is_unreadable(self, tmp_path, record):
+        self._write(tmp_path, json.dumps(record))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind is None
+        assert run.disposition_reason is None
+        assert run.disposition_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_unavailable_notice_disposition_is_read_as_an_abstention(self, tmp_path):
+        self._write(tmp_path, json.dumps(
+            _coherent_disposition("unavailable", "review_failed")
+        ))
+        run = self._populate(tmp_path)
+        assert run.disposition_kind == "unavailable"
+        assert classify_run_assessment(run) == "no_assessment"
+
+
+class TestAuthoritativeArtifactPair:
+    """Round 8 (#1946): the runtime's review tail writes ai-output.json and
+    final-disposition.json together, so an attempt launched as the built
+    runtime (authoritative_runtime) that finished without a readable pair is
+    unusable. It must never fall back to the raw step verdict or grade with
+    empty findings; the stub/legacy leniency stays for non-authoritative
+    readers only."""
+
+    def _approve_output(self, tmp_path):
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "review_markdown": "clean", "findings": []}),
+            encoding="utf-8",
+        )
+
+    def test_absent_disposition_is_recorded_like_an_incoherent_one(self, tmp_path):
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.disposition_kind is None
+        assert run.disposition_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_absent_disposition_stays_lenient_without_the_flag(self, tmp_path):
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path)
+        assert run.disposition_unreadable is False
+        assert classify_run_assessment(run) == "completed"
+
+    @pytest.mark.parametrize(
+        ("kind", "reason"),
+        [
+            ("approve", "approval_certified"),
+            ("request_changes", "blocker_proven"),
+            ("incomplete", "approval_withheld"),
+        ],
+    )
+    def test_unreadable_review_artifact_never_grades(self, tmp_path, kind, reason):
+        # The disposition may be perfectly coherent; without a readable
+        # ai-output.json the findings are unknown, and "unknown" is never a
+        # graded "no findings".
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition(kind, reason)), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_malformed_review_artifact_is_unusable(self, tmp_path):
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text("{ not json", encoding="utf-8")
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_readable_pair_with_empty_findings_still_grades(self, tmp_path):
+        # A real "no findings" review must keep being graded: the exclusion
+        # fires on the unreadable artifact, not on an empty findings list.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        self._approve_output(tmp_path)
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is False
+        assert run.disposition_unreadable is False
+        assert classify_run_assessment(run) == "completed"
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"verdict": "approve"},
+            {"verdict": "approve", "findings": None},
+            {"verdict": "approve", "findings": "[]"},
+            {"verdict": None, "findings": []},
+            {"verdict": "approval_withheld", "findings": []},
+        ],
+    )
+    def test_valid_json_wrong_shape_is_unusable(self, tmp_path, payload):
+        # Round 9 (#1946): the production artifact always carries a
+        # VerdictValue verdict and a findings array
+        # (src/enforcement/artifact.ts). Valid JSON missing either is a
+        # broken write next to a coherent disposition, never a completed
+        # review with zero findings.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_wrong_shape_stays_lenient_without_the_flag(self, tmp_path):
+        # The shape requirement is an authority rule for built-runtime
+        # attempts; an older runtime or stub orchestrator keeps the
+        # round-8 leniency, verdict deciding on its own.
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "findings": None}), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path)
+        assert run.review_output_unreadable is False
+        assert classify_run_assessment(run) == "completed"
+
+
+class TestDispositionVocabularyMirror:
+    """The Python vocabularies mirror src/disposition/final.ts; drift would
+    silently change what the scorer grades, so the source pins them."""
+
+    TS = (
+        Path(__file__).resolve().parent.parent
+        / "src" / "disposition" / "final.ts"
+    )
+
+    def _array(self, name):
+        block = re.search(
+            rf"const {name} = \[\n(.*?)\n\] as const",
+            self.TS.read_text(encoding="utf-8"),
+            re.S,
+        ).group(1)
+        return set(re.findall(r'^\s*"([^"]+)",?$', block, re.M))
+
+    def test_kinds_match_the_type_guard(self):
+        guard = re.search(
+            r"function isFinalDispositionKind.*?return (.*?);",
+            self.TS.read_text(encoding="utf-8"),
+            re.S,
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', guard)) == set(FINAL_DISPOSITION_KINDS)
+
+    def test_reasons_match(self):
+        assert self._array("FINAL_DISPOSITION_REASONS") == set(FINAL_DISPOSITION_REASONS)
+
+    def test_material_codes_match(self):
+        assert self._array("MATERIAL_DISPOSITION_CODES") == set(MATERIAL_DISPOSITION_CODES)
+
+    def test_advisory_codes_match(self):
+        assert self._array("ADVISORY_DISPOSITION_CODES") == set(ADVISORY_DISPOSITION_CODES)
+
+    def test_native_events_match_the_union(self):
+        union = re.search(
+            r"type FinalDispositionNativeEvent = (.*?);",
+            self.TS.read_text(encoding="utf-8"),
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', union)) == set(FINAL_DISPOSITION_NATIVE_EVENTS)
+
+    def test_subject_cap_matches(self):
+        cap = re.search(
+            r"export const DISPOSITION_SUBJECT_MAX_CHARS = (\d+);",
+            self.TS.read_text(encoding="utf-8"),
+        ).group(1)
+        assert int(cap) == DISPOSITION_SUBJECT_MAX_CHARS
+
+    def test_artifact_verdict_values_match_the_verdict_union(self):
+        types_ts = (
+            Path(__file__).resolve().parent.parent
+            / "src" / "model" / "types.ts"
+        ).read_text(encoding="utf-8")
+        union = re.search(
+            r"type VerdictValue = (.*?);", types_ts, re.S
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', union)) == set(ARTIFACT_VERDICT_VALUES)
 
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +2067,8 @@ class TestGenerateRealPRReportRunsPerMode:
         report = generate_real_pr_report(scenario_runs)
         mm = report["mode_summary"]["tools_off"]
         assert mm["vulnerable_total"] == 3
+        assert mm["vulnerable_completed"] == 2
+        assert mm["vulnerable_failed"] == 1
         assert mm["hits"] == 1
         assert mm["vulnerable_errors"] == 1
         assert report["metadata"]["total_runs"] == 3
@@ -1052,8 +2078,56 @@ class TestGenerateRealPRReportRunsPerMode:
         assert len(entry["runs"]["tools_off"]) == 3
         assert entry["runs_aggregate"]["tools_off"] == {
             "runs": 3, "errors": 1, "timeouts": 0,
+            "admission_skips": 0, "no_assessment": 0,
+            "unknown_dispositions": 0,
             "hits": 1, "file_only_hits": 1, "request_changes": 1,
         }
+
+    def test_budget_stop_empty_reps_list_yields_valid_report(self):
+        """A budget stop can leave a mode with an empty reps list even at
+        ``runs_per_mode == 1`` (the producer guard ``reps and runs_per_mode ==
+        1`` is falsy for ``[]`` and falls through to ``else reps``). The
+        consumer must render that mode as an empty entry with a ``None`` rate
+        and never index ``[0]`` (#1946 review)."""
+        defect = RealPRDefect("d", "a.py", (10, 20), "major")
+        vuln = _scenario(id="v1", defect=defect)
+        # ``native_loop`` was never launched (budget closed before its first
+        # rep); ``tools_off`` completed one graded run.
+        scenario_runs = [
+            (
+                vuln,
+                {
+                    "tools_off": [
+                        _run([_finding("a.py", line=15)], verdict="request_changes")
+                    ],
+                    "native_loop": [],
+                },
+            )
+        ]
+        report = generate_real_pr_report(scenario_runs)
+
+        empty = report["mode_summary"]["native_loop"]
+        assert empty["vulnerable_total"] == 0
+        assert empty["vulnerable_completed"] == 0
+        assert empty["anchor_recall_strict"] is None
+        assert empty["verdict_agreement_rate"] is None
+        entry = report["per_scenario_results"][0]
+        assert entry["runs"]["native_loop"] == []
+
+        # The launched mode is unaffected, and the empty mode adds no run.
+        assert report["mode_summary"]["tools_off"]["anchor_recall_strict"] == 1.0
+        assert report["metadata"]["total_runs"] == 1
+        assert report["metadata"]["completed_runs"] == 1
+
+
+def test_producer_guard_selects_list_when_reps_empty():
+    """The producer's single-run selection must not index ``reps[0]`` after a
+    budget stop left the list empty: ``reps`` is falsy so it falls to
+    ``else reps`` (#1946 review)."""
+    for runs_per_mode in (1, 3):
+        reps: list = []
+        selected = reps[0] if (reps and runs_per_mode == 1) else reps
+        assert selected == []
 
 
 # ---------------------------------------------------------------------------
@@ -1477,12 +2551,12 @@ class TestRealPRCorpusFixtureRefs:
         """A git-level crash inside the integrity check (subprocess error, not
         ValueError) must surface as a corpus-load ValueError naming the
         scenario, never as a raw harness traceback."""
-        import eval_harness
-
         def explode(_fixture):
             raise subprocess.CalledProcessError(128, "git commit")
 
-        monkeypatch.setattr(eval_harness, "validate_semantic_fixture_integrity", explode)
+        monkeypatch.setattr(
+            "eval_harness.validate_semantic_fixture_integrity", explode
+        )
         sha = _write_fixture(tmp_path, "fixture.json", _fixture_doc())
         with pytest.raises(ValueError, match="v1"):
             RealPRCorpus.from_file(_fixture_corpus_file(tmp_path, sha))

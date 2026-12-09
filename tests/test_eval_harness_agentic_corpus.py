@@ -348,6 +348,7 @@ class TestFailureTaxonomy:
             mode="native_loop",
             pr_number=entry["number"],
             repo_full_name=entry["repo_full_name"],
+            verdict="approve",
             review_markdown="Patch bump, approve.",
         )
 
