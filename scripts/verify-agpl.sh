@@ -22,7 +22,7 @@ ok()   { printf 'ok    %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; status=1; }
 
 # A file that must exist and carry content in the source of every artifact
-# family. No exception is accepted for these.
+# family.
 require_file() { # <path> [<description>]
   if [ -s "$1" ]; then ok "${2:-$1 present}"; else fail "${2:-$1 is missing or empty}"; fi
 }
@@ -31,7 +31,7 @@ require_dir_nonempty() {
   if [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; then ok "$1/ present"; else fail "$1/ is missing or empty"; fi
 }
 
-# A required string inside a file. No exception is accepted for these.
+# A required string inside a file.
 require_text() { # <description> <needle> <file>
   if [ -f "$3" ] && grep -Eq "$2" "$3"; then ok "$1"; else fail "$1"; fi
 }
@@ -49,9 +49,9 @@ require_heading() { # <description> <heading-regex> <file>
 require_file LICENSE
 require_file NOTICE
 require_dir_nonempty LICENSES
-# Read the checked-out tree's doc, never the (possibly pinned) registry copy:
-# on a pull_request run $DOC is the trusted base's file, and the tree being
-# published is the PR head, so only its own doc can prove the contract ships.
+# Read the checked-out tree's doc: on a pull_request run the gate script comes
+# from the trusted base checkout, but the tree being published is the PR head,
+# so only its own doc can prove the contract ships.
 require_heading \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' docs/licensing.md
@@ -105,7 +105,7 @@ if source_offer_configured; then ok "$OFFER_ELEMENT"; else fail "$OFFER_ELEMENT"
 
 # (c) Third-party notices must be CONVEYED by each published artifact family,
 # not merely present in the source tree. #1912 has landed (#1940), so all three
-# checks are hard-required: no exception grants them.
+# checks are hard-required.
 NOTICES="THIRD-PARTY-NOTICES"
 # The action bundle ships from the tagged source tree, so the source file is its copy.
 require_file "$NOTICES" "the source tree carries $NOTICES"
