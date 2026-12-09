@@ -111,6 +111,43 @@ jobs:
           # push and dispatch events.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
+      # #1913: stop the image publish when a required AGPL compliance element
+      # is missing. A pull_request checkout is untrusted for this decision —
+      # the same head being published could weaken the gate — so PR runs
+      # execute the gate from the trusted base ref while still checking the
+      # PR head working tree.
+      - name: Fetch the trusted compliance gate
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: agpl-gate-base
+          persist-credentials: false
+      - name: Verify AGPL compliance
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # The PR head is untrusted for this decision. Run the gate only
+            # from the trusted base checkout, and fail closed if that base has
+            # no gate — never fall back to the PR head's own script, which
+            # could weaken or no-op the check.
+            if [ ! -f agpl-gate-base/scripts/verify-agpl.sh ]; then
+              echo "::error::trusted base ref ${BASE_REF} has no scripts/verify-agpl.sh; refusing to run the PR head's own compliance gate" >&2
+              exit 1
+            fi
+            bash agpl-gate-base/scripts/verify-agpl.sh
+          else
+            # push/dispatch/tag events check out the trusted commit itself, so
+            # its own gate is authoritative.
+            bash scripts/verify-agpl.sh
+          fi
+      - name: Remove the trusted gate checkout
+        if: github.event_name == 'pull_request' && always()
+        run: rm -rf agpl-gate-base
+
       - name: Normalize the GHCR image owner
         # GHCR image paths must be lowercase; build the tags from the
         # lowercased owner so an uppercase owner name can never produce a

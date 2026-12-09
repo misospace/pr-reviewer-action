@@ -6,7 +6,7 @@ Distributors must convey required notices and complete corresponding source unde
 
 Canonical source: https://github.com/misospace/pr-reviewer-action. Match releases to their exact source revision. Image license metadata describes this project, not every independent OS package or tool packaged with it. The previous MIT notice remains part of the distribution notices. Bundled dependency notices and release artifact source delivery must also be maintained.
 
-The corresponding-source offer mechanism — the controller's configuration, the dashboard and admin surfaces, the webhook `Link` header, the image source label, and the chart value — is documented under [Section 13 source offer](#section-13-source-offer). Verifying actual published artifacts remains separate follow-up work, not completed by this license declaration.
+The corresponding-source offer mechanism — the controller's configuration, the dashboard and admin surfaces, the webhook `Link` header, the image source label, and the chart value — is documented under [Section 13 source offer](#section-13-source-offer). Verifying actual published artifacts remains separate follow-up work, not completed by this license declaration. A compliance gate, `make verify-agpl`, checks these requirements against the source tree before each release; the "Compliance verification" section below lists what it checks.
 
 ## Release provenance
 
@@ -68,3 +68,15 @@ node scripts/generate-third-party-notices.mjs
 
 This regenerates the root file and the chart copy from the bundled dependency
 tree. Do not edit them by hand.
+
+## Compliance verification
+
+`make verify-agpl` runs `scripts/verify-agpl.sh`. The script checks the source of every published artifact family for three compliance elements:
+
+- Source provenance. Each artifact names the exact source commit it came from.
+- The section 13 source offer. A modified deployment that supports remote network interaction must offer its corresponding source to remote users.
+- Third-party notices. Each published family — the action, the container images, and the Helm chart — conveys a copy of the bundled dependency notices.
+
+The check fails closed. Every element is hard-required: if one is absent, the release stops, so an accidental gap never ships and no waiver can quietly re-open one. The gate is a structural pre-release check over the source tree: it complements the build-and-package checks that prove each published artifact (see "Third-party notices" above), and does not itself prove artifact contents.
+
+Run the script from the repository root. The release workflows `release-please.yaml`, `manual-release.yml`, `publish-images.yaml`, and `publish-chart.yaml` run it before they publish.

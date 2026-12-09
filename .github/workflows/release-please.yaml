@@ -160,6 +160,10 @@ jobs:
           ref: ${{ needs.release-please.outputs.sha }}
           token: ${{ steps.app-token.outputs.token }}
 
+      # #1913: stop the release when a required AGPL compliance element is missing.
+      - name: Verify AGPL compliance
+        run: bash scripts/verify-agpl.sh
+
       # scripts/forge_cli.py -- the adapter over the configured forge
       # capability -- reads and writes the forge API with a pinned
       # interpreter, so the converge step below never depends on whatever

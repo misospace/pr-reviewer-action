@@ -2,6 +2,16 @@
 # not tag), same args, scanning this checkout's available git history with
 # the repo-root .gitleaks.toml, as in .github/workflows/ci.yaml.
 
+# Verifies that the source of every published artifact family carries the
+# required AGPL compliance elements (#1913): source provenance, the section 13
+# source offer, and third-party notices. It fails closed. A missing element
+# that no exception in docs/licensing.md documents fails the release. The
+# release workflows run the same script before they publish.
+.PHONY: verify-agpl
+
+verify-agpl:
+	@bash scripts/verify-agpl.sh
+
 .PHONY: secret-scan
 
 secret-scan:
