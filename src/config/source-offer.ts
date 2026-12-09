@@ -8,7 +8,8 @@
  * `https:example.com` that are NOT directly usable as links), plain-URL
  * characters only (quotes, angle brackets, backslashes, and link
  * metacharacters would break the `Link` header or the dashboard's link
- * check), no credentials (a published URL must never embed a secret), no
+ * check; characters beyond Latin-1 are refused by Node's header writer), no
+ * credentials (a published URL must never embed a secret), no
  * query or fragment (the secret-carrying vectors), bounded length.
  * Diagnostics built from a refusal name the field and the rule — they never
  * echo the value. */
@@ -23,6 +24,11 @@ export type SourceOfferUrlCheck =
   | { readonly ok: false; readonly reason: string };
 
 const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f]/;
+/** Node HTTP header values carry Latin-1 (U+0000–U+00FF) and nothing above;
+ * a character beyond that makes `res.setHeader` throw ERR_INVALID_CHAR inside
+ * the intake settle path. Refuse it at the config boundary instead of hanging
+ * deliveries at runtime. */
+const BEYOND_LATIN1 = /[^\u0000-\u00ff]/;
 /** Characters that would break the RFC 8288 `Link` header grammar or the
  * dashboard's link-shape check; the offer URL carries none of them. */
 const LINK_METACHARACTERS = /[<>"'\\`{}|^]/;
@@ -38,6 +44,12 @@ export function validateSourceOfferUrl(value: string): SourceOfferUrlCheck {
   }
   if (CONTROL_OR_SPACE.test(trimmed)) {
     return { ok: false, reason: "the URL must not contain whitespace or control characters" };
+  }
+  if (BEYOND_LATIN1.test(trimmed)) {
+    return {
+      ok: false,
+      reason: "the URL must not contain characters beyond Latin-1 (U+00FF) — the HTTP Link header cannot carry them",
+    };
   }
   // The explicit scheme form every consumer treats as a URL. The WHATWG
   // parser accepts `https:example.com` (it resolves to https://example.com),

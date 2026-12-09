@@ -19,6 +19,9 @@ test("the offer validator accepts plain http(s) source URLs", () => {
     ["https://example.test/", "https://example.test/"],
     ["  https://example.test/fork  ", "https://example.test/fork"],
     ["HTTPS://Example.Test/Fork", "HTTPS://Example.Test/Fork"],
+    // Latin-1 is exactly the boundary Node's header writer carries: é
+    // (U+00E9) is in, anything above it is refused.
+    ["https://example.test/café", "https://example.test/café"],
   ];
   for (const [input, expected] of accepted) {
     const check = validateSourceOfferUrl(input);
@@ -60,6 +63,10 @@ test("the offer validator refuses malformed, implicit-form, credential-bearing, 
     ["https://example.test/a\"b", "must be plain"],
     ["https://example.test/a\\b", "must be plain"],
     ["https://example.test/a`b", "must be plain"],
+    // Characters Node's header writer cannot carry — it would throw
+    // ERR_INVALID_CHAR inside the intake settle path; refused at the config
+    // boundary instead of hanging deliveries at runtime.
+    ["https://example.test/日本語", "beyond Latin-1"],
     // Whitespace, control characters, and the bound.
     ["https://example.test/with space", "whitespace or control characters"],
     ["https://example.test/\ttab", "whitespace or control characters"],
