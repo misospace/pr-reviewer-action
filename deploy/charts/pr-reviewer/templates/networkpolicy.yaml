@@ -48,7 +48,8 @@ metadata:
     "releaseName" .Release.Name
     "chartName" .Chart.Name
     "nameOverride" .Values.controller.nameOverride
-    "fullnameOverride" .Values.controller.fullnameOverride) | lower) }}-controller
+    "fullnameOverride" .Values.controller.fullnameOverride
+    "global" (.Values.global | default dict))) }}-controller
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -152,7 +153,8 @@ metadata:
     "releaseName" .Release.Name
     "chartName" .Chart.Name
     "nameOverride" .Values.controller.nameOverride
-    "fullnameOverride" .Values.controller.fullnameOverride) | lower) }}-worker
+    "fullnameOverride" .Values.controller.fullnameOverride
+    "global" (.Values.global | default dict))) }}-worker
   namespace: {{ default .Release.Namespace .Values.workerExecutor.namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}

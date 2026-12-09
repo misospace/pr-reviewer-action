@@ -331,14 +331,6 @@ export function reviewArtifactFromParsed(parsed: ParsedReviewVerdict): ReviewArt
 }
 
 /**
- * Canonical persisted serialization: `json.dumps(..., ensure_ascii=False)`
- * plus a trailing newline, byte-identical to every v2 artifact writer.
- */
-export function serializeReviewArtifact(artifact: ReviewArtifact): string {
-  return `${JSON.stringify(artifact)}\n`;
-}
-
-/**
  * #1835: the run's declared materially-relevant unresolved questions, read
  * defensively from the artifact (the engine's working record is an untyped
  * readback). The parser already fail-closed the unusable serializations to

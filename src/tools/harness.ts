@@ -23,8 +23,6 @@
  * cutover, handed in here as a seam).
  */
 import { projectDependencyScopeEntry } from "../classification/classify.js";
-import fs from "node:fs";
-import path from "node:path";
 import {
   Conversation,
   TOOL_SCHEMAS,
@@ -3432,28 +3430,6 @@ export function resolveReviewSystemPrompt(deps: HarnessDeps): string {
   // Strip any unsubstituted placeholder so the bare base never leaks
   // "{{...}}" tokens to the model. Matched by shape, not by name.
   return defaultText.replace(/\{\{[A-Z0-9_]+\}\}/g, "");
-}
-
-/** Default workspace text reader for production wiring. */
-export function defaultReadText(cwd: string): (name: string) => string | null {
-  return (name: string) => {
-    try {
-      // readFileSync is the existence check — a stat-then-read would be a
-      // TOCTOU race and a pointless extra syscall.
-      return fs.readFileSync(path.resolve(cwd, name), "utf8");
-    } catch {
-      return null;
-    }
-  };
-}
-
-/** Default private-artifact writer (0600, no symlink following). */
-export function defaultWriteArtifact(cwd: string): (name: string, text: string) => void {
-  return (name: string, text: string) => {
-    const p = path.resolve(cwd, name);
-    fs.writeFileSync(p, text, { mode: 0o600 });
-    fs.chmodSync(p, 0o600);
-  };
 }
 
 /**

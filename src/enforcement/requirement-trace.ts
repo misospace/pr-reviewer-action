@@ -219,16 +219,6 @@ export interface RequirementTraceRow {
   notes: string[];
 }
 
-/** #1658: the closed reason-coded row resolutions. */
-export const TRACE_RESOLUTIONS: readonly string[] = [
-  "confirmed", "evidenced", "unmet_claimed", "confirmed_unmet",
-  "unresolved", "not_applicable", "pending",
-];
-
-/** #1658: the closed row relevance classes. Exposure only — the final
- * disposition (#1656) owns the publication decision. */
-export const TRACE_MATERIALITY: readonly string[] = ["material", "advisory"];
-
 /** #1658: the bounded per-class id summary of the artifact — the aggregate
  * consumption surface for the final-disposition layer (#1656). Every list is
  * deduplicated in row order and capped at the shared id cap; `total_rows`

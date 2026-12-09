@@ -20,7 +20,7 @@
 
 import { fenceDelimiterFor } from "../fence.js";
 import { clipMarkdown, fenceSafeLength } from "../related-context.js";
-import { provenanceAttributes, type EvidenceProvenance } from "../evidence-provenance.js";
+import { provenanceAttributes } from "../evidence-provenance.js";
 import { pyJsonDump } from "../py-json.js";
 
 /** The Markdown byte cap of the rendered section. */
@@ -242,7 +242,3 @@ export function clipSyntaxContextMarkdown(markdown: Uint8Array, maxBytes: number
   return clipMarkdown(markdown, maxBytes, SYNTAX_CLIP_MARKER);
 }
 
-/** The provenance record of an in-memory item, as the renderer reads it. */
-export function syntaxProvenanceAttributes(provenance: EvidenceProvenance): string {
-  return provenanceAttributes(provenance);
-}
