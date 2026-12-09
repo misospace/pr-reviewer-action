@@ -11,8 +11,11 @@
 # workflows do. The checked tree is the current working directory.
 set -euo pipefail
 
-# Trusted callers may override the registry path so an untrusted checkout can
-# never grant itself exceptions (the pull_request path of publish-images.yaml).
+# Trusted callers may override the exceptions-registry path so an untrusted
+# checkout can never grant itself exceptions (the pull_request path of
+# publish-images.yaml). The override pins exception lookups ONLY: content
+# checks (the provenance contract heading) always read the checked-out tree,
+# because that tree is what gets published.
 DOC="${AGPL_DOC:-docs/licensing.md}"
 
 if [ ! -f "$DOC" ]; then
@@ -49,9 +52,12 @@ require_text() { # <description> <needle> <file>
 require_file LICENSE
 require_file NOTICE
 require_dir_nonempty LICENSES
+# Read the checked-out tree's doc, never the (possibly pinned) registry copy:
+# on a pull_request run $DOC is the trusted base's file, and the tree being
+# published is the PR head, so only its own doc can prove the contract ships.
 require_text \
   "docs/licensing.md records the release provenance contract" \
-  '^## Release provenance' "$DOC"
+  '^## Release provenance' docs/licensing.md
 # Anchored, and no `#` may precede the key on its line: the key must sit on an
 # instruction or continuation line, so neither a commented-out LABEL nor a
 # trailing comment naming the key satisfies the provenance contract.
@@ -65,13 +71,17 @@ require_text \
 # input, so the contract is not the surface to check. Each grep is anchored to a
 # real declaration (instruction, non-comment env read, values key), so prose,
 # commented-out reads, and input descriptions never pass as "the offer is
-# configured". The env-read anchor also rejects a comment marker anywhere before
-# the needle, so a read that only appears in a trailing comment fails too.
+# configured". The env-read prefix accepts any text that carries no comment
+# marker — `#`, `//`, `/*`, or a leading `*` continuation — so a path or
+# division before the read still matches, while the needle inside any comment
+# (including a trailing one) never does. Fail-closed limit: a `//`-scheme URL
+# string earlier on the same line also blocks the match; the operator then sees
+# a FAIL naming the element instead of a silent pass.
 source_offer_configured() {
   if [ -f deploy/images/Dockerfile ] \
     && grep -Eq '^[[:space:]]*ARG[[:space:]]+SOURCE_OFFER_URL([[:space:]=]|$)' deploy/images/Dockerfile; then return 0; fi
   if [ -d src ] \
-    && grep -R -Eq --include='*.ts' '^[[:space:]]*([^/*#[:space:]][^/*#]*)?(env|process\.env)\.SOURCE_OFFER_URL' src 2>/dev/null; then return 0; fi
+    && grep -R -Eq --include='*.ts' '^[[:space:]]*([^/*#]|/[^/*])*(env|process\.env)\.SOURCE_OFFER_URL' src 2>/dev/null; then return 0; fi
   if [ -f deploy/charts/pr-reviewer/values.yaml ] \
     && grep -Eq '^[[:space:]]*sourceOffer:' deploy/charts/pr-reviewer/values.yaml; then return 0; fi
   return 1

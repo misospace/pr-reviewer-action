@@ -173,6 +173,33 @@ test("a commented-out revision label does not satisfy the provenance contract", 
   }
 });
 
+test("the provenance heading is checked in the verified tree, not the pinned registry", () => {
+  const dir = makeFixture();
+  try {
+    // The pinned trusted registry still carries the heading and the
+    // source-offer marker, so the only possible failure is the heading being
+    // dropped from the checked-out tree — exactly what a PR must not publish.
+    mkdirSync(join(dir, "trusted"), { recursive: true });
+    writeFileSync(
+      join(dir, "trusted", "licensing.md"),
+      "# Licensing\n\n## Release provenance\n\n<!-- agpl-exception: source-offer #1911 -->\n",
+    );
+    writeFileSync(join(dir, "docs", "licensing.md"), "# Licensing\n\n## Provenance (renamed)\n\n<!-- agpl-exception: source-offer #1911 -->\n");
+    const pinned = spawnSync("bash", [GATE], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, AGPL_DOC: "trusted/licensing.md" },
+    });
+    const output = (pinned.stdout ?? "") + (pinned.stderr ?? "");
+    const failures = failedLines(output);
+    assert.notEqual(pinned.status, 0, "a tree without the provenance heading must fail even when the pinned registry has it");
+    assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /release provenance contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an untrusted licensing.md cannot grant exceptions when AGPL_DOC pins the trusted copy", () => {
   const dir = makeFixture();
   try {
@@ -320,6 +347,21 @@ test("a commented-out env read does not satisfy the section 13 source offer elem
     // A real (non-comment) env read satisfies it.
     writeFileSync(join(dir, "src", "controller", "offer.ts"), "const offer = process.env.SOURCE_OFFER_URL ?? '';\n");
     assert.equal(runGate(dir).status, 0, "a real env read must satisfy the element");
+    // A path or division earlier on the same line is not a comment marker, so
+    // it must not block a real read.
+    writeFileSync(
+      join(dir, "src", "controller", "offer.ts"),
+      'const offer = joinWith("/", base, process.env.SOURCE_OFFER_URL ?? "");\n',
+    );
+    assert.equal(runGate(dir).status, 0, "a plain slash before the read must not block the match");
+    // Pinned fail-closed limit: a `//`-scheme URL string earlier on the line
+    // looks like a comment start, so it blocks the match and the gate FAILs
+    // visibly rather than guessing — the reader moves the read to its own line.
+    writeFileSync(
+      join(dir, "src", "controller", "offer.ts"),
+      'log("https://example.test", process.env.SOURCE_OFFER_URL ?? "");\n',
+    );
+    assert.notEqual(runGate(dir).status, 0, "an earlier // must block the match (fail-closed)");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
