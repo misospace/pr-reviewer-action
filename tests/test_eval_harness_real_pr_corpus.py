@@ -32,6 +32,7 @@ from eval_harness import (
     _main_real_pr_corpus,
 
     ADVISORY_DISPOSITION_CODES,
+    ARTIFACT_VERDICT_VALUES,
     CONTEXT_ONLY_ENV,
     DISPOSITION_SUBJECT_MAX_CHARS,
     FINAL_DISPOSITION_KINDS,
@@ -832,6 +833,31 @@ class TestGradedAssessmentBuckets:
         assert mm["any_finding_false_positives"] == 0
         assert mm["false_positive_rate"] is None
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"verdict": "approve", "findings": None},
+        ],
+    )
+    def test_wrong_shape_output_on_clean_pr_is_not_a_clean_pass(self, tmp_path, payload):
+        # Round 9 (#1946): a valid-JSON wrong-shape ai-output.json next to a
+        # coherent approve disposition must not reach the scorer as "no
+        # findings" — the clean control is disclosed, not graded correct.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        mm = self._mode([(self._clean(), {"tools_off": run})])
+        assert mm["clean_completed"] == 0
+        assert mm["clean_no_assessment"] == 1
+        assert mm["verdict_agreement_rate"] is None
+
     def test_run_with_no_verdict_at_all_is_not_graded(self):
         # No disposition artifact and no verdict: nothing was answered.
         run = _run(verdict=None)
@@ -1321,6 +1347,47 @@ class TestAuthoritativeArtifactPair:
         assert run.disposition_unreadable is False
         assert classify_run_assessment(run) == "completed"
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"verdict": "approve"},
+            {"verdict": "approve", "findings": None},
+            {"verdict": "approve", "findings": "[]"},
+            {"verdict": None, "findings": []},
+            {"verdict": "approval_withheld", "findings": []},
+        ],
+    )
+    def test_valid_json_wrong_shape_is_unusable(self, tmp_path, payload):
+        # Round 9 (#1946): the production artifact always carries a
+        # VerdictValue verdict and a findings array
+        # (src/enforcement/artifact.ts). Valid JSON missing either is a
+        # broken write next to a coherent disposition, never a completed
+        # review with zero findings.
+        (tmp_path / "final-disposition.json").write_text(
+            json.dumps(_coherent_disposition("approve", "approval_certified")),
+            encoding="utf-8",
+        )
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path, authoritative_runtime=True)
+        assert run.review_output_unreadable is True
+        assert classify_run_assessment(run) == "no_assessment"
+
+    def test_wrong_shape_stays_lenient_without_the_flag(self, tmp_path):
+        # The shape requirement is an authority rule for built-runtime
+        # attempts; an older runtime or stub orchestrator keeps the
+        # round-8 leniency, verdict deciding on its own.
+        (tmp_path / "ai-output.json").write_text(
+            json.dumps({"verdict": "approve", "findings": None}), encoding="utf-8"
+        )
+        run = ReviewRun(mode="tools_off", pr_number=1, repo_full_name="acme/repo")
+        populate_review_output(run, tmp_path)
+        assert run.review_output_unreadable is False
+        assert classify_run_assessment(run) == "completed"
+
 
 class TestDispositionVocabularyMirror:
     """The Python vocabularies mirror src/disposition/final.ts; drift would
@@ -1369,6 +1436,16 @@ class TestDispositionVocabularyMirror:
             self.TS.read_text(encoding="utf-8"),
         ).group(1)
         assert int(cap) == DISPOSITION_SUBJECT_MAX_CHARS
+
+    def test_artifact_verdict_values_match_the_verdict_union(self):
+        types_ts = (
+            Path(__file__).resolve().parent.parent
+            / "src" / "model" / "types.ts"
+        ).read_text(encoding="utf-8")
+        union = re.search(
+            r"type VerdictValue = (.*?);", types_ts, re.S
+        ).group(1)
+        assert set(re.findall(r'"([^"]+)"', union)) == set(ARTIFACT_VERDICT_VALUES)
 
 
 # ---------------------------------------------------------------------------

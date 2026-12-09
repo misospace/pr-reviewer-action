@@ -294,10 +294,13 @@ class TestAllErrored:
             "Failing the job (issue #711)."
         ) in body
         assert "- **Runs completed:** 0/3" in body
-        # Errored runs are scored as failed capability checks by the
-        # producer, so the canonical rate is 0.0 — the footer explains why
-        # the job fails.
-        assert "- ⚠️ **native_loop** pass_rate=0.0" in body
+        # #1946 round 9: an errored run is an attempt, never a score — it
+        # earns neither a capability failure nor a rate. The mode reads
+        # "not measured", and the zero-completed banner is what fails the job.
+        assert (
+            "- ❓ **native_loop** pass_rate=n/a "
+            "(no capability checks scored for this mode)"
+        ) in body
 
     def test_notice_only_sweep_names_abstention_not_errors(self):
         """#1946: a model-down sweep of availability notices completed no

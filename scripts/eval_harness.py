@@ -95,6 +95,12 @@ FINAL_DISPOSITION_REASONS = (
     "disposition_unreadable",
 )
 FINAL_DISPOSITION_NATIVE_EVENTS = ("REQUEST_CHANGES", "COMMENT", "APPROVE")
+
+# The persisted step verdict the runtime writes into `ai-output.json`
+# (VerdictValue, src/model/types.ts). A mirrored closed vocabulary: an
+# authoritative artifact carrying anything else is the wrong shape, not a
+# usable answer; a test pins this mirror to the TypeScript source.
+ARTIFACT_VERDICT_VALUES = ("approve", "request_changes")
 MATERIAL_DISPOSITION_CODES = (
     "unread_affected_path",
     "exact_head_evidence_unavailable",
@@ -235,9 +241,10 @@ class ReviewRun:
     disposition_kind: str | None = None
     disposition_reason: str | None = None
     disposition_unreadable: bool = False
-    # The review artifact (ai-output.json) was absent or unreadable on an
+    # The review artifact (ai-output.json) was absent, unreadable, or a
+    # valid-JSON wrong shape (no findings array / no production verdict) on an
     # authoritative attempt. Its findings would read as "no findings", so a
-    # finished-but-unusable run must never be graded (#1946 review round 8).
+    # finished-but-unusable run must never be graded (#1946 review rounds 8/9).
     review_output_unreadable: bool = False
     model_used: str = ""
     # Structured trace from tool-harness.json: each is {tool, args, status}.
@@ -857,7 +864,7 @@ def classify_run_assessment(run: ReviewRun) -> str:
     # artifact verdict is then the only evidence an answer exists at all.
     return (
         ASSESSMENT_COMPLETED
-        if run.verdict in ("approve", "request_changes")
+        if run.verdict in ARTIFACT_VERDICT_VALUES
         else ASSESSMENT_NO_ASSESSMENT
     )
 
@@ -1930,7 +1937,11 @@ def populate_review_output(
     `ai-output.json` and `final-disposition.json` together, so an attempt that
     finished without a readable pair produced nothing gradeable: an absent
     disposition is recorded like an incoherent one, and an unreadable review
-    artifact sets `review_output_unreadable`. Without the flag the historical
+    artifact sets `review_output_unreadable`. Unreadable includes the
+    valid-JSON wrong shape: the production artifact always carries a
+    `VerdictValue` verdict and a findings ARRAY (src/enforcement/artifact.ts),
+    so an authoritative `{}` or `{"findings": null}` is not a usable review —
+    an explicitly empty array stays valid. Without the flag the historical
     leniency stays (an older runtime or a stub orchestrator has no such pair).
     """
     try:
@@ -1943,22 +1954,36 @@ def populate_review_output(
 
         payload = _read_json_soft(repo_path / "ai-output.json")
         if isinstance(payload, dict):
-            run.verdict = payload.get("verdict")
-            markdown = payload.get("review_markdown", "")
-            run.review_markdown = (
-                markdown if isinstance(markdown, str) else str(markdown)
-            )
             raw_findings = payload.get("findings")
-            findings: list[dict[str, Any]] = []
-            if isinstance(raw_findings, list):
-                for item in raw_findings:
-                    norm = _normalize_harness_finding(item)
-                    if norm is not None:
-                        findings.append(norm)
-            run.findings = findings
-            if "verdict_source" in payload:
-                vs = payload["verdict_source"]
-                run.verdict_source = vs if isinstance(vs, str) else None
+            if (
+                authoritative_runtime
+                and (
+                    payload.get("verdict") not in ARTIFACT_VERDICT_VALUES
+                    or not isinstance(raw_findings, list)
+                )
+            ):
+                # Valid JSON, wrong shape: the production artifact
+                # (src/enforcement/artifact.ts) always carries a VerdictValue
+                # verdict and a findings ARRAY. An authoritative `{}` or
+                # `{"findings": null}` is a broken write, never a graded
+                # "no findings" — the empty-array review stays valid.
+                run.review_output_unreadable = True
+            else:
+                run.verdict = payload.get("verdict")
+                markdown = payload.get("review_markdown", "")
+                run.review_markdown = (
+                    markdown if isinstance(markdown, str) else str(markdown)
+                )
+                findings: list[dict[str, Any]] = []
+                if isinstance(raw_findings, list):
+                    for item in raw_findings:
+                        norm = _normalize_harness_finding(item)
+                        if norm is not None:
+                            findings.append(norm)
+                run.findings = findings
+                if "verdict_source" in payload:
+                    vs = payload["verdict_source"]
+                    run.verdict_source = vs if isinstance(vs, str) else None
         elif authoritative_runtime:
             run.review_output_unreadable = True
 
@@ -3025,7 +3050,10 @@ def generate_report(
             "no_assessment": 0,
             "unknown_dispositions": 0,
             # Capability checks (agentic-evidence-chain criterion). Counted only
-            # for scenarios that declare expected_evidence; pass_rate is the
+            # for scenarios that declare expected_evidence AND runs the scorer
+            # grades as completed (#1946 round 9): an attempt that never
+            # rendered a review can neither earn a pass nor an assertion miss,
+            # and is disclosed by its own bucket instead. pass_rate is the
             # headline number for the home-ops#7462-style regression.
             "capability_runs": 0,
             "capability_passes": 0,
@@ -3087,6 +3115,7 @@ def generate_report(
             active_modes.add(run.mode)
             mm = mode_metrics.setdefault(run.mode, _new_mode_metrics())
             mm["runs"] += 1
+            assessment = classify_run_assessment(run)
             if run.error:
                 mm["errors"] += 1
                 if run.timed_out:
@@ -3098,7 +3127,7 @@ def generate_report(
                 # Counting it as successful would report a healthy partial
                 # pass rate for a sweep that never reviewed anything.
                 mm["admission_skips"] += 1
-            elif classify_run_assessment(run) == ASSESSMENT_NO_ASSESSMENT:
+            elif assessment == ASSESSMENT_NO_ASSESSMENT:
                 # #1946: the pipeline finished but abstained (availability
                 # notice, unavailable/unreadable disposition). An error check
                 # alone cannot see this; counting it successful would report
@@ -3137,18 +3166,27 @@ def generate_report(
 
             cap = evaluate_capability(run, expected_evidence)
             if cap is not None:
-                mm["capability_runs"] += 1
-                tally = pr_capability.setdefault(run.mode, {"runs": 0, "passes": 0})
-                tally["runs"] += 1
-                if cap["passed"]:
-                    mm["capability_passes"] += 1
-                    tally["passes"] += 1
-                elif classify_run_assessment(run) == ASSESSMENT_COMPLETED:
-                    # An eval assertion failure: the run reviewed the
-                    # scenario and the expected evidence did not show up. A
-                    # run that failed operationally, was skipped, or produced
-                    # only an abstention notice stays out of this counter.
-                    mm["capability_failures"] += 1
+                if assessment == ASSESSMENT_COMPLETED:
+                    # #1946 round 9: numerator and denominator share the
+                    # completed-only gate. A pass earned by an ungraded
+                    # attempt (notice, unreadable artifact, skip, error)
+                    # would credit capability the sweep never assessed,
+                    # while its failure was already counted only when
+                    # completed — the rate's two sides must grade the same
+                    # population.
+                    mm["capability_runs"] += 1
+                    tally = pr_capability.setdefault(
+                        run.mode, {"runs": 0, "passes": 0}
+                    )
+                    tally["runs"] += 1
+                    if cap["passed"]:
+                        mm["capability_passes"] += 1
+                        tally["passes"] += 1
+                    else:
+                        # An eval assertion failure: the run reviewed the
+                        # scenario and the expected evidence did not show
+                        # up.
+                        mm["capability_failures"] += 1
 
             # Specialist checks (deep-review #610), by grading scope:
             # effectiveness is tallied for standard AND deep runs (the
@@ -3235,9 +3273,12 @@ def generate_report(
             mm["avg_tokens_input"] = 0
             mm["avg_tokens_output"] = 0
             mm["avg_wall_clock_sec"] = 0
-        # Headline agentic-capability number: fraction of capability-scored runs
-        # that closed the expected evidence chain. None when no scenario in the
-        # corpus declared expected_evidence for this mode.
+        # Headline agentic-capability number: fraction of the mode's
+        # COMPLETED assessments of scenarios declaring expected_evidence that
+        # closed the expected evidence chain (#1946 round 9 — attempts are
+        # excluded, not silently failed or passed). None when the mode graded
+        # no declaring run, including a sweep where every attempt was an
+        # error, skip, or abstention.
         mm["capability_pass_rate"] = (
             round(mm["capability_passes"] / mm["capability_runs"], 4)
             if mm["capability_runs"] > 0

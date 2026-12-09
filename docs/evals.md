@@ -455,9 +455,14 @@ evidence from a reproduced defect.
 ## Interpreting the report
 
 Per-mode results live under `mode_summary` in the generated report. The
-headline per-mode number is `capability_pass_rate` (fraction of
-expected-evidence-scoring runs that closed the evidence chain; `None` when
-no scenario in the corpus declared `expected_evidence` for the mode). The
+headline per-mode number is `capability_pass_rate`: its denominator is the
+mode's **completed assessments** of scenarios that declared
+`expected_evidence`, and its numerator counts those that closed the evidence
+chain (#1946 review round 9 — numerator and denominator grade one
+population). An attempt that errored, was skipped, or abstained enters
+neither side and is disclosed by its own bucket, so a sweep that graded no
+declaring run reads `None` ("not measured"), never a pass or a miss earned
+by a run that reviewed nothing. The
 weekly scheduled sweep renders these rates via
 `scripts/eval_weekly_summary.py` (#715), which reads the canonical
 `report["mode_summary"][mode]` blocks — never a parallel structure — and
@@ -771,14 +776,20 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
    own engine marker, so the case the disposition alone cannot name (a
    closing-contract failure settling as `incomplete`) stays ungraded, and so does
    one from a runtime old enough to write no disposition artifact at all.
-   For a run launched as this repository's built runtime the two review
-   artifacts are a pair: the runtime writes `ai-output.json` and
-   `final-disposition.json` in the same review tail. A finished run from that
-   runtime that lacks a readable copy of either one produced nothing
-   gradeable, so it is recorded as no assessment. It never falls back to the
-   step verdict, and its findings are never read as "no findings". This
-   pair rule does not apply to a stub orchestrator or an older runtime, which
-   keep the lenient step-verdict fallback (#1946 review round 8).
+    For a run launched as this repository's built runtime the two review
+    artifacts are a pair: the runtime writes `ai-output.json` and
+    `final-disposition.json` in the same review tail. A finished run from that
+    runtime that lacks a readable copy of either one produced nothing
+    gradeable, so it is recorded as no assessment. Wrong shape counts as
+    unreadable: the production `ai-output.json` always carries a
+    `VerdictValue` verdict and a `findings` array
+    (`src/enforcement/artifact.ts`), so a syntactically valid `{}` or a
+    `{"findings": null}` next to a coherent disposition is a broken write,
+    never a completed review with zero findings — an explicitly empty
+    `findings` array stays valid. It never falls back to the
+    step verdict, and its findings are never read as "no findings". This
+    pair rule does not apply to a stub orchestrator or an older runtime, which
+    keep the lenient step-verdict fallback (#1946 review rounds 8/9).
   The recall-style rates are named for what they measure:
   `anchor_recall_strict`, `anchor_recall_file_level`, and
   `anchor_recall_major_blocker` (each over completed vulnerable runs).
@@ -804,10 +815,11 @@ its own scorer (`score_vulnerable_run` / `score_clean_run` /
 - The negative controls for all of this (an unrelated same-line `info`
   finding, a downgraded severity, an errored run, a zero-completed mode, an
   admission skip or a model-unavailable notice answering for the reviewer, an
-  unreadable disposition record, a finished built-runtime run missing either
-  half of the `ai-output.json`/`final-disposition.json` pair, a non-graded run
-  still carrying artifact
-  findings) are provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
+   unreadable disposition record, a finished built-runtime run missing either
+   half of the `ai-output.json`/`final-disposition.json` pair or writing it in
+   a valid-JSON wrong shape, a non-graded run
+   still carrying artifact
+   findings) are provider-free tests in `tests/test_eval_harness_real_pr_corpus.py`.
 
 ### Adjudicating recall (#841)
 
