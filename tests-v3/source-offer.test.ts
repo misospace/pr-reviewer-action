@@ -73,8 +73,9 @@ test("the Dockerfile carries the §13 offer as a build-arg-backed OCI label", ()
   assert.match(dockerfile, /^ARG SOURCE_OFFER_URL="/m);
   // The source label interpolates the build arg.
   assert.match(dockerfile, /org\.opencontainers\.image\.source="\$\{SOURCE_OFFER_URL\}"/);
-  // The default names upstream, and the modified-deployment override is documented.
-  assert.match(dockerfile, /github\.com\/misospace\/pr-reviewer-action/);
+  // The default names upstream — pinned as the whole ARG line, not a substring
+  // of any URL — and the modified-deployment override is documented.
+  assert.match(dockerfile, /^ARG SOURCE_OFFER_URL="https:\/\/github\.com\/misospace\/pr-reviewer-action"$/m);
   assert.match(dockerfile, /modified deployment/i);
 });
 
