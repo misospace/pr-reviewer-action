@@ -54,6 +54,12 @@ export interface ForgejoWebhookHandlerOptions {
         normalizeOptions: { rereviewLabel?: string },
       ) => Record<string, unknown>)
     | undefined;
+  /** #1911: the AGPL §13 corresponding-source offer URL, startup-validated
+   * (explicit plain http(s) form). When non-empty, every response this
+   * handler settles carries it as a `Link: <url>; rel="alternate"` header —
+   * the offer reaches remote users through the existing intake surface even
+   * when the optional admin listener is off. Absent/empty serves no offer. */
+  readonly sourceOfferUrl?: string | undefined;
 }
 
 function send(res: ServerResponse, status: number, body: string): void {
@@ -89,6 +95,13 @@ export function createForgejoWebhookHandler(
     const settle = (status: number, body: string): void => {
       if (settled) return;
       settled = true;
+      // #1911: carry the configured §13 corresponding-source offer on the
+      // response — the offer reaches remote users through the existing
+      // intake surface even when the admin listener is off. The URL was
+      // validated at startup (plain http(s), no metacharacters), so the
+      // header grammar cannot be broken by the value.
+      const sourceOfferUrl = options.sourceOfferUrl ?? "";
+      if (sourceOfferUrl !== "") res.setHeader("link", `<${sourceOfferUrl}>; rel="alternate"`);
       send(res, status, body);
     };
 

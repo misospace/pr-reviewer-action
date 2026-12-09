@@ -6,7 +6,7 @@ Distributors must convey required notices and complete corresponding source unde
 
 Canonical source: https://github.com/misospace/pr-reviewer-action. Match releases to their exact source revision. Image license metadata describes this project, not every independent OS package or tool packaged with it. The previous MIT notice remains part of the distribution notices. Bundled dependency notices and release artifact source delivery must also be maintained.
 
-Automating version-specific source offers and verifying actual published artifacts are separate follow-up work, not completed by this license declaration.
+The corresponding-source offer mechanism — the controller's configuration, the dashboard and admin surfaces, the webhook `Link` header, the image source label, and the chart value — is documented under [Section 13 source offer](#section-13-source-offer). Verifying actual published artifacts remains separate follow-up work, not completed by this license declaration.
 
 ## Release provenance
 
@@ -18,7 +18,17 @@ Every published artifact is bound to an exact source revision.
 
 **Helm chart.** The chart is packaged from the exact tagged tree and pushed as an OCI artifact whose version equals the release version (`.github/workflows/publish-chart.yaml`). The run refuses to publish when the release coordinates disagree, and never replaces a published version. The run summary records the tag, digest and source commit.
 
-**Build and installation scripts.** Everything needed to rebuild a release lives in the same source tree: `npm run build` produces the action bundle, `deploy/images/Dockerfile` builds both runtime images — a rebuild must pass `--build-arg GIT_REVISION="$(git rev-parse HEAD)"` so the image carries the revision label above; without it the label is empty — and the chart sits in `deploy/charts/pr-reviewer`. Installation and upgrade instructions are in `README.md` and `docs/self-hosted-deployment.md`. For any artifact, resolve its recorded source commit as described above to obtain the exact corresponding source.
+**Build and installation scripts.** Everything needed to rebuild a release lives in the same source tree: `npm run build` produces the action bundle, `deploy/images/Dockerfile` builds both runtime images — a rebuild must pass `--build-arg GIT_REVISION="$(git rev-parse HEAD)"` so the image carries the revision label above; without it the label is empty, and a modified deployment must additionally pass `--build-arg SOURCE_OFFER_URL=<its own corresponding source URL>` so the image's source offer names the deployed version's source (the default names upstream, which is accurate only for unmodified builds) — and the chart sits in `deploy/charts/pr-reviewer`. Installation and upgrade instructions are in `README.md` and `docs/self-hosted-deployment.md`. For any artifact, resolve its recorded source commit as described above to obtain the exact corresponding source.
+
+## Section 13 source offer
+
+A modified deployment that supports remote network interaction must prominently offer remote users the corresponding source of the exact version it deploys, at no charge. This product carries that offer on three surfaces, and never substitutes the unmodified upstream source for the deployed version's:
+
+**Controller configuration.** The controller reads `PR_REVIEWER_SOURCE_OFFER_URL` at startup (chart: `controller.sourceOffer`) and validates it fail closed: an explicit http(s) URL (`http://`/`https://` form, no credentials, no query or fragment, plain characters only) — a malformed or secret-bearing value refuses startup, and the refusal never echoes the value. The validated offer renders prominently in the operations dashboard's "Corresponding source" panel, answers the admin API's `GET /admin/source-offer` (operator-authenticated, like every admin route), and rides every webhook intake response — the native Forgejo/Gitea, GitHub App, and GitLab intake handlers — as a `Link: <url>; rel="alternate"` header — so the configured offer reaches remote users through the existing HTTP surface even when the optional admin listener is off. When unset, no offer is configured: the dashboard says so plainly, and nothing advertises upstream in its place.
+
+**Container images.** `org.opencontainers.image.source` carries the offer — the surface anyone pulling an image can read. `deploy/images/Dockerfile` accepts it as the `SOURCE_OFFER_URL` build argument; the default names upstream and is accurate only for unmodified builds of this repository. The image publication workflow passes the build's actual source repository URL to both image targets (fork builds pass the fork's URL), so a published image never silently advertises unmodified upstream for a modified build.
+
+**Helm chart.** `controller.sourceOffer` renders the controller's offer environment, and ships only when set — an unset value renders no env at all.
 
 ## Third-party notices
 

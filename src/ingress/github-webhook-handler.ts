@@ -114,6 +114,12 @@ export interface GitHubWebhookHandlerOptions {
    * delivery is handed to it (and never to `onEvent`); everything else is
    * unchanged. Absent → the handler behaves exactly as it did before. */
   readonly router?: OperatorEventRouter | undefined;
+  /** #1911: the AGPL §13 corresponding-source offer URL, startup-validated
+   * (explicit plain http(s) form). When non-empty, every response this
+   * handler settles carries it as a `Link: <url>; rel="alternate"` header —
+   * the offer reaches remote users through the existing intake surface even
+   * when the optional admin listener is off. Absent/empty serves no offer. */
+  readonly sourceOfferUrl?: string | undefined;
 }
 
 /** Kinds that mint a `ReviewJob` and therefore require an installation
@@ -203,6 +209,13 @@ export function createGitHubWebhookHandler(
     const settle = (status: number, body: string): void => {
       if (settled) return;
       settled = true;
+      // #1911: carry the configured §13 corresponding-source offer on the
+      // response — the offer reaches remote users through the existing
+      // intake surface even when the admin listener is off. The URL was
+      // validated at startup (plain http(s), no metacharacters), so the
+      // header grammar cannot be broken by the value.
+      const sourceOfferUrl = options.sourceOfferUrl ?? "";
+      if (sourceOfferUrl !== "") res.setHeader("link", `<${sourceOfferUrl}>; rel="alternate"`);
       send(res, status, body);
     };
 

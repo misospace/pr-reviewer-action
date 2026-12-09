@@ -26,6 +26,7 @@ const adminDeps: ControllerAdminDeps = {
   forceRereview: async () => ({ jobId: "job-1" }),
   cancelRun: async () => ({ cancelled: true }),
   audit: () => undefined,
+  sourceOfferUrl: () => "",
 };
 
 const JOB: ReviewJob = {
