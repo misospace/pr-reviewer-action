@@ -2,7 +2,7 @@
 
 Self-hosted deployment of the pr-reviewer controller daemon (#1348) and
 its Kubernetes worker-executor provisioning (#734/#738), built on the
-bjw-s `common` library chart (pinned to `5.3.0` in `Chart.yaml`).
+bjw-s `common` library chart (pinned to `5.4.0` in `Chart.yaml`).
 
 Scope and posture:
 
