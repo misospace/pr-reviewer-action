@@ -28,7 +28,8 @@ const deps = {
   diagnostics: async () => ({ ready: true }),
   forceRereview: async () => ({ jobId: "job-1" }),
   cancelRun: async () => ({ cancelled: true as const }),
-  audit: () => void 0
+  audit: () => void 0,
+  sourceOfferUrl: () => ""
 };
 async function listening(dashboard: boolean, token?: string, overrides?: Partial<ControllerAdminDeps>) {
   const host = createAdminHost({ deps: { ...deps, ...overrides }, ...token === void 0 ? {} : { token }, ...dashboard ? { dashboard: {} } : {} });
@@ -212,7 +213,7 @@ test("shell is inert, byte-identical, and carries no host or token", async (t) =
 test("auth boundary intact: dashboard does not open admin data routes", async (t) => {
   const f = await listening(true, "admin-secret");
   t.after(() => f.server.close());
-  for (const path of ["/admin/status", "/admin/runs", "/admin/runs/x", "/admin/runs/x/cancel", "/admin/rereview", "/admin/diagnostics"]) assert.equal((await fetch(f.base + path)).status, 401, path);
+  for (const path of ["/admin/status", "/admin/runs", "/admin/runs/x", "/admin/runs/x/cancel", "/admin/rereview", "/admin/diagnostics", "/admin/source-offer"]) assert.equal((await fetch(f.base + path)).status, 401, path);
   assert.equal((await fetch(f.base + "/admin/status", { headers: { authorization: "Bearer wrong" } })).status, 401);
 });
 test("no direct db, cluster, or forge access from dashboard", () => {
@@ -235,7 +236,7 @@ test("no direct db, cluster, or forge access from dashboard", () => {
 });
 test("admin-API-compatibility pin", () => {
   const entries = ADMIN_ROUTE_TABLE.filter((entry) => entry.includes("/admin/")).map((entry) => entry.split(" ")[1]!);
-  const fixedPaths = new Set(["/admin/status", "/admin/runs", "/admin/rereview", "/admin/diagnostics"]);
+  const fixedPaths = new Set(["/admin/status", "/admin/runs", "/admin/rereview", "/admin/diagnostics", "/admin/source-offer"]);
   const referenced = new Set<string>();
   // #1892: every request is built on the document-derived BASE, so the pin
   // reads the BASE-relative literals and restores the leading slash BASE adds.
@@ -961,4 +962,36 @@ test("#1771: session loss clears mutation feedback, form fields, and pagination"
   assert.equal(h.elements.get("runs-next")!.raw.disabled, true);
   assert.equal(h.elements.get("view-overview")!.raw.className, "view view-active", "navigation returns to the overview");
   assert.equal(h.elements.get("view-run")!.raw.className, "view");
+});
+
+test("the §13 source offer route answers the configured URL, or the honest unconfigured state", async (t) => {
+  const configured = await listening(true, "admin-secret", { sourceOfferUrl: () => "https://source.example.test/fork" });
+  t.after(() => configured.server.close());
+  const unconfigured = await listening(true, "admin-secret", { sourceOfferUrl: () => "" });
+  t.after(() => unconfigured.server.close());
+  const headers = { authorization: "Bearer admin-secret" };
+  const a = await fetch(configured.base + "/admin/source-offer", { headers });
+  assert.equal(a.status, 200);
+  assert.deepEqual(await a.json(), { sourceOfferUrl: "https://source.example.test/fork" });
+  const b = await fetch(unconfigured.base + "/admin/source-offer", { headers });
+  assert.equal(b.status, 200);
+  assert.deepEqual(await b.json(), { sourceOfferUrl: "" });
+});
+
+test("the dashboard shell renders the §13 source offer prominently, and honestly when unconfigured", () => {
+  assert.match(DASHBOARD_HTML, /<div id="source-offer" class="card"><\/div>/);
+  // Prominent: the offer card sits at the top of the overview, ahead of the status grid.
+  assert.ok(
+    DASHBOARD_HTML.indexOf('id="source-offer"') < DASHBOARD_HTML.indexOf('id="status"'),
+    "the source offer renders ahead of the operational status grid",
+  );
+  assert.match(DASHBOARD_JS, /BASE \+ "admin\/source-offer"/);
+  assert.match(DASHBOARD_JS, /function renderSourceOffer/);
+  // The unconfigured state says so plainly; it never advertises a substitute URL.
+  assert.match(DASHBOARD_JS, /No source offer configured/);
+  assert.match(DASHBOARD_JS, /the upstream source is never advertised in its place/);
+  // The link is only built for an http(s) shape, and the value reaches the page as text.
+  assert.match(DASHBOARD_JS, /link\.href = url/);
+  assert.match(DASHBOARD_JS, /text\(link, url\)/);
+  assert.match(DASHBOARD_JS, /link\.rel = "noopener noreferrer"/);
 });

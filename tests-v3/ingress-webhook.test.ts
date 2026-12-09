@@ -71,7 +71,7 @@ interface PostOptions {
 async function post(
   url: string,
   opts: PostOptions = {},
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; headers: Headers }> {
   const headers: Record<string, string> = {};
   if (opts.event !== undefined) headers["x-gitea-event"] = opts.event;
   if (opts.signature !== undefined) headers["x-gitea-signature"] = opts.signature;
@@ -80,7 +80,7 @@ async function post(
     headers,
     body: opts.body ?? null,
   });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), headers: res.headers };
 }
 
 function sign(body: string, secret: string = SECRET): string {
@@ -818,4 +818,28 @@ test("a genuine signed Forgejo status delivery is accepted as check_update", asy
   assert.equal(h.events.length, 1);
   assert.equal(h.events[0]!.kind, "check_update");
   assert.equal(h.events[0]!.repoFullName, "org/repo");
+});
+
+// ── #1911: the §13 corresponding-source offer rides the intake responses ────
+
+test("a configured source offer rides every intake response as a Link header", async (t) => {
+  const h = await startTestHandler({ sourceOfferUrl: "https://source.example.test/fork" });
+  t.after(() => h.close());
+  const body = JSON.stringify(makePrPayload("synchronize"));
+  const accepted = await post(h.url, { event: "pull_request", body, signature: sign(body) });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers.get("link"), '<https://source.example.test/fork>; rel="alternate"');
+  // Fixed refusals carry the same public offer — it is not operational data,
+  // and the header never varies with the delivery's content or signature state.
+  const refused = await post(h.url, { event: "pull_request", body: "{}" });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.headers.get("link"), '<https://source.example.test/fork>; rel="alternate"');
+});
+
+test("an unconfigured deployment serves no offer Link header", async (t) => {
+  const h = await startTestHandler();
+  t.after(() => h.close());
+  const res = await post(h.url, { event: "pull_request", body: "{}" });
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get("link"), null);
 });

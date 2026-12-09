@@ -135,7 +135,7 @@ test("OIDC login uses state, nonce, PKCE, claim allowlists, session cookies, and
   const deps: ControllerAdminDeps = {
     readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
     adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
-    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined, sourceOfferUrl: () => "",
   };
   const host = createAdminHost({ deps, auth: parsed, token: "break-glass", oidcFetch: providerFetch });
   const server = createServer(host.handler);
@@ -249,7 +249,7 @@ test("OIDC session identity never displays an unverified email claim", async (t)
   const deps: ControllerAdminDeps = {
     readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
     adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
-    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined, sourceOfferUrl: () => "",
   };
   const host = createAdminHost({ deps, auth: parsed, token: "break-glass", oidcFetch: providerFetch });
   const server = createServer(host.handler);
@@ -319,7 +319,7 @@ test("OIDC discovery endpoints must use secure transports (fail closed)", async 
   const deps: ControllerAdminDeps = {
     readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
     adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
-    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined, sourceOfferUrl: () => "",
   };
   const start = async (providerFetch: typeof fetch) => {
     const host = createAdminHost({ deps, auth: parsed, token: "break-glass", oidcFetch: providerFetch });
@@ -408,7 +408,7 @@ test("OIDC browser-return targets keep a path prefix configured in the redirect 
   const deps: ControllerAdminDeps = {
     readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
     adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
-    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined, sourceOfferUrl: () => "",
   };
   const host = createAdminHost({ deps, auth: parsed, token: "break-glass", oidcFetch: providerFetch });
   const server = createServer(host.handler);
@@ -463,7 +463,7 @@ test("OIDC browser-return Locations stay origin-relative for a directly construc
   const deps: ControllerAdminDeps = {
     readiness: async () => ({ components: [] }), listRuns: async () => ({ runs: [] }), getRun: async () => null,
     adoptionStatus: async () => ({ repositories: [] }), queueStatus: async () => ({ depthByState: { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 }, oldestAgeMs: 0, activeWorkersByExecutor: {} }),
-    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined,
+    diagnostics: async () => ({}), forceRereview: async () => ({ jobId: "job" }), cancelRun: async () => ({ cancelled: true }), audit: () => undefined, sourceOfferUrl: () => "",
   };
   const host = createAdminHost({ deps, auth, token: "break-glass", oidcFetch: providerFetch });
   const server = createServer(host.handler);

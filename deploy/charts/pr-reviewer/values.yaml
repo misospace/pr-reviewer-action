@@ -225,6 +225,14 @@ controller:
   # docs/architecture/review-checkpoint-resume.md.
   checkpoints: false
 
+  # #1911: the AGPL §13 corresponding-source offer — the URL remote users are
+  # offered the deployed version's complete corresponding source at. A modified
+  # deployment sets this to its OWN source (its fork); it must never point at
+  # unmodified upstream in place of the deployed version's source. Unset renders
+  # no offer env at all: the controller never invents one, and never substitutes
+  # upstream for the deployed version's.
+  sourceOffer: ""
+
   # Poll configured repositories for open PR heads every 15 minutes by
   # default, independently of webhook delivery. Webhooks are optional,
   # faster hints; both paths deduplicate to the same review generation.

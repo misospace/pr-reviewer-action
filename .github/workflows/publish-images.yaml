@@ -245,8 +245,11 @@ jobs:
           provenance: false
           # #1910: embed the exact source commit in the image's OCI revision
           # label — the same SOURCE_SHA the immutable tag names.
-          build-args:
+          # #1911: the §13 corresponding-source offer names this build's ACTUAL
+          # source repository (the revision label pins the exact commit).
+          build-args: |
             GIT_REVISION=${{ env.SOURCE_SHA }}
+            SOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-controller:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -268,8 +271,10 @@ jobs:
           push: true
           provenance: false
           # #1910: same SOURCE_SHA revision label as the controller target.
-          build-args:
+          # #1911: same §13 source-offer binding as the controller target.
+          build-args: |
             GIT_REVISION=${{ env.SOURCE_SHA }}
+            SOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}
           tags: |
             ghcr.io/${{ env.GHCR_OWNER }}/pr-reviewer-worker:sha-${{ env.SOURCE_SHA }}
           cache-from: type=gha
@@ -423,8 +428,11 @@ jobs:
           provenance: false
           # #1910: same revision binding as the publish builds, so the
           # label assertions below exercise the shipped contract.
-          build-args:
+          # #1911: a FORK build offers the FORK — the actual source of this
+          # build — never the unmodified upstream.
+          build-args: |
             GIT_REVISION=${{ github.event.pull_request.head.sha }}
+            SOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}
           tags: pr-reviewer-controller:ci
           cache-from: type=gha
 
@@ -439,8 +447,10 @@ jobs:
           load: true
           provenance: false
           # #1910: same revision binding as the publish builds.
-          build-args:
+          # #1911: same fork-offer binding as the controller target.
+          build-args: |
             GIT_REVISION=${{ github.event.pull_request.head.sha }}
+            SOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}
           tags: pr-reviewer-worker:ci
           cache-from: type=gha
 

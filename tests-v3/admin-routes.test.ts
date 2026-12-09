@@ -8,7 +8,7 @@ import type { AdminAuditEvent, AdminRunDetail, ControllerAdminDeps, JobLifecycle
 
 const zeroDepth = { queued: 0, starting: 0, running: 0, publishing: 0, completed: 0, failed: 0, cancelled: 0, superseded: 0 } satisfies Record<JobLifecycleState, number>;
 const run = (state: JobLifecycleState): AdminRunDetail => ({ runId: "run-1", jobId: "job-1", kind: "review", state, executorIdentity: "local", attempt: 1, headSha: "abcdef1234567", failureReason: "", supersededByJobId: "", createdAtMs: 1, updatedAtMs: 2, startedAtMs: 1, finishedAtMs: state === "completed" ? 2 : 0, publication: { jobId: "job-1", state: "none", attempt: 0, lastOutcome: "" }, usage: [] });
-function fixture(state: JobLifecycleState = "running", nowMs?: () => number) {
+function fixture(state: JobLifecycleState = "running", nowMs?: () => number, sourceOfferUrl = "https://source.example.test/fork") {
   const calls: string[] = [];
   const events: AdminAuditEvent[] = [];
   const deps: ControllerAdminDeps = {
@@ -21,6 +21,7 @@ function fixture(state: JobLifecycleState = "running", nowMs?: () => number) {
     forceRereview: async () => { calls.push("rereview"); return { jobId: "job-new" }; },
     cancelRun: async () => { calls.push("cancel"); return { cancelled: true }; },
     audit: async (event) => { calls.push("audit"); events.push(event); },
+    sourceOfferUrl: () => sourceOfferUrl,
   };
   const context: AdminRouteContext = { deps, auth: new AdminAuthenticator("secret-value"), metrics: new AdminMetricsRegistry(), ...(nowMs === undefined ? {} : { nowMs }) };
   return { calls, events, context };
@@ -34,13 +35,25 @@ const counter = (metrics: AdminMetricsRegistry, name: string): number => {
 
 test("all admin reads and writes require auth; public endpoints do not", async () => {
   const { context } = fixture();
-  for (const [method, path] of [["GET", "/admin/status"], ["GET", "/admin/runs"], ["GET", "/admin/runs/run-1"], ["POST", "/admin/runs/run-1/cancel"], ["POST", "/admin/rereview"], ["GET", "/admin/diagnostics"]] as const) {
+  for (const [method, path] of [["GET", "/admin/status"], ["GET", "/admin/runs"], ["GET", "/admin/runs/run-1"], ["POST", "/admin/runs/run-1/cancel"], ["POST", "/admin/rereview"], ["GET", "/admin/diagnostics"], ["GET", "/admin/source-offer"]] as const) {
     const response = await dispatchAdminRoute(context, req(method, path));
     assert.equal(response.status, 401, path);
   }
   assert.equal((await dispatchAdminRoute(context, req("GET", "/healthz"))).status, 200);
   assert.equal((await dispatchAdminRoute(context, req("GET", "/readyz"))).status, 200);
   assert.equal((await dispatchAdminRoute(context, req("GET", "/metrics"))).status, 200);
+});
+
+test("the §13 source offer answers the configured URL, and the unconfigured state honestly", async () => {
+  const configured = fixture();
+  const response = await dispatchAdminRoute(configured.context, req("GET", "/admin/source-offer", { authorization: "Bearer secret-value" }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { sourceOfferUrl: "https://source.example.test/fork" });
+  // An unconfigured deployment answers "" — the route never substitutes a URL.
+  const unconfigured = fixture("running", undefined, "");
+  const empty = await dispatchAdminRoute(unconfigured.context, req("GET", "/admin/source-offer", { authorization: "Bearer secret-value" }));
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body, { sourceOfferUrl: "" });
 });
 
 test("unconfigured admin token returns 503 throughout admin namespace", async () => {

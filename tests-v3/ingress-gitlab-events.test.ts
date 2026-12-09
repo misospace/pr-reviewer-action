@@ -740,6 +740,8 @@ test("dispatch: the outcome never echoes the payload, the secret, or a header", 
 interface HandlerResult {
   status: number;
   body: string;
+  /** The response headers the handler set (lowercased names). */
+  headers: Record<string, string>;
 }
 
 function runHandler(
@@ -751,11 +753,14 @@ function runHandler(
       method: opts.method ?? "POST",
       headers: opts.headers ?? {},
     });
+    const headers: Record<string, string> = {};
     const res = {
       statusCode: 0,
-      setHeader(): void {},
+      setHeader(name: string, value: unknown): void {
+        headers[String(name).toLowerCase()] = String(value);
+      },
       end(chunk?: unknown): void {
-        resolve({ status: res.statusCode, body: chunk === undefined ? "" : String(chunk) });
+        resolve({ status: res.statusCode, body: chunk === undefined ? "" : String(chunk), headers });
       },
     };
     handler(req as unknown as IncomingMessage, res as unknown as ServerResponse);
@@ -773,6 +778,29 @@ test("handler: 405 for non-POST", async () => {
   const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: () => undefined });
   const res = await runHandler(handler, { method: "GET", headers: MR_HEADERS });
   assert.equal(res.status, 405);
+});
+
+test("handler: a configured source offer rides every response as a Link header", async () => {
+  const handler = createGitLabWebhookHandler({
+    secret: TOKEN,
+    onEvent: () => undefined,
+    sourceOfferUrl: "https://source.example.test/fork",
+  });
+  const accepted = await runHandler(handler, { headers: MR_HEADERS, body: MR_OPEN });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers["link"], '<https://source.example.test/fork>; rel="alternate"');
+  // Fixed refusals carry the same public offer — the header is set at the
+  // single settle point and carries no operational data.
+  const refused = await runHandler(handler, { headers: MR_HEADERS, body: "not json" });
+  assert.ok(refused.status >= 400, "a malformed body is refused");
+  assert.equal(refused.headers["link"], '<https://source.example.test/fork>; rel="alternate"');
+});
+
+test("handler: an unconfigured deployment serves no offer Link header", async () => {
+  const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: () => undefined });
+  const res = await runHandler(handler, { headers: MR_HEADERS, body: MR_OPEN });
+  assert.equal(res.status, 202);
+  assert.equal(res.headers["link"], undefined);
 });
 
 test("handler: 400 for a missing or shape-invalid event header (and it accepts spaces)", async () => {
@@ -848,7 +876,7 @@ test("handler: 200-ignored for ping and for unmapped kinds", async () => {
     headers: { "x-gitlab-event": "Ping", "x-gitlab-token": TOKEN },
     body: '{"object_kind":"ping"}',
   });
-  assert.deepEqual(pingRes, { status: 200, body: '{"status":"ignored"}' });
+  assert.deepEqual(pingRes, { status: 200, body: '{"status":"ignored"}', headers: { "content-type": "application/json" } });
   const pushRes = await runHandler(handler, {
     headers: { "x-gitlab-event": "Push Hook", "x-gitlab-token": TOKEN },
     body: '{"object_kind":"push","project":{"id":1,"path_with_namespace":"g/p"}}',
@@ -860,7 +888,7 @@ test("handler: 200-ignored for ping and for unmapped kinds", async () => {
 test("handler: 202 with the canonical kind, and the body never echoes the payload", async () => {
   const handler = createGitLabWebhookHandler({ secret: TOKEN, onEvent: () => undefined });
   const res = await runHandler(handler, { headers: MR_HEADERS, body: MR_OPEN });
-  assert.deepEqual(res, { status: 202, body: '{"status":"accepted","kind":"pr_opened"}' });
+  assert.deepEqual(res, { status: 202, body: '{"status":"accepted","kind":"pr_opened"}', headers: { "content-type": "application/json" } });
 });
 
 test("handler: a follow_up reaches the router, and a throwing sink gets the fixed 500", async () => {
@@ -888,7 +916,7 @@ test("handler: a follow_up reaches the router, and a throwing sink gets the fixe
     onEvent: () => { throw new Error("sink blew up"); },
   });
   const res = await runHandler(throwing, { headers: MR_HEADERS, body: MR_OPEN });
-  assert.deepEqual(res, { status: 500, body: '{"status":"internal error"}' });
+  assert.deepEqual(res, { status: 500, body: '{"status":"internal error"}', headers: { "content-type": "application/json" } });
 });
 
 // --- delivery replay refusal (#1677) -----------------------------------------
@@ -900,7 +928,7 @@ test("handler: a replayed delivery (same event uuid) is refused without a dispat
   const first = await runHandler(handler, { headers, body: MR_OPEN });
   assert.equal(first.status, 202);
   const replay = await runHandler(handler, { headers, body: MR_OPEN });
-  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}' });
+  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}', headers: { "content-type": "application/json" } });
   assert.equal(events.length, 1, "the replay never reaches the sink");
   assert.equal(replay.body.includes("delivery-uuid-1"), false, "the identity is never echoed");
 });
@@ -985,7 +1013,7 @@ test("handler: a replayed follow_up never reaches the router twice (#1677)", asy
   const body = JSON.stringify(notePayload());
   assert.equal((await runHandler(handler, { headers, body })).status, 202);
   const replay = await runHandler(handler, { headers, body });
-  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}' });
+  assert.deepEqual(replay, { status: 200, body: '{"status":"ignored"}', headers: { "content-type": "application/json" } });
   assert.equal(routed.length, 1);
 });
 

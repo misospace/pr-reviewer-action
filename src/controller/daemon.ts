@@ -417,6 +417,13 @@ export interface ControllerDaemonOptions {
    * with no installation identity (fail closed, visible in diagnostics).
    * Ignored for non-GitHub platforms. */
   readonly githubInstallationId?: string | undefined;
+  /** #1911: the AGPL §13 corresponding-source offer URL, startup-validated
+   * (explicit plain http(s) form). Forwarded to the intake host: when
+   * non-empty, every intake response carries it as a `Link:
+   * <url>; rel="alternate"` header, so the configured offer reaches remote
+   * users through the existing HTTP surface even when the admin listener is
+   * off. Absent/empty serves no offer. */
+  readonly sourceOfferUrl?: string | undefined;
   /** The forge webhook ingress binding. The intake is PLATFORM-AWARE: the
    * daemon serves exactly ONE forge platform per instance (its forge
    * capability is a single per-platform capability), and `platform` selects
@@ -2356,6 +2363,8 @@ export async function startControllerDaemon(
       platform: options.webhook.platform,
       secret: options.webhook.secret,
       durableStateDir,
+      // #1911: the configured §13 source offer rides every intake response.
+      sourceOfferUrl: options.sourceOfferUrl ?? "",
       // #1723: the GitHub App intake repairs a delivery that omitted its
       // installation identity from the operator's configured App
       // installation — the SAME identity the poll mints with (#1624) — and

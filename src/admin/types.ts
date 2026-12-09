@@ -112,6 +112,9 @@ export interface ControllerAdminDeps {
   forceRereview(input: { readonly prKey: string; readonly reason: string; readonly requestId: string }): Promise<{ readonly jobId: string } | { readonly refused: string }>;
   cancelRun(input: { readonly runId: string; readonly requestId: string }): Promise<{ readonly cancelled: true } | { readonly refused: string } | { readonly undetermined: string }>;
   audit(event: AdminAuditEvent): Promise<void> | void;
+  /** #1911: the AGPL §13 corresponding-source offer URL, startup-validated;
+   * "" when the deployment configures no offer. */
+  sourceOfferUrl(): string;
 }
 
 const CONTROL = /[\u0000-\u001f\u007f]/;

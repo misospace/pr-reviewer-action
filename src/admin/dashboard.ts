@@ -230,6 +230,7 @@ const DASHBOARD_HTML = `<!doctype html>
   <main>
     <section id="view-overview" class="view view-active">
       <h1>Operations overview</h1>
+      <div id="source-offer" class="card"></div>
       <div id="status" class="grid"></div>
       <div id="overview-runs" class="card"></div>
       <div id="overview-failures" class="card"></div>
@@ -504,7 +505,7 @@ const DASHBOARD_JS = `"use strict";
     authProven = false;
   }
   function clearOperationalPanels() {
-    for (const id of ["status", "overview-runs", "overview-failures", "runs", "run-detail", "diagnostics", "runs-page", "rereview-msg"]) {
+    for (const id of ["status", "overview-runs", "overview-failures", "source-offer", "runs", "run-detail", "diagnostics", "runs-page", "rereview-msg"]) {
       const panel = document.getElementById(id);
       if (panel) panel.replaceChildren();
     }
@@ -780,6 +781,36 @@ const DASHBOARD_JS = `"use strict";
       text(item, String(run.jobId || run.runId) + " · " + String(run.failureReason || run.supersededByJobId || ""));
     }
   }
+  // #1911: the AGPL §13 corresponding-source offer — prominent at the top of
+  // the overview and honest when unconfigured: a deployment never advertises
+  // the upstream source in place of the version it deploys. The URL is
+  // startup-validated (http/https, no credentials); the link is still only
+  // built for an http(s) shape, and the value reaches the page as text.
+  function renderSourceOffer(node, result) {
+    node.replaceChildren();
+    if (!result.ok) { errorState(node, result); return; }
+    const parsed = result.parsed && typeof result.parsed === "object" ? result.parsed : null;
+    const url = parsed && typeof parsed.sourceOfferUrl === "string" ? parsed.sourceOfferUrl : "";
+    const title = el("h2", "", node);
+    text(title, "Corresponding source (AGPL §13)");
+    if (url === "") {
+      const note = el("p", "muted", node);
+      text(note, "No source offer configured. A modified deployment must offer remote users the corresponding source of the exact version it deploys; the upstream source is never advertised in its place. Configure the controller's source-offer URL to publish it.");
+      return;
+    }
+    if (!/^https?:\\/\\//i.test(url)) {
+      const plain = el("p", "muted", node);
+      text(plain, url);
+      return;
+    }
+    const link = el("a", "", node);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    text(link, url);
+    const note = el("p", "muted", node);
+    text(note, "The complete corresponding source of the exact version this deployment runs.");
+  }
   async function loadAll() {
     // A data load is also the proof of identity: from the login card (or a
     // probe started before boot settled) it enters "authenticating", so boot
@@ -796,12 +827,14 @@ const DASHBOARD_JS = `"use strict";
     const statusPromise = apiJson(BASE + "admin/status");
     const runsPromise = apiJson(BASE + "admin/runs?limit=50");
     const diagnosticsPromise = apiJson(BASE + "admin/diagnostics");
-    const results = await Promise.all([statusPromise, runsPromise, diagnosticsPromise]);
+    const sourceOfferPromise = apiJson(BASE + "admin/source-offer");
+    const results = await Promise.all([statusPromise, runsPromise, diagnosticsPromise, sourceOfferPromise]);
     const status = results[0];
     const runs = results[1];
     const diagnostics = results[2];
-    if (isStale(status) || isStale(runs) || isStale(diagnostics)) return;
-    if (isDenied(status) || isDenied(runs) || isDenied(diagnostics)) { handleSessionLost(deniedReason()); return; }
+    const sourceOffer = results[3];
+    if (isStale(status) || isStale(runs) || isStale(diagnostics) || isStale(sourceOffer)) return;
+    if (isDenied(status) || isDenied(runs) || isDenied(diagnostics) || isDenied(sourceOffer)) { handleSessionLost(deniedReason()); return; }
     if (proving && !authProven) {
       if (status.ok || runs.ok || diagnostics.ok) authProven = true;
       else if (status.status === 0 && runs.status === 0 && diagnostics.status === 0) handleSessionLost("The controller could not be reached.");
@@ -857,6 +890,11 @@ const DASHBOARD_JS = `"use strict";
         errorState(document.getElementById("diagnostics"), { status: 500, body: "Diagnostics data could not be rendered." });
       }
     } else errorState(document.getElementById("diagnostics"), diagnostics);
+    try {
+      renderSourceOffer(document.getElementById("source-offer"), sourceOffer);
+    } catch {
+      errorState(document.getElementById("source-offer"), { status: 500, body: "The source offer could not be rendered." });
+    }
     if (status.status === 0 || runs.status === 0 || diagnostics.status === 0) setConnection("offline", "chip chip-failed");
     else if (status.ok && runs.ok && diagnostics.ok) setConnection("connected", "chip chip-ok");
     else setConnection("error", "chip chip-failed");
