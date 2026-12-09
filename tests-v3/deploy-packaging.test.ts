@@ -38,13 +38,16 @@ function chartControllerEnvNames(): string[] {
 
 const DOCKERFILE = "deploy/images/Dockerfile";
 
-test("chart dependency: bjw-s common pinned to exactly 5.4.0", () => {
+test("chart dependency: bjw-s common pinned to an exact version", () => {
   const chart = parse(read("deploy/charts/pr-reviewer/Chart.yaml")) as ChartYaml;
   assert.equal(chart.apiVersion, "v2");
   assert.equal(chart.name, "pr-reviewer");
   const common = chart.dependencies.filter((dep) => dep.name === "common");
   assert.equal(common.length, 1);
-  assert.equal(common[0]!.version, "5.4.0");
+  // Exact stable pin only: ranges, wildcards, and prereleases fail closed. The
+  // version itself stays unfrozen — a concrete bump is reviewed on the bump PR,
+  // so Renovate goes green without a manual pin re-sync.
+  assert.match(common[0]!.version, /^\d+\.\d+\.\d+$/);
   assert.equal(common[0]!.repository, "https://bjw-s-labs.github.io/helm-charts");
 });
 
