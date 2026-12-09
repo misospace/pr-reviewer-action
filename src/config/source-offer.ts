@@ -13,8 +13,10 @@
  * Diagnostics built from a refusal name the field and the rule — they never
  * echo the value. */
 
-/** The bound every offer URL keeps; beyond it a value is refused, not clamped. */
-export const SOURCE_OFFER_URL_MAX_BYTES = 2048;
+/** The bound every offer URL keeps; beyond it a value is refused, not clamped.
+ * Counted in characters — aligned with the chart schema's `maxLength` (a
+ * JSON-Schema length), not UTF-8 bytes; the name says length for that reason. */
+export const SOURCE_OFFER_URL_MAX_LENGTH = 2048;
 
 export type SourceOfferUrlCheck =
   | { readonly ok: true; readonly url: string }
@@ -31,8 +33,8 @@ const LINK_METACHARACTERS = /[<>"'\\`{}|^]/;
 export function validateSourceOfferUrl(value: string): SourceOfferUrlCheck {
   const trimmed = value.trim();
   if (trimmed === "") return { ok: true, url: "" };
-  if (trimmed.length > SOURCE_OFFER_URL_MAX_BYTES) {
-    return { ok: false, reason: `the URL exceeds the ${SOURCE_OFFER_URL_MAX_BYTES}-character bound` };
+  if (trimmed.length > SOURCE_OFFER_URL_MAX_LENGTH) {
+    return { ok: false, reason: `the URL exceeds the ${SOURCE_OFFER_URL_MAX_LENGTH}-character bound` };
   }
   if (CONTROL_OR_SPACE.test(trimmed)) {
     return { ok: false, reason: "the URL must not contain whitespace or control characters" };

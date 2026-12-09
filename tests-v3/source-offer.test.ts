@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { validateSourceOfferUrl, SOURCE_OFFER_URL_MAX_BYTES } from "../src/config/source-offer.js";
+import { validateSourceOfferUrl, SOURCE_OFFER_URL_MAX_LENGTH } from "../src/config/source-offer.js";
 
 const read = (path: string): string => readFileSync(path, "utf8");
 
@@ -63,7 +63,7 @@ test("the offer validator refuses malformed, implicit-form, credential-bearing, 
     // Whitespace, control characters, and the bound.
     ["https://example.test/with space", "whitespace or control characters"],
     ["https://example.test/\ttab", "whitespace or control characters"],
-    ["https://example.test/" + "a".repeat(SOURCE_OFFER_URL_MAX_BYTES), "bound"],
+    ["https://example.test/" + "a".repeat(SOURCE_OFFER_URL_MAX_LENGTH), "bound"],
   ];
   for (const [value, reason] of refusals) {
     const check = validateSourceOfferUrl(value);
@@ -155,7 +155,7 @@ test("the Helm chart carries the §13 offer as a conditional env", () => {
   };
   const offer = schema.properties.controller.properties["sourceOffer"];
   assert.equal(offer?.type, "string");
-  assert.equal(offer?.maxLength, SOURCE_OFFER_URL_MAX_BYTES);
+  assert.equal(offer?.maxLength, SOURCE_OFFER_URL_MAX_LENGTH);
   const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
   // The env renders only when the value is set — unset stays genuinely absent.
   assert.match(helpers, /\{\{- if \$v\.sourceOffer \}\}/);
