@@ -243,11 +243,11 @@ The chart derives everything else from those two entries:
   keeps every claim name exactly. The `<chart-fullname>` in claim names
   follows the library's fullname chain — `global.fullnameOverride` /
   `global.nameOverride`, then the component overrides, then the release
-   and chart names — which is what an override install's claims were
-   already named from. The chart's other objects (Secrets, RBAC, routes)
-   name from the chart's mirror of that same chain (#1807), so every
-   derived name agrees with the library-rendered controller names on
-   every override path.
+  and chart names — which is what an override install's claims were
+  already named from. The chart's other objects (Secrets, RBAC, routes)
+  name from the chart's mirror of that same chain (#1807), so every
+  derived name agrees with the library-rendered controller names on
+  every override path.
 - The template `pr-reviewer.shared-volume-mappings` exposes the derived
   `{claim, controllerRoot}` pairs and passes them to the controller in
   Kubernetes mode. A standard worker profile may omit `volumes`; the

@@ -954,15 +954,15 @@ dict "ctx" <component context> "root" <chart root>
 {{- fail "controller.paths.runsRoot and controller.paths.workspaceCacheRoot overlap; each shared storage must anchor at its own root (the runtime refuses overlapping volume-mapping roots)" -}}
 {{- end -}}
 {{- /* Chart-created claim names resolve from the fullname the common
-         library's PVC naming used pre-#1767
-         (bjw-s.common.lib.chart.names.fullname): global overrides win over
-         the component ones, then the release containment chain. The claim
-         naming keeps that chain as an explicit inline reproduction rather
-         than calling pr-reviewer.fullname: the pre-#1767 chain is frozen
-         for claim continuity (a renamed-off claim takes its durable data
-         with it), while the mirror must keep tracking the live library.
-         #1807 brought the mirror to the same chain, so the two derivations
-         agree today. */ -}}
+       library's PVC naming used pre-#1767
+       (bjw-s.common.lib.chart.names.fullname): global overrides win over
+       the component ones, then the release containment chain. The claim
+       naming keeps that chain as an explicit inline reproduction rather
+       than calling pr-reviewer.fullname: the pre-#1767 chain is frozen
+       for claim continuity (a renamed-off claim takes its durable data
+       with it), while the mirror must keep tracking the live library.
+       #1807 brought the mirror to the same chain, so the two derivations
+       agree today. */ -}}
 {{- $claimName := dig "nameOverride" "" ($v.global | default dict) | default ($v.nameOverride | default $ctx.Chart.Name) -}}
 {{- $claimFullname := dig "fullnameOverride" "" ($v.global | default dict) | default $v.fullnameOverride -}}
 {{- if empty $claimFullname -}}
