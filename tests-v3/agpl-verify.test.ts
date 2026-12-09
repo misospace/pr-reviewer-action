@@ -29,8 +29,9 @@ function failedLines(stdout: string): string[] {
   return stdout.split("\n").filter((line) => line.startsWith("FAIL"));
 }
 
-// A minimal tree that satisfies every hard requirement and carries both
-// pending-exception markers, so the gate passes against it.
+// A minimal tree that satisfies every hard requirement — provenance, the
+// notices conveyed by all three artifact families — and carries the pending
+// source-offer exception marker, so the gate passes against it.
 function makeFixture(): string {
   const dir = mkdtempSync(join(tmpdir(), "agpl-fixture-"));
   mkdirSync(join(dir, "docs"), { recursive: true });
@@ -44,16 +45,19 @@ function makeFixture(): string {
     "Every published artifact is bound to an exact source revision.",
     "",
     "<!-- agpl-exception: source-offer #1911 -->",
-    "<!-- agpl-exception: third-party-notices #1912 -->",
     "",
   ].join("\n"));
   writeFileSync(join(dir, "LICENSE"), "AGPL-3.0-only placeholder\n");
   writeFileSync(join(dir, "NOTICE"), "pr-reviewer-action NOTICE placeholder\n");
   writeFileSync(join(dir, "LICENSES", "MIT.txt"), "MIT placeholder\n");
+  writeFileSync(join(dir, "THIRD-PARTY-NOTICES"), "notices placeholder\n");
   writeFileSync(
     join(dir, "deploy", "images", "Dockerfile"),
-    'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+    'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+      "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
   );
+  mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
+  writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices placeholder\n");
   return dir;
 }
 
@@ -79,14 +83,13 @@ test("the gate fails closed when a hard-required notice file is removed", () => 
 test("the gate fails closed when the provenance contract is missing", () => {
   const dir = makeFixture();
   try {
-    // Keep both pending-exception markers so the failure is isolated to provenance.
+    // Keep the pending source-offer marker so the failure is isolated to provenance.
     writeFileSync(join(dir, "docs", "licensing.md"), [
       "# Licensing",
       "",
       "## Provenance (renamed)",
       "",
       "<!-- agpl-exception: source-offer #1911 -->",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
     const { status, output } = runGate(dir);
@@ -110,7 +113,6 @@ test("the provenance element cannot be granted by an exception marker", () => {
       "",
       "<!-- agpl-exception: provenance-doc #1910 -->",
       "<!-- agpl-exception: source-offer #1911 -->",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
     const { status, output } = runGate(dir);
@@ -136,10 +138,13 @@ test("the dockerfile revision element cannot be granted by an exception marker",
       "",
       "<!-- agpl-exception: dockerfile-revision #1910 -->",
       "<!-- agpl-exception: source-offer #1911 -->",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
-    writeFileSync(join(dir, "deploy", "images", "Dockerfile"), "ARG GIT_REVISION=\n");
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      "ARG GIT_REVISION=\n" +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
     const { status, output } = runGate(dir);
     const failures = failedLines(output);
     assert.notEqual(status, 0, "an exception marker must not grant the revision-label element");
@@ -155,7 +160,8 @@ test("a commented-out revision label does not satisfy the provenance contract", 
   try {
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
-      '# LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+      '# LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
     );
     const { status, output } = runGate(dir);
     const failures = failedLines(output);
@@ -199,7 +205,6 @@ test("an exception marker must name the exact element id", () => {
       "Every published artifact is bound to an exact source revision.",
       "",
       "<!-- agpl-exception: source-offer-x #1911 -->",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
     const { status, output } = runGate(dir);
@@ -215,15 +220,15 @@ test("an exception marker must name the exact element id", () => {
 test("only #1911's offer surfaces satisfy the section 13 source offer element", () => {
   const dir = makeFixture();
   try {
-    // Drop the source-offer marker; the element becomes hard-required.
+    // Drop the source-offer marker; the element becomes hard-required. The
+    // notices are hard-required too, and the fixture conveys them in all
+    // three families, so no marker is needed for them.
     writeFileSync(join(dir, "docs", "licensing.md"), [
       "# Licensing",
       "",
       "## Release provenance",
       "",
       "Every published artifact is bound to an exact source revision.",
-      "",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
     const assertOnlyOfferFails = (result: { status: number; output: string }) => {
@@ -237,6 +242,7 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
       'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n" +
         "# ARG SOURCE_OFFER_URL\n",
     );
     assertOnlyOfferFails(runGate(dir));
@@ -244,13 +250,15 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
       'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n" +
         "ARG SOURCE_OFFER_URL=\n",
     );
     assert.equal(runGate(dir).status, 0, "the Dockerfile build arg must satisfy the element");
     // The Helm value alone satisfies it.
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
-      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
     );
     mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
     writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "values.yaml"), 'sourceOffer: ""\n');
@@ -283,15 +291,15 @@ test("only #1911's offer surfaces satisfy the section 13 source offer element", 
 test("a commented-out env read does not satisfy the section 13 source offer element", () => {
   const dir = makeFixture();
   try {
-    // Drop the source-offer marker; the element becomes hard-required.
+    // Drop the source-offer marker; the element becomes hard-required. The
+    // notices are hard-required too, and the fixture conveys them in all
+    // three families, so no marker is needed for them.
     writeFileSync(join(dir, "docs", "licensing.md"), [
       "# Licensing",
       "",
       "## Release provenance",
       "",
       "Every published artifact is bound to an exact source revision.",
-      "",
-      "<!-- agpl-exception: third-party-notices #1912 -->",
       "",
     ].join("\n"));
     mkdirSync(join(dir, "src", "controller"), { recursive: true });
@@ -316,21 +324,16 @@ test("a commented-out env read does not satisfy the section 13 source offer elem
   }
 });
 
-test("each artifact family must convey the third-party notices once excepted away", () => {
+test("each artifact family must convey the third-party notices", () => {
   const dir = makeFixture();
   try {
-    // Drop the third-party-notices marker; the element becomes hard-required.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-      "<!-- agpl-exception: source-offer #1911 -->",
-      "",
-    ].join("\n"));
-    // No family carries the notices yet, so all three fail.
+    // Strip the notices from every family; all three checks are hard-required.
+    rmSync(join(dir, "THIRD-PARTY-NOTICES"));
+    rmSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"));
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n',
+    );
     const none = runGate(dir);
     assert.equal(failedLines(none.output).length, 3, "all three families must fail without the notices");
     // Give the action and image families their copies; the chart still lacks one.
@@ -346,7 +349,6 @@ test("each artifact family must convey the third-party notices once excepted awa
     assert.equal(failures.length, 1, `only the chart must fail:\n${partial.output}`);
     assert.match(failures[0] ?? "", /Helm chart/);
     // Complete the third family and the gate passes.
-    mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
     writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices\n");
     assert.equal(runGate(dir).status, 0, "all three families conveying the notices must pass");
   } finally {
@@ -357,21 +359,7 @@ test("each artifact family must convey the third-party notices once excepted awa
 test("a commented-out COPY does not satisfy the image notices element", () => {
   const dir = makeFixture();
   try {
-    // Drop the third-party-notices marker; the element becomes hard-required.
-    writeFileSync(join(dir, "docs", "licensing.md"), [
-      "# Licensing",
-      "",
-      "## Release provenance",
-      "",
-      "Every published artifact is bound to an exact source revision.",
-      "",
-      "<!-- agpl-exception: source-offer #1911 -->",
-      "",
-    ].join("\n"));
     // Source and chart convey the notices; the image only mentions the COPY in a comment.
-    writeFileSync(join(dir, "THIRD-PARTY-NOTICES"), "notices\n");
-    mkdirSync(join(dir, "deploy", "charts", "pr-reviewer"), { recursive: true });
-    writeFileSync(join(dir, "deploy", "charts", "pr-reviewer", "THIRD-PARTY-NOTICES"), "notices\n");
     writeFileSync(
       join(dir, "deploy", "images", "Dockerfile"),
       'LABEL org.opencontainers.image.revision="${GIT_REVISION}"\n' +
@@ -397,9 +385,9 @@ test("a commented-out COPY does not satisfy the image notices element", () => {
 test("a pending element passes only while an exception documents it", () => {
   const dir = makeFixture();
   try {
-    // Third-party notices are absent here; the marker is what grants the pass.
+    // The source offer is absent here; the marker is what grants the pass.
     assert.equal(runGate(dir).status, 0, "baseline fixture must pass");
-    // Delete the markers; the still-absent elements now have no exception.
+    // Delete the marker; the still-absent element now has no exception.
     writeFileSync(join(dir, "docs", "licensing.md"), [
       "# Licensing",
       "",
@@ -408,7 +396,11 @@ test("a pending element passes only while an exception documents it", () => {
       "Every published artifact is bound to an exact source revision.",
       "",
     ].join("\n"));
-    assert.notEqual(runGate(dir).status, 0, "removing the markers must fail the still-absent elements");
+    const { status, output } = runGate(dir);
+    assert.notEqual(status, 0, "removing the marker must fail the still-absent element");
+    const failures = failedLines(output);
+    assert.equal(failures.length, 1, `only source-offer must fail:\n${output}`);
+    assert.match(failures[0] ?? "", /section 13 source offer/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -418,13 +410,15 @@ test("docs/licensing.md carries the exceptions registry with tracking issues", (
   const doc = read("docs/licensing.md");
   assert.match(doc, /^## Compliance verification$/m);
   assert.match(doc, /^### Exceptions$/m);
-  for (const id of ["source-offer", "third-party-notices"]) {
-    assert.match(
-      doc,
-      new RegExp(`agpl-exception:\\s*${id}\\s*#\\d+`),
-      `${id} must be registered as an exception with a tracking issue`,
-    );
-  }
+  assert.match(
+    doc,
+    /agpl-exception:\s*source-offer\s*#\d+/,
+    "source-offer must be registered as an exception with a tracking issue",
+  );
+  // #1912 landed (#1940): the notices element is hard-required, no longer an
+  // exception, and the merged licensing policy section stays in place.
+  assert.doesNotMatch(doc, /agpl-exception:\s*third-party-notices/);
+  assert.match(doc, /^## Third-party notices$/m);
 });
 
 // Each release workflow must run the gate before any publish/tag/push step.

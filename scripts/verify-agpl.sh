@@ -32,31 +32,17 @@ excepted() { grep -Eq "agpl-exception:[[:space:]]*$1([[:space:]]|$)" "$DOC"; }
 
 # A file that must exist and carry content in the source of every artifact
 # family. No exception is accepted for these.
-require_file() {
-  if [ -s "$1" ]; then ok "$1 present"; else fail "$1 is missing or empty"; fi
+require_file() { # <path> [<description>]
+  if [ -s "$1" ]; then ok "${2:-$1 present}"; else fail "${2:-$1 is missing or empty}"; fi
 }
 
 require_dir_nonempty() {
   if [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; then ok "$1/ present"; else fail "$1/ is missing or empty"; fi
 }
 
-# A file that must exist with content, or be covered by a documented exception.
-require_file_or_exception() { # <id> <description> <path>
-  if [ -s "$3" ]; then ok "$2"
-  elif excepted "$1"; then note "$2"
-  else fail "$2, and no exception documents it"; fi
-}
-
 # A required string inside a file. No exception is accepted for these.
 require_text() { # <description> <needle> <file>
   if [ -f "$3" ] && grep -Eq "$2" "$3"; then ok "$1"; else fail "$1"; fi
-}
-
-# A required string inside a file, or a documented exception.
-require_text_or_exception() { # <id> <description> <needle> <file>
-  if [ -f "$4" ] && grep -Eq "$3" "$4"; then ok "$2"
-  elif excepted "$1"; then note "$2"
-  else fail "$2, and no exception documents it"; fi
 }
 
 # (a) Source provenance, landed in #1910, is a hard requirement.
@@ -93,21 +79,18 @@ elif excepted source-offer; then note "$OFFER_ELEMENT"
 else fail "$OFFER_ELEMENT, and no exception documents it"; fi
 
 # (c) Third-party notices must be CONVEYED by each published artifact family,
-# not merely present in the source tree. All three family checks share the #1912
-# exception, so they pass while it is documented and each becomes hard-required
-# the moment its marker is removed.
+# not merely present in the source tree. #1912 has landed (#1940), so all three
+# checks are hard-required: no exception grants them.
 NOTICES="THIRD-PARTY-NOTICES"
 # The action bundle ships from the tagged source tree, so the source file is its copy.
-require_file_or_exception third-party-notices \
-  "the source tree carries $NOTICES" "$NOTICES"
+require_file "$NOTICES" "the source tree carries $NOTICES"
 # Both runtime images copy the notices in via the Dockerfile's shared runtime
 # base. Anchored to an instruction line, so a commented-out or prose COPY never counts.
-require_text_or_exception third-party-notices \
+require_text \
   "container images COPY $NOTICES into the image" \
   "^[[:space:]]*COPY[[:space:]].*$NOTICES" deploy/images/Dockerfile
 # The chart packages its own directory, so it must carry its own copy.
-require_file_or_exception third-party-notices \
-  "the Helm chart carries $NOTICES" deploy/charts/pr-reviewer/$NOTICES
+require_file deploy/charts/pr-reviewer/$NOTICES "the Helm chart carries $NOTICES"
 
 if [ "$status" -ne 0 ]; then
   echo "verify-agpl: AGPL compliance check FAILED" >&2
