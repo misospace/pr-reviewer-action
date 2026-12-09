@@ -773,6 +773,10 @@ jobs:
             'workerExecutor.podLabels={"k0":"v","k1":"v","k2":"v","k3":"v","k4":"v","k5":"v","k6":"v","k7":"v","k8":"v","k9":"v","k10":"v","k11":"v","k12":"v","k13":"v","k14":"v","k15":"v","k16":"v"}|at most 16 entries' \
             'controller.defaultPodOptions.labels={"app.kubernetes.io/managed-by":"evil"}|is reserved' \
             'controller.defaultPodOptions.annotations={"app.kubernetes.io/managed-by":"x"}|is reserved' \
+            'controller.controllers.main.extraSelectorLabels={"app.kubernetes.io/managed-by":"evil"}|is reserved' \
+            'controller.controllers.main.extraSelectorLabels={"Bad Key":"x"}|qualified label key' \
+            'controller.controllers.main.labels={"app.kubernetes.io/managed-by":"evil"}|is reserved' \
+            'controller.controllers.main.annotations={"app.kubernetes.io/managed-by":"x"}|is reserved' \
             'controller.controllers.main.pod.annotations={"helm.sh/chart":"x"}|is reserved'; do
             IFS='|' read -r value message <<< "$spec"
             if error="$(helm template pr-reviewer deploy/charts/pr-reviewer -f "$example" --namespace pr-reviewer --set-json "$value" 2>&1 >/dev/null)"; then

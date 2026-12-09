@@ -284,17 +284,22 @@ controller:
 
   # ── bjw-s common passthrough (rendered for the controller) ──
 
-  # The common library passes `defaultPodOptions.labels`/`annotations` (and
-  # `controllers.<name>.pod.labels`/`annotations`) through onto the
-  # controller pod verbatim. Reserved identity keys (app.kubernetes.io/
-  # managed-by, /name, /instance, /controller, helm.sh/chart, any
-  # pr-reviewer.io/*) and invalid grammar refuse the render — an
-  # overriding managed-by would pull controller pods into the worker
-  # NetworkPolicy, and a name/instance override is silently dropped by
-  # the library's pod-template selector merge — so the render refuses
-  # reserved keys instead of pretending the override lands.
-  # global.propagateGlobalMetadataToPods remains library-owned and
-  # outside this guard.
+  # The render guard covers every operator label surface that can reach
+  # controller pods or their selector: `defaultPodOptions.labels`/
+  # `annotations`, `controllers.<name>.extraSelectorLabels` (selector
+  # labels — they win in the pod template and the immutable Deployment
+  # selector), object-level `controllers.<name>.labels`/`annotations`,
+  # and `controllers.<name>.pod.labels`/`annotations`. Reserved identity
+  # keys (app.kubernetes.io/managed-by, /name, /instance, /controller,
+  # helm.sh/chart, any pr-reviewer.io/*) and invalid grammar refuse the
+  # render there — an overriding managed-by would pull controller pods
+  # into the worker NetworkPolicy, and a name/instance override is
+  # silently dropped by the library's pod-template selector merge.
+  # Component-level sub-resource metadata (service/ingress/configMaps/
+  # persistence/serviceAccount/route/serviceMonitor/secrets/
+  # externalSecrets labels/annotations) and
+  # global.propagateGlobalMetadataToPods remain library-owned and
+  # unguarded, the same disclosed trust class as the global exclusion.
   defaultPodOptions:
     automountServiceAccountToken: false
     terminationGracePeriodSeconds: 60

@@ -1334,6 +1334,9 @@ test("every operator label surface is guarded at render time (reserved keys and 
     "workerExecutor.podLabels",
     "controller.defaultPodOptions.labels",
     "controller.defaultPodOptions.annotations",
+    "controller.controllers.%s.extraSelectorLabels",
+    "controller.controllers.%s.labels",
+    "controller.controllers.%s.annotations",
     "controller.controllers.%s.pod.labels",
     "controller.controllers.%s.pod.annotations",
   ]) {
@@ -1353,6 +1356,12 @@ test("every operator label surface is guarded at render time (reserved keys and 
   assert.match(workflow, /workerExecutor\.podLabels=\{"team":"platform"/);
   assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"team":"platform"\}/);
   assert.match(workflow, /reserved\/invalid pod label rendered/);
+  // The refusal battery covers the selector-merge and object-metadata
+  // surfaces too (the audit's bypass classes).
+  assert.match(workflow, /controller\.controllers\.main\.extraSelectorLabels=\{"app\.kubernetes\.io\/managed-by":"evil"\}\|is reserved'/);
+  assert.match(workflow, /controller\.controllers\.main\.extraSelectorLabels=\{"Bad Key":"x"\}\|qualified label key'/);
+  assert.match(workflow, /controller\.controllers\.main\.labels=\{"app\.kubernetes\.io\/managed-by":"evil"\}\|is reserved'/);
+  assert.match(workflow, /controller\.controllers\.main\.annotations=\{"app\.kubernetes\.io\/managed-by":"x"\}\|is reserved'/);
 });
 
 test("#1709: worker model-endpoint egress exception is worker-only and fail-closed", () => {

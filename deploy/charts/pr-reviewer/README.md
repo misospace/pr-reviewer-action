@@ -170,18 +170,27 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   `defaultPodOptions`, …) rendered for the controller component. The
   common library reads its API keys from the component's section (the
   chart re-roots the render values), so operator-side overrides work
-  exactly like app-template. The library also passes
-  `defaultPodOptions.labels`/`annotations` (and
-  `controllers.<name>.pod.labels`/`annotations`) through onto the
-  controller pods verbatim — the render refuses the product's reserved
-  identity keys (`app.kubernetes.io/managed-by`, `/name`, `/instance`,
-  `/controller`, `helm.sh/chart`, anything under `pr-reviewer.io/`) and
-  invalid label grammar there: an overriding managed-by would pull
-  controller pods into the worker NetworkPolicy, and a name/instance
-  override is silently dropped by the library's pod-template selector
-  merge — so the render refuses reserved keys instead of pretending
-  the override lands. `global.propagateGlobalMetadataToPods` remains
-  library-owned and outside this guard.
+  exactly like app-template. The render guard covers every operator
+  label surface that can reach controller pods or their selector:
+  `defaultPodOptions.labels`/`annotations`,
+  `controllers.<name>.extraSelectorLabels` (selector labels: they WIN
+  in the pod template and the immutable Deployment selector),
+  object-level `controllers.<name>.labels`/`annotations`, and
+  `controllers.<name>.pod.labels`/`annotations` — reserved identity
+  keys (`app.kubernetes.io/managed-by`, `/name`, `/instance`,
+  `/controller`, `helm.sh/chart`, anything under `pr-reviewer.io/`)
+  and invalid label grammar refuse the render there. An overriding
+  managed-by would pull controller pods into the worker NetworkPolicy,
+  and a name/instance override is silently dropped by the library's
+  pod-template selector merge — so the render refuses reserved keys
+  instead of pretending the override lands. Component-level sub-resource
+  metadata (`service`/`ingress`/`configMaps`/`persistence`/
+  `serviceAccount`/`route`/`serviceMonitor`/`secrets`/`externalSecrets`
+  labels/annotations) and
+  `global.propagateGlobalMetadataToPods` remain library-owned and
+  unguarded, the same disclosed trust class as the global exclusion —
+  nothing selects those non-Pod objects by the product's identity
+  labels.
 - `workerExecutor` — provisions the objects AROUND the worker Jobs
   (`mode: kubernetes`): dedicated worker ServiceAccount
   (token never mounted), namespace-scoped Role/RoleBinding granting the

@@ -387,9 +387,19 @@ Operators opt their pr-reviewer pods into their own cluster machinery
 (NetworkPolicy `podSelector`s, cluster tooling, cost attribution) with
 extra labels, without touching the product's identity labels:
 
-- **Controller pods**: the bjw-s common passthrough —
-  `controller.defaultPodOptions.labels`/`.annotations` (and
-  `controller.controllers.<name>.pod.labels`/`.annotations`).
+- **Controller pods**: the bjw-s common passthrough — the render guard
+  covers every surface that can reach controller pods or their selector:
+  `controller.defaultPodOptions.labels`/`.annotations`,
+  `controller.controllers.<name>.extraSelectorLabels` (selector labels:
+  they win in the pod template and the immutable Deployment selector),
+  object-level `controller.controllers.<name>.labels`/`.annotations`,
+  and `controller.controllers.<name>.pod.labels`/`.annotations`; reserved
+  keys are refused there. Component-level sub-resource metadata
+  (service/ingress/configMaps/persistence/serviceAccount/route/
+  serviceMonitor/secrets/externalSecrets labels/annotations) and
+  `global.propagateGlobalMetadataToPods` remain library-owned and
+  unguarded — nothing selects those non-Pod objects by the product's
+  identity labels.
 - **Worker pods**: `workerExecutor.podLabels` (chart), or per-profile
   `pod-labels` in a raw instance config. The labels are stamped on the
   worker Job's `metadata.labels`, its pod template, AND the per-run

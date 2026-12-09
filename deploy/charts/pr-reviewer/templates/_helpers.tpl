@@ -807,16 +807,17 @@ dict "ctx" <component context> "root" <chart root>
 {{- $workerExecutor := index . "workerExecutor" -}}
 {{- $v := $ctx.Values -}}
 {{- $fullname := include "pr-reviewer.fullname" $ctx -}}
-{{- /* Identity-safety guard on every operator label surface. The library
-        passes defaultPodOptions and controllers.*.pod labels/annotations
-        through verbatim, so the render is the only fence for them; the
-        workerExecutor surface is guarded here too (fail-closed in every
-        mode: with the worker on, controller.enabled is required anyway). */ -}}
+{{- /* Render-time fence: these surfaces pass onto controller pods/selector
+        verbatim (extraSelectorLabels WIN there). Guarded per surface as
+        dict "labels" <map> "path" <string> "kind" <"labels"|"annotations">. */ -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" ($workerExecutor.podLabels | default dict) "path" "workerExecutor.podLabels" "kind" "labels") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "labels" dict $v) "path" "controller.defaultPodOptions.labels" "kind" "labels") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "annotations" dict $v) "path" "controller.defaultPodOptions.annotations" "kind" "annotations") -}}
 {{- range $controllerName, $controller := ($v.controllers | default dict) -}}
 {{- $pod := dig "pod" dict $controller -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "extraSelectorLabels" dict $controller) "path" (printf "controller.controllers.%s.extraSelectorLabels" $controllerName) "kind" "labels") -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "labels" dict $controller) "path" (printf "controller.controllers.%s.labels" $controllerName) "kind" "labels") -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "annotations" dict $controller) "path" (printf "controller.controllers.%s.annotations" $controllerName) "kind" "annotations") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "labels" dict $pod) "path" (printf "controller.controllers.%s.pod.labels" $controllerName) "kind" "labels") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "annotations" dict $pod) "path" (printf "controller.controllers.%s.pod.annotations" $controllerName) "kind" "annotations") -}}
 {{- end -}}
