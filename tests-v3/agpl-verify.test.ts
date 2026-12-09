@@ -173,6 +173,57 @@ test("a commented-out revision label does not satisfy the provenance contract", 
   }
 });
 
+test("a non-LABEL instruction naming the revision key does not satisfy the element", () => {
+  const dir = makeFixture();
+  try {
+    for (const bad of [
+      'RUN echo org.opencontainers.image.revision="${GIT_REVISION}" > /tmp/x\n',
+      "ENV org.opencontainers.image.revision=x\n",
+    ]) {
+      writeFileSync(
+        join(dir, "deploy", "images", "Dockerfile"),
+        bad + "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+      );
+      const { status, output } = runGate(dir);
+      const failures = failedLines(output);
+      assert.notEqual(status, 0, `a non-LABEL instruction must not grant the revision element: ${bad.trim()}`);
+      assert.equal(failures.length, 1, `only the revision element must fail:\n${output}`);
+      assert.match(failures[0] ?? "", /org\.opencontainers\.image\.revision/);
+    }
+    // A LABEL continuation (the shipped Dockerfile's shape) satisfies the element.
+    writeFileSync(
+      join(dir, "deploy", "images", "Dockerfile"),
+      'LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \\\n' +
+        '      org.opencontainers.image.revision="${GIT_REVISION}"\n' +
+        "COPY THIRD-PARTY-NOTICES /usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES\n",
+    );
+    assert.equal(runGate(dir).status, 0, "a LABEL continuation naming the revision must satisfy the element");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the provenance heading inside an HTML comment does not satisfy the element", () => {
+  const dir = makeFixture();
+  try {
+    // The only occurrence of the heading is commented out; the source-offer
+    // marker stays, so provenance is the single failing element.
+    for (const doc of [
+      "# Licensing\n\n<!--\n## Release provenance\n-->\n\n<!-- agpl-exception: source-offer #1911 -->\n",
+      "# Licensing\n\n<!-- ## Release provenance -->\n\n<!-- agpl-exception: source-offer #1911 -->\n",
+    ]) {
+      writeFileSync(join(dir, "docs", "licensing.md"), doc);
+      const { status, output } = runGate(dir);
+      const failures = failedLines(output);
+      assert.notEqual(status, 0, "a commented-out provenance heading must fail the gate");
+      assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+      assert.match(failures[0] ?? "", /release provenance contract/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the provenance heading is checked in the verified tree, not the pinned registry", () => {
   const dir = makeFixture();
   try {

@@ -48,6 +48,15 @@ require_text() { # <description> <needle> <file>
   if [ -f "$3" ] && grep -Eq "$2" "$3"; then ok "$1"; else fail "$1"; fi
 }
 
+# A required heading that must sit OUTSIDE any HTML comment: strip `<!-- -->`
+# spans (inline and block) before matching, so commenting the contract out can
+# never fake the element. Same "comments never pass" rule as every check below.
+require_heading() { # <description> <heading-regex> <file>
+  if [ -f "$3" ] \
+    && awk '{ b=$0; o=""; while(1){ if(c){ p=index(b,"-->"); if(!p){b="";break} b=substr(b,p+3); c=0 } else { p=index(b,"<!--"); if(!p){o=o b;break} o=o substr(b,1,p-1); b=substr(b,p+4); c=1 } } print o }' "$3" \
+    | grep -Eq "$2"; then ok "$1"; else fail "$1"; fi
+}
+
 # (a) Source provenance, landed in #1910, is a hard requirement.
 require_file LICENSE
 require_file NOTICE
@@ -55,15 +64,15 @@ require_dir_nonempty LICENSES
 # Read the checked-out tree's doc, never the (possibly pinned) registry copy:
 # on a pull_request run $DOC is the trusted base's file, and the tree being
 # published is the PR head, so only its own doc can prove the contract ships.
-require_text \
+require_heading \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' docs/licensing.md
-# Anchored, and no `#` may precede the key on its line: the key must sit on an
-# instruction or continuation line, so neither a commented-out LABEL nor a
-# trailing comment naming the key satisfies the provenance contract.
+# Bind the key to a LABEL instruction or its continuation line, with no `#`
+# before it: a commented-out LABEL, a trailing comment, or a non-LABEL
+# instruction (e.g. `RUN echo ...revision=...`) never satisfies the contract.
 require_text \
   "container images label org.opencontainers.image.revision" \
-  '^[[:space:]]*[^#]*org\.opencontainers\.image\.revision' deploy/images/Dockerfile
+  '^[[:space:]]*(LABEL[[:space:]]+[^#]*)?org\.opencontainers\.image\.revision' deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
 # #1911's settled design ships the offer as a controller config field read from
