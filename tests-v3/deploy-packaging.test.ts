@@ -286,10 +286,67 @@ test("#1768: standard mode fails closed on advanced residue instead of silently 
   ]) {
     assert.ok(helpers.includes(fragment) || read("deploy/charts/pr-reviewer/templates/httproute.yaml").includes(fragment) || read("deploy/charts/pr-reviewer/templates/servicemonitor.yaml").includes(fragment), `missing fail-closed guard: ${fragment}`);
   }
-  // The standard-mode backend names are pinned (lowercased forceRename),
-  // so the HTTPRoute backendRefs and the rendered Services never diverge.
-  assert.match(helpers, /printf "%s-webhook" \$fullname \| lower/);
-  assert.match(helpers, /printf "%s-admin" \$fullname \| lower/);
+  // The standard-mode backend names derive from the fullname the helpers
+  // already lowercase (#1807 moved the lowercase rule into the helpers), so
+  // the HTTPRoute backendRefs and the rendered Services never diverge.
+  assert.match(helpers, /printf "%s-webhook" \$fullname\)/);
+  assert.match(helpers, /printf "%s-admin" \$fullname\)/);
+});
+
+test("#1807: the fullname mirrors carry the library's global-override precedence and lowercase", () => {
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // bjw-s.common.lib.chart.names.fullname resolves global.nameOverride and
+  // global.fullnameOverride before the component ones (global wins), and
+  // determineResourceNameFromValues lowercases every rendered object name.
+  // A mirror that drops either rule desyncs the chart-injected objects
+  // (worker RBAC subject, Secret mounts) from the library-rendered ones on
+  // that override path.
+  assert.match(
+    helpers,
+    /\$name := dig "nameOverride" "" \(\.Values\.global \| default dict\) \| default \(\.Values\.nameOverride \| default \.Chart\.Name\)/,
+    "pr-reviewer.name must resolve the global nameOverride before the component one",
+  );
+  assert.match(
+    helpers,
+    /\$fullname := dig "fullnameOverride" "" \(\.Values\.global \| default dict\) \| default \.Values\.fullnameOverride/,
+    "pr-reviewer.fullname must resolve the global fullnameOverride before the component one",
+  );
+  assert.match(
+    helpers,
+    /\$fullname := dig "fullnameOverride" "" \$global \| default \(index \. "fullnameOverride"\)/,
+    "pr-reviewer.resource-fullname must resolve the passed global fullnameOverride before the component one",
+  );
+  // The lowercase lives in the two helpers, not at call sites.
+  assert.equal(
+    (helpers.match(/\| trunc 63 \| trimSuffix "-" \| lower/g) ?? []).length,
+    2,
+    "both fullname helpers must own the lowercase rule",
+  );
+  // Every resource-fullname caller must pass the chart's global values, or
+  // that template alone desyncs on the global-override path.
+  for (const [template, sites] of [
+    ["worker-rbac.yaml", 1],
+    ["httproute.yaml", 1],
+    ["networkpolicy.yaml", 2],
+    ["servicemonitor.yaml", 1],
+  ] as const) {
+    const text = read(`deploy/charts/pr-reviewer/templates/${template}`);
+    assert.equal(
+      (text.match(/include "pr-reviewer\.resource-fullname"/g) ?? []).length,
+      sites,
+      `${template} call-site count changed; update this pin`,
+    );
+    assert.equal(
+      (text.match(/"global" \(\.Values\.global \| default dict\)/g) ?? []).length,
+      sites,
+      `${template} must pass "global" to every resource-fullname call`,
+    );
+  }
+  assert.equal(
+    (helpers.match(/"global" \(\.Values\.global \| default dict\)/g) ?? []).length,
+    2,
+    "the std webhook/admin service-name derivations must pass global too",
+  );
 });
 
 test("#1765: the standard config section owns instance-config generation with stable internal names", () => {
