@@ -173,12 +173,19 @@ test("a commented-out revision label does not satisfy the provenance contract", 
   }
 });
 
-test("a non-LABEL instruction naming the revision key does not satisfy the element", () => {
+test("only a LABEL instruction assignment satisfies the revision element", () => {
   const dir = makeFixture();
   try {
     for (const bad of [
       'RUN echo org.opencontainers.image.revision="${GIT_REVISION}" > /tmp/x\n',
       "ENV org.opencontainers.image.revision=x\n",
+      // The key alone is not an instruction, so it defines no image label.
+      'org.opencontainers.image.revision="${GIT_REVISION}"\n',
+      // A continued non-LABEL chain names the key without a LABEL either.
+      'RUN echo a \\\n  org.opencontainers.image.revision="${GIT_REVISION}"\n',
+      "ENV A=1 \\\n    org.opencontainers.image.revision=x\n",
+      // A commented-out label inside a real LABEL chain stays a comment.
+      'LABEL A=1 \\\n# org.opencontainers.image.revision="${GIT_REVISION}"\n',
     ]) {
       writeFileSync(
         join(dir, "deploy", "images", "Dockerfile"),

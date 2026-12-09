@@ -67,12 +67,28 @@ require_dir_nonempty LICENSES
 require_heading \
   "docs/licensing.md records the release provenance contract" \
   '^## Release provenance' docs/licensing.md
-# Bind the key to a LABEL instruction or its continuation line, with no `#`
-# before it: a commented-out LABEL, a trailing comment, or a non-LABEL
-# instruction (e.g. `RUN echo ...revision=...`) never satisfies the contract.
-require_text \
-  "container images label org.opencontainers.image.revision" \
-  '^[[:space:]]*(LABEL[[:space:]]+[^#]*)?org\.opencontainers\.image\.revision' deploy/images/Dockerfile
+# The key must be assigned BY a LABEL instruction, not merely named near one:
+# only a line starting with LABEL, or a line continuing a LABEL chain, counts,
+# and a `#` anywhere before the key on that line kills the match.
+require_revision_label() { # <description> <file>
+  if [ -f "$2" ] && awk '
+    {
+      continued = ($0 ~ /\\[[:space:]]*$/)
+      line = $0
+      sub(/\\[[:space:]]*$/, "", line)
+      if (!in_label) in_label = (line ~ /^[[:space:]]*LABEL([[:space:]]|$)/)
+      if (in_label) {
+        hash = index(line, "#")
+        code = (hash > 0 ? substr(line, 1, hash - 1) : line)
+        if (index(code, "org.opencontainers.image.revision") > 0) found = 1
+      }
+      in_label = (continued && in_label)
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$2"; then ok "$1"; else fail "$1"; fi
+}
+require_revision_label \
+  "container images label org.opencontainers.image.revision" deploy/images/Dockerfile
 
 # (b) The section 13 source offer is configurable, or documented as pending.
 # #1911's settled design ships the offer as a controller config field read from
