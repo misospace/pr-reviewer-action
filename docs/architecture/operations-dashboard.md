@@ -110,9 +110,30 @@ The operator enters the admin bearer token on the login card. The script
 reads the field once when sign-in starts, clears the field, and keeps the
 token in one in-memory JavaScript variable: it is never written to browser
 storage, never set as a cookie, never placed in a URL, and forgotten when
-the session ends. All data access uses relative `fetch` calls under
-`/admin/` with the token in the `Authorization` header, so the browser only
-ever talks to the same listener the shell came from.
+the session ends. All data access uses `fetch` calls under `/admin/` with
+the token in the `Authorization` header, so the browser only ever talks to
+the same listener the shell came from.
+
+The client is path-prefix aware (#1892). The script derives the deployment
+prefix from its own document URL (`BASE`, the document's parent directory):
+the shell is served only at the deployment root or its `dashboard` alias,
+so that directory is the deployment root even behind a path-stripping
+ingress whose prefix the listener never sees. Every navigation and request
+is built on `BASE`, so a shell loaded at `https://host/<prefix>/` keeps all
+of its traffic under `<prefix>/`. The `<script>` tag in the HTML is
+document-relative for the same reason. The served bytes stay
+compile-time constants, so zero dynamic data and the CSP fence are
+untouched.
+
+The operator must route the prefix with its trailing slash
+(`/<prefix>/`). At a bare `/<prefix>` the client cannot tell the prefix
+from an ordinary path segment, so its requests resolve against the
+origin root; `controller-admin-api.md` states the same requirement for
+the OIDC redirect base. The client also collapses leading slashes in
+the derived base: a document URL like `https://host//<prefix>/dashboard`
+is a network-path reference to another host, and without the collapse
+every `BASE`-relative URL would leave the deployment's own origin
+instead of staying same-origin under the prefix.
 
 ## The CSP fence
 
@@ -215,8 +236,12 @@ REASON: a `409` carries the controller's `detail` into the feedback element,
 a malformed PR key names the offending field and posts nothing, and a blank
 reason still posts as `""` (#1774). A whitelist-completeness pin covers all
 lifecycle chip states, while the CSP/style-hash test, served header, and this
-documentation line must agree exactly. Redaction coverage confirms sensitive
-diagnostics remain filtered by the API.
+documentation line must agree exactly. Prefix pins (#1892) set the harness
+document path and prove the document-derived base keeps every boot, data,
+mutation, and OIDC sign-in request inside the deployment prefix, that the
+served script reference resolves inside it, and that no client path literal
+escapes the base. Redaction coverage confirms sensitive diagnostics remain
+filtered by the API.
 
 ## Out of scope
 

@@ -25,7 +25,8 @@ is the cluster-side guardrail on it.
     "releaseName" .Release.Name
     "chartName" .Chart.Name
     "nameOverride" .Values.controller.nameOverride
-    "fullnameOverride" .Values.controller.fullnameOverride) }}
+    "fullnameOverride" .Values.controller.fullnameOverride
+    "global" (.Values.global | default dict)) }}
 {{- $saCount := len (.Values.controller.serviceAccount | default dict) }}
 {{- $controllerSaName := ternary (printf "%s-main" $fullname) $fullname (gt $saCount 1) }}
 {{- $chartName := .Chart.Name }}

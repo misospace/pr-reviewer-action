@@ -15,6 +15,10 @@
  * 401/403 from any data route returns the operator to the login screen with
  * every data panel, mutation feedback, and pagination state cleared, and no
  * unauthenticated view ever renders a data-panel placeholder.
+ * #1892: the client derives the deployment's path prefix from its own
+ * document URL (`BASE`), so every navigation and request resolves under that
+ * prefix behind a path-stripping ingress. The served bytes stay compile-time
+ * constants, so the zero-dynamic-data and CSP properties are untouched.
  */
 import { createHash } from "node:crypto";
 
@@ -251,10 +255,21 @@ const DASHBOARD_HTML = `<!doctype html>
     </section>
   </main>
   </div>
-  <script src="/dashboard/app.js"><\/script>
+  <script src="dashboard/app.js"><\/script>
 </body>
 </html>`;
 const DASHBOARD_JS = `"use strict";
+  // #1892: the deployment's path prefix, derived from the document's own URL.
+  // The shell is served only at the deployment root or its "dashboard" alias,
+  // so the document's parent directory is always the deployment root, even
+  // behind a prefix-stripping ingress whose prefix the server never sees.
+  // Every navigation and request is built on it, so a prefixed deployment
+  // works end to end while the served shell stays a constant.
+  // Leading slashes are collapsed: a document path starting with two slashes
+  // is a network-path reference, and an uncollapsed base would resolve every
+  // BASE-relative URL against another origin. The CSP blocks the fetches; the
+  // sign-in navigation is the escape its guard cannot catch.
+  const BASE = window.location.pathname.replace(/[^/]*$/, "").replace(/^\\/+/, "/");
   let token = "";
   let authMode = "token";
   let csrfToken = "";
@@ -440,7 +455,7 @@ const DASHBOARD_JS = `"use strict";
       text(hint, "Sign in with your configured identity provider.");
       const login = el("button", "primary", box);
       text(login, "Sign in");
-      login.addEventListener("click", () => { window.location.href = "/auth/login"; });
+      login.addEventListener("click", () => { window.location.href = BASE + "auth/login"; });
     } else {
       const hint = el("p", "muted", box);
       text(hint, "Enter the admin bearer token for this controller.");
@@ -530,14 +545,14 @@ const DASHBOARD_JS = `"use strict";
     text(logout, "Sign out");
     logout.addEventListener("click", async () => {
       if (authMode !== "oidc") { handleSessionLost("You are signed out."); return; }
-      const result = await api("/auth/logout", { method: "POST" });
+      const result = await api(BASE + "auth/logout", { method: "POST" });
       if (result.ok || result.status === 401) { handleSessionLost("You are signed out."); return; }
       const error = el("span", "failure", box);
       text(error, "Sign out failed. The session is still signed in.");
     });
   }
   async function restoreOidcSession() {
-    const result = await apiJson("/auth/session");
+    const result = await apiJson(BASE + "auth/session");
     if (!result.ok || !result.parsed || result.parsed.authenticated !== true || typeof result.parsed.csrfToken !== "string") { csrfToken = ""; return false; }
     csrfToken = result.parsed.csrfToken;
     oidcIdentity = result.parsed.email || result.parsed.subject || "Signed in";
@@ -548,7 +563,7 @@ const DASHBOARD_JS = `"use strict";
   // No data route is fetched before identity is proven.
   async function boot() {
     setUiState("restoring");
-    const config = await apiJson("/auth/config");
+    const config = await apiJson(BASE + "auth/config");
     authMode = config.parsed && config.parsed.mode === "oidc" ? "oidc" : "token";
     if (authMode === "oidc" && await restoreOidcSession()) {
       authProven = true;
@@ -718,7 +733,7 @@ const DASHBOARD_JS = `"use strict";
   async function loadRuns(cursor) {
     const parent = document.getElementById("runs");
     loading(parent);
-    const path = cursor ? "/admin/runs?limit=50&cursor=" + encodeURIComponent(cursor) : "/admin/runs?limit=50";
+    const path = cursor ? BASE + "admin/runs?limit=50&cursor=" + encodeURIComponent(cursor) : BASE + "admin/runs?limit=50";
     const result = await apiJson(path);
     if (isStale(result)) return null;
     if (isDenied(result)) { handleSessionLost(deniedReason()); return null; }
@@ -778,9 +793,9 @@ const DASHBOARD_JS = `"use strict";
     setConnection("loading", "chip chip-pending");
     const statusNode = document.getElementById("status");
     loading(statusNode);
-    const statusPromise = apiJson("/admin/status");
-    const runsPromise = apiJson("/admin/runs?limit=50");
-    const diagnosticsPromise = apiJson("/admin/diagnostics");
+    const statusPromise = apiJson(BASE + "admin/status");
+    const runsPromise = apiJson(BASE + "admin/runs?limit=50");
+    const diagnosticsPromise = apiJson(BASE + "admin/diagnostics");
     const results = await Promise.all([statusPromise, runsPromise, diagnosticsPromise]);
     const status = results[0];
     const runs = results[1];
@@ -851,7 +866,7 @@ const DASHBOARD_JS = `"use strict";
     showView("run");
     const parent = document.getElementById("run-detail");
     loading(parent);
-    const result = await apiJson("/admin/runs/" + encodeURIComponent(runId));
+    const result = await apiJson(BASE + "admin/runs/" + encodeURIComponent(runId));
     if (isStale(result)) return;
     if (isDenied(result)) { handleSessionLost(deniedReason()); return; }
     if (!result.ok || !result.parsed) {
@@ -944,7 +959,7 @@ const DASHBOARD_JS = `"use strict";
         // Only a proven session mutates: a handler fired while the shell is
         // hidden (restoring, authenticating, or after loss) stops here.
         if (uiState !== "authenticated") return;
-        const outcome = await apiJson("/admin/runs/" + encodeURIComponent(run.runId) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const outcome = await apiJson(BASE + "admin/runs/" + encodeURIComponent(run.runId) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         if (isStale(outcome)) return;
         if (isDenied(outcome)) { handleSessionLost(deniedReason()); return; }
         feedback.replaceChildren();
@@ -972,7 +987,7 @@ const DASHBOARD_JS = `"use strict";
   async function loadDiagnostics() {
     const parent = document.getElementById("diagnostics");
     loading(parent);
-    const result = await apiJson("/admin/diagnostics");
+    const result = await apiJson(BASE + "admin/diagnostics");
     if (isStale(result)) return;
     if (isDenied(result)) { handleSessionLost(deniedReason()); return; }
     if (!result.ok || !result.parsed) {
@@ -1081,7 +1096,7 @@ const DASHBOARD_JS = `"use strict";
     // Only a proven session mutates: a handler fired while the shell is
     // hidden (restoring, authenticating, or after loss) stops here.
     if (uiState !== "authenticated") return;
-    const outcome = await apiJson("/admin/rereview", { method: "POST", headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ prKey, reason }) });
+    const outcome = await apiJson(BASE + "admin/rereview", { method: "POST", headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ prKey, reason }) });
     if (isStale(outcome)) return;
     if (isDenied(outcome)) { handleSessionLost(deniedReason()); return; }
     if (outcome.ok) {

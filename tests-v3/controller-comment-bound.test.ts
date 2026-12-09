@@ -37,6 +37,7 @@ import {
   type ForgeWriteCapability,
 } from "../src/controller/publication.js";
 import {
+  executionRequestPath,
   executionResultPath,
   executionRunDir,
   executionRunId,
@@ -176,6 +177,41 @@ function executionEnvelope(jobId: string, artifactPath: string): Record<string, 
   };
 }
 
+/** The DURABLE EXECUTION REQUEST the executor writes before launch (#1926):
+ * the delivery mode rides it, and a run with a readable result but a MISSING
+ * request file now fails closed. These tests exercise the artifact/ceiling
+ * behavior in STICKY mode, so the request carries `sticky_comment`. */
+function executionRequest(runsRoot: string, jobId: string, runDir: string): Record<string, unknown> {
+  return {
+    jobId,
+    runId: executionRunId(jobId, 1),
+    attempt: 1,
+    kind: "review",
+    platform: "github",
+    forgeApiUrl: "https://api.github.com",
+    repoFullName: "owner/repo",
+    prNumber: 7,
+    headSha: HEAD,
+    baseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+    deadlineAtMs: 0,
+    workspace: {
+      rootPath: "/tmp/unused-workspace",
+      headSha: HEAD,
+      mergeBaseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+      platform: "github",
+      repoFullName: "owner/repo",
+      createdAtMs: 0,
+    },
+    profiles: { executor: "default", model: "m", evidence: "default" },
+    modelSelection: { baseUrl: "https://model.invalid/v1", modelId: "wire-model", apiFormat: "openai" },
+    credentials: [],
+    runDir,
+    requestPath: executionRequestPath(runsRoot, jobId, 1),
+    resultPath: executionResultPath(runsRoot, jobId, 1),
+    reviewDeliveryMode: "sticky_comment",
+  };
+}
+
 class FakeForge implements ForgeWriteCapability {
   readonly payloads: string[] = [];
 
@@ -206,12 +242,15 @@ function setup(): Harness {
   return { store, forge, runsRoot, publish: (record) => publisher.publish(record) };
 }
 
-function writeArtifacts(runsRoot: string, jobId: string, review: unknown): void {
+function writeArtifacts(runsRoot: string, jobId: string, review: unknown, noRequest = false): void {
   const runDir = executionRunDir(runsRoot, jobId, 1);
   mkdirSync(runDir, { recursive: true });
   const reviewPath = join(runDir, "review.json");
   writeFileSync(reviewPath, JSON.stringify(review), "utf8");
   writeFileSync(executionResultPath(runsRoot, jobId, 1), JSON.stringify(executionEnvelope(jobId, reviewPath)), "utf8");
+  if (!noRequest) {
+    writeFileSync(executionRequestPath(runsRoot, jobId, 1), JSON.stringify(executionRequest(runsRoot, jobId, runDir)), "utf8");
+  }
 }
 
 /** The run account the publisher's refusal must close as failed. The

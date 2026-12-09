@@ -16,12 +16,14 @@ import { sanitizeMarkdown, stripReservedMarkers, stripEmptyConditionalSections, 
 import { publicAnalysisEngine } from "../prompt/index.js";
 import { ACTION_VERSION } from "../version.js";
 import {
-  buildComments, hasPublishablePrescription, INLINE_DISCLAIMER, parseRejectionCarryover, prescriptionKey,
-  prescriptionKeyDigest, recoverPublishedSuggestion, MAX_CARRYOVER_KEYS_PER_RUN, SEVERITY_LABELS,
+  buildComments, hasPublishablePrescription, hasPublishablePrescriptionAtAnchors, INLINE_DISCLAIMER,
+  parseRejectionCarryover, prescriptionKey, prescriptionKeyDigest, recoverPublishedSuggestion,
+  MAX_CARRYOVER_KEYS_PER_RUN, SEVERITY_LABELS, type PositionMap,
 } from "./inline-findings.js";
 import { redactText } from "../context/redact.js";
 import { escapeCodeSpan } from "../context/fence.js";
-import { buildReviewHandoff, renderReviewHandoffBlock } from "./handoff.js";
+import { buildReviewHandoff, parseReviewHandoffBlock, renderReviewHandoffBlock } from "./handoff.js";
+import { probePublishedNativeReview } from "./native-write-probe.js";
 import { computeReviewDisposition, normalizePublishedRecommendation } from "./disposition.js";
 import { MATERIAL_CODE_CLAUSES, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
 import { buildReviewObligations, renderReviewObligationsBlock, REVIEW_OBLIGATIONS_MAX_BYTES, type ReviewObligationsInput } from "./obligations.js";
@@ -260,6 +262,11 @@ export interface PublishResult {
    * a commit_id, so head binding rests on the pre-submission exact-head
    * guard plus the consumer's own head comparison. */
   native?: { event: NativeReviewEvent; submitted: boolean; fellBack?: true };
+  /** #1926: the forge-assigned id of the native review this publication
+   * created (verdict submission or inline-findings review), when the forge
+   * reported one. The operator controller records it as the durable
+   * publication id; comment-only publications leave it absent. */
+  nativeReviewId?: number | string;
 }
 
 /** (#1161) The only two verdicts that can carry a native review event. A
@@ -1110,11 +1117,14 @@ export function buildInlineComments(options: {
   forgejoPositions: boolean;
   linkMode: UpstreamLinkMode;
   rejectedPrescriptions?: ReadonlySet<string>;
+  /** #1926: a durable replay's already-derived anchor map. */
+  positions?: PositionMap;
 }): { comments: NativeReviewComment[]; suppressed: number; published: Map<string, string> } {
   const { comments, suppressed, published } = buildComments(options.findings, options.diffText, Math.max(1, options.max), {
     forgejoPositions: options.forgejoPositions,
     linkMode: options.linkMode,
     ...(options.rejectedPrescriptions === undefined ? {} : { rejectedPrescriptions: options.rejectedPrescriptions }),
+    ...(options.positions === undefined ? {} : { positions: options.positions }),
   });
   return { comments: comments as NativeReviewComment[], suppressed, published };
 }
@@ -1804,7 +1814,11 @@ export function evaluateApprovalGuardrails(options: {
  * The caller supplies the compensated body only when the findings are not
  * already in `body` (strict renders them itself), so no policy duplicates the
  * findings table; the summary is the same bounded renderer the body uses
- * (at most 50 rows, capped messages).
+ * (at most 50 rows, capped messages). #1941: a failed first submission is
+ * AMBIGUOUS, not a proven non-write — when the submitted body names this
+ * publication (its parsed handoff), the shared landed-write probe reconciles
+ * before any second write: adopted on `landed`, the fallback runs only on
+ * PROVEN `absent`, and `unknown` defers the attempt without resubmitting.
  */
 export async function submitNativeReview(
   api: PublishPlatformApi,
@@ -1839,10 +1853,15 @@ export async function submitNativeReview(
   // flag, and the caller's event-aware failure reporting — must run for it
   // too; letting the throw escape into publishReview's outer catch would
   // skip the fallback attempt and lose the attempted-event context.
-  // "Failed submission" is only what the client knows: a transport error can
-  // also arrive AFTER the server accepted the primary review, so the retry
-  // carries the same double-submit window as the existing `ok: false` retry
-  // semantics — no dedup is introduced here.
+  // #1941: "failed submission" is what the CLIENT knows — every platform
+  // seam turns a transport error into `ok:false`, so a lost response can
+  // hide an ALREADY-ACCEPTED review, and a second write would publish the
+  // verdict twice. When the submitted body names this publication (its
+  // parsed handoff), reconcile through the ambiguous-write probe BEFORE any
+  // second write: a landed review is adopted, the body-only fallback runs
+  // only on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and
+  // the caller's bounded retry policy (the controller's own landed-write
+  // probe on the next pass) settles it.
   let created: { ok: boolean; error?: string; reviewId?: number | string };
   try {
     created = await api.createReview(request);
@@ -1851,6 +1870,31 @@ export async function submitNativeReview(
   }
   if (created.ok) {
     return { ok: true, inlineCount, fellBack: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
+  }
+  const submittedHandoff = parseReviewHandoffBlock(options.body);
+  if (submittedHandoff !== null) {
+    const requestedCommit = options.commitId !== "" ? options.commitId : submittedHandoff.head_sha;
+    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit);
+    if (probe.kind === "landed") {
+      // #1941 review: the adopted review's forge-reported commit binding is
+      // the evidence. A landing without it (the #1249 body-only fallback) is
+      // disclosed through `fellBack`, the ONE flag the attestation and the
+      // durable record consume — never silently read as a bound submission.
+      return {
+        ok: true,
+        inlineCount,
+        fellBack: options.commitId !== "" && !probe.headBound,
+        reviewId: probe.review.id,
+      };
+    }
+    if (probe.kind === "unknown") {
+      return {
+        ok: false,
+        inlineCount,
+        fellBack: false,
+        error: `${created.error ?? "native review submission failed"}; second attempt deferred: ${probe.reason}`,
+      };
+    }
   }
   let plain: { ok: boolean; error?: string; reviewId?: number | string };
   try {
@@ -1883,7 +1927,13 @@ export const APPROVAL_FAILURE_GUIDANCE = [
 export async function publishReview(
   input: PublishInput,
   api: PublishPlatformApi,
-  options: { diffText: string },
+  options: {
+    diffText: string;
+    /** #1926: a durable replay's anchor map, derived from the reviewed diff
+     * at composition time. When present it replaces `diffText` as the anchor
+     * source, so a replay anchors exactly as the first pass would. */
+    anchorPositions?: PositionMap;
+  },
 ): Promise<PublishResult> {
   const messages: string[] = [];
   // #588: the platform's native pull-review surface, read ONCE for the whole
@@ -2244,7 +2294,14 @@ export async function publishReview(
     // finding observations (identity markers, thread resolution, and the
     // reaction tallies it already fetched) for the outcome ledger — no
     // additional reaction or permission request is ever made for outcomes.
-    const feedbackState = await readFeedbackState(api, input.commentMarker, hasPublishablePrescription(input.findings, options.diffText), trustedOwnerForRun);
+    const feedbackState = await readFeedbackState(
+      api,
+      input.commentMarker,
+      options.anchorPositions !== undefined
+        ? hasPublishablePrescriptionAtAnchors(input.findings, options.anchorPositions)
+        : hasPublishablePrescription(input.findings, options.diffText),
+      trustedOwnerForRun,
+    );
     const feedback = feedbackState.snapshot;
     const built = buildInlineComments({
       findings: input.findings,
@@ -2253,6 +2310,7 @@ export async function publishReview(
       forgejoPositions: input.forgejoPositions,
       linkMode: input.upstreamLinkMode,
       rejectedPrescriptions: feedback.keys,
+      ...(options.anchorPositions === undefined ? {} : { positions: options.anchorPositions }),
     });
     inlineComments = built.comments;
     publishedPrescriptions = built.published;
@@ -3147,5 +3205,9 @@ export async function publishReview(
     ...(outcomes !== undefined ? { outcomes } : {}),
     // #1576: the verdict-bearing native submission record, when one landed.
     ...(nativeSubmission !== undefined ? { native: nativeSubmission } : {}),
+    // #1926: the replacement-checkpoint review id, surfaced for callers
+    // that record the forge publication id (it exists exactly when a
+    // native review carrying this body landed).
+    ...(nativeReviewId !== undefined ? { nativeReviewId } : {}),
   };
 }

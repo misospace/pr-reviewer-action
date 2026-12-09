@@ -28,7 +28,7 @@ renders a complete operator-owned manifest verbatim.
 {{- if empty .Values.route.parentRefs -}}{{ fail "route.parentRefs is required in derived mode" }}{{- end -}}
 {{- range $parent := .Values.route.parentRefs -}}{{- if empty $parent.name -}}{{ fail "every route.parentRefs item requires a non-empty name" }}{{- end -}}{{- end -}}
 {{- if not (or $webhook.enabled $admin.enabled) -}}{{ fail "route requires an enabled webhook or dashboard backend" }}{{- end -}}
-{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride) -}}
+{{- $fullname := include "pr-reviewer.resource-fullname" (dict "releaseName" .Release.Name "chartName" .Chart.Name "nameOverride" .Values.controller.nameOverride "fullnameOverride" .Values.controller.fullnameOverride "global" (.Values.global | default dict)) -}}
 {{- $rules := list -}}
 {{- if $webhook.enabled -}}{{- $rules = append $rules (dict "matches" (list (dict "path" (dict "type" "PathPrefix" "value" $webhook.path))) "backendRefs" (list (dict "name" $webhook.serviceName "port" $webhook.port))) -}}{{- end -}}
 {{- if $admin.enabled -}}{{- $adminBackend := list (dict "name" $admin.serviceName "port" $admin.port) -}}
@@ -44,7 +44,7 @@ renders a complete operator-owned manifest verbatim.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: {{ $fullname | lower }}
+  name: {{ $fullname }}
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}

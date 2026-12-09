@@ -40,6 +40,7 @@
  */
 
 import { escapeCodeSpan } from "../context/fence.js";
+import { REQUIREMENT_ID_PATTERN } from "./requirement-id.js";
 
 /** The one model-facing requirement-decision status enum. The strict schema,
  * the prompts, and the validator all take it from here — if they ever drift,
@@ -97,8 +98,6 @@ export interface VerdictContract {
   readonly rows: readonly VerdictContractRow[];
 }
 
-const REQUIREMENT_ID_RE = /^req-[0-9a-f]{12}$/;
-
 const asPlainObject = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -124,7 +123,7 @@ export function buildVerdictContract(
 ): VerdictContract {
   const ids: string[] = [];
   for (const id of expectedIds) {
-    if (REQUIREMENT_ID_RE.test(id) && !ids.includes(id) && ids.length < MAX_CONTRACT_ROWS) ids.push(id);
+    if (REQUIREMENT_ID_PATTERN.test(id) && !ids.includes(id) && ids.length < MAX_CONTRACT_ROWS) ids.push(id);
   }
   const textById = new Map<string, string>();
   const requirements = (asPlainObject(ledgerValue) ?? {}).requirements;
@@ -170,7 +169,7 @@ export function parseVerdictContractArtifact(raw: string | null): VerdictContrac
   if (!Array.isArray(doc.expected_ids)) return null;
   const expectedIds: string[] = [];
   for (const id of doc.expected_ids) {
-    if (typeof id !== "string" || !REQUIREMENT_ID_RE.test(id)) return null;
+    if (typeof id !== "string" || !REQUIREMENT_ID_PATTERN.test(id)) return null;
     if (!expectedIds.includes(id)) expectedIds.push(id);
     if (expectedIds.length > MAX_CONTRACT_ROWS) return null;
   }
@@ -266,7 +265,7 @@ export function validateVerdictRequirementContract(
   coverage: unknown,
   expectedIds: readonly string[],
 ): VerdictContractDiagnostics {
-  const expected = [...new Set(expectedIds.filter((id) => typeof id === "string" && REQUIREMENT_ID_RE.test(id)))];
+  const expected = [...new Set(expectedIds.filter((id) => typeof id === "string" && REQUIREMENT_ID_PATTERN.test(id)))];
   const base = {
     ok: true,
     expectedCount: expected.length,
@@ -296,7 +295,7 @@ export function validateVerdictRequirementContract(
   for (const item of coverage) {
     const row = asPlainObject(item);
     const id = row === null ? undefined : row.requirement_id;
-    if (row === null || typeof id !== "string" || !REQUIREMENT_ID_RE.test(id)) {
+    if (row === null || typeof id !== "string" || !REQUIREMENT_ID_PATTERN.test(id)) {
       malformedRows += 1;
       continue;
     }

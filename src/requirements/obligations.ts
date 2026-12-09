@@ -205,11 +205,6 @@ export function obligationText(obligation: HarnessObligation): { text: string; t
   return { text: obligation.text.slice(0, MAX_REQUIREMENT_CHARS - 1) + TRUNCATION_MARKER, truncated: true };
 }
 
-/** Most-connected-first, the order obligations are injected in. */
-export function obligationComparator(): (a: HarnessObligation, b: HarnessObligation) => number {
-  return (a, b) => b.connects - a.connects || a.source.localeCompare(b.source) || a.line - b.line;
-}
-
 /** The reserved source tag for harness-authored provenance. */
 export const HARNESS_SOURCE = "harness";
 

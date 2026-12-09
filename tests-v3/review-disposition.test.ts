@@ -25,6 +25,8 @@ const HEAD = "a".repeat(40);
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface;
+  /** #1941: the mock models a body-projecting seam (GitHub/Forgejo). */
+  readonly reviewListingProjectsBodies = true;
   constructor(surface: NativeReviewSurface = { supported: true }) { this.nativeReviewSurface = surface; }
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
@@ -36,6 +38,7 @@ class MockPublishApi implements PublishPlatformApi {
   async listIssueComments() { return this.comments; }
   async upsertStickyComment(marker: string, body: string) { this.sticky.push({ marker, body }); return { ok: true, created: true }; }
   async listReviews() { return this.reviews; }
+  async authenticatedIdentity(): Promise<string | null> { return "bot"; }
   async listManagedInlineComments() { return { supported: true, complete: true, comments: [] }; }
   async retireInlineComment() { return true; }
   async createReview(request: Parameters<PublishPlatformApi["createReview"]>[0]) { this.submitted.push(request); return { ok: true }; }

@@ -6,9 +6,10 @@
  * `helm dependency build`/`lint`/`template`/kubeconform battery. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { parseKubernetesDeploymentDefaults, parseKubernetesSharedVolumes } from "../src/config/instance-config.js";
 
@@ -285,10 +286,67 @@ test("#1768: standard mode fails closed on advanced residue instead of silently 
   ]) {
     assert.ok(helpers.includes(fragment) || read("deploy/charts/pr-reviewer/templates/httproute.yaml").includes(fragment) || read("deploy/charts/pr-reviewer/templates/servicemonitor.yaml").includes(fragment), `missing fail-closed guard: ${fragment}`);
   }
-  // The standard-mode backend names are pinned (lowercased forceRename),
-  // so the HTTPRoute backendRefs and the rendered Services never diverge.
-  assert.match(helpers, /printf "%s-webhook" \$fullname \| lower/);
-  assert.match(helpers, /printf "%s-admin" \$fullname \| lower/);
+  // The standard-mode backend names derive from the fullname the helpers
+  // already lowercase (#1807 moved the lowercase rule into the helpers), so
+  // the HTTPRoute backendRefs and the rendered Services never diverge.
+  assert.match(helpers, /printf "%s-webhook" \$fullname\)/);
+  assert.match(helpers, /printf "%s-admin" \$fullname\)/);
+});
+
+test("#1807: the fullname mirrors carry the library's global-override precedence and lowercase", () => {
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // bjw-s.common.lib.chart.names.fullname resolves global.nameOverride and
+  // global.fullnameOverride before the component ones (global wins), and
+  // determineResourceNameFromValues lowercases every rendered object name.
+  // A mirror that drops either rule desyncs the chart-injected objects
+  // (worker RBAC subject, Secret mounts) from the library-rendered ones on
+  // that override path.
+  assert.match(
+    helpers,
+    /\$name := dig "nameOverride" "" \(\.Values\.global \| default dict\) \| default \(\.Values\.nameOverride \| default \.Chart\.Name\)/,
+    "pr-reviewer.name must resolve the global nameOverride before the component one",
+  );
+  assert.match(
+    helpers,
+    /\$fullname := dig "fullnameOverride" "" \(\.Values\.global \| default dict\) \| default \.Values\.fullnameOverride/,
+    "pr-reviewer.fullname must resolve the global fullnameOverride before the component one",
+  );
+  assert.match(
+    helpers,
+    /\$fullname := dig "fullnameOverride" "" \$global \| default \(index \. "fullnameOverride"\)/,
+    "pr-reviewer.resource-fullname must resolve the passed global fullnameOverride before the component one",
+  );
+  // The lowercase lives in the two helpers, not at call sites.
+  assert.equal(
+    (helpers.match(/\| trunc 63 \| trimSuffix "-" \| lower/g) ?? []).length,
+    2,
+    "both fullname helpers must own the lowercase rule",
+  );
+  // Every resource-fullname caller must pass the chart's global values, or
+  // that template alone desyncs on the global-override path.
+  for (const [template, sites] of [
+    ["worker-rbac.yaml", 1],
+    ["httproute.yaml", 1],
+    ["networkpolicy.yaml", 2],
+    ["servicemonitor.yaml", 1],
+  ] as const) {
+    const text = read(`deploy/charts/pr-reviewer/templates/${template}`);
+    assert.equal(
+      (text.match(/include "pr-reviewer\.resource-fullname"/g) ?? []).length,
+      sites,
+      `${template} call-site count changed; update this pin`,
+    );
+    assert.equal(
+      (text.match(/"global" \(\.Values\.global \| default dict\)/g) ?? []).length,
+      sites,
+      `${template} must pass "global" to every resource-fullname call`,
+    );
+  }
+  assert.equal(
+    (helpers.match(/"global" \(\.Values\.global \| default dict\)/g) ?? []).length,
+    2,
+    "the std webhook/admin service-name derivations must pass global too",
+  );
 });
 
 test("#1765: the standard config section owns instance-config generation with stable internal names", () => {
@@ -3241,4 +3299,337 @@ test("#1708 chart OCI coordinates are documented for release and dev paths", () 
     "the chart version == release contract must be stated",
   );
   assert.doesNotMatch(chartReadme, /:latest/);
+});
+
+test("#1912: the runtime build preserves dependency legal comments and embeds notices", () => {
+  const build = read("scripts/build-v3.mjs");
+  assert.ok(
+    !/legalComments\s*:\s*["']none["']/.test(build),
+    "build-v3.mjs must never set legalComments: 'none'",
+  );
+  assert.match(build, /generateNoticesText/, "the build must generate the third-party notices");
+  assert.match(build, /noticesAsJsComment/, "the build must embed the notices in the bundle");
+  // esbuild's build options live in ONE place shared with the notices generator.
+  const shared = read("scripts/third-party-notices.mjs");
+  assert.match(
+    shared,
+    /legalComments:\s*'eof'/,
+    "the bundle build must preserve legal comments (esbuild's bundling default)",
+  );
+});
+
+test("#1912: THIRD-PARTY-NOTICES ships in the action bundle and the chart, identical", () => {
+  const root = read("THIRD-PARTY-NOTICES");
+  const chart = read("deploy/charts/pr-reviewer/THIRD-PARTY-NOTICES");
+  assert.match(root, /^THIRD-PARTY NOTICES$/m);
+  assert.equal(chart, root, "the chart copy must be byte-identical to the root notices");
+});
+
+test("#1912: the notices are generated from the bundled dependency tree and stay fresh", () => {
+  const check = spawnSync(process.execPath, ["scripts/generate-third-party-notices.mjs", "--check"], {
+    encoding: "utf8",
+  });
+  assert.equal(check.status, 0, `third-party notices are stale:\n${check.stderr}`);
+  const notices = read("THIRD-PARTY-NOTICES");
+  // A bundled production dependency (pg) and a bundled dev dependency (yaml)
+  // both appear, so the set is derived from the bundle, not just package.json.
+  for (const name of ["pg@", "yaml@"]) {
+    assert.ok(notices.includes(name), `the notices must list the bundled dependency ${name}`);
+  }
+  assert.match(notices, /License:\s+MIT/);
+  assert.match(notices, /License:\s+ISC/);
+  // #1912 review: MIT-family licenses require the notice to be reproduced in
+  // redistributed copies, so no bundled entry may ship as a bare declaration.
+  assert.ok(!notices.includes("not shipped"), "every bundled package must carry its license text");
+  assert.match(
+    notices,
+    /pg-types@2\.2\.0[\s\S]{0,2000}The MIT License \(MIT\)[\s\S]{0,400}Copyright \(c\) 2014 Brian M\. Carlson[\s\S]{0,1200}Permission is hereby granted/,
+  );
+  assert.match(
+    notices,
+    /pgpass@1\.0\.5[\s\S]{0,2000}Copyright \(c\) 2013-2016 Hannes Hörl[\s\S]{0,1200}Permission is hereby granted/,
+  );
+  // The supplemental text is pinned to its verified version-tagged README.
+  assert.match(notices, /node-pg-types\/blob\/v2\.2\.0\/README\.md#license/);
+  assert.match(notices, /pgpass\/blob\/v1\.0\.5\/README\.md#license/);
+});
+
+test("#1912 review: the notices generator produces prerequisites without clearing shared assets", () => {
+  // The bundle graph imports generated assets that only the generators write,
+  // so the standalone refresh command must produce them when missing — but it
+  // must not run the build entry point's directory clear: suites run
+  // generators in the repository root concurrently, and wiping
+  // `.v3-generated/` deletes assets they are compiling against (#1456).
+  const gen = read("scripts/generate-third-party-notices.mjs");
+  assert.ok(gen.includes("BUNDLE_PREREQUISITES"), "prerequisites must go through the shared list");
+  assert.ok(!gen.includes("clean-generated-assets"), "#1456: the generator must not clear the shared directory");
+  const shared = read("scripts/third-party-notices.mjs");
+  for (const prereq of ["scripts/generate-v3-contract.mjs", "scripts/generate-action-source.mjs"]) {
+    assert.ok(shared.includes(`'${prereq}'`), `${prereq} must run before the notices bundle build`);
+  }
+  // Every generated asset the bundle graph imports must be a listed
+  // prerequisite: a partially populated `.v3-generated/` must still re-run the
+  // owning generator instead of failing at esbuild resolve time.
+  const listed = new Set(
+    [...shared.matchAll(/'\.v3-generated\/[A-Za-z0-9_.-]+\.generated\.ts'/g)].map((m) => m[0].slice(1, -1)),
+  );
+  const imported = new Set<string>();
+  for (const file of readdirSync("src", { recursive: true })) {
+    if (!String(file).endsWith(".ts")) continue;
+    for (const m of read(join("src", String(file))).matchAll(/\.v3-generated\/([A-Za-z0-9_.-]+\.generated)\.js/g)) {
+      imported.add(`.v3-generated/${m[1]}.ts`);
+    }
+  }
+  assert.ok(imported.size >= 4, `expected the four generated assets to be imported, saw ${imported.size}`);
+  for (const asset of imported) {
+    assert.ok(listed.has(asset), `${asset} is imported by the bundle but not listed in BUNDLE_PREREQUISITES`);
+  }
+  const sentinel = ".v3-generated/zz-notices-sibling-sentinel.generated.ts";
+  mkdirSync(".v3-generated", { recursive: true });
+  writeFileSync(sentinel, "// #1912 sentinel: an asset the notices generator does not own.\n");
+  try {
+    const check = spawnSync(process.execPath, ["scripts/generate-third-party-notices.mjs", "--check"], {
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, `third-party notices check failed:\n${check.stderr}`);
+    assert.ok(existsSync(sentinel), "#1456: the notices generator deleted a source asset it does not own");
+  } finally {
+    rmSync(sentinel, { force: true });
+  }
+});
+
+test("#1912 review: nested transitive deps resolve from their real location", () => {
+  const root = mkdtempSync(join(tmpdir(), "notices-tree-"));
+  const nested = join(root, "node_modules", "a", "node_modules", "b");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(
+    join(nested, "package.json"),
+    JSON.stringify({ name: "b", version: "1.0.0", license: "MIT" }),
+  );
+  writeFileSync(join(nested, "LICENSE"), "MIT text for b");
+  const unlicensed = join(root, "node_modules", "a", "node_modules", "c");
+  mkdirSync(unlicensed, { recursive: true });
+  writeFileSync(
+    join(unlicensed, "package.json"),
+    JSON.stringify({ name: "c", version: "1.0.0", license: "MIT", author: "Test Author" }),
+  );
+  const script = `
+    import { join } from "node:path";
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(join(process.cwd(), "scripts/third-party-notices.mjs")).href);
+    const dirs = m.collectBundledPackageDirs({
+      inputs: {
+        ${JSON.stringify(join(nested, "index.js"))}: {},
+        ${JSON.stringify(join(unlicensed, "index.js"))}: {},
+        "node_modules/@scope/pkg/index.js": {},
+      },
+    });
+    assert.deepStrictEqual(dirs, [
+      ${JSON.stringify(nested)},
+      ${JSON.stringify(unlicensed)},
+      "node_modules/@scope/pkg",
+    ].sort());
+    const text = m.renderThirdPartyNotices([${JSON.stringify(nested)}]);
+    assert.ok(text.includes("b@1.0.0"), "the nested transitive must be attributed");
+    assert.ok(text.includes("MIT text for b"));
+    // A nested MIT package with no text and no supplement must fail with the
+    // actionable message, never an ENOENT from a top-level-only lookup.
+    assert.throws(
+      () => m.renderThirdPartyNotices([${JSON.stringify(unlicensed)}]),
+      /SUPPLEMENTED_LICENSE_TEXTS/,
+    );
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\n${script}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("#1940 review: a supplemented license text is bound to its upstream version and attribution", () => {
+  // A bare package-name key would let a future release of pg-types/pgpass that
+  // re-attributes the package, switches its license, or changes the version the
+  // README text was verified against reuse that text under a stale copyright.
+  // The generator must fail closed for re-verification.
+  const root = mkdtempSync(join(tmpdir(), "notices-holder-"));
+  const pkg = (author: unknown, license: string, name: string, version = "2.2.0") => {
+    const dir = mkdtempSync(join(root, "p-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version, license, author }));
+    return dir;
+  };
+  const env = {
+    ...process.env,
+    DRIFT: pkg("Someone Else", "MIT", "pg-types"),
+    LICENSE_DRIFT: pkg("Brian M. Carlson", "ISC", "pg-types"),
+    VERSION_DRIFT: pkg("Brian M. Carlson", "MIT", "pg-types", "3.0.0"),
+    MATCH: pkg({ name: "Brian M. Carlson", email: "bmc@example.com", url: "https://example.com" }, "MIT", "pg-types"),
+    MATCH_EMAIL: pkg("Hannes Hörl <hannes@example.com>", "MIT", "pgpass", "1.0.5"),
+  };
+  const script = `
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(join(process.cwd(), "scripts/third-party-notices.mjs")).href);
+    for (const dir of [process.env.DRIFT, process.env.LICENSE_DRIFT, process.env.VERSION_DRIFT]) {
+      assert.throws(
+        () => m.renderThirdPartyNotices([dir]),
+        /no longer matches the text pinned in SUPPLEMENTED_LICENSE_TEXTS/,
+      );
+    }
+    // The upstream README text is reproduced with its own copyright year.
+    const match = m.renderThirdPartyNotices([process.env.MATCH]);
+    assert.match(match, /The MIT License \\(MIT\\)/);
+    assert.match(match, /Copyright \\(c\\) 2014 Brian M\\. Carlson/);
+    assert.match(match, /Permission is hereby granted/);
+    assert.match(
+      match,
+      /README\\.md \\(license section at https:\\/\\/github\\.com\\/brianc\\/node-pg-types\\/blob\\/v2\\.2\\.0\\/README\\.md#license\\)/,
+    );
+    const matchEmail = m.renderThirdPartyNotices([process.env.MATCH_EMAIL]);
+    assert.match(matchEmail, /Copyright \\(c\\) 2013-2016 Hannes Hörl/);
+    assert.match(
+      matchEmail,
+      /README\\.md \\(license section at https:\\/\\/github\\.com\\/hoegaarden\\/pgpass\\/blob\\/v1\\.0\\.5\\/README\\.md#license\\)/,
+    );
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\nimport { join } from "node:path";\n${script}`],
+    { encoding: "utf8", env },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("#1940 review: the .v3-generated generators write each asset atomically", () => {
+  // The notices refresh runs a generator the node suite may invoke at the same
+  // time; a non-atomic write hands the concurrent esbuild build a partial
+  // asset. Both generators go through the shared atomic writer.
+  for (const script of ["scripts/generate-v3-contract.mjs", "scripts/generate-action-source.mjs"]) {
+    const src = read(script);
+    assert.match(
+      src,
+      /writeFileAtomic\s*\([\s\S]*\.v3-generated|writeFileAtomic\(OUTPUT/,
+      `${script} must write its generated assets through the shared atomic writer`,
+    );
+    assert.ok(!/writeFileSync\s*\(/.test(src), `${script} must not write assets with a non-atomic writeFileSync`);
+  }
+  // The helper replaces the target in full and leaves no sibling temp behind.
+  const dir = mkdtempSync(join(tmpdir(), "atomic-write-"));
+  const target = join(dir, "asset.generated.ts");
+  writeFileSync(target, "OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD-OLD");
+  const helper = `
+    import { readdirSync, readFileSync } from "node:fs";
+    import { pathToFileURL } from "node:url";
+    const { writeFileAtomic } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/write-atomic.mjs")).href
+    );
+    const target = ${JSON.stringify(target)};
+    writeFileAtomic(target, "NEW\\n");
+    assert.equal(readFileSync(target, "utf8"), "NEW\\n");
+    assert.deepEqual(readdirSync(${JSON.stringify(dir)}).filter((f) => f.endsWith(".tmp")), []);
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\nimport { join } from "node:path";\n${helper}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("#1940 review: the atomic temp stays out of .v3-generated so a concurrent build guard passes", () => {
+  // A sibling temp inside .v3-generated tripped build-v3's "not a source
+  // asset" guard between write and rename, failing a concurrent build even
+  // though the source asset was intact. The temp now lives in the parent
+  // directory, and the real guard must still reject a compiled shadow.
+  const root = mkdtempSync(join(tmpdir(), "atomic-generated-"));
+  const generated = join(root, ".v3-generated");
+  mkdirSync(generated);
+  const target = join(generated, "asset.generated.ts");
+  writeFileSync(target, "OLD\n");
+  const script = `
+    import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+    import { dirname, join } from "node:path";
+    import { pathToFileURL } from "node:url";
+    const generated = ${JSON.stringify(generated)};
+    const target = ${JSON.stringify(target)};
+    const { atomicTempPath, writeFileAtomic } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/write-atomic.mjs")).href
+    );
+    const { assertNoCompiledShadows } = await import(
+      pathToFileURL(join(process.cwd(), "scripts/check-generated-assets.mjs")).href
+    );
+    const tmp = atomicTempPath(target);
+    assert.notEqual(dirname(tmp), generated, "the atomic temp must not land in .v3-generated");
+    // Simulate the write window: the temp exists while the source asset is complete.
+    writeFileSync(tmp, "NEW\\n");
+    assertNoCompiledShadows(generated);
+    rmSync(tmp);
+    // The guard still rejects a compiled shadow next to the source asset.
+    writeFileSync(join(generated, "asset.generated.js"), "// stale shadow\\n");
+    assert.throws(() => assertNoCompiledShadows(generated), /not a source asset/);
+    rmSync(join(generated, "asset.generated.js"));
+    // A real write replaces the asset and leaves no temp anywhere.
+    writeFileAtomic(target, "NEW\\n");
+    assert.equal(readFileSync(target, "utf8"), "NEW\\n");
+    assert.deepEqual(readdirSync(generated).filter((f) => f.endsWith(".tmp")), []);
+    assert.deepEqual(readdirSync(dirname(generated)).filter((f) => f.endsWith(".tmp")), []);
+    console.log("ok");
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import assert from "node:assert/strict";\n${script}`],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+});
+
+test("#1912: the built bundle carries the third-party notices and stays valid JS", () => {
+  const bundle = read("dist/index.js");
+  assert.match(bundle, /THIRD-PARTY NOTICES/, "the bundle must embed the third-party notices");
+  assert.ok(bundle.includes("yaml@"), "the bundle notices must name a bundled dependency");
+  const syntax = spawnSync(process.execPath, ["--check", "dist/index.js"], { encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+});
+
+test("#1912: NOTICE and LICENSES/MIT.txt stay part of the distribution, unchanged", () => {
+  const notice = read("NOTICE");
+  assert.match(notice, /Third-party software retains its own licenses/);
+  assert.match(notice, /LICENSES\/MIT\.txt/);
+  assert.match(read("LICENSES/MIT.txt"), /Permission is hereby granted, free of charge/);
+});
+
+test("#1912: every artifact family carries the notices — images COPY, chart packages, CI checks", () => {
+  // Both image targets inherit the runtime stage, so one COPY there covers them;
+  // pin that the runtime stage actually ships the file.
+  const dockerfile = read("deploy/images/Dockerfile");
+  assert.match(
+    dockerfile,
+    /COPY THIRD-PARTY-NOTICES \/usr\/share\/doc\/pr-reviewer-action\/THIRD-PARTY-NOTICES/,
+    "the Dockerfile runtime stage must COPY the notices into both image targets",
+  );
+  // The chart is only delivered once `helm package` includes it, so CI must
+  // verify the file is inside the packaged tgz, not just the source tree.
+  const publishChart = read(".github/workflows/publish-chart.yaml");
+  const checks = [
+    ...publishChart.matchAll(/grep -F 'pr-reviewer\/THIRD-PARTY-NOTICES' > \/dev\/null/g),
+  ].length;
+  assert.ok(checks >= 2, "both the publish and PR-validate chart jobs must verify the packaged notices");
+  // `grep -q` exits early under `set -o pipefail`, so tar can die of SIGPIPE
+  // (141) and fail the check even when the file is packaged (shellcheck SC2337).
+  assert.ok(!publishChart.includes("grep -q 'pr-reviewer/"), "the packaging check must not use grep -q in a pipeline");
+});
+
+test("#1912: image builds use the repository-root context so the notices COPY resolves", () => {
+  const workflow = parse(read(".github/workflows/publish-images.yaml")) as {
+    jobs: Record<string, { steps?: { uses?: string; with?: { context?: string } }[] }>;
+  };
+  const builds = Object.values(workflow.jobs)
+    .flatMap((job) => job.steps ?? [])
+    .filter((step) => step.uses?.startsWith("docker/build-push-action@"));
+  assert.equal(builds.length, 4, "controller and worker must build for amd64 and arm64");
+  for (const step of builds) {
+    assert.equal(step.with?.context, ".", "the notices COPY needs the repository-root build context");
+  }
 });

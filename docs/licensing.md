@@ -20,6 +20,45 @@ Every published artifact is bound to an exact source revision.
 
 **Build and installation scripts.** Everything needed to rebuild a release lives in the same source tree: `npm run build` produces the action bundle, `deploy/images/Dockerfile` builds both runtime images — a rebuild must pass `--build-arg GIT_REVISION="$(git rev-parse HEAD)"` so the image carries the revision label above; without it the label is empty — and the chart sits in `deploy/charts/pr-reviewer`. Installation and upgrade instructions are in `README.md` and `docs/self-hosted-deployment.md`. For any artifact, resolve its recorded source commit as described above to obtain the exact corresponding source.
 
+## Third-party notices
+
+The runtime bundle (`dist/index.js`) is built with esbuild and inlines its npm
+dependencies. Each dependency stays under its own license. `THIRD-PARTY-NOTICES`
+lists the components the bundle actually embeds, with their copyright holders
+and license text.
+
+esbuild keeps a dependency's license only when that dependency writes it into
+its own source. The shipped dependencies do not, so the build embeds the
+notices in the bundle and the same text is published as a standalone file.
+A few upstreams (pg-types, pgpass) ship no standalone license file but publish
+their complete MIT text in a version-tagged README. Because MIT requires the
+permission notice to be reproduced in redistributed copies, the generator
+embeds that upstream text verbatim, pinned to the verified package version,
+declared license, manifest author, and README source. It fails the build when
+the bundled package drifts from that pin, or when an unlisted package ships no
+license text, instead of emitting a bare declaration.
+
+`THIRD-PARTY-NOTICES` ships with every artifact family: the Action bundle, both
+container images (`/usr/share/doc/pr-reviewer-action/THIRD-PARTY-NOTICES`), and
+the Helm chart. A test runs `scripts/generate-third-party-notices.mjs --check`,
+so a dependency change that is not reflected in the notices fails CI.
+
+Each packaging step is proven by building the artifact, not by reading these
+files. The chart jobs in `.github/workflows/publish-chart.yaml` run `helm package`
+and make sure that the packaged chart contains the file. The image build uses the
+repository root as its build context, so the `COPY` of the root file resolves in
+the release pipeline. `tests-v3/deploy-packaging.test.ts` pins both of those
+contracts.
+
+To refresh the notices after a dependency change:
+
+```bash
+node scripts/generate-third-party-notices.mjs
+```
+
+This regenerates the root file and the chart copy from the bundled dependency
+tree. Do not edit them by hand.
+
 ## Compliance verification
 
 `make verify-agpl` runs `scripts/verify-agpl.sh`. The script checks the source of every published artifact family for three compliance elements:
@@ -28,7 +67,7 @@ Every published artifact is bound to an exact source revision.
 - The section 13 source offer. A modified deployment that supports remote network interaction must offer its corresponding source to remote users.
 - Third-party notices. Each published family — the action, the container images, and the Helm chart — conveys a copy of the bundled dependency notices.
 
-The check fails closed. If an element is absent and no exception below records it, the release stops. This stops an accidental gap from shipping without a reviewer noticing.
+The check fails closed. If an element is absent and no exception below records it, the release stops. This stops an accidental gap from shipping without a reviewer noticing. The gate is a structural pre-release check over the source tree: it complements the build-and-package checks that prove each published artifact (see "Third-party notices" above), and does not itself prove artifact contents.
 
 Run the script from the repository root. The release workflows `release-please.yaml`, `manual-release.yml`, `publish-images.yaml`, and `publish-chart.yaml` run it before they publish.
 
@@ -36,10 +75,8 @@ Run the script from the repository root. The release workflows `release-please.y
 
 An exception records a required element that is not present yet. Each entry names the reason, the tracking issue, and the resolution. When the tracking issue closes, delete the matching `agpl-exception` marker and its entry. The element then becomes hard-required, and the gate enforces it.
 
-These elements are pending while their tracking issues land:
+One element is pending while its tracking issue lands:
 
-- Section 13 source offer, tracked in #1911. The offer is not configurable yet. The gate treats its absence as pending instead of failing. Resolution: #1911 adds the offer's source surfaces — the `SOURCE_OFFER_URL` config read, the Dockerfile build arg, and the Helm value — the gate accepts any of them, then this entry and its marker are removed.
-- Third-party notices, tracked in #1912. `THIRD-PARTY-NOTICES` is not generated in each artifact family yet. The gate treats its absence as pending instead of failing. Resolution: #1912 adds the notices file and its packaging, then this entry and its marker are removed.
+- Section 13 source offer, tracked in #1911. The offer is not configured yet. The gate treats its absence as pending instead of failing. Resolution: #1911 adds the offer's source surfaces — the `SOURCE_OFFER_URL` config read, the Dockerfile build arg, and the Helm value — the gate accepts any of them, and #1911's own acceptance tests prove the offer is prominently surfaced to remote users; then this entry and its marker are removed.
 
 <!-- agpl-exception: source-offer #1911 -->
-<!-- agpl-exception: third-party-notices #1912 -->
