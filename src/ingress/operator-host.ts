@@ -224,6 +224,13 @@ export interface OperatorHostOptions {
   /** The re-review trigger label; the normalizer's default applies when
    * omitted. */
   readonly rereviewLabel?: string | undefined;
+  /** #1911: the AGPL §13 corresponding-source offer URL, startup-validated
+   * (explicit plain http(s) form). Forwarded to whichever intake handler the
+   * platform selects: when non-empty, every intake response carries it as a
+   * `Link: <url>; rel="alternate"` header, so the offer reaches remote users
+   * through the existing HTTP surface even when the admin listener is off.
+   * Absent/empty serves no offer. */
+  readonly sourceOfferUrl?: string | undefined;
   /** The operator's configured GitHub App installation identity (#1723).
    * Only the GitHub intake consumes it: a delivery that carries no
    * resolvable `installation.id` is repaired to this identity (the SAME one
@@ -336,6 +343,7 @@ export function createOperatorHost(options: OperatorHostOptions): OperatorHost {
     secret: options.secret,
     maxBodyBytes: options.maxBodyBytes,
     rereviewLabel: options.rereviewLabel,
+    sourceOfferUrl: options.sourceOfferUrl ?? "",
     // The handler's follow-up lane: a canonical `follow_up` delivery is
     // handed to this router and never to onEvent — the operator lane
     // CONSUMES it (plan, answer, publish) instead of forwarding it.

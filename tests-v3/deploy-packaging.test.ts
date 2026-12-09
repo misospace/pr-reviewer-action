@@ -1810,14 +1810,16 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
     );
     // #1910: the fork builds pin the revision label to the PR head commit,
     // and the validation steps assert the built image carries it — the
-    // provenance contract is exercised, not just declared.
+    // provenance contract is exercised, not just declared. #1911: the fork
+    // builds ALSO offer the FORK's source URL — a fork build never silently
+    // advertises unmodified upstream.
     const forkBuild = fork.steps.find(
       (step) => step.with?.["target"] === target && step.with?.["push"] === false,
     );
     assert.equal(
       forkBuild?.with?.["build-args"],
-      "GIT_REVISION=${{ github.event.pull_request.head.sha }}",
-      `the fork ${target} build must pin GIT_REVISION to the PR head`,
+      "GIT_REVISION=${{ github.event.pull_request.head.sha }}\nSOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}\n",
+      `the fork ${target} build must pin GIT_REVISION to the PR head and offer the fork's source URL`,
     );
     const forkValidation = fork.steps
       .map((step) => step.run ?? "")
@@ -2030,7 +2032,8 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
   }
   assert.equal(publish.steps.filter((step) => step.with?.["platforms"] === "linux/amd64").length, 2);
   // #1910: the OCI revision label inside every published image must name the
-  // same SOURCE_SHA the immutable tag is anchored to.
+  // same SOURCE_SHA the immutable tag is anchored to. #1911: every published
+  // image ALSO carries the §13 source offer naming the actual source repository.
   for (const target of ["controller", "worker"]) {
     const pushStep = publish.steps.find(
       (step) => step.with?.["target"] === target && step.with?.["push"] === true,
@@ -2038,8 +2041,8 @@ test("#1704 image-publishing workflow: PR/main/tag triggers, PR/SHA/SemVer refs,
     assert.ok(pushStep, `the ${target} target must have a push step`);
     assert.equal(
       pushStep.with?.["build-args"],
-      "GIT_REVISION=${{ env.SOURCE_SHA }}",
-      `the ${target} build must pass the resolved SOURCE_SHA as GIT_REVISION`,
+      "GIT_REVISION=${{ env.SOURCE_SHA }}\nSOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}\n",
+      `the ${target} build must pass the resolved SOURCE_SHA as GIT_REVISION and the actual source repository as SOURCE_OFFER_URL`,
     );
   }
   // #1910/#1939 review: wrong or missing build-arg wiring must fail the

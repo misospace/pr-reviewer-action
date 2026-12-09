@@ -1731,6 +1731,9 @@ export async function controllerMain(
       ...(startup.githubInstallationId !== ""
         ? { githubInstallationId: startup.githubInstallationId }
         : {}),
+      // #1911: the configured §13 source offer rides every intake response,
+      // so it reaches remote users even when the admin listener is off.
+      sourceOfferUrl: startup.sourceOfferUrl,
       ...(webhook !== undefined ? { webhook } : {}),
       ...(reconcile !== undefined ? { reconcile } : {}),
       ...(startup.checkpoints ? { checkpointRecovery: { enabled: true } } : {}),

@@ -15,6 +15,8 @@
 # unmodified builds of this repository. A MODIFIED deployment must rebuild with
 # --build-arg SOURCE_OFFER_URL pointing at its own corresponding source, so the
 # published label never advertises unmodified upstream as the deployed source.
+# .github/workflows/publish-images.yaml passes the build's actual source
+# repository URL to both image targets (fork builds pass the fork's URL).
 #
 # The runtime bundle is the single esbuild output `dist/index.js`
 # (`scripts/build-v3.mjs`, `bundle: true`, no externals): `pg` is bundled

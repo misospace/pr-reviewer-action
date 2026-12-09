@@ -2,12 +2,16 @@
  *
  * A modified deployment offering remote network interaction must publish the
  * corresponding source of the EXACT version it deploys. The offer URL is a
- * published, clickable address (dashboard link, OCI label), so it is
- * validated fail closed at the config boundary: http(s) only, no credentials
- * (a published URL must never embed a secret), no query or fragment (the
- * secret-carrying vectors), bounded length, no whitespace or control
- * characters. Diagnostics built from a refusal name the field and the rule —
- * they never echo the value. */
+ * published, clickable address (dashboard link, webhook `Link` header, OCI
+ * label), so it is validated fail closed at the config boundary: the explicit
+ * `http://`/`https://` form only (the WHATWG parser also accepts forms like
+ * `https:example.com` that are NOT directly usable as links), plain-URL
+ * characters only (quotes, angle brackets, backslashes, and link
+ * metacharacters would break the `Link` header or the dashboard's link
+ * check), no credentials (a published URL must never embed a secret), no
+ * query or fragment (the secret-carrying vectors), bounded length.
+ * Diagnostics built from a refusal name the field and the rule — they never
+ * echo the value. */
 
 /** The bound every offer URL keeps; beyond it a value is refused, not clamped. */
 export const SOURCE_OFFER_URL_MAX_BYTES = 2048;
@@ -17,6 +21,9 @@ export type SourceOfferUrlCheck =
   | { readonly ok: false; readonly reason: string };
 
 const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f]/;
+/** Characters that would break the RFC 8288 `Link` header grammar or the
+ * dashboard's link-shape check; the offer URL carries none of them. */
+const LINK_METACHARACTERS = /[<>"'\\`{}|^]/;
 
 /** Validate one offer-URL value. An empty (or whitespace-only) value is the
  * legal UNSET state — a deployment that configures no offer simply has none,
@@ -30,14 +37,28 @@ export function validateSourceOfferUrl(value: string): SourceOfferUrlCheck {
   if (CONTROL_OR_SPACE.test(trimmed)) {
     return { ok: false, reason: "the URL must not contain whitespace or control characters" };
   }
+  // The explicit scheme form every consumer treats as a URL. The WHATWG
+  // parser accepts `https:example.com` (it resolves to https://example.com),
+  // but the dashboard's link check and the Link-header shape do not —
+  // refusing the implicit forms keeps accepted URLs directly usable.
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+    return {
+      ok: false,
+      reason: "the URL must use the explicit http:// or https:// form — the scheme followed by //",
+    };
+  }
+  if (LINK_METACHARACTERS.test(trimmed)) {
+    return {
+      ok: false,
+      reason: "the URL must be plain — quotes, angle brackets, backslashes, backticks, braces, pipes, and carets are not accepted",
+    };
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return { ok: false, reason: "the URL could not be parsed as an absolute URL" };
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, reason: "the URL must use the http or https scheme" };
   }
   if (parsed.username !== "" || parsed.password !== "") {
     return {

@@ -1,7 +1,8 @@
 /** #1911: the AGPL §13 corresponding-source offer. Pins the config validator
- * (the fail-closed boundary every surface feeds from) and the artifact
- * surfaces that carry the offer: the Dockerfile build-arg-backed OCI source
- * label and the Helm chart's conditional env. */
+ * (the fail-closed boundary every surface feeds from), the artifact surfaces
+ * that carry the offer (Dockerfile build arg, Helm conditional env, image
+ * publication workflow), and the cross-surface guarantee that every accepted
+ * URL is directly usable as a dashboard link. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -34,25 +35,41 @@ test("an empty value is the legal unconfigured state, and nothing substitutes up
   }
 });
 
-test("the offer validator refuses malformed, non-http(s), credential-bearing, and oversized URLs", () => {
-  const refusals: Array<[string, RegExp]> = [
-    ["notaurl", /parsed/],
-    ["https://", /parsed/],
-    ["ftp://example.test/src", /http or https/],
-    ["javascript:alert(1)", /http or https/],
-    ["file:///etc/passwd", /http or https/],
-    ["https://user:pass@example.test/fork", /credentials/],
-    ["https://user@example.test/fork", /credentials/],
-    ["https://example.test/fork?token=abc", /query string or fragment/],
-    ["https://example.test/fork#section", /query string or fragment/],
-    ["https://example.test/with space", /whitespace or control/],
-    ["https://example.test/\ttab", /whitespace or control/],
-    ["https://example.test/" + "a".repeat(SOURCE_OFFER_URL_MAX_BYTES), /bound/],
+test("the offer validator refuses malformed, implicit-form, credential-bearing, and oversized URLs", () => {
+  const refusals: Array<[string, string]> = [
+    // Implicit scheme forms: the WHATWG parser accepts `https:example.com`
+    // (it resolves to https://example.com), but no link surface treats it as
+    // a URL — the validator refuses the forms the dashboard cannot link.
+    ["https:example.com", "explicit http:// or https:// form"],
+    ["https:/example.test", "explicit http:// or https:// form"],
+    ["HTTPS:example.com", "explicit http:// or https:// form"],
+    // Other schemes and unparseable values.
+    ["notaurl", "explicit http:// or https:// form"],
+    ["ftp://example.test/src", "explicit http:// or https:// form"],
+    ["javascript:alert(1)", "explicit http:// or https:// form"],
+    ["file:///etc/passwd", "explicit http:// or https:// form"],
+    ["https://", "could not be parsed"],
+    // Secret-carrying vectors.
+    ["https://user:pass@example.test/fork", "credentials"],
+    ["https://user@example.test/fork", "credentials"],
+    ["https://example.test/fork?token=abc", "query string or fragment"],
+    ["https://example.test/fork#section", "query string or fragment"],
+    // Characters that would break the Link header grammar or the dashboard
+    // link-shape check.
+    ["https://example.test/<script>", "must be plain"],
+    ["https://example.test/a\"b", "must be plain"],
+    ["https://example.test/a\\b", "must be plain"],
+    ["https://example.test/a`b", "must be plain"],
+    // Whitespace, control characters, and the bound.
+    ["https://example.test/with space", "whitespace or control characters"],
+    ["https://example.test/\ttab", "whitespace or control characters"],
+    ["https://example.test/" + "a".repeat(SOURCE_OFFER_URL_MAX_BYTES), "bound"],
   ];
   for (const [value, reason] of refusals) {
     const check = validateSourceOfferUrl(value);
     assert.equal(check.ok, false, value);
-    assert.match(check.ok ? "" : check.reason, reason, value);
+    const actual = check.ok ? "" : check.reason;
+    assert.ok(actual.includes(reason), `${value}: expected a refusal naming "${reason}", got "${actual}"`);
   }
 });
 
@@ -63,7 +80,30 @@ test("the refusal reasons name the rule and never echo the value", () => {
     const check = validateSourceOfferUrl(value);
     assert.equal(check.ok, false, value);
     const reason = check.ok ? "" : check.reason;
-    assert.doesNotMatch(reason, /notaurl|u:p|x\.test|\u0000/);
+    for (const fragment of ["notaurl", "u:p", "x.test", "\u0000"]) {
+      assert.ok(!reason.includes(fragment), "the refusal echoed the rejected value");
+    }
+  }
+});
+
+test("every accepted offer URL is directly usable as a dashboard link", () => {
+  // The dashboard builds the link only for an explicit http(s):// shape
+  // (renderSourceOffer in src/admin/dashboard.ts). The validator must accept
+  // exactly that shape class, or a configured offer could render as inert
+  // text instead of a link.
+  const accepted = [
+    "https://github.com/misospace/pr-reviewer-action-fork",
+    "http://localhost:8080/src",
+    "https://example.test/",
+    "HTTPS://Example.Test/Fork",
+    "https://git.example.test/group/project/-/tree/v1.2.3",
+  ];
+  for (const url of accepted) {
+    const check = validateSourceOfferUrl(url);
+    assert.equal(check.ok, true, url);
+    const acceptedUrl = check.ok ? check.url : "";
+    const lower = acceptedUrl.toLowerCase();
+    assert.ok(lower.startsWith("http://") || lower.startsWith("https://"), `${url} must be a dashboard-linkable shape`);
   }
 });
 
@@ -77,6 +117,32 @@ test("the Dockerfile carries the §13 offer as a build-arg-backed OCI label", ()
   // of any URL — and the modified-deployment override is documented.
   assert.match(dockerfile, /^ARG SOURCE_OFFER_URL="https:\/\/github\.com\/misospace\/pr-reviewer-action"$/m);
   assert.match(dockerfile, /modified deployment/i);
+});
+
+test("the image publication workflow passes the actual source repository URL to both image targets", () => {
+  const doc = parse(read(".github/workflows/publish-images.yaml")) as {
+    jobs: Record<string, { steps: Array<{ name?: string; with?: Record<string, unknown> }> }>;
+  };
+  const buildSteps = (job: string): Array<{ name: string; args: string }> =>
+    (doc.jobs[job]?.steps ?? [])
+      .filter((step) => step.with !== undefined && "build-args" in step.with)
+      .map((step) => ({ name: step.name ?? "", args: String(step.with?.["build-args"]) }));
+  // The publish job builds BOTH targets with the repository the images were
+  // actually built from (the revision label pins the exact commit).
+  const publish = buildSteps("publish");
+  assert.equal(publish.length, 2, "both publish targets carry build args");
+  for (const step of publish) {
+    assert.ok(step.args.includes("SOURCE_OFFER_URL=${{ github.server_url }}/${{ github.repository }}"), `${step.name}: the offer names the actual source repository`);
+    assert.ok(step.args.includes("GIT_REVISION=${{ env.SOURCE_SHA }}"), `${step.name}: the exact-revision binding is preserved`);
+  }
+  // The fork-build job builds BOTH targets with the FORK's URL — a fork build
+  // never silently advertises unmodified upstream.
+  const fork = buildSteps("build-fork-pr");
+  assert.equal(fork.length, 2, "both fork-build targets carry build args");
+  for (const step of fork) {
+    assert.ok(step.args.includes("SOURCE_OFFER_URL=${{ github.event.pull_request.head.repo.html_url }}"), `${step.name}: a fork build offers the fork, never upstream`);
+    assert.ok(step.args.includes("GIT_REVISION=${{ github.event.pull_request.head.sha }}"), `${step.name}: the exact-revision binding is preserved`);
+  }
 });
 
 test("the Helm chart carries the §13 offer as a conditional env", () => {

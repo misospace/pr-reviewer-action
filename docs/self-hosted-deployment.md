@@ -637,10 +637,13 @@ The AGPL §13 corresponding-source offer (#1911) is configured through
 `controller.sourceOffer` (rendered as `PR_REVIEWER_SOURCE_OFFER_URL`): a
 modified deployment points it at its OWN corresponding source — never at
 unmodified upstream in place of the deployed version's source. The
-controller validates it fail closed at startup (http(s), no credentials,
-no query or fragment), renders it prominently on the operations dashboard,
-and answers `GET /admin/source-offer` (bearer-protected like every admin
-route); unset renders no offer env at all. See `docs/licensing.md`.
+controller validates it fail closed at startup (explicit http(s) form, no
+credentials, no query or fragment), renders it prominently on the
+operations dashboard, answers `GET /admin/source-offer` (bearer-protected
+like every admin route), and rides every webhook intake response as a
+`Link: <url>; rel="alternate"` header, so the configured offer reaches
+remote users even when the admin listener is off; unset renders no offer
+env at all. See `docs/licensing.md`.
 
 In advanced mode the chart's values define a single Service
 (`controller.service.webhook`, the POST-only intake on 8080); the admin

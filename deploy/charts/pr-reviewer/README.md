@@ -557,11 +557,13 @@ to its OWN source (its fork); it must never point at unmodified upstream
 in place of the deployed version's source. Unset renders no offer env at
 all — the controller never invents an offer, and never substitutes
 upstream. When set, the chart renders `PR_REVIEWER_SOURCE_OFFER_URL`; the
-controller validates it fail closed at startup (http(s), no credentials,
-no query or fragment — a malformed or secret-bearing value refuses
-startup), and the validated offer renders prominently in the dashboard's
-"Corresponding source" panel and answers `GET /admin/source-offer`. See
-`docs/licensing.md`.
+controller validates it fail closed at startup (explicit http(s) form, no
+credentials, no query or fragment — a malformed or secret-bearing value
+refuses startup), the validated offer renders prominently in the
+dashboard's "Corresponding source" panel and answers
+`GET /admin/source-offer`, and every webhook intake response carries it as
+a `Link: <url>; rel="alternate"` header — the offer reaches remote users
+even when the admin listener is off. See `docs/licensing.md`.
 
 ## Reaching the dashboard from outside the pod
 
