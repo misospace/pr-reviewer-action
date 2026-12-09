@@ -40,10 +40,6 @@ export function parsePlatformBaseUrl(raw: string, label = "base URL"): ParsedBas
   return { base, origin: url.origin };
 }
 
-export function sameOrigin(a: string, b: string): boolean {
-  return parsePlatformBaseUrl(a).origin === parsePlatformBaseUrl(b).origin;
-}
-
 /** Default GitHub REST API base — the platform origin for GitHub mode. */
 export const GITHUB_API_BASE = "https://api.github.com";
 

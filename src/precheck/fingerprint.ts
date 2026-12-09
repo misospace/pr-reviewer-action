@@ -11,7 +11,6 @@ import { CONFIDENCE_RUBRIC_VERSION, CONFIDENCE_VERIFIER_REVISION } from "../conf
  * against on the next run, so byte-level fidelity here is what makes the
  * unchanged-review skip work across v2 and v3. */
 
-export const FP_PREFIX = "diff-fp:";
 export const FP_DELIMITER = "|";
 export const EMPTY_DIFF_FINGERPRINT = "empty-diff";
 export const CONFIG_HASH_MARKER = "cfg:";
