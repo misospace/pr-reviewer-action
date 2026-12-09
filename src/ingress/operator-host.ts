@@ -83,6 +83,7 @@ import {
   DurableRateLimitStore,
 } from "../followup/durable-rate-limit.js";
 import type { FollowUpRateLimits } from "../followup/plan.js";
+import { validateSourceOfferUrl } from "../config/source-offer.js";
 import type { ForgeEventKind } from "../events/types.js";
 import type { FollowUpConsumerOptions } from "./followup-host.js";
 import {
@@ -311,6 +312,15 @@ export function createOperatorHost(options: OperatorHostOptions): OperatorHost {
       "OperatorHostOptions: the Q&A budget backend belongs to the operator host (durableStateDir); followUp must not carry rateLimitStore or rateLimitLedgerPath",
     );
   }
+  // #1911: the daemon validates the offer at its startup boundary, but this
+  // seam composes EVERY intake — re-validate so a future non-daemon caller
+  // cannot pass a value (CR/LF, beyond Latin-1) that would make the intakes'
+  // setHeader throw at response time and hang the delivery. Refused at
+  // construction, before any request is served.
+  const sourceOfferCheck = validateSourceOfferUrl(options.sourceOfferUrl ?? "");
+  if (!sourceOfferCheck.ok) {
+    throw new TypeError(`OperatorHostOptions: ${sourceOfferCheck.reason}`);
+  }
   // The durable backend is constructed HERE, from the operator's durable
   // state location — the production wiring of the cross-restart budget.
   const rateLimitStore = createDurableRateLimitStore(
@@ -343,7 +353,7 @@ export function createOperatorHost(options: OperatorHostOptions): OperatorHost {
     secret: options.secret,
     maxBodyBytes: options.maxBodyBytes,
     rereviewLabel: options.rereviewLabel,
-    sourceOfferUrl: options.sourceOfferUrl ?? "",
+    sourceOfferUrl: sourceOfferCheck.url,
     // The handler's follow-up lane: a canonical `follow_up` delivery is
     // handed to this router and never to onEvent — the operator lane
     // CONSUMES it (plan, answer, publish) instead of forwarding it.

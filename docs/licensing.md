@@ -6,7 +6,7 @@ Distributors must convey required notices and complete corresponding source unde
 
 Canonical source: https://github.com/misospace/pr-reviewer-action. Match releases to their exact source revision. Image license metadata describes this project, not every independent OS package or tool packaged with it. The previous MIT notice remains part of the distribution notices. Bundled dependency notices and release artifact source delivery must also be maintained.
 
-Automating version-specific source offers and verifying actual published artifacts are separate follow-up work, not completed by this license declaration.
+The corresponding-source offer mechanism — the controller's configuration, the dashboard and admin surfaces, the webhook `Link` header, the image source label, and the chart value — is documented under [Section 13 source offer](#section-13-source-offer). Verifying actual published artifacts remains separate follow-up work, not completed by this license declaration.
 
 ## Release provenance
 
