@@ -61,7 +61,7 @@ module rule ids:
 | `fixedContainerSecurityContext` | `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `drop: [ALL]` with no `add`, `RuntimeDefault` seccomp. |
 | `boundedLifetime` | `activeDeadlineSeconds` is set and greater than 0. |
 | `noRetries` | `backoffLimit: 0` and `restartPolicy: Never`. |
-| `identityLabels` | `app.kubernetes.io/managed-by: pr-reviewer-action` plus `pr-reviewer.io/job-hash` and `pr-reviewer.io/run-hash` on the Job and the pod template. |
+| `identityLabels` | `app.kubernetes.io/managed-by: pr-reviewer-action` plus `pr-reviewer.io/job-hash` and `pr-reviewer.io/run-hash` on the Job and the pod template. Enforced as PRESENCE: additional operator labels are permitted — the label set is open. |
 | `credentialSecretBinding` | Every credential reference in `env` and `envFrom` names this run's derived Secret: `prv-cred-` plus the first 24 characters of the run-hash label. |
 
 The Secret policy (`pr-reviewer-worker-secret`) enforces:
@@ -70,7 +70,7 @@ The Secret policy (`pr-reviewer-worker-secret`) enforces:
 |---|---|
 | `credentialSecretName` | The name matches `^prv-cred-[0-9a-f]{24}$`. |
 | `credentialSecretType` | The type is `Opaque`. |
-| `credentialIdentityLabels` | The three identity labels are present, with `app.kubernetes.io/managed-by` set to `pr-reviewer-action`. |
+| `credentialIdentityLabels` | The three identity labels are present, with `app.kubernetes.io/managed-by` set to `pr-reviewer-action`. Additional labels are permitted — the label set is open. |
 | `credentialKeys` | `data` is non-empty, and every `data` and `stringData` key matches `^[a-z][a-z0-9-]{0,63}$`. |
 | `credentialSecretNameBinding` | A labeled Secret is named for exactly the run its `pr-reviewer.io/run-hash` label carries. |
 

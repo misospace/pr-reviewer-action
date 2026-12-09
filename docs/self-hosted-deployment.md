@@ -381,6 +381,42 @@ The chart's defaults reproduce the hardening properties the issue asks for:
 - separate webhook and admin listeners, never one shared surface;
 - a JSON Schema that validates values (`helm lint` enforces it).
 
+### Custom pod labels
+
+Operators opt their pr-reviewer pods into their own cluster machinery
+(NetworkPolicy `podSelector`s, cluster tooling, cost attribution) with
+extra labels, without touching the product's identity labels:
+
+- **Controller pods**: the bjw-s common passthrough —
+  `controller.defaultPodOptions.labels`/`.annotations` (and
+  `controller.controllers.<name>.pod.labels`/`.annotations`).
+- **Worker pods**: `workerExecutor.podLabels` (chart), or per-profile
+  `pod-labels` in a raw instance config. The labels are stamped on the
+  worker Job's `metadata.labels`, its pod template, AND the per-run
+  credential Secret, so any of the three can select a worker.
+
+The rules are fail-closed on every surface: the Kubernetes label
+key/value grammar, at most 16 entries, and the product's identity keys —
+`app.kubernetes.io/managed-by`, `app.kubernetes.io/name`,
+`app.kubernetes.io/instance`, `app.kubernetes.io/controller`,
+`helm.sh/chart`, and anything under `pr-reviewer.io/` — are refused (the
+chart at render time, the runtime validator in the instance config). One
+deliberate exception: the annotation surfaces enforce the KEY grammar,
+the reserved keys, and the cap — not the value grammar (annotation
+values are arbitrary strings). Inheritance is whole-value: a profile
+that declares `pod-labels` wins outright over the chart's
+`workerExecutor.podLabels`; otherwise the deployment defaults apply — an
+explicitly EMPTY `pod-labels: {}` block resolves to none and inherits
+the defaults rather than clearing them.
+
+Custom labels COMPOSE with the worker NetworkPolicy selector, never
+replace it: `app.kubernetes.io/managed-by: pr-reviewer-action` (plus the
+two correlation hashes) is always present on every worker object, and
+the admission policies enforce those identity labels as PRESENCE only —
+the label set is open, so extra labels never violate a policy.
+Global-metadata propagation (`global.propagateGlobalMetadataToPods`)
+remains library-owned and outside the chart's guard.
+
 ### Kubernetes API egress for Kubernetes-executor mode (#1714)
 
 When `networkPolicy.enabled` is on and `workerExecutor.mode` is

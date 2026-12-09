@@ -170,7 +170,18 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   `defaultPodOptions`, …) rendered for the controller component. The
   common library reads its API keys from the component's section (the
   chart re-roots the render values), so operator-side overrides work
-  exactly like app-template.
+  exactly like app-template. The library also passes
+  `defaultPodOptions.labels`/`annotations` (and
+  `controllers.<name>.pod.labels`/`annotations`) through onto the
+  controller pods verbatim — the render refuses the product's reserved
+  identity keys (`app.kubernetes.io/managed-by`, `/name`, `/instance`,
+  `/controller`, `helm.sh/chart`, anything under `pr-reviewer.io/`) and
+  invalid label grammar there: an overriding managed-by would pull
+  controller pods into the worker NetworkPolicy, and a name/instance
+  override is silently dropped by the library's pod-template selector
+  merge — so the render refuses reserved keys instead of pretending
+  the override lands. `global.propagateGlobalMetadataToPods` remains
+  library-owned and outside this guard.
 - `workerExecutor` — provisions the objects AROUND the worker Jobs
   (`mode: kubernetes`): dedicated worker ServiceAccount
   (token never mounted), namespace-scoped Role/RoleBinding granting the
@@ -193,11 +204,24 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   chart-owned image/resources/TTL deployment defaults. Profiles may override
   those defaults; omitted values inherit. The default worker image follows
   `Chart.appVersion`, with an optional chart-level digest pin.
+  `workerExecutor.podLabels` adds operator labels onto the worker Job,
+  its pod template, and the per-run credential Secrets (NetworkPolicy
+  `podSelector` / cluster-tooling opt-in): at most 16 entries, the
+  Kubernetes label grammar, and the reserved identity keys
+  (`app.kubernetes.io/managed-by`, `/name`, `/instance`, `/controller`,
+  `helm.sh/chart`, anything under `pr-reviewer.io/*`) refused at render
+  time. Inheritance is whole-value: an instance profile's `pod-labels`
+  wins outright when present and non-empty — an explicitly EMPTY block
+  inherits these defaults rather than clearing them — else these
+  deployment defaults apply.
 - `networkPolicy` (default **OFF**) — opt-in default-deny policies for controller
   and worker pods; configure only after verifying cluster-specific API, model,
   webhook and admin paths. When disabled the chart renders no NetworkPolicies; the worker selector matches the executor's
   `app.kubernetes.io/managed-by: pr-reviewer-action` pod label
-  (WORKER_NETWORK_POSTURE in `src/executor/kubernetes.ts`).
+  (WORKER_NETWORK_POSTURE in `src/executor/kubernetes.ts`). Custom pod
+  labels (`workerExecutor.podLabels`) COMPOSE with this selector, never
+  replace it: the managed-by identity label is always present on every
+  worker object.
   Workers call the configured model endpoint themselves, so a plain-HTTP
   (non-TLS) in-cluster endpoint such as `http://litellm.llm:4000/v1`
   needs `networkPolicy.workerAdditionalEgress` (#1709): a rule list

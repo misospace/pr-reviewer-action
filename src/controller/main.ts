@@ -21,9 +21,9 @@
   * - `PR_REVIEWER_INSTANCE_CONFIG` (or `--config <path>`): the #727
   *   instance-config file (required).
  * - `PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS`: optional bounded JSON
- *   object carrying chart/deployment-owned worker image, TTL, and resources;
- *   absent means no deployment defaults; Kubernetes profiles must declare
- *   any missing deployment facts explicitly.
+ *   object carrying chart/deployment-owned worker image, TTL, resources,
+ *   and pod labels; absent means no deployment defaults; Kubernetes
+ *   profiles must declare any missing deployment facts explicitly.
  * - `PR_REVIEWER_KUBERNETES_SHARED_VOLUMES`: optional bounded JSON array of
  *   chart-derived standard shared volume mappings; absent means Kubernetes
  *   profiles must declare volumes explicitly.

@@ -139,7 +139,60 @@ with an optional exact-byte digest pin. */}}
 {{/* Serialize exactly the deployment-defaults grammar consumed by the runtime. */}}
 {{- define "pr-reviewer.worker-deployment-defaults" -}}
 {{- $worker := .Values.workerExecutor -}}
-{{- dict "image" (include "pr-reviewer.worker-deployment-image" .) "ttlSecondsAfterFinished" $worker.ttlSecondsAfterFinished "resources" $worker.resources | toJson -}}
+{{- $defaults := dict "image" (include "pr-reviewer.worker-deployment-image" .) "ttlSecondsAfterFinished" $worker.ttlSecondsAfterFinished "resources" $worker.resources -}}
+{{- $podLabels := $worker.podLabels | default dict -}}
+{{- /* Off-state keys are genuinely absent (chart convention): an empty
+        podLabels block never serializes. */ -}}
+{{- if not (empty $podLabels) -}}
+{{- $_ := set $defaults "podLabels" $podLabels -}}
+{{- end -}}
+{{- $defaults | toJson -}}
+{{- end -}}
+
+{{/* Render-time fence: the library passes these surfaces through verbatim
+and the runtime never sees controller pods; "annotations" enforces key
+grammar only (their values are arbitrary). Signature: dict "labels" <map>
+"path" <string> "kind" <"labels"|"annotations">. */}}
+{{- define "pr-reviewer.pod-labels-guard" -}}
+{{- $labels := index . "labels" -}}
+{{- $path := index . "path" -}}
+{{- $kind := index . "kind" -}}
+{{- if not (empty $labels) -}}
+{{- if not (kindIs "map" $labels) -}}
+{{- fail (printf "%s must be a mapping of label keys to values" $path) -}}
+{{- end -}}
+{{- if gt (len $labels) 16 -}}
+{{- fail (printf "%s must have at most 16 entries" $path) -}}
+{{- end -}}
+{{- $keyRe := `^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9-._]*[A-Za-z0-9])?$` -}}
+{{- $valueRe := `^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$` -}}
+{{- $reserved := list "app.kubernetes.io/managed-by" "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/controller" "helm.sh/chart" -}}
+{{- range $key, $value := $labels -}}
+{{- if or (has $key $reserved) (hasPrefix "pr-reviewer.io/" $key) -}}
+{{- fail (printf "%s: '%s' is reserved for the product's own identity labels" $path $key) -}}
+{{- end -}}
+{{- if not (regexMatch $keyRe $key) -}}
+{{- fail (printf "%s: '%s' must be a qualified label key (optional DNS-1123 subdomain prefix + name)" $path $key) -}}
+{{- end -}}
+{{- if gt (len $key) 253 -}}
+{{- fail (printf "%s: '%s' must be at most 253 characters" $path $key) -}}
+{{- end -}}
+{{- if gt (len (last (splitList "/" $key))) 63 -}}
+{{- fail (printf "%s: '%s' name segment must be at most 63 characters" $path $key) -}}
+{{- end -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "%s: '%s' must map to a string" $path $key) -}}
+{{- end -}}
+{{- if eq $kind "labels" -}}
+{{- if not (regexMatch $valueRe $value) -}}
+{{- fail (printf "%s: '%s' must be a Kubernetes label value" $path $key) -}}
+{{- end -}}
+{{- if gt (len $value) 63 -}}
+{{- fail (printf "%s: '%s' must be at most 63 characters" $path $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* The controller container's environment: the complete mapping of chart
@@ -754,6 +807,19 @@ dict "ctx" <component context> "root" <chart root>
 {{- $workerExecutor := index . "workerExecutor" -}}
 {{- $v := $ctx.Values -}}
 {{- $fullname := include "pr-reviewer.fullname" $ctx -}}
+{{- /* Identity-safety guard on every operator label surface. The library
+        passes defaultPodOptions and controllers.*.pod labels/annotations
+        through verbatim, so the render is the only fence for them; the
+        workerExecutor surface is guarded here too (fail-closed in every
+        mode: with the worker on, controller.enabled is required anyway). */ -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" ($workerExecutor.podLabels | default dict) "path" "workerExecutor.podLabels" "kind" "labels") -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "labels" dict $v) "path" "controller.defaultPodOptions.labels" "kind" "labels") -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "annotations" dict $v) "path" "controller.defaultPodOptions.annotations" "kind" "annotations") -}}
+{{- range $controllerName, $controller := ($v.controllers | default dict) -}}
+{{- $pod := dig "pod" dict $controller -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "labels" dict $pod) "path" (printf "controller.controllers.%s.pod.labels" $controllerName) "kind" "labels") -}}
+{{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "annotations" dict $pod) "path" (printf "controller.controllers.%s.pod.annotations" $controllerName) "kind" "annotations") -}}
+{{- end -}}
 {{- $stdWebhook := include "pr-reviewer.std.webhook" $root | fromYaml -}}
 {{- $stdAdmin := include "pr-reviewer.std.admin" $root | fromYaml -}}
 {{- if $stdWebhook.enabled -}}

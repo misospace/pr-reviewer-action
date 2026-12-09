@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import {
   buildReviewJobManifest,
+  ExecutionRequestError,
   executorConformanceTests,
   kubernetesCredentialSecretName,
   kubernetesJobName,
@@ -687,12 +688,81 @@ test("every worker pod template carries the NetworkPolicy selector and joins no 
   assert.deepEqual(Object.keys(manifest.labels).sort(), [
     "app.kubernetes.io/managed-by", "pr-reviewer.io/job-hash", "pr-reviewer.io/run-hash",
   ], "the selector plus the two correlation hashes, nothing else");
+  // The default spec declares no pod labels: the identity set above IS the
+  // whole label surface (custom labels are the next test).
+  assert.equal(spec.podLabels ?? null, null);
   assert.equal(manifest.pod.hostNetwork, false, "a host-network pod escapes the namespace policy");
   // The posture itself: ingress deny-all, egress limited to the two
   // destinations a review worker needs.
   assert.equal(WORKER_NETWORK_POSTURE.ingress, "deny-all");
   assert.deepEqual([...WORKER_NETWORK_POSTURE.egress], ["dns", "model-endpoint"]);
   rmSync(fixture.root, { recursive: true, force: true });
+});
+
+test("operator pod labels stamp the Job, its pod template, and the credential Secret identically", async () => {
+  const extra: Readonly<Record<string, string>> = { team: "platform", "app.example.com/tier": "review" };
+  const fixture = makeFixture({ kind: "succeed", result: "ok" }, {
+    credentials: [{ name: "model", reference: "vault:model-ref-1" }],
+  });
+  fixture.resolver.resolution = { ok: true, credentials: [{ name: "model", value: "material-model-0000000001" }] };
+  const spec: KubernetesExecutorSpec = { ...fixture.spec, podLabels: extra };
+  const identity = identityLabelsOf(fixture.request.jobId, fixture.request.runId);
+  try {
+    const { manifest } = buildReviewJobManifest(spec, fixture.request, { nowMs: Date.now() });
+    for (const labels of [manifest.labels, manifest.podTemplateLabels]) {
+      for (const [key, value] of Object.entries(identity)) {
+        assert.equal(labels[key], value, `the identity label '${key}' survives the extra labels unchanged`);
+      }
+      assert.deepEqual(
+        Object.keys(labels).sort(),
+        [...Object.keys(identity), ...Object.keys(extra)].sort(),
+        "identity plus exactly the operator's extra labels, nothing else",
+      );
+    }
+    const executor = new KubernetesExecutor(spec, {
+      api: fixture.api,
+      pollMs: 5,
+      credentialResolver: fixture.resolver,
+      credentialStore: fixture.store,
+    });
+    const handle = await executor.start(fixture.request, new AbortController().signal);
+    const result = await handle.collect();
+    assert.equal(result.status, "completed");
+    assert.equal(fixture.store.put.length, 1);
+    assert.deepEqual(
+      fixture.store.put[0]!.labels,
+      { ...identity, ...extra },
+      "the per-run credential Secret carries the same label set",
+    );
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("#252: the builder refuses a reserved key in operator pod labels — the hostile key itself", () => {
+  const fixture = makeFixture({ kind: "succeed", result: "ok" });
+  const hostile = [
+    "app.kubernetes.io/managed-by",
+    "app.kubernetes.io/name",
+    "app.kubernetes.io/instance",
+    "app.kubernetes.io/controller",
+    "helm.sh/chart",
+    "pr-reviewer.io/job-hash",
+    "pr-reviewer.io/run-hash",
+    "pr-reviewer.io/anything",
+  ];
+  try {
+    for (const key of hostile) {
+      const spec: KubernetesExecutorSpec = { ...fixture.spec, podLabels: { [key]: "whatever" } };
+      assert.throws(
+        () => buildReviewJobManifest(spec, fixture.request, { nowMs: Date.now() }),
+        (error: unknown) => error instanceof ExecutionRequestError && error.message.includes(key),
+        `the reserved key '${key}' must refuse the build`,
+      );
+    }
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
 });
 
 test("the pod template carries the operator's RuntimeClass pin only when the spec sets one (#1422)", () => {

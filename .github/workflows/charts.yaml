@@ -727,6 +727,61 @@ jobs:
             exit 1
           fi
 
+      - name: Render (custom pod labels)
+        run: |
+          set -euo pipefail
+          example=deploy/charts/pr-reviewer/examples/values-kubernetes-executor.yaml
+          # (a) The worker pod labels reach the controller as typed
+          # deployment defaults; profile-level whole-value inheritance is
+          # runtime behavior, not chart behavior.
+          helm template pr-reviewer deploy/charts/pr-reviewer \
+            -f "$example" \
+            --namespace pr-reviewer \
+            --set-json 'workerExecutor.podLabels={"team":"platform","app.example.com/tier":"review"}' \
+            > /var/tmp/render-worker-pod-labels.yaml
+          grep -A1 -- '- name: PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS' /var/tmp/render-worker-pod-labels.yaml \
+            | grep 'value:.*"podLabels":{"app.example.com/tier":"review","team":"platform"}' > /dev/null
+          # The empty state stays genuinely absent (chart convention).
+          if grep -A1 -- '- name: PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS' /var/tmp/render-kubernetes-executor.yaml \
+            | grep -q 'podLabels'; then
+            echo "the empty-state podLabels must stay absent from the defaults JSON" >&2
+            exit 1
+          fi
+          # (b) The controller passthrough renders onto the Deployment pod
+          # template, and the library's own selector labels stay.
+          helm template pr-reviewer deploy/charts/pr-reviewer \
+            -f "$example" \
+            --namespace pr-reviewer \
+            --set-json 'controller.defaultPodOptions.labels={"team":"platform"}' \
+            > /var/tmp/render-controller-pod-labels.yaml
+          awk '/^kind: Deployment$/,0' /var/tmp/render-controller-pod-labels.yaml \
+            > /var/tmp/render-controller-pod-labels-deployment.yaml
+          grep -q 'team: platform' /var/tmp/render-controller-pod-labels-deployment.yaml
+          grep -A4 'matchLabels:' /var/tmp/render-controller-pod-labels-deployment.yaml \
+            | grep 'app.kubernetes.io/name: pr-reviewer' > /dev/null
+          # (c) Fail closed: the reserved identity keys (the hostile keys
+          # themselves) and invalid grammar refuse the render on BOTH the
+          # worker and the controller surfaces — the library would
+          # otherwise let managed-by widen the worker-policy selection
+          # scope and silently drop name/instance overrides in the pod
+          # template (the README states the exact mechanism).
+          for spec in \
+            'workerExecutor.podLabels={"app.kubernetes.io/managed-by":"evil"}|is reserved' \
+            'workerExecutor.podLabels={"pr-reviewer.io/job-hash":"x"}|is reserved' \
+            'workerExecutor.podLabels={"Bad Key":"x"}|qualified label key' \
+            'workerExecutor.podLabels={"team":"a b"}|Kubernetes label value' \
+            'workerExecutor.podLabels={"k0":"v","k1":"v","k2":"v","k3":"v","k4":"v","k5":"v","k6":"v","k7":"v","k8":"v","k9":"v","k10":"v","k11":"v","k12":"v","k13":"v","k14":"v","k15":"v","k16":"v"}|at most 16 entries' \
+            'controller.defaultPodOptions.labels={"app.kubernetes.io/managed-by":"evil"}|is reserved' \
+            'controller.defaultPodOptions.annotations={"app.kubernetes.io/managed-by":"x"}|is reserved' \
+            'controller.controllers.main.pod.annotations={"helm.sh/chart":"x"}|is reserved'; do
+            IFS='|' read -r value message <<< "$spec"
+            if error="$(helm template pr-reviewer deploy/charts/pr-reviewer -f "$example" --namespace pr-reviewer --set-json "$value" 2>&1 >/dev/null)"; then
+              echo "reserved/invalid pod label rendered: $value" >&2
+              exit 1
+            fi
+            printf '%s' "$error" | grep "$message" > /dev/null
+          done
+
       - name: Render (uppercase controller.fullnameOverride #1807)
         run: |
           set -euo pipefail

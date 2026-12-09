@@ -288,6 +288,7 @@ test("executor profiles carry exactly one kind-matching backend spec (#733)", ()
       claim: "pr-reviewer-data",
       controllerRoot: "/var/lib/pr-reviewer",
     }],
+    podLabels: null,
   });
   assert.ok(Object.isFrozen(kubernetesOk.executorProfiles[0]!.kubernetes));
   assert.ok(Object.isFrozen(kubernetesOk.executorProfiles[0]!.kubernetes!.volumes));
@@ -556,6 +557,146 @@ test("the kubernetes spec's optional runtime-class-name is a DNS-1123 label pin 
       why,
     );
   }
+});
+
+test("the kubernetes spec's pod labels validate the label grammar, reserved keys, and the cap", () => {
+  const baseKubernetes = () => ({
+    image: "ghcr.io/acme/pr-reviewer-worker:1",
+    namespace: "review-workers",
+    "service-account": "pr-reviewer-worker",
+    "ttl-seconds-after-finished": 3_600,
+    resources: {
+      requests: { cpu: "500m", memory: "512Mi" },
+      limits: { cpu: "2", memory: "2Gi" },
+    },
+    volumes: [{
+      claim: "pr-reviewer-data",
+      "controller-root": "/var/lib/pr-reviewer",
+    }],
+  });
+  const withLabels = (labels: unknown) => validate({
+    ...baseInstance(),
+    "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), "pod-labels": labels } }],
+  }).executorProfiles[0]!.kubernetes!;
+  // Valid passthrough: the frozen map lands on the profile verbatim.
+  const labeled = withLabels({ team: "platform", "app.example.com/tier": "review" });
+  assert.deepEqual(labeled.podLabels, { team: "platform", "app.example.com/tier": "review" });
+  assert.ok(Object.isFrozen(labeled.podLabels));
+  // Absent is null (the current default posture); empty is null too — a
+  // present block wins WHOLE-VALUE at resolution, it never merges.
+  assert.equal(validate({ ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: baseKubernetes() }] }).executorProfiles[0]!.kubernetes!.podLabels, null);
+  assert.equal(withLabels({}).podLabels, null);
+  // The camelCase chart spelling is NOT the profile field: unknown-field
+  // rejection stays intact.
+  expectError(
+    { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), podLabels: { team: "x" } } }] },
+    "unsupported field 'podLabels'",
+  );
+  // Hostile VALUES fail closed: whitespace, punctuation, empty, non-string,
+  // over-cap.
+  for (const [value, fragment] of [
+    ["a b", "must be a Kubernetes label value"],
+    ["UPPER ok?", "must be a Kubernetes label value"],
+    ["ok?", "must be a Kubernetes label value"],
+    ["-lead", "must be a Kubernetes label value"],
+    ["trail-", "must be a Kubernetes label value"],
+    ["", "must be a non-empty string"],
+    [42, "must be a non-empty string"],
+    [null, "must be a non-empty string"],
+    ["a".repeat(64), "must be at most 63 characters"],
+  ] as const) {
+    expectError(
+      { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), "pod-labels": { team: value } } }] },
+      fragment,
+    );
+  }
+  // Hostile KEYS fail closed: grammar, length, reserved identity.
+  for (const [key, fragment] of [
+    ["Bad Key", "must be a qualified label key"],
+    ["-lead", "must be a qualified label key"],
+    ["trail-", "must be a qualified label key"],
+    ["UPPER/ok", "must be a qualified label key"],
+    ["a//b", "must be a qualified label key"],
+    [".lead", "must be a qualified label key"],
+    ["x".repeat(254), "must be at most 253 characters"],
+    [`example.com/${"a".repeat(64)}`, "name segment must be at most 63 characters"],
+  ] as const) {
+    expectError(
+      { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), "pod-labels": { [key]: "v" } } }] },
+      fragment,
+    );
+  }
+  // Every reserved key is refused at ANY value — including the identity
+  // labels themselves and the whole pr-reviewer.io/ prefix.
+  for (const key of [
+    "app.kubernetes.io/managed-by", "app.kubernetes.io/name", "app.kubernetes.io/instance",
+    "app.kubernetes.io/controller", "helm.sh/chart",
+    "pr-reviewer.io/job-hash", "pr-reviewer.io/run-hash", "pr-reviewer.io/anything",
+  ]) {
+    expectError(
+      { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), "pod-labels": { [key]: "v" } } }] },
+      "reserved for the product's own identity labels",
+    );
+  }
+  // The cap: 17 entries refuse, 16 pass.
+  const entries = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${i}`, "v"]));
+  expectError(
+    { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), "pod-labels": entries(17) } }] },
+    "must have at most 16 entries",
+  );
+  assert.ok(withLabels(entries(16)).podLabels !== null);
+});
+
+test("deployment defaults carry pod labels with the same grammar and resolve whole-value", () => {
+  const defaults = parseKubernetesDeploymentDefaults(JSON.stringify({
+    image: "ghcr.io/acme/worker:1",
+    ttlSecondsAfterFinished: 1800,
+    resources: { requests: { cpu: "500m", memory: "512Mi" }, limits: { cpu: "2", memory: "2Gi" } },
+    podLabels: { team: "platform" },
+  }));
+  assert.deepEqual(defaults.podLabels, { team: "platform" });
+  assert.ok(Object.isFrozen(defaults.podLabels));
+  assert.equal(parseKubernetesDeploymentDefaults("{}").podLabels, null);
+  for (const text of [
+    '{"podLabels":{"app.kubernetes.io/managed-by":"x"}}',
+    '{"podLabels":{"pr-reviewer.io/job-hash":"x"}}',
+    '{"podLabels":{"team":"a b"}}',
+    '{"podLabels":{"team":""}}',
+    '{"podLabels":{"Bad Key":"v"}}',
+    '{"podLabels":{"team":42}}',
+    '{"podLabels":[]}',
+    JSON.stringify({ podLabels: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, "v"])) }),
+  ]) {
+    assert.throws(() => parseKubernetesDeploymentDefaults(text), /Kubernetes deployment defaults/);
+  }
+  // Whole-value resolution: a present profile block wins outright (never
+  // merges), else the defaults, else null.
+  const profileOf = (labels: Record<string, string> | undefined) => validate({
+    ...baseInstance(),
+    "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: labels === undefined
+      ? {
+        image: "ghcr.io/acme/pr-reviewer-worker:1",
+        namespace: "review-workers",
+        "service-account": "pr-reviewer-worker",
+        "ttl-seconds-after-finished": 3_600,
+        resources: { requests: { cpu: "500m", memory: "512Mi" }, limits: { cpu: "2", memory: "2Gi" } },
+        volumes: [{ claim: "pr-reviewer-data", "controller-root": "/var/lib/pr-reviewer" }],
+      }
+      : {
+        image: "ghcr.io/acme/pr-reviewer-worker:1",
+        namespace: "review-workers",
+        "service-account": "pr-reviewer-worker",
+        "ttl-seconds-after-finished": 3_600,
+        resources: { requests: { cpu: "500m", memory: "512Mi" }, limits: { cpu: "2", memory: "2Gi" } },
+        volumes: [{ claim: "pr-reviewer-data", "controller-root": "/var/lib/pr-reviewer" }],
+        "pod-labels": labels,
+      } }],
+  }).executorProfiles[0]!.kubernetes!;
+  const otherDefaults = parseKubernetesDeploymentDefaults(JSON.stringify({ podLabels: { other: "defaults" } }));
+  assert.deepEqual(resolveKubernetesExecutorSpec(profileOf({ team: "profile" }), defaults, "k8s", null).podLabels, { team: "profile" });
+  assert.deepEqual(resolveKubernetesExecutorSpec(profileOf({ team: "profile" }), otherDefaults, "k8s", null).podLabels, { team: "profile" });
+  assert.deepEqual(resolveKubernetesExecutorSpec(profileOf(undefined), defaults, "k8s", null).podLabels, { team: "platform" });
+  assert.equal(resolveKubernetesExecutorSpec(profileOf(undefined), parseKubernetesDeploymentDefaults("{}"), "k8s", null).podLabels, null);
 });
 
 test("local executor specs are bounded single argv elements, not shell lines", () => {

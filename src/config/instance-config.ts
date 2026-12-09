@@ -197,6 +197,9 @@ export interface KubernetesExecutorProfileSpec {
     readonly limits: KubernetesResourcePair;
   } | null;
   readonly volumes: readonly KubernetesVolumeMapping[] | null;
+  /** Operator pod labels stamped on the worker Job, its pod template, and
+   * the per-run credential Secret; null when the profile declares none. */
+  readonly podLabels?: Readonly<Record<string, string>> | null;
   readonly runtimeClassName?: string;
 }
 
@@ -216,6 +219,10 @@ export interface KubernetesExecutorSpec {
   };
   /** 1..8 controller/pod shared-volume mappings. */
   readonly volumes: readonly KubernetesVolumeMapping[];
+  /** Operator pod labels, resolved WHOLE-VALUE (a present profile block
+   * wins outright; else the deployment defaults; else null — the current
+   * default posture). */
+  readonly podLabels?: Readonly<Record<string, string>> | null;
   /** Optional RuntimeClass pin (#1422): when set, the worker pod template
    * carries `runtimeClassName` so the pod runs under the operator's
    * sandboxed runtime (gVisor, Kata, …). An operator-trusted deployment
@@ -518,6 +525,35 @@ function validateOciImageSpec(value: unknown, path: string): OciImageSpec {
  * PVC names are built from. */
 const KUBERNETES_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
+/** A Kubernetes label VALUE (apimachinery IsLabelValue): alphanumerics
+ * with '-', '_', '.' between them, bounded to 63 chars. Empty is refused
+ * (fail closed) — never a silent 'no label'. */
+const KUBERNETES_LABEL_VALUE_RE = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
+const MAX_LABEL_VALUE_CHARS = 63;
+const MAX_LABEL_KEY_CHARS = 253;
+
+/** A Kubernetes label KEY (IsQualifiedName): an optional DNS-1123
+ * subdomain prefix plus a name segment. */
+const KUBERNETES_LABEL_KEY_RE = /^(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)\/)?[A-Za-z0-9](?:[A-Za-z0-9-._]*[A-Za-z0-9])?$/;
+
+/** Hard cap on operator-declared pod labels per surface (precedent:
+ * MAX_KUBERNETES_VOLUMES). */
+export const MAX_WORKER_POD_LABELS = 16;
+
+/** The product's own identity surface: reserved at EVERY operator label
+ * surface at ANY value — a collision would silently override or drop the
+ * identity the NetworkPolicy selector and the admission guardrails match
+ * on (the chart library would drop an overriding name/instance without a
+ * word). */
+export const RESERVED_LABEL_KEYS: readonly string[] = Object.freeze([
+  "app.kubernetes.io/managed-by",
+  "app.kubernetes.io/name",
+  "app.kubernetes.io/instance",
+  "app.kubernetes.io/controller",
+  "helm.sh/chart",
+]);
+export const RESERVED_LABEL_KEY_PREFIX = "pr-reviewer.io/";
+
 /** A k8s resource quantity the executor will accept: a plain number with
  * an optional standard suffix (cpu `m`, memory decimal/binary SI). */
 const KUBERNETES_QUANTITY_RE = /^[0-9]+(\.[0-9]+)?(m|k|M|G|Ki|Mi|Gi|Ti)?$/;
@@ -580,13 +616,49 @@ function validateKubernetesVolumeMappings(value: unknown, path: string, rootFiel
   return mappings;
 }
 
+function podLabelKeyAt(value: unknown, path: string): string {
+  const text = stringAt(value, path);
+  if (text.length > MAX_LABEL_KEY_CHARS) fail(path, `must be at most ${MAX_LABEL_KEY_CHARS} characters`);
+  if (!KUBERNETES_LABEL_KEY_RE.test(text)) fail(path, "must be a qualified label key (optional DNS-1123 subdomain prefix + name)");
+  const name = text.slice(text.lastIndexOf("/") + 1);
+  if (name.length > MAX_LABEL_VALUE_CHARS) fail(path, `name segment must be at most ${MAX_LABEL_VALUE_CHARS} characters`);
+  if (RESERVED_LABEL_KEYS.includes(text) || text.startsWith(RESERVED_LABEL_KEY_PREFIX)) {
+    fail(path, "is reserved for the product's own identity labels");
+  }
+  return text;
+}
+
+function podLabelValueAt(value: unknown, path: string): string {
+  const text = stringAt(value, path);
+  if (text.length > MAX_LABEL_VALUE_CHARS) fail(path, `must be at most ${MAX_LABEL_VALUE_CHARS} characters`);
+  if (!KUBERNETES_LABEL_VALUE_RE.test(text)) fail(path, "must be a Kubernetes label value");
+  return text;
+}
+
+/** Operator pod labels: bounded extra labels the executor stamps on the
+ * worker Job, its pod template, and the per-run Secret through ONE helper.
+ * Absent or empty is null — the current default posture; a present block
+ * wins WHOLE-VALUE at resolution (it never merges with the defaults). */
+function validatePodLabels(value: unknown, path: string): Readonly<Record<string, string>> | null {
+  if (value === undefined) return null;
+  const item = objectAt(value, path);
+  const entries = Object.entries(item);
+  if (entries.length > MAX_WORKER_POD_LABELS) fail(path, `must have at most ${MAX_WORKER_POD_LABELS} entries`);
+  if (entries.length === 0) return null;
+  const labels: Record<string, string> = {};
+  for (const [key, raw] of entries) {
+    labels[podLabelKeyAt(key, `${path}.${key}`)] = podLabelValueAt(raw, `${path}.${key}`);
+  }
+  return Object.freeze(labels);
+}
+
 function validateKubernetesExecutorSpec(value: unknown, path: string): KubernetesExecutorProfileSpec {
   const item = objectAt(value, path);
   // The closed key set is the whole point: a PodSpec fragment, host path,
   // node selector, toleration, or any other raw Kubernetes object has NO
   // field to land in — the executor builds the pod from fixed security
   // defaults plus exactly these operator facts.
-  rejectUnknown(item, ["image", "args", "namespace", "service-account", "ttl-seconds-after-finished", "resources", "volumes", "runtime-class-name"], path);
+  rejectUnknown(item, ["image", "args", "namespace", "service-account", "ttl-seconds-after-finished", "resources", "volumes", "runtime-class-name", "pod-labels"], path);
   let image: string | null = null;
   if (item.image !== undefined) {
     image = stringAt(item.image, `${path}.image`);
@@ -630,6 +702,7 @@ function validateKubernetesExecutorSpec(value: unknown, path: string): Kubernete
     ttlSecondsAfterFinished: ttl,
     resources,
     volumes: item.volumes === undefined ? null : validateKubernetesVolumeMappings(item.volumes, `${path}.volumes`),
+    podLabels: validatePodLabels(item["pod-labels"], `${path}.pod-labels`),
     ...(runtimeClassName === undefined ? {} : { runtimeClassName }),
   });
 }
@@ -651,10 +724,13 @@ export interface KubernetesDeploymentDefaults {
   readonly image: string | null;
   readonly ttlSecondsAfterFinished: number | null;
   readonly resources: KubernetesExecutorProfileSpec["resources"];
+  /** Deployment-default worker pod labels; inherited WHOLE-VALUE when a
+   * profile declares none. */
+  readonly podLabels?: Readonly<Record<string, string>> | null;
 }
 
 export function emptyKubernetesDeploymentDefaults(): KubernetesDeploymentDefaults {
-  return Object.freeze({ image: null, ttlSecondsAfterFinished: null, resources: null });
+  return Object.freeze({ image: null, ttlSecondsAfterFinished: null, resources: null, podLabels: null });
 }
 
 export function parseKubernetesDeploymentDefaults(text: string): KubernetesDeploymentDefaults {
@@ -669,7 +745,7 @@ export function parseKubernetesDeploymentDefaults(text: string): KubernetesDeplo
   }
   const path = "Kubernetes deployment defaults";
   const item = objectAt(parsed, path);
-  rejectUnknown(item, ["image", "ttlSecondsAfterFinished", "resources"], path);
+  rejectUnknown(item, ["image", "ttlSecondsAfterFinished", "resources", "podLabels"], path);
   let image: string | null = null;
   if (item.image !== undefined) {
     image = stringAt(item.image, `${path}.image`);
@@ -693,12 +769,14 @@ export function parseKubernetesDeploymentDefaults(text: string): KubernetesDeplo
     };
     resources = Object.freeze({ requests: pair(block.requests, "requests"), limits: pair(block.limits, "limits") });
   }
-  return Object.freeze({ image, ttlSecondsAfterFinished, resources });
+  return Object.freeze({ image, ttlSecondsAfterFinished, resources, podLabels: validatePodLabels(item.podLabels, `${path}.podLabels`) });
 }
 
 /** Resolve profile-inherited deployment facts. Explicit profile values win;
- * image/TTL/resources inherit deployment defaults, while volumes resolve
- * from the profile, then chart-derived shared mappings, or refuse. */
+ * image/TTL/resources inherit deployment defaults, pod labels inherit
+ * WHOLE-VALUE (a present profile block wins outright, never merges), and
+ * volumes resolve from the profile, then chart-derived shared mappings, or
+ * refuse. */
 export function resolveKubernetesExecutorSpec(
   spec: KubernetesExecutorProfileSpec,
   defaults: KubernetesDeploymentDefaults,
@@ -721,6 +799,7 @@ export function resolveKubernetesExecutorSpec(
     ttlSecondsAfterFinished: required(spec.ttlSecondsAfterFinished, defaults.ttlSecondsAfterFinished, "ttl-seconds-after-finished"),
     resources: required(spec.resources, defaults.resources, "resources"),
     volumes,
+    podLabels: spec.podLabels ?? defaults.podLabels ?? null,
   });
 }
 
