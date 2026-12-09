@@ -17,6 +17,7 @@ const deps: ControllerAdminDeps = {
   forceRereview: async () => ({ jobId: "job-1" }),
   cancelRun: async () => ({ cancelled: true }),
   audit: () => undefined,
+  sourceOfferUrl: () => "",
 };
 async function listening(token?: string, cap?: number) {
   const host = createAdminHost({ deps, ...(token === undefined ? {} : { token }), ...(cap === undefined ? {} : { maxBodyBytes: cap }) });

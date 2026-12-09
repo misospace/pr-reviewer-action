@@ -550,6 +550,19 @@ means nothing without the listener). The shell holds no data and needs
 no token; every value it shows comes from the bearer-protected
 `/admin/*` API. See `docs/architecture/operations-dashboard.md`.
 
+The #1911 AGPL §13 corresponding-source offer is configured through
+`controller.sourceOffer`: the URL remote users are offered the deployed
+version's complete corresponding source at. A modified deployment sets it
+to its OWN source (its fork); it must never point at unmodified upstream
+in place of the deployed version's source. Unset renders no offer env at
+all — the controller never invents an offer, and never substitutes
+upstream. When set, the chart renders `PR_REVIEWER_SOURCE_OFFER_URL`; the
+controller validates it fail closed at startup (http(s), no credentials,
+no query or fragment — a malformed or secret-bearing value refuses
+startup), and the validated offer renders prominently in the dashboard's
+"Corresponding source" panel and answers `GET /admin/source-offer`. See
+`docs/licensing.md`.
+
 ## Reaching the dashboard from outside the pod
 
 **Standard mode (preferred).** `dashboard.enabled: true` plus

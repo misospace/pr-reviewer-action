@@ -236,6 +236,13 @@ genuinely absent — an empty value is never emitted (unset is OFF) */}}
   value: "true"
 {{- end }}
 {{- end }}
+{{- if $v.sourceOffer }}
+{{/* #1911: the AGPL §13 corresponding-source offer. Rendered only when set —
+unset stays genuinely absent, so the controller never invents an offer and
+never substitutes unmodified upstream for the deployed version's source. */}}
+- name: PR_REVIEWER_SOURCE_OFFER_URL
+  value: {{ $v.sourceOffer | quote }}
+{{- end }}
 {{- if $v.checkpoints }}
 {{/* #1855 checkpoint recovery: same rule as the dashboard knob — the exact
 ON spelling src/controller/main.ts accepts, and OFF stays genuinely absent

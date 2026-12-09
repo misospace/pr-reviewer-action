@@ -10,6 +10,12 @@
 # it leaves the revision label empty — the label binds an image to a commit
 # only when the builder passes one.
 #
+# SOURCE_OFFER_URL (#1911) is the AGPL §13 corresponding-source offer carried
+# by org.opencontainers.image.source. It defaults to upstream — accurate for
+# unmodified builds of this repository. A MODIFIED deployment must rebuild with
+# --build-arg SOURCE_OFFER_URL pointing at its own corresponding source, so the
+# published label never advertises unmodified upstream as the deployed source.
+#
 # The runtime bundle is the single esbuild output `dist/index.js`
 # (`scripts/build-v3.mjs`, `bundle: true`, no externals): `pg` is bundled
 # in, so the runtime stages need NO node_modules.
@@ -59,8 +65,10 @@ RUN apt-get update \
 # from, for both targets (they inherit this stage). Declared after the apt
 # layer so a new commit never invalidates it.
 ARG GIT_REVISION=""
+# #1911: the AGPL §13 corresponding-source offer (see the header note).
+ARG SOURCE_OFFER_URL="https://github.com/misospace/pr-reviewer-action"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/misospace/pr-reviewer-action" \
+      org.opencontainers.image.source="${SOURCE_OFFER_URL}" \
       org.opencontainers.image.revision="${GIT_REVISION}"
 ENV NODE_ENV=production
 WORKDIR /app

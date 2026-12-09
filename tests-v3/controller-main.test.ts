@@ -466,6 +466,36 @@ test("invalid Kubernetes deployment defaults refuse startup before composition",
   }
 });
 
+test("an invalid source offer URL refuses startup before composition, and the diagnostic never echoes the value", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctl-source-offer-"));
+  const configPath = join(dir, "instance.yaml");
+  writeFileSync(configPath, MIN_INSTANCE_CONFIG, "utf8");
+  const env = baseEnv(configPath);
+  // Credential-bearing and query-carrying: both refused, and the refusal must
+  // not echo either fragment (the value is operator-supplied and may carry a secret).
+  env.PR_REVIEWER_SOURCE_OFFER_URL = "https://offer-token-XYZ123:pw@example.test/fork?token=abc";
+  let composed = false;
+  try {
+    const stderr = captureStderr();
+    stderr.attach();
+    try {
+      const code = await controllerMain([], env, { onReady: () => { composed = true; } });
+      assert.equal(code, 2);
+      const text = stderr.lines().join("");
+      assert.match(text, /PR_REVIEWER_SOURCE_OFFER_URL is invalid/);
+      assert.doesNotMatch(text, /offer-token-XYZ123/);
+      assert.doesNotMatch(text, /example\.test/);
+      assert.doesNotMatch(text, /token=abc/);
+    } finally {
+      stderr.detach();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    cleanupDirs(env);
+  }
+  assert.equal(composed, false, "nothing composed on a refused offer URL");
+});
+
 test("invalid Kubernetes shared volume mappings refuse startup before composition", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ctl-k8s-shared-volumes-"));
   const configPath = join(dir, "instance.yaml");

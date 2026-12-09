@@ -77,6 +77,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync } from "no
 import { isAbsolute, join } from "node:path";
 
 import { validateContract } from "../config/contract.js";
+import { validateSourceOfferUrl } from "../config/source-offer.js";
 import { V3_CONTRACT } from "../../.v3-generated/contract.generated.js";
 import {
   parseInstanceConfigText,
@@ -343,6 +344,10 @@ interface StartupConfig {
   /** #1855: `PR_REVIEWER_CHECKPOINTS` enables exact-head checkpoint
    * recovery on the daemon (off unless the flag says on). */
   readonly checkpoints: boolean;
+  /** #1911: the AGPL §13 corresponding-source offer URL, validated at the
+   * config boundary. "" means no offer is configured — nothing ever
+   * substitutes the upstream source for the deployed version's. */
+  readonly sourceOfferUrl: string;
 }
 
 function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): StartupConfig {
@@ -439,6 +444,18 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
       throw new StartupRefusal(errorMessage(error), 2);
     }
   }
+
+  // ── #1911: the AGPL §13 corresponding-source offer. Unset is legal — a
+  // deployment that configures no offer simply has none, and the upstream
+  // source is never substituted for the deployed version's. Any configured
+  // value is validated fail closed here: the offer is published (dashboard
+  // link, image label), so a malformed or secret-bearing URL is a refusal,
+  // and the diagnostic never echoes the value.
+  const sourceOfferCheck = validateSourceOfferUrl(env.PR_REVIEWER_SOURCE_OFFER_URL ?? "");
+  if (!sourceOfferCheck.ok) {
+    throw new StartupRefusal(`PR_REVIEWER_SOURCE_OFFER_URL is invalid: ${sourceOfferCheck.reason}`, 2);
+  }
+  const sourceOfferUrl = sourceOfferCheck.url;
 
   // ── ONE platform per instance: the daemon serves one forge platform.
   const kinds = new Set(instance.forges.map((forge) => forge.kind));
@@ -714,6 +731,7 @@ function resolveStartup(argv: readonly string[], env: NodeJS.ProcessEnv): Startu
       .filter((entry) => entry !== ""),
     modelCredentialMaterial,
     checkpoints,
+    sourceOfferUrl,
   };
 }
 
@@ -767,6 +785,8 @@ function createAdminDeps(deps: {
    * reported as configured, #1682). */
   readonly platform: "github" | "forgejo" | "gitea" | "gitlab";
   readonly auditPath: string;
+  /** #1911: the AGPL §13 corresponding-source offer URL ("" = unconfigured). */
+  readonly sourceOfferUrl: string;
 }): ControllerAdminDeps {
   const audit = (line: string): void => {
     try {
@@ -943,6 +963,9 @@ function createAdminDeps(deps: {
         ...(event.reason === undefined ? {} : { reason: event.reason }),
       }));
     },
+    // #1911: the §13 offer is startup-validated config, not daemon state —
+    // the route reads it straight from the composed config.
+    sourceOfferUrl: () => deps.sourceOfferUrl,
   };
 }
 
@@ -1741,6 +1764,7 @@ export async function controllerMain(
           instance: startup.instance,
           platform: startup.platform,
           auditPath,
+          sourceOfferUrl: startup.sourceOfferUrl,
         }),
         ...(startup.admin.token ? { token: startup.admin.token } : {}),
         auth: startup.admin.auth,
@@ -1780,6 +1804,7 @@ export async function controllerMain(
       ` admin=${startup.admin === null ? "off" : String(startup.admin.port)}` +
       ` auth=${startup.admin === null ? "off" : startup.admin.auth.mode}` +
       ` dashboard=${startup.admin !== null && startup.admin.dashboard ? "on" : "off"}` +
+      ` sourceOffer=${startup.sourceOfferUrl === "" ? "off" : "on"}` +
       ` reconcile=${startup.reconcile === null ? "off" : String(startup.reconcile.intervalMs)}\n`,
   );
 
