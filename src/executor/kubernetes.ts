@@ -5,8 +5,8 @@
  * The executor is an ADAPTER, not an engine assumption: the pod is built
  * exclusively from fixed security defaults plus the operator spec's
  * deployment facts (image, namespace, service account, TTL, resources,
- * volume mappings). Repository config selects the profile NAME and can
- * never reach any PodSpec field — there is no field anywhere in the
+ * volume mappings, pod labels). Repository config selects the profile
+ * NAME and can never reach any PodSpec field — there is no field anywhere in the
  * request contract, the worker-image contract, or this spec for raw
  * Kubernetes objects, and the schema cannot even express a hostPath.
  *
@@ -118,7 +118,11 @@ import {
   type Executor,
 } from "./types.js";
 import { EXECUTION_REQUEST_ENV_KEY, EXECUTION_RESULT_ENV_KEY } from "./local.js";
-import type { KubernetesExecutorSpec } from "../config/instance-config.js";
+import {
+  RESERVED_LABEL_KEYS,
+  RESERVED_LABEL_KEY_PREFIX,
+  type KubernetesExecutorSpec,
+} from "../config/instance-config.js";
 import {
   UNSPECIFIED_REFUSAL_CODE,
   isClosedRefusalCode,
@@ -200,6 +204,22 @@ function identityLabels(request: ExecutionRequest): Readonly<Record<string, stri
     [LABEL_JOB_HASH]: hashLabel(request.jobId),
     [LABEL_RUN_HASH]: hashLabel(request.runId),
   });
+}
+
+/** One stamping surface for the Job, its pod template, and the per-run Secret.
+ * The reserved-key refusal is defense-in-depth: the builder is the security boundary. */
+function workerObjectLabels(
+  request: ExecutionRequest,
+  extra: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  for (const key of Object.keys(extra)) {
+    if (RESERVED_LABEL_KEYS.includes(key) || key.startsWith(RESERVED_LABEL_KEY_PREFIX)) {
+      throw new ExecutionRequestError(
+        `pod label '${key}' is reserved for the product's own identity labels`,
+      );
+    }
+  }
+  return Object.freeze({ ...identityLabels(request), ...extra });
 }
 
 // The credential-env derivation (prefix + grammar + fail-closed check)
@@ -668,11 +688,7 @@ export function buildReviewJobManifest(
     { name: EXECUTION_RESULT_ENV_KEY, value: request.resultPath },
   ];
   if (request.credentials.length > 0) {
-    // One ephemeral Secret per run, named after the correlation identity
-    // — never after a credential reference (opaque broker handles are
-    // valid under EXECUTION_CREDENTIAL_REF_RE without being nameable
-    // objects; `start` projects the resolved material into this Secret
-    // before the Job is created and deletes it when the run settles).
+    // One ephemeral Secret per run, named after the correlation identity.
     const credentialSecretName = kubernetesCredentialSecretName(request.runId);
     const seenNames = new Set<string>();
     for (const credential of request.credentials) {
@@ -695,14 +711,15 @@ export function buildReviewJobManifest(
       });
     }
   }
+  const podLabels = workerObjectLabels(request, spec.podLabels ?? {});
   const manifest: KubernetesJobManifest = {
     name: kubernetesJobName(request.runId),
     namespace: spec.namespace,
-    labels: identityLabels(request),
-    // The pod template carries the same identity labels: the policy
-    // selector must match the POD, and the correlation hashes stay
-    // reachable on the pods an operator inspects.
-    podTemplateLabels: identityLabels(request),
+    labels: podLabels,
+    // The pod template carries the same labels: the policy selector must
+    // match the POD, and the correlation hashes stay reachable on the
+    // pods an operator inspects.
+    podTemplateLabels: podLabels,
     ttlSecondsAfterFinished: spec.ttlSecondsAfterFinished,
     backoffLimit: 0,
     activeDeadlineSeconds: Math.max(1, Math.ceil((request.deadlineAtMs - opts.nowMs) / 1000)),
@@ -1816,9 +1833,8 @@ export class KubernetesExecutor implements Executor {
       await store.putSecret(Object.freeze({
         name: kubernetesCredentialSecretName(request.runId),
         namespace: this.spec.namespace,
-        // Hashed correlation labels only — the same discipline as the
-        // Job manifest: no raw run/job identity in cluster metadata.
-        labels: identityLabels(request),
+        // The same stamping surface as the Job manifest.
+        labels: workerObjectLabels(request, this.spec.podLabels ?? {}),
         // The OWNING Job, named by the executor: the store
         // implementation binds the Secret to that Job WHEN the Job
         // appears (the executor creates it right after this

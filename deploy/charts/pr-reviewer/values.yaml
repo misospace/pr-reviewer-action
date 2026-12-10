@@ -284,6 +284,9 @@ controller:
 
   # ── bjw-s common passthrough (rendered for the controller) ──
 
+  # Guarded operator label surfaces for controller pods and their
+  # selector; full rules: docs/self-hosted-deployment.md ("Custom pod
+  # labels").
   defaultPodOptions:
     automountServiceAccountToken: false
     terminationGracePeriodSeconds: 60
@@ -421,6 +424,9 @@ workerExecutor:
       cpu: "2"
       memory: 2Gi
   ttlSecondsAfterFinished: 1800
+  # Extra worker pod labels; guard rules: docs/self-hosted-deployment.md
+  # ("Custom pod labels").
+  podLabels: {}
   # Additional, non-standard PVCs for worker Jobs. The standard shared
   # runs and workspace-cache claims derive from controller.persistence;
   # Kubernetes mode passes their claim/root mappings to the controller for

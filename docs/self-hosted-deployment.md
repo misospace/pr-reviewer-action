@@ -381,6 +381,60 @@ The chart's defaults reproduce the hardening properties the issue asks for:
 - separate webhook and admin listeners, never one shared surface;
 - a JSON Schema that validates values (`helm lint` enforces it).
 
+### Custom pod labels
+
+Operators opt their pr-reviewer pods into their own cluster machinery
+(NetworkPolicy `podSelector`s, cluster tooling, cost attribution) with
+extra labels, without touching the product's identity labels:
+
+- **Controller pods**: the bjw-s common passthrough — the render guard
+  covers every surface that can reach controller pods or their selector:
+  `controller.defaultPodOptions.labels`/`.annotations`,
+  `controller.controllers.<name>.extraSelectorLabels` (selector labels:
+  they win in the pod template and the immutable Deployment selector),
+  object-level `controller.controllers.<name>.labels`/`.annotations`,
+  and `controller.controllers.<name>.pod.labels`/`.annotations`; reserved
+  keys are refused there. Component-level sub-resource metadata
+  (service/ingress/configMaps/persistence/serviceAccount/route/
+  serviceMonitor/secrets/externalSecrets labels/annotations) and
+  `global.propagateGlobalMetadataToPods` remain library-owned and
+  unguarded — nothing selects those non-Pod objects by the product's
+  identity labels.
+- **Worker pods**: `workerExecutor.podLabels` (chart), or per-profile
+  `pod-labels` in a raw instance config. The labels are stamped on the
+  worker Job's `metadata.labels`, its pod template, AND the per-run
+  credential Secret, so any of the three can select a worker.
+
+The rules are fail-closed on every surface: the Kubernetes label
+key/value grammar, at most 16 entries, and the reserved keys are refused
+(the chart at render time, the runtime validator in the instance
+config). The reserved keys are the product's identity keys —
+`app.kubernetes.io/managed-by`, `app.kubernetes.io/name`,
+`app.kubernetes.io/instance`, `app.kubernetes.io/controller`,
+`helm.sh/chart`, and anything under `pr-reviewer.io/` — plus the four
+Job identity keys: `job-name`, `controller-uid`,
+`batch.kubernetes.io/job-name`, and
+`batch.kubernetes.io/controller-uid`. The API server stamps the Job
+identity keys onto `spec.template.metadata.labels` when it creates the
+Job. An operator value that conflicts with a generated value makes the
+API server reject the Job. An empty label value is valid: the Kubernetes
+grammar accepts it, and the guards still check the string type and the
+63-character cap. One deliberate exception: the annotation surfaces
+enforce the KEY grammar, the reserved keys, and the cap — not the value
+grammar (annotation values are arbitrary strings). Inheritance is
+whole-value: a profile that declares `pod-labels` wins outright over the
+chart's `workerExecutor.podLabels`; otherwise the deployment defaults
+apply — an explicitly EMPTY `pod-labels: {}` block resolves to none and
+inherits the defaults rather than clearing them.
+
+Custom labels COMPOSE with the worker NetworkPolicy selector, never
+replace it: `app.kubernetes.io/managed-by: pr-reviewer-action` (plus the
+two correlation hashes) is always present on every worker object, and
+the admission policies enforce those identity labels as PRESENCE only —
+the label set is open, so extra labels never violate a policy.
+Global-metadata propagation (`global.propagateGlobalMetadataToPods`)
+remains library-owned and outside the chart's guard.
+
 ### Kubernetes API egress for Kubernetes-executor mode (#1714)
 
 When `networkPolicy.enabled` is on and `workerExecutor.mode` is

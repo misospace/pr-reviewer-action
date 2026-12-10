@@ -1209,11 +1209,18 @@ test("worker deployment defaults are chart-owned and emitted only in Kubernetes 
   assert.match(helpers, /\.Chart\.AppVersion/);
   assert.match(helpers, /worker-deployment-defaults/);
   const defaultsHelper = /\{\{- define "pr-reviewer\.worker-deployment-defaults" -\}\}([\s\S]*?)\{\{- end -\}\}/.exec(helpers)?.[1] ?? "";
-  // The emitted key set must be EXACTLY the runtime's accepted grammar: an
-  // added key would brick every controller startup with 'unsupported field'.
-  const dictBody = /\bdict\s+([^|]+)\|?\s*toJson/.exec(defaultsHelper)?.[1] ?? "";
-  const emittedKeys = [...dictBody.matchAll(/"([A-Za-z]+)"\s+(?:\(|\$worker\.)/g)].map((m) => m[1]).sort();
+  // The unconditional key set must be EXACTLY the runtime's accepted
+  // grammar: an added key would brick every controller startup with
+  // 'unsupported field'. podLabels joins the set ONLY when non-empty (the
+  // off-state key is genuinely absent), asserted right below.
+  const dictLine = /dict "image"[^\n]*/.exec(defaultsHelper)?.[0] ?? "";
+  const emittedKeys = [...dictLine.matchAll(/"([A-Za-z]+)"\s+(?:\(|\$worker\.)/g)].map((m) => m[1]).sort();
   assert.deepEqual(emittedKeys, ["image", "resources", "ttlSecondsAfterFinished"]);
+  assert.match(
+    defaultsHelper,
+    /if not \(empty \$podLabels\)[\s\S]*set \$defaults "podLabels" \$podLabels/,
+    "an empty podLabels block must never serialize",
+  );
   assert.match(read("src/controller/main.ts"), /PR_REVIEWER_KUBERNETES_DEPLOYMENT_DEFAULTS/);
   assert.match(helpers, /PR_REVIEWER_KUBERNETES_SHARED_VOLUMES/);
   assert.match(helpers, /"controllerRoot" \$mapping\.controllerRoot/);
@@ -1276,6 +1283,17 @@ test("chart deployment-default JSON matches the runtime grammar, including diges
     () => parseKubernetesDeploymentDefaults(JSON.stringify({ ttl_seconds_after_finished: 1800 })),
     /unsupported field 'ttl_seconds_after_finished'/,
   );
+  // podLabels round-trips through the runtime parser; the off-state key stays absent.
+  assert.deepEqual(
+    parseKubernetesDeploymentDefaults(JSON.stringify({
+      image: imageFor(undefined),
+      ttlSecondsAfterFinished: worker.ttlSecondsAfterFinished,
+      resources: worker.resources,
+      podLabels: { team: "platform" },
+    })).podLabels,
+    { team: "platform" },
+  );
+  assert.equal(parseKubernetesDeploymentDefaults(defaultsJson()).podLabels, null);
 });
 
 test("values.schema.json is structurally valid with fail-closed top level", () => {
@@ -1285,15 +1303,72 @@ test("values.schema.json is structurally valid with fail-closed top level", () =
   const properties = schema.properties as Record<string, Record<string, unknown>>;
   const workerExecutor = properties.workerExecutor!;
   assert.deepEqual(workerExecutor.required, ["mode"]);
-  const workerExecutorProps = workerExecutor.properties as Record<string, { enum?: unknown; properties?: Record<string, unknown>; description?: string }>;
+  assert.equal(workerExecutor.additionalProperties, false, "workerExecutor stays closed: podLabels is an explicit field");
+  const workerExecutorProps = workerExecutor.properties as Record<string, { enum?: unknown; properties?: Record<string, unknown>; description?: string; type?: string; additionalProperties?: unknown }>;
   assert.deepEqual(workerExecutorProps.mode!.enum, ["disabled", "kubernetes"]);
   const image = workerExecutorProps.image!.properties as Record<string, unknown>;
   assert.ok("digest" in image);
-  const values = parse(read("deploy/charts/pr-reviewer/values.yaml")) as { workerExecutor: { image: { repository: string } } };
+  // workerExecutor.podLabels: string-valued map, the render-time guard
+  // owns the grammar/reserved-key/cap enforcement.
+  assert.equal(workerExecutorProps.podLabels!.type, "object");
+  assert.deepEqual(workerExecutorProps.podLabels!.additionalProperties, { type: "string", maxLength: 63 });
+  const values = parse(read("deploy/charts/pr-reviewer/values.yaml")) as { workerExecutor: { image: { repository: string }; podLabels?: unknown } };
   assert.equal(values.workerExecutor.image.repository, "ghcr.io/misospace/pr-reviewer-worker");
+  assert.deepEqual(values.workerExecutor.podLabels, {}, "the off-state podLabels ships inert");
   // The bjw-s passthrough sections under controller stay permissive.
   assert.equal((properties.controller as Record<string, unknown>).additionalProperties, true);
   assert.equal((properties.global as Record<string, unknown>).additionalProperties, true);
+});
+
+test("every operator label surface is guarded at render time (reserved keys and grammar)", () => {
+  const helpers = read("deploy/charts/pr-reviewer/templates/_helpers.tpl");
+  // The guard mirrors the runtime grammars and refuses the hostile keys
+  // themselves on ALL operator label surfaces — the library passes these
+  // through verbatim, so the render is the only fence for them.
+  assert.match(helpers, /is reserved for the product's own identity labels/);
+  assert.match(helpers, /must be a qualified label key/);
+  assert.match(helpers, /must be a Kubernetes label value/);
+  assert.match(helpers, /must have at most 16 entries/);
+  for (const path of [
+    "workerExecutor.podLabels",
+    "controller.defaultPodOptions.labels",
+    "controller.defaultPodOptions.annotations",
+    "controller.controllers.%s.extraSelectorLabels",
+    "controller.controllers.%s.labels",
+    "controller.controllers.%s.annotations",
+    "controller.controllers.%s.pod.labels",
+    "controller.controllers.%s.pod.annotations",
+  ]) {
+    assert.ok(helpers.includes(path), `the guard must cover ${path}`);
+  }
+  // The reserved set matches the runtime's (RESERVED_LABEL_KEYS plus the
+  // pr-reviewer.io/ prefix rule).
+  for (const key of [
+    "app.kubernetes.io/managed-by", "app.kubernetes.io/name", "app.kubernetes.io/instance",
+    "app.kubernetes.io/controller", "helm.sh/chart",
+    "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name",
+    "controller-uid", "job-name",
+  ]) {
+    assert.ok(helpers.includes(`"${key}"`), `the guard must reserve ${key}`);
+  }
+  assert.ok(helpers.includes('"pr-reviewer.io/"'));
+  // CI renders the passthrough ON and both refusal directions.
+  const workflow = read(".github/workflows/charts.yaml");
+  assert.match(workflow, /workerExecutor\.podLabels=\{"team":"platform"/);
+  assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"team":"platform"\}/);
+  assert.match(workflow, /reserved\/invalid pod label rendered/);
+  // The refusal battery covers the selector-merge and object-metadata
+  // surfaces too (the audit's bypass classes).
+  assert.match(workflow, /controller\.controllers\.main\.extraSelectorLabels=\{"app\.kubernetes\.io\/managed-by":"evil"\}\|is reserved'/);
+  assert.match(workflow, /controller\.controllers\.main\.extraSelectorLabels=\{"Bad Key":"x"\}\|qualified label key'/);
+  assert.match(workflow, /controller\.controllers\.main\.labels=\{"app\.kubernetes\.io\/managed-by":"evil"\}\|is reserved'/);
+  assert.match(workflow, /controller\.controllers\.main\.annotations=\{"app\.kubernetes\.io\/managed-by":"x"\}\|is reserved'/);
+  // The Job identity keys refuse on both the worker and the controller surface.
+  assert.match(workflow, /workerExecutor\.podLabels=\{"job-name":"x"\}\|is reserved'/);
+  assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"controller-uid":"x"\}\|is reserved'/);
+  // An empty value is a valid label value: both surfaces render it.
+  assert.match(workflow, /workerExecutor\.podLabels=\{"team":""\}/);
+  assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"team":""\}/);
 });
 
 test("#1709: worker model-endpoint egress exception is worker-only and fail-closed", () => {
