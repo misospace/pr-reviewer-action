@@ -3264,14 +3264,15 @@ test("#1971: every chart workflow pins setup-helm to one exact Helm version", ()
   // charts.yaml installed Helm with no `with: version`, so chart lint/render CI
   // ran whatever azure/setup-helm resolved by default while publish-chart.yaml
   // pinned an exact CLI — and no guard noticed. One version-agnostic rule now
-  // covers every setup-helm step across both chart workflows: an exact
-  // vMAJOR.MINOR.PATCH, and they all agree. The rule stays literal-free so a
-  // concrete bump needs no test edit, but an unpinned or diverging step fails.
+  // covers every setup-helm step: an exact vMAJOR.MINOR.PATCH, and they all
+  // agree. The rule stays literal-free so a concrete bump needs no test edit,
+  // but an unpinned or diverging step fails. Coverage is discovered from the
+  // workflow tree rather than a fixed file list, so a future chart workflow that
+  // adds a setup-helm step is guarded without editing this test.
   const byFile: Record<string, string[]> = {};
-  for (const file of [
-    ".github/workflows/charts.yaml",
-    ".github/workflows/publish-chart.yaml",
-  ]) {
+  for (const entry of readdirSync(".github/workflows")) {
+    if (!/\.ya?ml$/.test(entry)) continue;
+    const file = join(".github/workflows", entry);
     const doc = parse(read(file)) as {
       jobs: Record<string, { steps?: { uses?: string; with?: Record<string, unknown> }[] }>;
     };
@@ -3294,10 +3295,10 @@ test("#1971: every chart workflow pins setup-helm to one exact Helm version", ()
         versions.push(String(version));
       }
     }
-    assert.ok(versions.length >= 1, `${file} must set up Helm`);
-    byFile[file] = versions;
+    if (versions.length > 0) byFile[file] = versions;
   }
   const pins = Object.values(byFile).flat();
+  assert.ok(pins.length >= 1, "at least one workflow must set up Helm");
   assert.equal(
     new Set(pins).size,
     1,
