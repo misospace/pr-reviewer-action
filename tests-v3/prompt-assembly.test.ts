@@ -516,6 +516,12 @@ test("#812: the superseded-discussion rule appends once discussion sections exis
     const state = applySupersededDiscussionFragment(applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws), ws);
     assert.ok(state.systemPrompt.includes(guidance));
   });
+  // #1974: a corpus carrying only resolved prior-finding leads counts too.
+  withWorkspace({ "review-thread-leads.md": "# Resolved Prior Findings (Investigation Leads)\n" }, (dir) => {
+    const ws = workspaceAt(dir);
+    const state = applySupersededDiscussionFragment(applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws), ws);
+    assert.ok(state.systemPrompt.includes(guidance));
+  });
   // No discussion sections: no rule.
   withWorkspace({}, (dir) => {
     const ws = workspaceAt(dir);
