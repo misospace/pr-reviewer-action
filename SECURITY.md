@@ -2,6 +2,21 @@
 
 This action reviews pull requests with an LLM and optional auxiliary tooling. The workflow may execute against untrusted pull request content, so all enrichment features are treated as high-risk by default.
 
+## Reporting a vulnerability
+
+Report suspected security vulnerabilities privately through **GitHub Private
+Vulnerability Reporting**, which is enabled for this repository: open the
+repository's **Security** tab and choose **Report a vulnerability**.
+
+Do not open a public issue, discussion, or pull request with exploit details,
+and do not disclose details publicly until a coordinated disclosure date has
+been agreed where practical.
+
+Reports are acknowledged within **3 business days** and receive an initial
+triage or status response within **7 business days**. Remediation and
+disclosure are coordinated privately with the reporter. Resolution time
+depends on severity and complexity, so no fixed patch deadline is promised.
+
 ## Threat Model
 
 - Prompt injection inside PR content, linked issues, linked sources, or fetched metadata
