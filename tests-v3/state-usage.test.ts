@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  aggregateUsageRows,
   InMemoryControlPlaneStore,
   hasCostBasis,
   seedControlPlaneStore,
@@ -121,6 +122,52 @@ test("mixed cost provenance aggregates as mixed, never as a single source", asyn
   const aggregate = (await store.aggregateUsage());
   assert.equal(aggregate.totals.costMicros, 500);
   assert.equal(aggregate.totals.costProvenance, "mixed");
+});
+
+test("#1960: a single (route, role) bucket mixing provenance reports mixed, not one entry's source", () => {
+  // The admin run-detail used to rebuild the per-(route, role) rows with
+  // its own overwrite, so a run that retried the primary route under two
+  // provenances (provider price, then a price-less fallback) reported the
+  // LAST entry's provenance for the summed cost. The shared derivation
+  // must report the bucket as "mixed".
+  const rows = aggregateUsageRows([
+    makeUsage("r1", "run-1", { costProvenance: "provider-reported", costMicros: 500 }),
+    makeUsage("r2", "run-1", { costProvenance: "unknown", costMicros: 0 }),
+  ]);
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0]!.route, rows[0]!.role], ["primary-profile", "primary"]);
+  assert.equal(rows[0]!.requestCount, 2);
+  assert.equal(rows[0]!.costMicros, 500);
+  assert.equal(rows[0]!.costProvenance, "mixed");
+});
+
+test("#1960: a single (route, role) bucket of one provenance keeps that provenance", () => {
+  const rows = aggregateUsageRows([
+    makeUsage("r1", "run-1", { costProvenance: "provider-reported", costMicros: 500 }),
+    makeUsage("r2", "run-1", { costProvenance: "provider-reported", costMicros: 300 }),
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.costMicros, 800);
+  assert.equal(rows[0]!.costProvenance, "provider-reported");
+});
+
+test("#1960: the admin run-detail rows and the store aggregate share one derivation", async () => {
+  const store = new InMemoryControlPlaneStore();
+  await store.apply([
+    { kind: "record-usage", entry: makeUsage("r1", "run-1", { costProvenance: "provider-reported", costMicros: 500 }) },
+    { kind: "record-usage", entry: makeUsage("r2", "run-1", { costProvenance: "unknown", costMicros: 0 }) },
+    { kind: "record-usage", entry: makeUsage("r3", "run-1", { role: "judge", costProvenance: "unknown", costMicros: 0 }) },
+    { kind: "record-usage", entry: makeUsage("r4", "run-2", { costProvenance: "configured-estimate", costMicros: 7 }) },
+  ]);
+  const allUsage = (await store.exportState()).usage;
+  // The store's aggregate rows ARE the shared derivation over every entry.
+  assert.deepEqual((await store.aggregateUsage()).rows, aggregateUsageRows(allUsage));
+  // The admin path slices usage to one run, then groups with the SAME function.
+  const adminRows = aggregateUsageRows(allUsage.filter((e) => e.runId === "run-1"));
+  const primary = adminRows.find((r) => r.role === "primary")!;
+  assert.equal(primary.costProvenance, "mixed");
+  assert.equal(primary.costMicros, 500);
+  assert.equal(primary.requestCount, 2);
 });
 
 test("unknown-price models record usage with cost unknown/zero — never fabricated", async () => {

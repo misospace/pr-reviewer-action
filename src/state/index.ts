@@ -73,6 +73,7 @@ export type {
   UsageAggregateRow,
 } from "./store.js";
 export {
+  aggregateUsageRows,
   checkpointContentEqual,
   checkpointWriteFence,
   InMemoryControlPlaneStore,
