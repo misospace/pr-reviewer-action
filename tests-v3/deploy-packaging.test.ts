@@ -3158,9 +3158,17 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   // ── Helm battery: pinned Helm (the version CI's charts.yaml class of
   // validation and the org's chart workflows use), dependency build, lint,
   // package — and the packaged artifact must be the validated version.
+  // #1971: the pin is checked by SHAPE and AGREEMENT, never a frozen version
+  // literal — a concrete bump stays green until the pins diverge, and the
+  // shared exact-pin rule across every chart workflow lives in the #1971 guard.
   const helmSetup = publish.steps.find((step) => step.uses?.includes("azure/setup-helm"));
   assert.ok(helmSetup, "the publish job must set up pinned Helm");
-  assert.equal((helmSetup.with ?? {})["version"], "v4.3.2");
+  const publishHelmVersion = (helmSetup.with ?? {})["version"];
+  assert.match(
+    String(publishHelmVersion ?? ""),
+    /^v\d+\.\d+\.\d+$/,
+    "the publish job must pin the Helm CLI to an exact vMAJOR.MINOR.PATCH",
+  );
   assert.match(workflow, /helm dependency build deploy\/charts\/pr-reviewer/);
   assert.match(workflow, /helm lint/);
   assert.match(workflow, /helm package deploy\/charts\/pr-reviewer/);
@@ -3173,7 +3181,7 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   assert.ok(validateHelmSetup, "the validation job must set up pinned Helm");
   assert.equal(
     (validateHelmSetup.with ?? {})["version"],
-    "v4.3.2",
+    publishHelmVersion,
     "PR validation runs the same pinned Helm as publishing",
   );
 
@@ -3250,6 +3258,53 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   assert.notEqual(summaryBlock, "", "a brace block must be redirected into GITHUB_STEP_SUMMARY");
   assert.match(summaryBlock, /oci:\/\/ghcr\.io\/\$\{GHCR_OWNER\}\/charts\/pr-reviewer:\$\{CHART_VERSION\}/);
   assert.match(summaryBlock, /helm install pr-reviewer/, "the summary carries the install command");
+});
+
+test("#1971: every chart workflow pins setup-helm to one exact Helm version", () => {
+  // charts.yaml installed Helm with no `with: version`, so chart lint/render CI
+  // ran whatever azure/setup-helm resolved by default while publish-chart.yaml
+  // pinned an exact CLI — and no guard noticed. One version-agnostic rule now
+  // covers every setup-helm step: an exact vMAJOR.MINOR.PATCH, and they all
+  // agree. The rule stays literal-free so a concrete bump needs no test edit,
+  // but an unpinned or diverging step fails. Coverage is discovered from the
+  // workflow tree rather than a fixed file list, so a future chart workflow that
+  // adds a setup-helm step is guarded without editing this test.
+  const byFile: Record<string, string[]> = {};
+  for (const entry of readdirSync(".github/workflows")) {
+    if (!/\.ya?ml$/.test(entry)) continue;
+    const file = join(".github/workflows", entry);
+    const doc = parse(read(file)) as {
+      jobs: Record<string, { steps?: { uses?: string; with?: Record<string, unknown> }[] }>;
+    };
+    const versions: string[] = [];
+    for (const job of Object.values(doc.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.includes("azure/setup-helm")) continue;
+        const version = (step.with ?? {})["version"];
+        assert.equal(
+          typeof version,
+          "string",
+          `${file}: every azure/setup-helm step must pin the Helm CLI with an exact ` +
+            `"with: version", found ${JSON.stringify(version)}`,
+        );
+        assert.match(
+          String(version),
+          /^v\d+\.\d+\.\d+$/,
+          `${file}: the Helm pin "${version}" must be an exact vMAJOR.MINOR.PATCH`,
+        );
+        versions.push(String(version));
+      }
+    }
+    if (versions.length > 0) byFile[file] = versions;
+  }
+  const pins = Object.values(byFile).flat();
+  assert.ok(pins.length >= 1, "at least one workflow must set up Helm");
+  assert.equal(
+    new Set(pins).size,
+    1,
+    "every setup-helm step across the chart workflows must pin the same Helm " +
+      `version; got ${JSON.stringify(byFile)}`,
+  );
 });
 
 test("#1708 chart OCI coordinates are documented for release and dev paths", () => {
