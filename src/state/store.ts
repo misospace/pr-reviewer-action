@@ -560,10 +560,11 @@ function aggregateProvenance(
 }
 
 /** Group usage entries into per-(route, role) aggregate rows, sorted by
- * route then role. This is the ONE row derivation: the store's own
- * `aggregateUsage` rows and the admin run-detail usage slice both come
- * from here, so a bucket that mixes cost provenances reports `"mixed"`
- * wherever a scope is summed — never one entry's source. */
+ * route then role. The in-memory store's `aggregateUsage` rows and the
+ * admin run-detail usage slice share this derivation, so a bucket that
+ * mixes cost provenances reports `"mixed"` wherever a scope is summed —
+ * never one entry's source. The Postgres store derives the same rows in
+ * SQL under the same rule. */
 export function aggregateUsageRows(entries: readonly UsageRecord[]): UsageAggregateRow[] {
   const grouped = new Map<string, Map<string, UsageRecord[]>>();
   for (const entry of entries) {
