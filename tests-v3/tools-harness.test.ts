@@ -2054,13 +2054,12 @@ test("planner leads with PR metadata and linked issues and lists what it already
 });
 
 test("#1974: the first planning turn carries prior-review findings beside the linked criteria", () => {
-  // #1966 shape: a re-review whose delta is unrelated must still see the prior
-  // findings it has to settle. The planner's first turn carries the corpus's
+  // A re-review whose delta is unrelated must still see the prior findings it
+  // has to settle: the planner's first turn carries the corpus's
   // prior-finding sections (unresolved threads, outstanding human change
   // requests) next to the linked-issue acceptance criteria, so the preamble's
-  // settle-prior-findings-first order is actionable during the loop — not only
-  // at the verdict turn. Prior findings stay untrusted leads: they are rendered
-  // as corpus evidence, never as instructions.
+  // settle-prior-findings-first order is actionable during the loop. Prior
+  // findings stay untrusted leads: corpus evidence, never instructions.
   const { root, deps } = workspace();
   fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), [
     "# Linked Issue Context",
@@ -2092,14 +2091,12 @@ test("#1974: the first planning turn carries prior-review findings beside the li
   assert.match(text, /The recovery bound must fail closed on incomplete enumeration\./);
 });
 
-test("#1974: a resolved-but-unfixed prior finding rides the first planning turn (#1966 shape)", () => {
-  // The failure #1966 actually had: BOTH prior finding threads resolved (one
-  // with the author's reply arguing the behavior is deliberate), so the
-  // unresolved section is empty and only the resolved-prior-finding leads
-  // keep the concern reachable at head. The lead bytes come from the
-  // PRODUCTION renderer over raw forge rows — never hand-written — placed in
-  // both the corpus and the lead file exactly as the context stage writes
-  // them, so this exercises the same artifact the failure passed through.
+test("#1974: a resolved-but-unfixed prior finding rides the first planning turn", () => {
+  // With every prior finding thread resolved, the unresolved section is
+  // empty and only the leads keep the concern reachable at head. The lead
+  // bytes come from the PRODUCTION renderer over raw forge rows — never
+  // hand-written — placed in both the corpus and the lead file exactly as
+  // the context stage writes them.
   const { root, deps } = workspace();
   const raw = [{
     thread_id: "PRRT_1",

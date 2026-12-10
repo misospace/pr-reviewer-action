@@ -155,13 +155,11 @@ test("runs the full review end to end: artifacts, outputs, marker", async () => 
   }
 });
 
-test("#1974: a resolved-but-unfixed prior finding reaches the corpus as an investigation lead (#1966 shape)", async () => {
-  // The motivating failure: both prior findings were marked resolved — one
-  // with an author reply stating the asymmetric behavior is deliberate — and
-  // an unrelated re-review approved with neither in scope. Production
-  // assembly must still deliver them at head as leads, while the enforcement
-  // view (the only source of `thread_dispositions` duties) stays empty, so a
-  // lead reopens nothing and demands no disposition.
+test("#1974: a resolved-but-unfixed prior finding reaches the corpus as an investigation lead", async () => {
+  // Resolved is not proof of fixed: production assembly must deliver a
+  // resolved finding at head as a lead, while the enforcement view (the only
+  // source of `thread_dispositions` duties) stays empty, so a lead reopens
+  // nothing and demands no disposition.
   const server = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody(baseVerdict()));

@@ -264,7 +264,7 @@ export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: Platf
     // investigation leads on the SAME fetched history — a resolve without a
     // fix is not evidence the concern closed. Leads never enter
     // review-threads.json, so no disposition is ever demanded for them.
-    ws.write("review-thread-leads.md", renderResolvedFindingLeads(threads));
+    ws.write("review-thread-leads.md", renderResolvedFindingLeads(threads, undefined, supersededCutoff));
     ws.write("review-threads.json", rendered.length > 0 ? `${pythonJsonStringify(threadEnforcementView(rendered))}\n` : "");
     ws.write("review-threads-present.txt", rendered.length > 0 ? `${rendered.length}\n` : "");
   } catch {

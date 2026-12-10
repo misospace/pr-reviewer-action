@@ -205,9 +205,8 @@ test("#1645: listedThreadIds carries the id of every positively listed row, pars
 });
 
 test("#1974: resolved finding threads render as investigation leads; unresolved and human-closed do not", () => {
-  // The #1966 shape: the prior finding is RESOLVED and the author's latest
-  // reply argues the behavior is deliberate. Resolved is not proof of fixed,
-  // so the finding must still reach the reviewer as a lead.
+  // Resolved is not proof of fixed: a finding whose latest reply argues the
+  // behavior is deliberate must still reach the reviewer as a lead.
   const Bot = { user_type: "Bot" };
   const User = { user_type: "User" };
   const threads = prepareThreads([
@@ -254,12 +253,28 @@ test("#1974: leads stay newest-first and bounded, and fabricate nothing", () => 
   ])), "", "no resolved prior finding: no section boundary at all");
 });
 
+test("#1974: leads predating the PR's last edit carry the superseded label and note", () => {
+  const threads = prepareThreads([
+    thread("OLD", [comment(1, "bot", "2026-12-01T01:00:00Z", OWN_FINDING)], { resolved: true }),
+  ]);
+  const without = renderResolvedFindingLeads(threads);
+  assert.ok(!without.includes("earlier discussion"));
+  assert.ok(!without.includes("authoritative"));
+  const marked = renderResolvedFindingLeads(threads, undefined, "2026-12-05T00:00:00Z");
+  assert.ok(marked.includes("earlier discussion"), "an unedited lead must not read as current discussion");
+  assert.ok(marked.includes("authoritative"), "the header carries the #812 authoritative-context note");
+  const fresh = renderResolvedFindingLeads(prepareThreads([
+    thread("NEW", [comment(2, "bot", "2026-12-06T01:00:00Z", OWN_FINDING)], { resolved: true }),
+  ]), undefined, "2026-12-05T00:00:00Z");
+  assert.ok(!fresh.includes("earlier discussion"));
+  assert.ok(!fresh.includes("authoritative"));
+});
+
 test("#1974: the production thread stage surfaces a resolved-but-unfixed finding as a lead, never a disposition duty", async () => {
-  // Assembly-level coverage of the motivating #1966 state through
-  // buildReviewThreadsSection itself (no hand-written markdown): a Bot-typed
-  // finding thread resolved with an author reply saying the behavior is
-  // deliberate must reach the corpus as a lead while the enforcement view —
-  // the ONLY source of `thread_dispositions` duties — stays empty.
+  // Assembly coverage through buildReviewThreadsSection itself (no
+  // hand-written markdown): a resolved Bot-typed finding thread reaches the
+  // corpus as a lead while the enforcement view — the only source of
+  // `thread_dispositions` duties — stays empty.
   const raw = [{
     thread_id: "PRRT_1",
     path: "scripts/fork_review_gate.py",
@@ -284,4 +299,28 @@ test("#1974: the production thread stage surfaces a resolved-but-unfixed finding
   assert.match(leads, /Not changing the behavior/);
   assert.equal(ws.readText("review-threads.md"), "", "no unresolved thread: the unresolved section stays empty");
   assert.equal(ws.readText("review-threads.json"), "", "leads never enter the enforcement view: no disposition is demanded");
+});
+
+test("#1974: the thread stage wires the superseded cutoff into the leads section", async () => {
+  const raw = [{
+    thread_id: "PRRT_1",
+    path: "scripts/fork_review_gate.py",
+    line: 424,
+    original_line: 424,
+    resolved: true,
+    outdated: false,
+    comments: [
+      { id: 1, user: { login: "saffron", type: "Bot" }, created_at: "2026-12-01T03:06:34Z", updated_at: "2026-12-01T03:06:34Z", body: "**⚠️ Major (verification):** a stale claim stays stale after the description changes\n\n" + FINDING_TRAILER },
+    ],
+  }];
+  const ws = new RunWorkspace(mkdtempSync(join(tmpdir(), "v3-threads-leads-cutoff-")), false);
+  const adapter = {
+    listReviewThreads: () => Promise.resolve({ ok: true, data: raw }),
+    authenticatedIdentity: () => Promise.resolve("saffron"),
+  } as unknown as PlatformReadAdapter;
+  await buildReviewThreadsSection(ws, adapter, {} as StageEnv, "2026-12-05T00:00:00Z");
+  const leads = ws.readText("review-thread-leads.md") ?? "";
+  assert.match(leads, /# Resolved Prior Findings \(Investigation Leads\)/);
+  assert.match(leads, /earlier discussion/, "the stage passes its cutoff to the leads renderer");
+  assert.match(leads, /authoritative/);
 });
