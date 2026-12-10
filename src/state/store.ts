@@ -559,6 +559,41 @@ function aggregateProvenance(
   return "mixed";
 }
 
+/** Group usage entries into per-(route, role) aggregate rows, sorted by
+ * route then role. The in-memory store's `aggregateUsage` rows and the
+ * admin run-detail usage slice share this derivation, so a bucket that
+ * mixes cost provenances reports `"mixed"` wherever a scope is summed —
+ * never one entry's source. The Postgres store derives the same rows in
+ * SQL under the same rule. */
+export function aggregateUsageRows(entries: readonly UsageRecord[]): UsageAggregateRow[] {
+  const grouped = new Map<string, Map<string, UsageRecord[]>>();
+  for (const entry of entries) {
+    const byRole = grouped.get(entry.route) ?? new Map<string, UsageRecord[]>();
+    grouped.set(entry.route, byRole);
+    const bucket = byRole.get(entry.role) ?? [];
+    byRole.set(entry.role, bucket);
+    bucket.push(entry);
+  }
+  const rows: UsageAggregateRow[] = [];
+  for (const [route, byRole] of grouped) {
+    for (const [role, group] of byRole) {
+      rows.push({
+        route,
+        role,
+        requestCount: group.reduce((sum, e) => sum + e.requestCount, 0),
+        inputTokens: group.reduce((sum, e) => sum + e.inputTokens, 0),
+        cacheReadTokens: group.reduce((sum, e) => sum + e.cacheReadTokens, 0),
+        cacheWriteTokens: group.reduce((sum, e) => sum + e.cacheWriteTokens, 0),
+        outputTokens: group.reduce((sum, e) => sum + e.outputTokens, 0),
+        costMicros: group.reduce((sum, e) => sum + e.costMicros, 0),
+        costProvenance: aggregateProvenance(group),
+      });
+    }
+  }
+  rows.sort((a, b) => (a.route === b.route ? (a.role < b.role ? -1 : 1) : a.route < b.route ? -1 : 1));
+  return rows;
+}
+
 /** Volatile tests/dev backend. Every mutation is staged against a
  * copy-on-write clone of the tables and committed only when ALL
  * preconditions held, so `apply` is genuinely atomic and the conflict
@@ -1024,44 +1059,16 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
 
   /** Synchronous core of `aggregateUsage` (pure over the tables). */
   private aggregateUsageSync(): UsageAggregate {
-    const grouped = new Map<string, UsageRecord[]>();
-    for (const entry of this.tables.usage.values()) {
-      const groupKey = `${entry.route}\u0000${entry.role}`;
-      const bucket = grouped.get(groupKey);
-      if (bucket === undefined) {
-        grouped.set(groupKey, [entry]);
-      } else {
-        bucket.push(entry);
-      }
-    }
-    const rows: UsageAggregateRow[] = [];
-    let totals: UsageAggregate["totals"];
-    const totalEntries: UsageRecord[] = [];
-    for (const [groupKey, entries] of grouped) {
-      const [route, role] = groupKey.split("\u0000");
-      const row: UsageAggregateRow = {
-        route: route!,
-        role: role!,
-        requestCount: entries.reduce((sum, e) => sum + e.requestCount, 0),
-        inputTokens: entries.reduce((sum, e) => sum + e.inputTokens, 0),
-        cacheReadTokens: entries.reduce((sum, e) => sum + e.cacheReadTokens, 0),
-        cacheWriteTokens: entries.reduce((sum, e) => sum + e.cacheWriteTokens, 0),
-        outputTokens: entries.reduce((sum, e) => sum + e.outputTokens, 0),
-        costMicros: entries.reduce((sum, e) => sum + e.costMicros, 0),
-        costProvenance: aggregateProvenance(entries),
-      };
-      rows.push(row);
-      totalEntries.push(...entries);
-    }
-    rows.sort((a, b) => (a.route === b.route ? (a.role < b.role ? -1 : 1) : a.route < b.route ? -1 : 1));
-    totals = {
-      requestCount: totalEntries.reduce((sum, e) => sum + e.requestCount, 0),
-      inputTokens: totalEntries.reduce((sum, e) => sum + e.inputTokens, 0),
-      cacheReadTokens: totalEntries.reduce((sum, e) => sum + e.cacheReadTokens, 0),
-      cacheWriteTokens: totalEntries.reduce((sum, e) => sum + e.cacheWriteTokens, 0),
-      outputTokens: totalEntries.reduce((sum, e) => sum + e.outputTokens, 0),
-      costMicros: totalEntries.reduce((sum, e) => sum + e.costMicros, 0),
-      costProvenance: aggregateProvenance(totalEntries),
+    const entries = [...this.tables.usage.values()];
+    const rows = aggregateUsageRows(entries);
+    const totals: UsageAggregate["totals"] = {
+      requestCount: entries.reduce((sum, e) => sum + e.requestCount, 0),
+      inputTokens: entries.reduce((sum, e) => sum + e.inputTokens, 0),
+      cacheReadTokens: entries.reduce((sum, e) => sum + e.cacheReadTokens, 0),
+      cacheWriteTokens: entries.reduce((sum, e) => sum + e.cacheWriteTokens, 0),
+      outputTokens: entries.reduce((sum, e) => sum + e.outputTokens, 0),
+      costMicros: entries.reduce((sum, e) => sum + e.costMicros, 0),
+      costProvenance: aggregateProvenance(entries),
     };
     return Object.freeze({
       rows: Object.freeze(rows),

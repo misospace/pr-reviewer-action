@@ -107,12 +107,12 @@ import {
   type WorkerCredentialPlan,
 } from "../credentials/index.js";
 import {
+  aggregateUsageRows,
   PostgresControlPlaneStore,
   PostgresQueueSnapshotStore,
   runControlPlaneMigrations,
   type ControlPlaneStore,
 } from "../state/index.js";
-import type { UsageAggregateRow } from "../state/store.js";
 import { Pool } from "pg";
 import {
   LocalExecutor,
@@ -776,8 +776,9 @@ function parsePrKey(prKey: string): { readonly repoFullName: string; readonly pr
 /** The admin surface's thin deps (#737): projections over the control
  * plane and the running daemon. Mutations this composition cannot express
  * yet refuse HONESTLY (a bounded reason the admin sees) instead of
- * pretending to succeed. */
-function createAdminDeps(deps: {
+ * pretending to succeed. Exported so the run-detail projection is testable
+ * against the real composition (#1960). */
+export function createAdminDeps(deps: {
   readonly store: ControlPlaneStore;
   readonly daemon: ControllerDaemon;
   readonly instance: InstanceConfig;
@@ -843,22 +844,6 @@ function createAdminDeps(deps: {
       if (run === null) return null;
       const publication = await deps.store.getPublication(run.jobId);
       const usage = (await deps.store.exportState()).usage.filter((entry) => entry.runId === runId);
-      const byRole = new Map<string, UsageAggregateRow>();
-      for (const entry of usage) {
-        const key = `${entry.route}:${entry.role}`;
-        const existing = byRole.get(key);
-        byRole.set(key, {
-          route: entry.route,
-          role: entry.role,
-          requestCount: (existing?.requestCount ?? 0) + entry.requestCount,
-          inputTokens: (existing?.inputTokens ?? 0) + entry.inputTokens,
-          cacheReadTokens: (existing?.cacheReadTokens ?? 0) + entry.cacheReadTokens,
-          cacheWriteTokens: (existing?.cacheWriteTokens ?? 0) + entry.cacheWriteTokens,
-          outputTokens: (existing?.outputTokens ?? 0) + entry.outputTokens,
-          costMicros: (existing?.costMicros ?? 0) + entry.costMicros,
-          costProvenance: entry.costProvenance,
-        });
-      }
       return {
         ...run,
         publication: {
@@ -867,7 +852,7 @@ function createAdminDeps(deps: {
           attempt: publication?.attempt ?? 0,
           lastOutcome: publication?.lastError ?? "",
         },
-        usage: [...byRole.values()].map((row) => ({
+        usage: aggregateUsageRows(usage).map((row) => ({
           role: row.role as AdminRunDetail["usage"][number]["role"],
           requestCount: row.requestCount,
           tokens: row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens + row.outputTokens,
