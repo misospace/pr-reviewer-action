@@ -586,6 +586,240 @@ def test_gate_unexpected_api_failure_fails_visibly(gate, tmp_path, monkeypatch) 
 
 
 # ---------------------------------------------------------------------------
+# Empty commit-to-PR association recovery (#1964)
+#
+# Fork PR #1964's CI completion triggered the fork reviewer, but
+# ``commits/{sha}/pulls`` answered ``[]`` for a valid, labeled, current-head
+# fork PR: the gate iterated zero candidates and logged the misleading
+# ``ai-review-fork-label-not-present`` skip. These tests pin the recovery
+# path — a bounded, read-only exact-head walk of the base repository's open
+# PRs through the configured forge capability — and that a truly empty
+# candidate set reports ``no-open-cross-repository-pr-for-head``. Provider-
+# free: ``gh_api`` is stubbed throughout, exactly as the decision tests above.
+# ---------------------------------------------------------------------------
+
+
+def _workflow_run_event_with_hint(
+    sha: str = BASE_SHA, head_repo_id: int = 2, head_branch: str = "feature"
+) -> dict:
+    """A workflow_run event carrying the #1964 run-identity hint shape."""
+    event = _workflow_run_event(sha)
+    event["workflow_run"]["head_repository"] = {
+        "id": head_repo_id,
+        "full_name": "hampsterx/pr-reviewer-action",
+    }
+    event["workflow_run"]["head_branch"] = head_branch
+    return event
+
+
+def _recovery_stub(
+    pages: list[list[dict]], association: list, fetched: dict[int, dict]
+) -> Any:
+    """A ``gh_api`` stub for the recovery tests.
+
+    Routes the association endpoint, the open-PR walk pages (the walk ends on
+    an empty page; pages beyond the canned list answer empty), and the
+    per-number re-fetches. Records every endpoint it served.
+    """
+    calls: list[str] = []
+
+    def stub(endpoint: str) -> Any:
+        calls.append(endpoint)
+        if endpoint.startswith(f"repos/{REPO}/commits/"):
+            return association
+        if endpoint.startswith(f"repos/{REPO}/pulls?state=open"):
+            page = int(endpoint.rsplit("page=", 1)[1])
+            return pages[page - 1] if page <= len(pages) else []
+        return fetched[int(endpoint.rsplit("/", 1)[1])]
+
+    stub.calls = calls  # type: ignore[attr-defined]
+    return stub
+
+
+def test_gate_empty_association_recovers_authorized_exact_head_match(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """The #1964 shape: association answers [], the walk finds the labeled
+    current-head fork PR → the review proceeds on the recovered PR."""
+    stub = _recovery_stub([[_pr(number=747)], []], [], {747: _pr(number=747)})
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "true"
+    assert out["pr_number"] == "747"
+    assert out["head_sha"] == BASE_SHA
+    assert f"repos/{REPO}/commits/{BASE_SHA}/pulls" in stub.calls
+    assert (
+        f"repos/{REPO}/pulls?state=open&per_page={gate.RECOVERY_PER_PAGE}&page=1"
+        in stub.calls
+    )
+    assert f"repos/{REPO}/pulls/747" in stub.calls
+
+
+def test_gate_empty_association_no_match_reports_no_associated_pr(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """A complete walk with no PR for the triggering head reports the actual
+    reason, never label absence."""
+    stub = _recovery_stub(
+        [[_pr(number=999, sha="c" * 40, head_repo_id=3, head_ref="other")], []],
+        [],
+        {},
+    )
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_NO_ASSOCIATED_PR
+
+
+def test_gate_empty_association_removed_label_stays_label_denial(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """Recovered exact-head match, but the live PR carries no label →
+    default-deny with the label reason."""
+    stub = _recovery_stub(
+        [[_pr(number=747)], []], [], {747: _pr(number=747, labels=())}
+    )
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_NOT_AUTHORIZED
+
+
+def test_gate_empty_association_stale_head_stays_distinct(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """The run hint finds the fork PR whose head advanced past the triggering
+    head → stale-head skip, not a missing-association report."""
+    stub = _recovery_stub(
+        [[_pr(number=747, sha=NEW_SHA)], []],
+        [],
+        {747: _pr(number=747, sha=NEW_SHA)},
+    )
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_STALE_HEAD
+
+
+def test_gate_empty_association_ambiguous_matches_fail_closed(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """Two labeled PRs claim the same head through the walk → ambiguity,
+    never a guessed PR."""
+    stub = _recovery_stub(
+        [[_pr(number=747), _pr(number=748)], []],
+        [],
+        {747: _pr(number=747), 748: _pr(number=748)},
+    )
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_AMBIGUOUS
+
+
+def test_gate_empty_association_lookup_failure_fails_visibly(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """A failing recovery lookup fails the gate job visibly — it never
+    defaults to a guessed skip reason, and never to proceed."""
+    stub = ApiStub()
+    stub.add(f"repos/{REPO}/commits/", [])
+    stub.add(f"repos/{REPO}/pulls?state=open", gate.GateError("forge read failed"))
+    monkeypatch.setattr(gate, "gh_api", stub)
+    event_file = tmp_path / "event.json"
+    event_file.write_text(
+        json.dumps(_workflow_run_event_with_hint()), encoding="utf-8"
+    )
+    with pytest.raises(gate.GateError):
+        gate.run_gate(str(event_file), LABEL)
+
+
+def test_gate_recovery_walk_non_array_payload_fails_visibly(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """A malformed walk payload fails the gate visibly, like every other
+    untrusted shape the gate refuses."""
+    stub = ApiStub()
+    stub.add(f"repos/{REPO}/commits/", [])
+    stub.add(f"repos/{REPO}/pulls?state=open", {"message": "not-a-list"})
+    monkeypatch.setattr(gate, "gh_api", stub)
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(_workflow_run_event()), encoding="utf-8")
+    with pytest.raises(gate.GateError):
+        gate.run_gate(str(event_file), LABEL)
+
+
+def test_gate_recovery_walk_ends_on_empty_page_and_finds_later_match(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """The walk does not stop at a short page (a page-size-capping forge
+    answers full pages short) and ends on the empty page; a match on a later
+    page is still found."""
+    filler = [
+        _pr(number=1000 + i, sha="d" * 40) for i in range(gate.RECOVERY_PER_PAGE)
+    ]
+    stub = _recovery_stub(
+        [filler, [_pr(number=1100, sha="d" * 40)], [_pr(number=747)], []],
+        [],
+        {747: _pr(number=747)},
+    )
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event(), tmp_path)
+    assert out["proceed"] == "true"
+    assert out["pr_number"] == "747"
+    assert sum("page=" in call for call in stub.calls) == 4
+
+
+def test_gate_recovery_lookup_incomplete_is_reported(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """A walk cut short by the page bound cannot conclude "no PR" — the run
+    reports the incomplete lookup instead of a guessed outcome."""
+    monkeypatch.setattr(gate, "RECOVERY_MAX_PAGES", 1)
+    filler = [
+        _pr(number=1000 + i, sha="d" * 40) for i in range(gate.RECOVERY_PER_PAGE)
+    ]
+    stub = _recovery_stub([filler], [], {})
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event(), tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_LOOKUP_INCOMPLETE
+    assert sum("page=" in call for call in stub.calls) == 1
+
+
+def test_gate_recovery_truncated_walk_still_decides_found_candidates(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """Truncation blocks only the "no PR" conclusion: a candidate found
+    inside the bound is still decided on its live state."""
+    monkeypatch.setattr(gate, "RECOVERY_MAX_PAGES", 1)
+    stub = _recovery_stub([[_pr(number=747)]], [], {747: _pr(number=747)})
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, _workflow_run_event_with_hint(), tmp_path)
+    assert out["proceed"] == "true"
+    assert out["pr_number"] == "747"
+
+
+def test_gate_recovery_malformed_hint_degrades_to_exact_head_only(
+    gate, tmp_path, monkeypatch
+) -> None:
+    """A run identity the gate cannot validate is dropped, not guessed: the
+    advanced-head PR on the hinted fork/branch is not a candidate, and the
+    run reports no associated PR rather than a stale-head claim."""
+    event = _workflow_run_event()
+    event["workflow_run"]["head_repository"] = {
+        "id": "not-an-int",
+        "full_name": "../../etc",
+    }
+    event["workflow_run"]["head_branch"] = "feature"
+    stub = _recovery_stub([[_pr(number=999, sha=NEW_SHA)], []], [], {})
+    monkeypatch.setattr(gate, "gh_api", stub)
+    out = _run_gate(gate, event, tmp_path)
+    assert out["proceed"] == "false"
+    assert out["reason"] == gate.REASON_NO_ASSOCIATED_PR
+
+
+# ---------------------------------------------------------------------------
 # Direct-entrypoint subprocess regression (#1039 review follow-up)
 #
 # ``.github/workflows/ai-pr-review-fork.yaml`` invokes the gate as
