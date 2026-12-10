@@ -5,10 +5,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import type { InstanceConfig } from "../src/config/instance-config.js";
+import { createAdminDeps } from "../src/controller/main.js";
+import type { ControllerDaemon } from "../src/controller/daemon.js";
 import {
   aggregateUsageRows,
   InMemoryControlPlaneStore,
   hasCostBasis,
+  newRunRecord,
   seedControlPlaneStore,
   usageWithoutCost,
   type UsageRecord,
@@ -153,7 +157,24 @@ test("#1960: a single (route, role) bucket of one provenance keeps that provenan
 
 test("#1960: the admin run-detail rows and the store aggregate share one derivation", async () => {
   const store = new InMemoryControlPlaneStore();
+  const run = newRunRecord(
+    {
+      runId: "run-1",
+      jobId: "job-1",
+      kind: "review",
+      executorIdentity: "local:v1",
+      headSha: "aa11bb22cc33dd44ee55ff667788990001122334",
+      configFingerprint: "aaaaaaaaaaaaaaaa",
+      platform: "github",
+      installationId: "1",
+      repoFullName: "octo/widget",
+      prNumber: 7,
+      baseSha: "dd44ee55ff66aa77bb88cc99001122334455667788",
+    },
+    T0,
+  );
   await store.apply([
+    { kind: "create-run", record: run },
     { kind: "record-usage", entry: makeUsage("r1", "run-1", { costProvenance: "provider-reported", costMicros: 500 }) },
     { kind: "record-usage", entry: makeUsage("r2", "run-1", { costProvenance: "unknown", costMicros: 0 }) },
     { kind: "record-usage", entry: makeUsage("r3", "run-1", { role: "judge", costProvenance: "unknown", costMicros: 0 }) },
@@ -162,12 +183,25 @@ test("#1960: the admin run-detail rows and the store aggregate share one derivat
   const allUsage = (await store.exportState()).usage;
   // The store's aggregate rows ARE the shared derivation over every entry.
   assert.deepEqual((await store.aggregateUsage()).rows, aggregateUsageRows(allUsage));
-  // The admin path slices usage to one run, then groups with the SAME function.
-  const adminRows = aggregateUsageRows(allUsage.filter((e) => e.runId === "run-1"));
-  const primary = adminRows.find((r) => r.role === "primary")!;
-  assert.equal(primary.costProvenance, "mixed");
-  assert.equal(primary.costMicros, 500);
+  // The REAL admin projection: getRun reads only deps.store, so the deps
+  // that serve other admin routes stay empty stubs.
+  const detail = await createAdminDeps({
+    store,
+    daemon: {} as unknown as ControllerDaemon,
+    instance: {} as unknown as InstanceConfig,
+    platform: "github",
+    auditPath: "",
+    sourceOfferUrl: "",
+  }).getRun("run-1");
+  assert.ok(detail !== null);
+  // Only run-1's entries are grouped, through the SAME derivation: the
+  // mixed primary bucket reports "mixed", never the last entry's source.
+  assert.deepEqual(detail.usage.map((row) => row.role), ["judge", "primary"]);
+  const primary = detail.usage.find((row) => row.role === "primary")!;
   assert.equal(primary.requestCount, 2);
+  assert.equal(primary.tokens, 240);
+  assert.equal(primary.costMicros, 500);
+  assert.equal(primary.costProvenance, "mixed");
 });
 
 test("unknown-price models record usage with cost unknown/zero — never fabricated", async () => {

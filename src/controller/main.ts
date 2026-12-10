@@ -776,8 +776,9 @@ function parsePrKey(prKey: string): { readonly repoFullName: string; readonly pr
 /** The admin surface's thin deps (#737): projections over the control
  * plane and the running daemon. Mutations this composition cannot express
  * yet refuse HONESTLY (a bounded reason the admin sees) instead of
- * pretending to succeed. */
-function createAdminDeps(deps: {
+ * pretending to succeed. Exported so the run-detail projection is testable
+ * against the real composition (#1960). */
+export function createAdminDeps(deps: {
   readonly store: ControlPlaneStore;
   readonly daemon: ControllerDaemon;
   readonly instance: InstanceConfig;
