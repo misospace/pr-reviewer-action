@@ -267,6 +267,11 @@
           }
         },
         "ttlSecondsAfterFinished": { "type": "integer", "minimum": 1, "maximum": 604800, "description": "Authoritative worker Job cleanup TTL default; an explicit instance profile value wins." },
+        "podLabels": {
+          "type": "object",
+          "description": "Extra labels stamped on the worker Job, its pod template, and the per-run credential Secret (NetworkPolicy / cluster-tooling opt-in). An instance profile's pod-labels wins whole-value when present. Reserved identity keys and invalid grammar refuse the render; at most 16 entries.",
+          "additionalProperties": { "type": "string", "maxLength": 63 }
+        },
         "volumeClaims": {
           "type": "array",
           "description": "Additional non-standard worker claims only. Standard runs and workspace-cache claims derive from controller.persistence.",

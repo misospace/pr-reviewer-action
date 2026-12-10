@@ -491,8 +491,9 @@ fail-closed, so an unlistable cluster refuses the launch.
   application, and the exchange fails closed as a missing result).
 - **RuntimeClass pinning (#1422) is an operator-trusted setting.** The
   spec's optional `runtime-class-name` (a DNS-1123 label, the same
-  grammar as the namespace/service account) is the ONE pod-infrastructure
-  field the operator may set: when present, the executor stamps
+  grammar as the namespace/service account) is one of only TWO
+  pod-infrastructure fields the operator may set; the other is the
+  bounded `pod-labels` map, below. When present, the executor stamps
   `runtimeClassName` onto the pod template so the worker runs under the
   operator's sandboxed runtime (gVisor, Kata, …). Absent means the field
   is not emitted at all and the cluster default runtime applies. The pin
@@ -504,6 +505,10 @@ fail-closed, so an unlistable cluster refuses the launch.
   Repository config cannot set or influence the field: it reaches the
   executor only through the operator's instance-config profile, selected
   by name.
+- **Pod labels are the second operator-settable field.** The bounded
+  `pod-labels` map stamps operator labels on the Job, its pod template,
+  and the per-run Secret. Reserved identity keys are refused fail-closed.
+  Full rules: docs/self-hosted-deployment.md ("Custom pod labels").
 - **Worker network posture (NetworkPolicy).** #734 lists "worker
   NetworkPolicy guidance/defaults" among the security defaults, and the
   konflate reference carries NetworkPolicy options. The executor's API
@@ -532,7 +537,10 @@ fail-closed, so an unlistable cluster refuses the launch.
     per-run Secret as well. One namespace policy then covers every
     worker the executor creates; the `pr-reviewer.io/job-hash` /
     `pr-reviewer.io/run-hash` correlation labels ride along on the same
-    pod template but are NOT part of the selector.
+    pod template but are NOT part of the selector. The operator's extra
+    `pod-labels` COMPOSE with this selector, never replace it: they ride
+    on the same three objects, and the identity labels above are always
+    present on every worker object.
   - The worker pod joins no host network (`hostNetwork: false`), so a
     namespace policy can never be bypassed by a host-network pod.
 

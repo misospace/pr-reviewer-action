@@ -484,6 +484,7 @@ test("the selector hands the operator's RuntimeClass pin to the executor; profil
     resources: { requests: { cpu: "100m", memory: "128Mi" }, limits: { cpu: "500m", memory: "512Mi" } },
     volumes: [],
     runtimeClassName: "gvisor",
+    podLabels: null,
   };
   const seen: KubernetesExecutorSpec[] = [];
   const fake: Executor = {

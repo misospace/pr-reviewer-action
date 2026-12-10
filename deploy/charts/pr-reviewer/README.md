@@ -170,7 +170,16 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   `defaultPodOptions`, …) rendered for the controller component. The
   common library reads its API keys from the component's section (the
   chart re-roots the render values), so operator-side overrides work
-  exactly like app-template.
+  exactly like app-template. The render guard covers every operator
+  label surface that can reach controller pods or their selector
+  (`defaultPodOptions.labels`/`annotations`,
+  `controllers.<name>.extraSelectorLabels`,
+  `controllers.<name>.labels`/`annotations`,
+  `controllers.<name>.pod.labels`/`annotations`); reserved identity
+  keys and invalid grammar refuse the render there. Component-level
+  sub-resource metadata and `global.propagateGlobalMetadataToPods` stay
+  library-owned and unguarded. Full rules:
+  docs/self-hosted-deployment.md ("Custom pod labels").
 - `workerExecutor` — provisions the objects AROUND the worker Jobs
   (`mode: kubernetes`): dedicated worker ServiceAccount
   (token never mounted), namespace-scoped Role/RoleBinding granting the
@@ -193,11 +202,19 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   chart-owned image/resources/TTL deployment defaults. Profiles may override
   those defaults; omitted values inherit. The default worker image follows
   `Chart.appVersion`, with an optional chart-level digest pin.
+  `workerExecutor.podLabels` adds operator labels onto the worker Job,
+  its pod template, and the per-run credential Secrets. Reserved identity
+  keys and invalid grammar refuse the render; an instance profile's
+  `pod-labels` wins whole-value when present. Full rules:
+  docs/self-hosted-deployment.md ("Custom pod labels").
 - `networkPolicy` (default **OFF**) — opt-in default-deny policies for controller
   and worker pods; configure only after verifying cluster-specific API, model,
   webhook and admin paths. When disabled the chart renders no NetworkPolicies; the worker selector matches the executor's
   `app.kubernetes.io/managed-by: pr-reviewer-action` pod label
-  (WORKER_NETWORK_POSTURE in `src/executor/kubernetes.ts`).
+  (WORKER_NETWORK_POSTURE in `src/executor/kubernetes.ts`). Custom pod
+  labels (`workerExecutor.podLabels`) COMPOSE with this selector, never
+  replace it: the managed-by identity label is always present on every
+  worker object.
   Workers call the configured model endpoint themselves, so a plain-HTTP
   (non-TLS) in-cluster endpoint such as `http://litellm.llm:4000/v1`
   needs `networkPolicy.workerAdditionalEgress` (#1709): a rule list

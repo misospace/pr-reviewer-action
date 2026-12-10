@@ -692,3 +692,15 @@ test("the normal builder manifest is unchanged by the guardrail layer (no behavi
   assert.equal(typed.pod.containers.length, 1);
   assert.equal(typed.pod.securityContext.runAsUser, 65532);
 });
+
+test("custom operator pod labels stay inside the open label set: the policy still accepts", () => {
+  // The identity hooks enforce PRESENCE of the identity labels, never an
+  // exclusive label map: extra operator labels (the netpol/cluster-tooling
+  // opt-in) must not turn a legitimate worker into a violation.
+  const extra = { team: "platform", "app.example.com/tier": "review" };
+  const { manifest } = buildReviewJobManifest(makeSpec({ podLabels: extra }), makeRequest(), { nowMs: 1_000 });
+  assert.deepEqual(evaluateWorkerJobAdmission(toKubernetesJobObject(manifest), reviewContext()), []);
+  const baseLabels = projectedSecret().labels;
+  const secret = projectedSecret("run-admission-1", { labels: { ...baseLabels, ...extra } });
+  assert.deepEqual(evaluateWorkerSecretAdmission(toKubernetesCredentialSecretObject(secret), reviewContext()), []);
+});
