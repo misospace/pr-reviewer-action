@@ -3155,12 +3155,19 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
     "Chart.yaml must only ever be read, never written",
   );
 
-  // ── Helm battery: pinned Helm (the version CI's charts.yaml class of
-  // validation and the org's chart workflows use), dependency build, lint,
-  // package — and the packaged artifact must be the validated version.
+  // ── Helm battery: pinned Helm, dependency build, lint, package — and the
+  // packaged artifact must be the validated version.
   const helmSetup = publish.steps.find((step) => step.uses?.includes("azure/setup-helm"));
   assert.ok(helmSetup, "the publish job must set up pinned Helm");
-  assert.equal((helmSetup.with ?? {})["version"], "v4.3.2");
+  // Exact stable pin, but the version itself stays unfrozen (same policy as
+  // the #1962 common-chart guard): the Helm bump automation is reviewed on
+  // its own bump PR, so a bump goes green without a manual pin re-sync.
+  const helmVersion = (helmSetup.with ?? {})["version"];
+  assert.match(
+    String(helmVersion),
+    /^v\d+\.\d+\.\d+$/,
+    "publishing pins one exact stable Helm version",
+  );
   assert.match(workflow, /helm dependency build deploy\/charts\/pr-reviewer/);
   assert.match(workflow, /helm lint/);
   assert.match(workflow, /helm package deploy\/charts\/pr-reviewer/);
@@ -3173,7 +3180,7 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   assert.ok(validateHelmSetup, "the validation job must set up pinned Helm");
   assert.equal(
     (validateHelmSetup.with ?? {})["version"],
-    "v4.3.2",
+    helmVersion,
     "PR validation runs the same pinned Helm as publishing",
   );
 
