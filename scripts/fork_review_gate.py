@@ -8,7 +8,12 @@ decide whether that privilege is spent, and it decides exclusively from
 
 - The PR is resolved through ``commits/{sha}/pulls`` (workflow_run mode) or
   fetched by number (labeled mode); the event payload only supplies the
-  triggering SHA / label name / PR number hint.
+  triggering SHA / label name / PR number hint. When the association
+  endpoint answers empty for a valid head (#1964), a bounded, read-only
+  exact-head walk of the base repository's open PRs recovers the PR before
+  the run concludes none exists; the run's head repository/branch is only a
+  selection hint, and every candidate is re-fetched and re-validated against
+  live state before any decision.
 - The ``ai-review-fork`` label must be present on the *currently fetched* PR
   object, so a stale event cannot authorize a review the maintainer already
   revoked.
@@ -84,6 +89,7 @@ REASON_NOT_PR_RUN = "triggering-workflow-was-not-a-pull-request-run"
 REASON_UNSUPPORTED_CONCLUSION = "triggering-ci-run-conclusion-not-reviewable"
 REASON_BAD_HEAD_SHA = "triggering-head-sha-missing-or-malformed"
 REASON_NO_ASSOCIATED_PR = "no-open-cross-repository-pr-for-head"
+REASON_LOOKUP_INCOMPLETE = "open-pr-lookup-bound-reached"
 REASON_NOT_AUTHORIZED = "ai-review-fork-label-not-present"
 REASON_AMBIGUOUS = "multiple-labeled-cross-repository-prs-for-head"
 REASON_STALE_HEAD = "pr-head-advanced-past-triggering-run"
@@ -92,6 +98,14 @@ REASON_NOT_OPEN = "pr-not-open"
 REASON_LABEL_REMOVED = "label-removed-since-trigger"
 REASON_BAD_PR_NUMBER = "pr-number-missing-or-malformed"
 REASON_BAD_LABEL_NAME = "label-name-missing-or-malformed"
+
+# Bounded open-PR walk used to recover an empty commit-to-PR association
+# (#1964). The walk ends only on an empty page — a short page is not evidence
+# the list ended, because a page-size-capping forge answers full pages short —
+# and the page bound is the safety net against a forge that never answers an
+# empty page. A walk the bound cut short must never conclude "no PR".
+RECOVERY_PER_PAGE = 100
+RECOVERY_MAX_PAGES = 10
 
 
 class GateError(Exception):
@@ -224,6 +238,112 @@ def _associated_prs(repo: str, head_sha: str) -> list:
     return [pr for pr in pulls if isinstance(pr, dict)]
 
 
+def _head_hint(workflow_run: dict) -> tuple[int | None, str | None, str] | None:
+    """Selection hint from the trusted run identity, or ``None``.
+
+    ``workflow_run.head_repository`` / ``head_branch`` identify the fork
+    branch the triggering run belongs to. The hint only selects recovery
+    candidates — so a PR that advanced past the triggering head is diagnosed
+    as stale-head instead of being reported as a missing association — and
+    never authorizes a review on its own. Malformed hint fields are dropped
+    rather than guessed at.
+    """
+    repo = workflow_run.get("head_repository")
+    branch = workflow_run.get("head_branch")
+    if not isinstance(repo, dict) or not isinstance(branch, str):
+        return None
+    if not branch or len(branch) > 255 or any(ch <= " " for ch in branch):
+        return None
+    hint_id = repo.get("id")
+    if not isinstance(hint_id, int) or isinstance(hint_id, bool) or hint_id <= 0:
+        hint_id = None
+    full_name = repo.get("full_name")
+    hint_name = (
+        full_name.lower()
+        if isinstance(full_name, str)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", full_name)
+        else None
+    )
+    if hint_id is None and hint_name is None:
+        return None
+    return (hint_id, hint_name, branch)
+
+
+def _matches_head_hint(head: dict, hint: tuple[int | None, str | None, str]) -> bool:
+    """True when a PR head's repository and branch match the run hint.
+
+    Repository identity compares by id when both sides carry one, else by
+    full name — the same id-then-name rule as :func:`_is_cross_repository`.
+    """
+    hint_id, hint_name, branch = hint
+    if head.get("ref") != branch:
+        return False
+    head_repo = head.get("repo")
+    if not isinstance(head_repo, dict):
+        return False
+    head_id = head_repo.get("id")
+    if (
+        isinstance(head_id, int)
+        and not isinstance(head_id, bool)
+        and hint_id is not None
+    ):
+        return head_id == hint_id
+    head_name = str(head_repo.get("full_name") or "").lower()
+    return bool(hint_name) and head_name == hint_name
+
+
+def _recovery_candidates(
+    repo: str, head_sha: str, workflow_run: dict
+) -> tuple[list[int], bool]:
+    """Bounded exact-head recovery lookup for an empty association (#1964).
+
+    Walks the base repository's open PRs and collects PR numbers whose head
+    sha equals the triggering head sha, or — when the run identity hint is
+    well-formed — whose head repository and branch match the triggering run.
+    Every collected number is re-fetched and re-validated before any
+    decision, so neither the walk nor the hint authorizes a review.
+
+    Returns ``(candidate numbers, truncated)``: ``truncated`` means the page
+    bound cut the walk and the list may hold items never seen, so the caller
+    must not conclude "no PR" from an empty candidate set.
+    """
+    hint = _head_hint(workflow_run)
+    numbers: list[int] = []
+    seen: set[int] = set()
+    for page in range(1, RECOVERY_MAX_PAGES + 1):
+        batch = gh_api(
+            f"repos/{repo}/pulls?state=open&per_page={RECOVERY_PER_PAGE}&page={page}"
+        )
+        if not isinstance(batch, list):
+            raise GateError("open-PR list returned a non-array payload")
+        if not batch:
+            return numbers, False
+        for pr in batch:
+            if not isinstance(pr, dict):
+                continue
+            number = pr.get("number")
+            if (
+                not isinstance(number, int)
+                or isinstance(number, bool)
+                or number <= 0
+                or number in seen
+            ):
+                continue
+            head = pr.get("head")
+            head = head if isinstance(head, dict) else {}
+            if head.get("sha") == head_sha or (
+                hint is not None and _matches_head_hint(head, hint)
+            ):
+                seen.add(number)
+                numbers.append(number)
+        if page == RECOVERY_MAX_PAGES:
+            # The bound cut the walk on a full page: the list may hold items
+            # never seen, so this is not evidence the list ended.
+            return numbers, True
+    # A non-positive bound reads no page at all; never conclude "no PR".
+    return numbers, True
+
+
 def _decide(pr: dict, label: str, expected_head_sha: str | None) -> tuple[bool, str, int, str]:
     """Shared decision core. Returns (proceed, reason, pr_number, head_sha)."""
     if pr.get("state") != "open":
@@ -293,6 +413,21 @@ def run_gate(event_file: str, label: str) -> int:
             number = pr.get("number")
             if isinstance(number, int) and not isinstance(number, bool) and number > 0:
                 candidates.append(number)
+        recovered = False
+        if not candidates:
+            # #1964: the association endpoint can answer empty for a valid,
+            # authorized current-head fork PR. Recover with the bounded
+            # exact-head walk before concluding that no PR exists.
+            recovered = True
+            candidates, lookup_incomplete = _recovery_candidates(
+                repo, head_sha, workflow_run
+            )
+            if lookup_incomplete and not candidates:
+                # An incomplete walk cannot support a "no PR" claim; report
+                # the actual outcome instead of guessing one.
+                _notice(f"skip: {REASON_LOOKUP_INCOMPLETE}")
+                _write_outputs(False, REASON_LOOKUP_INCOMPLETE, 0, "")
+                return 0
         # Resolve each candidate against fresh API state (the association
         # endpoint's objects can lag); then apply the shared decision core.
         authorized: list[tuple[int, str]] = []
@@ -309,7 +444,14 @@ def run_gate(event_file: str, label: str) -> int:
                 # newer CI completion owns superseded heads.
                 saw_other_reason = reason
         if not authorized:
-            reason = saw_other_reason or REASON_NOT_AUTHORIZED
+            if saw_other_reason:
+                reason = saw_other_reason
+            elif recovered and not candidates:
+                # A complete walk found no open cross-repository PR for the
+                # triggering head — report that, not label absence.
+                reason = REASON_NO_ASSOCIATED_PR
+            else:
+                reason = REASON_NOT_AUTHORIZED
             _notice(f"skip: {reason}")
             _write_outputs(False, reason, 0, "")
             return 0
