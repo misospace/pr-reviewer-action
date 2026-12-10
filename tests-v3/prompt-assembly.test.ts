@@ -702,13 +702,25 @@ test("#1800: the default prompt reconciles discovered counterexamples against th
   });
 });
 
-test("#1800: native-loop planning falsifies merge-critical assumptions after required evidence, with no call quota", () => {
+test("#1974: native-loop planning settles prior findings, then falsifies acceptance criteria, with no call quota", () => {
   // Same reviewer, same budget: the preamble reorders priorities inside the
-  // existing loop. Required evidence still comes first (#1379/#1381), and
-  // the stopping rule must not turn into a minimum tool-call count.
-  assert.match(TOOL_USE_PREAMBLE, /Once any required evidence is gathered, spend calls on falsifying the merge-critical assumptions/);
+  // existing loop (#1974, on top of #1800). Required evidence still comes
+  // first (#1379/#1381); prior-review findings are then settled against the
+  // current head BEFORE acceptance-criteria falsification; and the stopping
+  // rule must not turn into a minimum tool-call count.
+  assert.match(TOOL_USE_PREAMBLE, /Once any required evidence is gathered, spend calls in this order/);
+  assert.match(TOOL_USE_PREAMBLE, /first settle every prior-review finding the context carries/);
+  assert.match(TOOL_USE_PREAMBLE, /re-evaluating its severity from the code you can show instead of inheriting the earlier verdict/);
+  assert.match(TOOL_USE_PREAMBLE, /never letting an unrelated clean delta erase a defect that is still reachable/);
+  assert.match(TOOL_USE_PREAMBLE, /falsify the change against the linked acceptance criteria and the merge-critical assumptions/);
   assert.match(TOOL_USE_PREAMBLE, /before more happy-path confirmation/);
+  assert.match(TOOL_USE_PREAMBLE, /then investigate other material risks/);
   assert.match(TOOL_USE_PREAMBLE, /no supported blocker or material unknown remains; there is no minimum call count/);
+  // The investigation order is prior findings -> acceptance falsification -> other risks.
+  const prior = TOOL_USE_PREAMBLE.indexOf("settle every prior-review finding");
+  const falsify = TOOL_USE_PREAMBLE.indexOf("falsify the change against the linked acceptance criteria");
+  const other = TOOL_USE_PREAMBLE.indexOf("investigate other material risks");
+  assert.ok(prior >= 0 && prior < falsify && falsify < other);
   assert.ok(TOOL_USE_PREAMBLE.indexOf("merge-critical") < TOOL_USE_PREAMBLE.indexOf("you will then be asked to produce the final review verdict"));
 });
 
