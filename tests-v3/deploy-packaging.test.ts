@@ -2958,6 +2958,60 @@ test("#1910 documented image rebuild recipes pass the GIT_REVISION build arg", (
   );
 });
 
+// #1967: the Helm CLI pin is guarded by shape and agreement, never a frozen
+// literal — a bump that keeps every setup step on the same exact pin stays
+// green, while a missing, floating, non-version, or drifted pin fails closed.
+// Every azure/setup-helm step is read, not just the first: a later step
+// re-installs the CLI, so a second pin would otherwise hide (#1970 review).
+const HELM_CLI_PIN = /^v\d+\.\d+\.\d+$/;
+
+type HelmSetupStep = { uses?: string; with?: Record<string, unknown> };
+
+function helmCliVersionPins(steps: HelmSetupStep[]): string[] {
+  return steps
+    .filter((step) => step.uses?.includes("azure/setup-helm"))
+    .map((step) => String((step.with ?? {})["version"] ?? ""));
+}
+
+function assertHelmPinsAgree(
+  publishSteps: HelmSetupStep[],
+  validateSteps: HelmSetupStep[],
+  where: string,
+): void {
+  const pins: [string, string[]][] = [
+    ["publish", helmCliVersionPins(publishSteps)],
+    ["validate", helmCliVersionPins(validateSteps)],
+  ];
+  for (const [job, jobPins] of pins) {
+    assert.ok(
+      jobPins.length > 0,
+      `${where}: the ${job} job must set up Helm with an explicit version pin`,
+    );
+    for (const pin of jobPins) {
+      assert.ok(
+        pin,
+        `${where}: every Helm setup step in the ${job} job must set an explicit version pin`,
+      );
+      assert.match(
+        pin,
+        HELM_CLI_PIN,
+        `${where}: every Helm CLI pin in the ${job} job must be an exact vMAJOR.MINOR.PATCH, not floating or non-version`,
+      );
+    }
+  }
+  const [expected] = pins[0]![1]!;
+  for (const [job, jobPins] of pins) {
+    jobPins.forEach((pin, index) => {
+      assert.equal(
+        pin,
+        expected,
+        `${where}: every setup-helm step in both jobs must pin the SAME Helm CLI version ` +
+          `(the ${job} job's setup step ${index + 1} pins ${pin || "<missing>"})`,
+      );
+    });
+  }
+}
+
 test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate-only, coordinates fail closed", () => {
   const path = ".github/workflows/publish-chart.yaml";
   const workflow = read(path);
@@ -3158,9 +3212,10 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   // ── Helm battery: pinned Helm (the version CI's charts.yaml class of
   // validation and the org's chart workflows use), dependency build, lint,
   // package — and the packaged artifact must be the validated version.
-  const helmSetup = publish.steps.find((step) => step.uses?.includes("azure/setup-helm"));
-  assert.ok(helmSetup, "the publish job must set up pinned Helm");
-  assert.equal((helmSetup.with ?? {})["version"], "v4.3.2");
+  // The pin itself is version-agnostic (#1967): every setup-helm step in both
+  // jobs must agree on one exact pin, never a frozen literal that breaks on
+  // every automated bump.
+  assertHelmPinsAgree(publish.steps, validate.steps, path);
   assert.match(workflow, /helm dependency build deploy\/charts\/pr-reviewer/);
   assert.match(workflow, /helm lint/);
   assert.match(workflow, /helm package deploy\/charts\/pr-reviewer/);
@@ -3168,13 +3223,6 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
     workflow,
     /pr-reviewer-\$\{CHART_VERSION\}\.tgz/,
     "the packaged tgz must be checked against the validated version",
-  );
-  const validateHelmSetup = validate.steps.find((step) => step.uses?.includes("azure/setup-helm"));
-  assert.ok(validateHelmSetup, "the validation job must set up pinned Helm");
-  assert.equal(
-    (validateHelmSetup.with ?? {})["version"],
-    "v4.3.2",
-    "PR validation runs the same pinned Helm as publishing",
   );
 
   // ── GHCR: lowercased owner path, the workflow's own GITHUB_TOKEN for the
@@ -3250,6 +3298,92 @@ test("#1708 chart OCI publishing workflow: release/dispatch publish, PR validate
   assert.notEqual(summaryBlock, "", "a brace block must be redirected into GITHUB_STEP_SUMMARY");
   assert.match(summaryBlock, /oci:\/\/ghcr\.io\/\$\{GHCR_OWNER\}\/charts\/pr-reviewer:\$\{CHART_VERSION\}/);
   assert.match(summaryBlock, /helm install pr-reviewer/, "the summary carries the install command");
+});
+
+// #1967: the live publish-chart.yaml is always internally consistent, so a
+// guard that only reads it can never prove it rejects a bad pin. These
+// fixtures drive the SAME guard the real-workflow test uses, over pins the
+// committed file cannot contain, to prove the drifted-pin and stacked-setup
+// cases fail.
+test("#1967: the Helm CLI pin guard rejects drift and accepts any exact matching bump", () => {
+  const helmStep = (pin: string | null) =>
+    pin === null
+      ? "      - name: Set up Helm\n        uses: azure/setup-helm@" + "0".repeat(40) + " # v5.1.0\n"
+      : "      - name: Set up Helm\n        uses: azure/setup-helm@" +
+        "0".repeat(40) +
+        " # v5.1.0\n        with:\n          version: " +
+        pin +
+        "\n";
+  const fixture = (publish: string | null, validate: string | null) =>
+    parse(
+      "on:\n  pull_request:\n    branches: [main]\njobs:\n" +
+        "  publish:\n    permissions:\n      contents: read\n    steps:\n" + helmStep(publish) +
+        "  validate:\n    permissions:\n      contents: read\n    steps:\n" + helmStep(validate),
+    ) as { jobs: Record<string, { steps: HelmSetupStep[] }> };
+
+  // Any exact pin, held equal across both jobs, passes — regardless of version.
+  for (const pin of ["v4.3.3", "v4.4.0", "v5.0.0"]) {
+    const jobs = fixture(pin, pin).jobs;
+    assertHelmPinsAgree(jobs.publish!.steps, jobs.validate!.steps, `matching ${pin}`);
+  }
+
+  // A pin that drifts between the two jobs is rejected.
+  const drifted = fixture("v4.3.3", "v4.4.0").jobs;
+  assert.throws(
+    () => assertHelmPinsAgree(drifted.publish!.steps, drifted.validate!.steps, "drift"),
+    /SAME Helm CLI version/,
+  );
+
+  // A job may stack more than one azure/setup-helm step, and the LAST one
+  // decides which CLI the job actually runs, so every step's pin is guarded
+  // (#1970 review). A redundant identical stack stays green.
+  const stacked = (pins: (string | null)[]) =>
+    parse(
+      "on:\n  pull_request:\n    branches: [main]\njobs:\n" +
+        "  publish:\n    permissions:\n      contents: read\n    steps:\n" +
+        pins.map(helmStep).join("") +
+        "  validate:\n    permissions:\n      contents: read\n    steps:\n" +
+        helmStep("v4.3.3"),
+    ) as { jobs: Record<string, { steps: HelmSetupStep[] }> };
+
+  const sameStack = stacked(["v4.3.3", "v4.3.3"]).jobs;
+  assertHelmPinsAgree(sameStack.publish!.steps, sameStack.validate!.steps, "stacked same");
+
+  // A second step whose pin drifts is rejected even when the first step
+  // matches the validate job — the old first-step-only read saw only "v4.3.3".
+  const driftStack = stacked(["v4.3.3", "v4.4.0"]).jobs;
+  assert.throws(
+    () => assertHelmPinsAgree(driftStack.publish!.steps, driftStack.validate!.steps, "stacked drift"),
+    /SAME Helm CLI version/,
+  );
+
+  // A second step with a missing or floating pin is rejected on shape, not
+  // just on agreement with the first step.
+  for (const bad of [null, "", "v4", "latest"]) {
+    const badStack = stacked(["v4.3.3", bad]).jobs;
+    assert.throws(
+      () => assertHelmPinsAgree(badStack.publish!.steps, badStack.validate!.steps, `stacked bad ${bad}`),
+      /explicit version pin|exact vMAJOR\.MINOR\.PATCH/,
+      `stacked second pin ${JSON.stringify(bad)} must be rejected`,
+    );
+  }
+
+  // Missing, floating, and non-version pins fail on either job.
+  for (const bad of [null, "", "v4", "v4.x", "latest", "4", "main"]) {
+    const both = fixture(bad, bad).jobs;
+    assert.throws(
+      () => assertHelmPinsAgree(both.publish!.steps, both.validate!.steps, `bad ${bad}`),
+      /Helm/,
+      `pin ${JSON.stringify(bad)} must be rejected`,
+    );
+    // A valid publish pin does not excuse a bad validate pin (and vice versa).
+    const skew = fixture("v4.3.3", bad).jobs;
+    assert.throws(
+      () => assertHelmPinsAgree(skew.publish!.steps, skew.validate!.steps, `skew ${bad}`),
+      /Helm/,
+      `validate pin ${JSON.stringify(bad)} must be rejected even beside a valid publish pin`,
+    );
+  }
 });
 
 test("#1708 chart OCI coordinates are documented for release and dev paths", () => {
