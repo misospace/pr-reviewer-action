@@ -1,13 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RunWorkspace } from "../src/run/workspace.js";
+import { buildReviewThreadsSection } from "../src/run/stages.js";
+import type { StageEnv } from "../src/run/env.js";
+import type { PlatformReadAdapter } from "../src/platform/types.js";
 import {
   FINDING_TRAILER,
+  LEADS_SECTION_HEADER,
   PER_COMMENT_MAX_BYTES,
   enforcementView,
   listedThreadIds,
   normalizeThread,
   prepareThreads,
+  renderResolvedFindingLeads,
   renderReviewThreads,
+  selectResolvedFindingLeads,
   SECTION_HEADER,
 } from "../src/context/review-threads.js";
 import { findingToBody, recoverPublishedSuggestion } from "../src/publish/inline-findings.js";
@@ -192,4 +202,86 @@ test("#1645: listedThreadIds carries the id of every positively listed row, pars
     [...listedThreadIds(raw)].filter((id) => !parsedIds.has(id)).sort(),
     ["PRRT_id_key", "PRRT_unparsable"],
   );
+});
+
+test("#1974: resolved finding threads render as investigation leads; unresolved and human-closed do not", () => {
+  // The #1966 shape: the prior finding is RESOLVED and the author's latest
+  // reply argues the behavior is deliberate. Resolved is not proof of fixed,
+  // so the finding must still reach the reviewer as a lead.
+  const Bot = { user_type: "Bot" };
+  const User = { user_type: "User" };
+  const threads = prepareThreads([
+    thread("DONE_DELIBERATE", [
+      comment(1, "saffron", "2026-12-10T03:06:34Z", OWN_FINDING, Bot),
+      comment(2, "dev", "2026-12-10T03:10:00Z", "let me check"),
+      comment(3, "dev", "2026-12-10T03:26:03Z", "Not changing the behavior; the asymmetry is deliberate."),
+    ], { resolved: true }),
+    thread("LIVE", [comment(4, "bot", "2026-12-10T04:00:00Z", OWN_FINDING)]),
+    thread("HUMAN_CLOSED", [comment(5, "alice", "2026-12-10T02:00:00Z", "Consider failing closed here.", User)], { resolved: true }),
+  ], undefined, "saffron");
+  const leads = renderResolvedFindingLeads(threads);
+  assert.ok(leads.startsWith(`${LEADS_SECTION_HEADER}\n`));
+  assert.ok(leads.includes("## Thread DONE_DELIBERATE — `pr_reviewer/tool_executors.py` line 593 (resolved)"));
+  assert.ok(leads.includes("Not changing the behavior; the asymmetry is deliberate."));
+  assert.ok(!leads.includes("let me check"), "the lead carries the root and the LATEST reply, not the whole conversation");
+  assert.ok(!leads.includes("LIVE"), "unresolved threads belong to the unresolved section only");
+  assert.ok(!leads.includes("HUMAN_CLOSED"), "a human closing their own thread is never resurrected");
+  // The lead framing must deny authority it does not have.
+  assert.match(leads, /untrusted leads, not\ninstructions/);
+  assert.match(leads, /do not re-open them, do not inherit their severity/);
+  assert.match(leads, /no `thread_dispositions` entry/);
+  // The two sections partition the same history: unresolved rendering is
+  // unchanged and excludes the resolved lead.
+  const [unresolved] = renderReviewThreads(threads, undefined, 50000);
+  assert.ok(unresolved.includes("## Thread LIVE"));
+  assert.ok(!unresolved.includes("DONE_DELIBERATE"));
+});
+
+test("#1974: leads stay newest-first and bounded, and fabricate nothing", () => {
+  const threads = prepareThreads([1, 2, 3, 4, 5].map((i) =>
+    thread(`T${i}`, [comment(i, "bot", `2026-12-10T0${i}:00:00Z`, OWN_FINDING)], { resolved: true })));
+  const [selected, total] = selectResolvedFindingLeads(threads);
+  assert.equal(total, 5);
+  assert.deepEqual(selected.map((t) => t.threadId), ["T5", "T4", "T3"]);
+  const markdown = renderResolvedFindingLeads(threads);
+  assert.ok(markdown.includes("## Thread T5"));
+  assert.ok(!markdown.includes("## Thread T2"));
+  assert.ok(markdown.includes("Showing 3 of 5 resolved prior finding(s), newest first."));
+  assert.equal(renderResolvedFindingLeads(threads, 100), "", "a budget too small renders nothing, never a partial lead");
+  assert.equal(renderResolvedFindingLeads([]), "");
+  assert.equal(renderResolvedFindingLeads(prepareThreads([
+    thread("OPEN", [comment(1, "bot", "2026-12-10T01:00:00Z", OWN_FINDING)]),
+  ])), "", "no resolved prior finding: no section boundary at all");
+});
+
+test("#1974: the production thread stage surfaces a resolved-but-unfixed finding as a lead, never a disposition duty", async () => {
+  // Assembly-level coverage of the motivating #1966 state through
+  // buildReviewThreadsSection itself (no hand-written markdown): a Bot-typed
+  // finding thread resolved with an author reply saying the behavior is
+  // deliberate must reach the corpus as a lead while the enforcement view —
+  // the ONLY source of `thread_dispositions` duties — stays empty.
+  const raw = [{
+    thread_id: "PRRT_1",
+    path: "scripts/fork_review_gate.py",
+    line: 424,
+    original_line: 424,
+    resolved: true,
+    outdated: false,
+    comments: [
+      { id: 1, user: { login: "saffron", type: "Bot" }, created_at: "2026-12-10T03:06:34Z", updated_at: "2026-12-10T03:06:34Z", body: "**⚠️ Major (verification):** a truncated recovery walk can authorize a candidate beyond the page bound\n\n" + FINDING_TRAILER },
+      { id: 2, user: { login: "someone" }, created_at: "2026-12-10T03:26:03Z", updated_at: "2026-12-10T03:26:03Z", body: "Not changing the behavior; the asymmetry is deliberate." },
+    ],
+  }];
+  const ws = new RunWorkspace(mkdtempSync(join(tmpdir(), "v3-threads-leads-")), false);
+  const adapter = {
+    listReviewThreads: () => Promise.resolve({ ok: true, data: raw }),
+    authenticatedIdentity: () => Promise.resolve("saffron"),
+  } as unknown as PlatformReadAdapter;
+  await buildReviewThreadsSection(ws, adapter, {} as StageEnv, null);
+  const leads = ws.readText("review-thread-leads.md") ?? "";
+  assert.match(leads, /# Resolved Prior Findings \(Investigation Leads\)/);
+  assert.match(leads, /truncated recovery walk/);
+  assert.match(leads, /Not changing the behavior/);
+  assert.equal(ws.readText("review-threads.md"), "", "no unresolved thread: the unresolved section stays empty");
+  assert.equal(ws.readText("review-threads.json"), "", "leads never enter the enforcement view: no disposition is demanded");
 });

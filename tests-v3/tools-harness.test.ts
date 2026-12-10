@@ -9,6 +9,7 @@ import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA, dedupeVerdictCorpus, VERDICT_DEDUP_NOT
 import { STOP_BUDGET, STOP_INVESTIGATION_COMPLETE, STOP_WALL_CLOCK_RESERVE } from "../src/tools/loop.js";
 import type { LoopOutcome } from "../src/tools/loop.js";
 import { renderSpecialistLeadsSection } from "../src/specialists/index.js";
+import { FINDING_TRAILER, prepareThreads, renderResolvedFindingLeads } from "../src/context/review-threads.js";
 import { KNOWN_SECRET_REDACTED, redactText } from "../src/context/redact.js";
 import { redactPrTextDeep } from "../src/context/redact.js";
 import { parseVerdictResponse } from "../src/model/verdict.js";
@@ -2091,6 +2092,51 @@ test("#1974: the first planning turn carries prior-review findings beside the li
   assert.match(text, /The recovery bound must fail closed on incomplete enumeration\./);
 });
 
+test("#1974: a resolved-but-unfixed prior finding rides the first planning turn (#1966 shape)", () => {
+  // The failure #1966 actually had: BOTH prior finding threads resolved (one
+  // with the author's reply arguing the behavior is deliberate), so the
+  // unresolved section is empty and only the resolved-prior-finding leads
+  // keep the concern reachable at head. The lead bytes come from the
+  // PRODUCTION renderer over raw forge rows — never hand-written — placed in
+  // both the corpus and the lead file exactly as the context stage writes
+  // them, so this exercises the same artifact the failure passed through.
+  const { root, deps } = workspace();
+  const raw = [{
+    thread_id: "PRRT_1",
+    path: "scripts/fork_review_gate.py",
+    line: 424,
+    original_line: 424,
+    resolved: true,
+    outdated: false,
+    comments: [
+      { id: 1, user: { login: "saffron", type: "Bot" }, created_at: "2026-12-10T03:06:34Z", body: "**⚠️ Major (verification):** a truncated recovery walk can authorize a candidate beyond the page bound\n\n" + FINDING_TRAILER },
+      { id: 2, user: { login: "someone" }, created_at: "2026-12-10T03:26:03Z", body: "Not changing the behavior; the asymmetry is deliberate." },
+    ],
+  }];
+  const leads = renderResolvedFindingLeads(prepareThreads(raw, undefined, "saffron"));
+  assert.ok(leads.startsWith("# Resolved Prior Findings (Investigation Leads)\n"), "the renderer, not the test, frames the lead");
+  fs.writeFileSync(path.join(root, "review-thread-leads.md"), leads);
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), [
+    "# Linked Issue Context",
+    "## owner/repo#1965",
+    "Ambiguous or incomplete authorization recovery must fail closed.",
+    "",
+    leads,
+    "# PR Diff",
+    "```diff",
+    "diff --git a/scripts/fork_review_gate.py b/scripts/fork_review_gate.py",
+    "+# pin guard",
+    "```",
+    "",
+  ].join("\n"));
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.match(text, /# Linked Issue Context/);
+  assert.match(text, /# Resolved Prior Findings \(Investigation Leads\)/);
+  assert.match(text, /a truncated recovery walk can authorize a candidate beyond the page bound/);
+  assert.match(text, /Not changing the behavior; the asymmetry is deliberate\./);
+  assert.doesNotMatch(text, /# Unresolved Review Threads/, "nothing was unresolved: that section must not appear");
+});
+
 test("#1974: a clean control with no prior-review context fabricates no prior-finding section", () => {
   // Missing prior-review context (a fresh review with no unresolved thread and
   // no outstanding human change request) stays byte-clean: the planner sees the
@@ -2111,6 +2157,7 @@ test("#1974: a clean control with no prior-review context fabricates no prior-fi
   const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
   assert.match(text, /# Linked Issue Context/);
   assert.doesNotMatch(text, /# Unresolved Review Threads/);
+  assert.doesNotMatch(text, /# Resolved Prior Findings/);
   assert.doesNotMatch(text, /# Outstanding Human Change Requests/);
 });
 

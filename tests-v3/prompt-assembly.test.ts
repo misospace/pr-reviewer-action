@@ -709,15 +709,16 @@ test("#1974: native-loop planning settles prior findings, then falsifies accepta
   // current head BEFORE acceptance-criteria falsification; and the stopping
   // rule must not turn into a minimum tool-call count.
   assert.match(TOOL_USE_PREAMBLE, /Once any required evidence is gathered, spend calls in this order/);
-  assert.match(TOOL_USE_PREAMBLE, /first settle every prior-review finding the context carries/);
-  assert.match(TOOL_USE_PREAMBLE, /re-evaluating its severity from the code you can show instead of inheriting the earlier verdict/);
+  assert.match(TOOL_USE_PREAMBLE, /first settle the material or potentially material prior-review findings the context carries/);
+  assert.match(TOOL_USE_PREAMBLE, /an unresolved review thread, a resolved prior-finding lead, or an outstanding human change request/);
+  assert.match(TOOL_USE_PREAMBLE, /re-evaluating their severity from the code you can show instead of inheriting the earlier verdict/);
   assert.match(TOOL_USE_PREAMBLE, /never letting an unrelated clean delta erase a defect that is still reachable/);
   assert.match(TOOL_USE_PREAMBLE, /falsify the change against the linked acceptance criteria and the merge-critical assumptions/);
   assert.match(TOOL_USE_PREAMBLE, /before more happy-path confirmation/);
   assert.match(TOOL_USE_PREAMBLE, /then investigate other material risks/);
   assert.match(TOOL_USE_PREAMBLE, /no supported blocker or material unknown remains; there is no minimum call count/);
   // The investigation order is prior findings -> acceptance falsification -> other risks.
-  const prior = TOOL_USE_PREAMBLE.indexOf("settle every prior-review finding");
+  const prior = TOOL_USE_PREAMBLE.indexOf("settle the material or potentially material prior-review findings");
   const falsify = TOOL_USE_PREAMBLE.indexOf("falsify the change against the linked acceptance criteria");
   const other = TOOL_USE_PREAMBLE.indexOf("investigate other material risks");
   assert.ok(prior >= 0 && prior < falsify && falsify < other);
