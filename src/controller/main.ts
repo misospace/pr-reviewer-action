@@ -842,7 +842,7 @@ function createAdminDeps(deps: {
       const run = await deps.store.getRun(runId);
       if (run === null) return null;
       const publication = await deps.store.getPublication(run.jobId);
-      const usage = (await deps.store.exportState()).usage.filter((entry) => entry.runId === runId);
+      const usage = await deps.store.listUsageForRun(runId);
       const byRole = new Map<string, UsageAggregateRow>();
       for (const entry of usage) {
         const key = `${entry.route}:${entry.role}`;
@@ -867,7 +867,19 @@ function createAdminDeps(deps: {
           attempt: publication?.attempt ?? 0,
           lastOutcome: publication?.lastError ?? "",
         },
-        usage: [...byRole.values()].map((row) => ({
+        usage: [...byRole.values()]
+          .sort((a, b) =>
+            a.route === b.route
+              ? a.role < b.role
+                ? -1
+                : a.role > b.role
+                  ? 1
+                  : 0
+              : a.route < b.route
+                ? -1
+                : 1,
+          )
+          .map((row) => ({
           role: row.role as AdminRunDetail["usage"][number]["role"],
           requestCount: row.requestCount,
           tokens: row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens + row.outputTokens,

@@ -13,6 +13,8 @@ import {
   StateConflictError,
   newRunRecord,
   seedControlPlaneStore,
+  validateInvestigationEvidence,
+  type InvestigationEvidenceRecord,
   type PublicationRecord,
   type RunRecord,
   type StateExport,
@@ -723,4 +725,82 @@ test("usage-free StateExport serializes losslessly as JSON", async () => {
   const round = JSON.parse(JSON.stringify((await store.exportState()))) as StateExport;
   const restarted = seedControlPlaneStore(round);
   assert.deepEqual((await restarted.exportState()), (await store.exportState()));
+});
+
+// ── investigation-evidence ledger (#1871) ────────────────────────────────
+
+function makeEvidence(
+  evidenceId: string,
+  runId: string,
+  overrides: Partial<InvestigationEvidenceRecord> = {},
+): InvestigationEvidenceRecord {
+  const record = validateInvestigationEvidence({
+    evidenceId,
+    runId,
+    source: "tool",
+    sourceId: "read_file",
+    path: "src/state/store.ts",
+    query: "read the seam",
+    revision: "abcdef1234567",
+    contentDigest: "a".repeat(64),
+    representation: "committed_source",
+    redactionCount: 0,
+    summary: "the seam is async",
+    recordedAtMs: T0,
+    ...overrides,
+  });
+  assert.notEqual(record, null, "investigation-evidence fixture must validate");
+  return record as InvestigationEvidenceRecord;
+}
+
+test("an investigation-evidence ledger survives a restart through export", async () => {
+  const store = new InMemoryControlPlaneStore();
+  await store.apply([
+    { kind: "create-run", record: makeRun("run-1", "job-1") },
+    { kind: "record-investigation-evidence", record: makeEvidence("run-1:0", "run-1") },
+    {
+      kind: "record-investigation-evidence",
+      record: makeEvidence("run-1:1", "run-1", {
+        representation: "sanitized_source",
+        redactionCount: 2,
+        summary: "",
+      }),
+    },
+  ]);
+  const restarted = seedControlPlaneStore(await store.exportState());
+  assert.deepEqual(
+    await restarted.listInvestigationEvidence("run-1"),
+    await store.listInvestigationEvidence("run-1"),
+  );
+  assert.deepEqual(await restarted.exportState(), await store.exportState());
+});
+
+test("seedControlPlaneStore refuses a malformed investigation-evidence array", async () => {
+  const base: StateExport = {
+    version: 1,
+    installations: [],
+    adoptedRepositories: [],
+    runs: [],
+    idempotencyKeys: [],
+    publications: [],
+    usage: [],
+  };
+  // Absent means "no evidence" — a pre-#1871 export still loads.
+  assert.deepEqual(await seedControlPlaneStore(base).listInvestigationEvidence("run-1"), []);
+  assert.throws(
+    () => seedControlPlaneStore({ ...base, investigationEvidence: "nope" }),
+    /must be an array/,
+  );
+  assert.throws(
+    () => seedControlPlaneStore({ ...base, investigationEvidence: [{ bogus: true }] }),
+    /malformed investigation-evidence record/,
+  );
+  assert.throws(
+    () =>
+      seedControlPlaneStore({
+        ...base,
+        investigationEvidence: [makeEvidence("run-1:0", "run-1"), makeEvidence("run-1:0", "run-2")],
+      }),
+    /duplicate investigation evidence id/,
+  );
 });

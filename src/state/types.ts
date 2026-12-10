@@ -1248,3 +1248,212 @@ export function validateUsage(value: unknown): UsageRecord | null {
   });
   return record;
 }
+
+// ── InvestigationEvidenceRecord ─────────────────────────────────────────
+
+/** Maximum length of an evidence record's summary/query string. */
+export const INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS = 512;
+
+/** Maximum length of an evidence record's persisted path. */
+export const INVESTIGATION_EVIDENCE_PATH_MAX_CHARS = 1024;
+
+/** Where a piece of investigation evidence came from. A closed vocabulary
+ * of the product's actual read paths; `sourceId` names the thing within
+ * it (the tool name, provider id, fetch host, or context stage). */
+export type InvestigationEvidenceSource = "tool" | "provider" | "web" | "context";
+
+function isInvestigationEvidenceSource(value: unknown): value is InvestigationEvidenceSource {
+  return value === "tool" || value === "provider" || value === "web" || value === "context";
+}
+
+/** One entry in a run's evidence provenance ledger: WHAT was read, WHERE
+ * it came from, the exact revision it was observed at, and a digest of
+ * the sanitized content.
+ *
+ * This is the persistence foundation only — no resume, retry, or
+ * verdict-authority semantics live here (#1872 owns surfacing it). What
+ * the record guarantees:
+ *
+ *   - `evidenceId` is the caller-supplied idempotency identity (e.g.
+ *     `<runId>:<seq>`), so a restart or retry replays the same entry
+ *     without duplicating it, exactly like `UsageRecord.usageId`;
+ *   - NO content: a sha256 digest of the sanitized bytes plus bounded
+ *     single-line summaries, and the #1015 representation marker saying
+ *     whether those bytes were committed source, sanitized source, or
+ *     untrusted text;
+ *   - the representation/redaction coupling the #1015 producers promise
+ *     is enforced HERE rather than repaired later: `committed_source`
+ *     claims zero redactions, `sanitized_source` claims at least one;
+ *   - `path` is a repository-relative path claim, so the traversal and
+ *     absolute-path grammar the checkout guard and negative-evidence
+ *     rules enforce is enforced here too — a hostile read argument
+ *     naming `/etc/passwd` or `../../secret` never becomes durable state
+ *     dressed as a repository path;
+ *   - the canonical encoding is scanned by the shared durable-content
+ *     boundary (`containsSecretShapedContent` refuses rather than
+ *     normalizes), no field may hold an unpaired surrogate the database
+ *     would rewrite, and unknown fields are dropped on rebuild.
+ *
+ * Unlike a checkpoint, evidence deliberately carries NO TTL and is NOT
+ * dropped when its run turns terminal: it is the durable account of what
+ * the investigation read, which is most useful precisely after the run
+ * ended (including an interrupted one). Removal is operator-requested
+ * (`InvestigationEvidencePurgeFilter`), never automatic. There is also no
+ * whole-record byte cap: a record is flat, so the per-field caps above
+ * bound it absolutely — a cap no input could reach would only imply the
+ * record has an unbounded surface it does not have.
+ */
+export interface InvestigationEvidenceRecord {
+  readonly evidenceId: string;
+  /** The run whose investigation produced this evidence. */
+  readonly runId: string;
+  readonly source: InvestigationEvidenceSource;
+  /** The tool name / provider id / fetch host / stage name. */
+  readonly sourceId: string;
+  /** Repo-relative path the evidence is about; "" when it has no path. */
+  readonly path: string;
+  /** Sanitized single-line description of what was read; "" when none. */
+  readonly query: string;
+  /** The commit SHA the evidence observed; "" only when the source is
+   * revision-independent. */
+  readonly revision: string;
+  /** sha256 hex digest of the sanitized content. */
+  readonly contentDigest: string;
+  /** The #1015 provenance marker for the digested content. */
+  readonly representation: CheckpointEvidenceRepresentation;
+  readonly redactionCount: number;
+  /** Sanitized single-line summary of what the evidence established;
+   * "" when none. */
+  readonly summary: string;
+  readonly recordedAtMs: number;
+}
+
+/** A URL carrying userinfo (`scheme://user:pass@host`). The shape a
+ * credential hides in inside a field that is supposed to be a NAME. */
+const URL_WITH_USER_INFO_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/;
+
+/** An unpaired surrogate. PostgreSQL normalizes one to U+FFFD when it
+ * stores the text, so a record containing one cannot round-trip exactly —
+ * the same reason the numeric validators refuse an unsafe integer. */
+const LONE_SURROGATE_PATTERN =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** A persisted repo-relative path or the `""` sentinel. The same grammar
+ * `validRulePath` (evidence providers) and the checkout containment guard
+ * enforce: no absolute path, no Windows drive prefix, no backslash, no
+ * NUL, no control characters, no `.`/`..` segment. One trailing `/` is
+ * the directory form. */
+function repoPathOrEmpty(value: unknown, max: number): string | null {
+  if (value === "") return "";
+  if (!isBoundedString(value, max)) return null;
+  if (value !== value.trim()) return null;
+  if (CONTROL_CHAR_PATTERN.test(value)) return null;
+  if (value.startsWith("/") || value.includes("\\")) return null;
+  if (/^[A-Za-z]:/.test(value)) return null;
+  const trimmed = value.endsWith("/") && value.length > 1 ? value.slice(0, -1) : value;
+  if (trimmed === "") return null;
+  for (const segment of trimmed.split("/")) {
+    if (segment === "" || segment === "." || segment === "..") return null;
+  }
+  return value;
+}
+
+/** Validate an unknown value as an `InvestigationEvidenceRecord`; returns
+ * a rebuilt, frozen record (extras dropped) or null when malformed. The
+ * field bounds, the provenance coupling, and the whole-record
+ * secret-shape boundary are enforced HERE, so every write path shares them
+ * and none can persist past them. */
+export function validateInvestigationEvidence(
+  value: unknown,
+): InvestigationEvidenceRecord | null {
+  if (!isPlainObject(value)) return null;
+  const evidenceId = identifier(value["evidenceId"], 256);
+  if (evidenceId === null) return null;
+  const runId = identifier(value["runId"], 128);
+  if (runId === null) return null;
+  const source = value["source"];
+  if (!isInvestigationEvidenceSource(source)) return null;
+  const sourceId = identifier(value["sourceId"], 128);
+  if (sourceId === null) return null;
+  // `sourceId` names a thing (a tool, a provider, a fetch host); a URL
+  // carrying userinfo is the shape an operator's credential hides in, and
+  // a name has no reason to contain one.
+  if (URL_WITH_USER_INFO_PATTERN.test(sourceId)) return null;
+  const path = repoPathOrEmpty(value["path"], INVESTIGATION_EVIDENCE_PATH_MAX_CHARS);
+  if (path === null) return null;
+  const query = optionalIdentifier(value["query"], INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS);
+  if (query === null) return null;
+  const revision = shaOrEmpty(value["revision"]);
+  if (revision === null) return null;
+  const contentDigest = value["contentDigest"];
+  if (!isString(contentDigest) || !DIGEST_PATTERN.test(contentDigest)) return null;
+  const representation = value["representation"];
+  if (!isCheckpointEvidenceRepresentation(representation)) return null;
+  const redactionCount = value["redactionCount"];
+  if (!isSafeNonNegativeInteger(redactionCount)) return null;
+  // The producers' coupling is a claim about provenance, so a record that
+  // breaks it is a contradiction, not something to coerce: committed
+  // bytes were not redacted, and bytes claiming to be sanitized had to
+  // have something masked.
+  if (representation === "committed_source" && redactionCount !== 0) return null;
+  if (representation === "sanitized_source" && redactionCount === 0) return null;
+  const summary = optionalIdentifier(value["summary"], INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS);
+  if (summary === null) return null;
+  const recordedAtMs = value["recordedAtMs"];
+  if (!isSafeNonNegativeInteger(recordedAtMs)) return null;
+  const record: InvestigationEvidenceRecord = Object.freeze({
+    evidenceId,
+    runId,
+    source,
+    sourceId,
+    path,
+    query,
+    revision,
+    contentDigest,
+    representation,
+    redactionCount,
+    summary,
+    recordedAtMs,
+  });
+  const encoded = JSON.stringify(record);
+  if (containsSecretShapedContent(encoded)) return null;
+  // PostgreSQL normalizes an unpaired surrogate to U+FFFD on store, so a
+  // record carrying one would read back as a DIFFERENT record and turn an
+  // identical replay into a spurious conflict. Checked per field: the
+  // canonical encoding escapes a lone surrogate, so a scan of the
+  // encoding alone would miss it.
+  for (const field of Object.values(record)) {
+    if (typeof field === "string" && LONE_SURROGATE_PATTERN.test(field)) return null;
+  }
+  return record;
+}
+
+/** How an operator asks for evidence removal (#1871): the exact run, or
+ * everything recorded at or before a horizon. There is deliberately no
+ * "everything" member — a caller must name WHICH work it is forgetting.
+ * A horizon far enough forward is of course still a full sweep, because
+ * that is literally what an age-based purge asks for. */
+export type InvestigationEvidencePurgeFilter =
+  | { readonly runId: string }
+  | { readonly beforeMs: number };
+
+/** Validate an unknown purge filter; returns a rebuilt frozen filter or
+ * null. Fails closed on an object carrying neither selector (or both), so
+ * a caller bug cannot silently widen a purge past what it named. */
+export function validateInvestigationEvidencePurgeFilter(
+  value: unknown,
+): InvestigationEvidencePurgeFilter | null {
+  if (!isPlainObject(value)) return null;
+  const runId = value["runId"];
+  const beforeMs = value["beforeMs"];
+  if (runId !== undefined && beforeMs !== undefined) return null;
+  if (runId !== undefined) {
+    const validated = identifier(runId, 128);
+    return validated === null ? null : { runId: validated };
+  }
+  if (beforeMs !== undefined) {
+    if (!isSafeNonNegativeInteger(beforeMs)) return null;
+    return { beforeMs };
+  }
+  return null;
+}

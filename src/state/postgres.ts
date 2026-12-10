@@ -47,6 +47,7 @@ import {
   StateRecordValidationError,
   checkpointContentEqual,
   checkpointWriteFence,
+  investigationEvidenceRecordsEqual,
   usageRecordsEqual,
   type ControlPlaneStore,
   type StateExport,
@@ -59,6 +60,8 @@ import {
   validateAdoptedRepository,
   validateIdempotencyKey,
   validateInstallation,
+  validateInvestigationEvidence,
+  validateInvestigationEvidencePurgeFilter,
   validatePublication,
   validatePublicationHistoryEntry,
   validateReviewCheckpoint,
@@ -72,6 +75,8 @@ import {
   type CheckpointScope,
   type IdempotencyKeyRecord,
   type InstallationRecord,
+  type InvestigationEvidencePurgeFilter,
+  type InvestigationEvidenceRecord,
   type PublicationHistoryEntry,
   type PublicationRecord,
   type ReviewCheckpointRecord,
@@ -308,6 +313,26 @@ function mapCheckpoint(row: QueryResultRow): ReviewCheckpointRecord {
   const record = validateReviewCheckpoint(row["checkpoint"]);
   if (record === null) {
     throw new StateRecordValidationError("postgres backend: malformed checkpoint row");
+  }
+  return record;
+}
+
+/** An evidence row is the canonical JSONB encoding of the validated
+ * record; `run_id`/`recorded_at_ms` are a projection for the per-run
+ * listing and the age purge. The record stays the authority, so the
+ * projection is CHECKED against it rather than trusted: a row whose
+ * projection disagrees with its own record is refused typed. */
+function mapInvestigationEvidence(row: QueryResultRow): InvestigationEvidenceRecord {
+  const record = validateInvestigationEvidence(row["evidence"]);
+  if (record === null) {
+    throw new StateRecordValidationError(
+      "postgres backend: malformed investigation-evidence row",
+    );
+  }
+  if (record.runId !== row["run_id"] || record.recordedAtMs !== num(row["recorded_at_ms"])) {
+    throw new StateRecordValidationError(
+      "postgres backend: investigation-evidence projection does not match its record",
+    );
   }
   return record;
 }
@@ -782,6 +807,36 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
           "record-usage: usage id reused with different content",
         );
       }
+      case "record-investigation-evidence": {
+        const entry = validateInvestigationEvidence(mutation.record);
+        if (entry === null) {
+          throw new Error("record-investigation-evidence: malformed evidence record");
+        }
+        const inserted = await client.query(
+          `INSERT INTO cp_investigation_evidence
+             (evidence_id, run_id, recorded_at_ms, evidence)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (evidence_id) DO NOTHING`,
+          [entry.evidenceId, entry.runId, entry.recordedAtMs, JSON.stringify(entry)],
+        );
+        if ((inserted.rowCount ?? 0) === 1) return;
+        const existing = await client.query(
+          "SELECT * FROM cp_investigation_evidence WHERE evidence_id = $1",
+          [entry.evidenceId],
+        );
+        // A concurrent purge can take the conflicting row between the
+        // INSERT and this SELECT; that is a lost race, not a type error.
+        if ((existing.rowCount ?? 0) === 0) {
+          throw new StateConflictError(
+            "record-investigation-evidence: conflicting row disappeared before it could be compared",
+          );
+        }
+        const stored = mapInvestigationEvidence(existing.rows[0]!);
+        if (investigationEvidenceRecordsEqual(stored, entry)) return;
+        throw new StateConflictError(
+          "record-investigation-evidence: evidence id reused with different content",
+        );
+      }
       case "put-checkpoint": {
         const record = validateReviewCheckpoint(mutation.record);
         if (record === null) {
@@ -1006,6 +1061,47 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return deleted.rowCount ?? 0;
   }
 
+  async listInvestigationEvidence(runId: string): Promise<InvestigationEvidenceRecord[]> {
+    // `COLLATE "C"` fixes the id tie-break to byte order — the exact
+    // order the in-memory backend's `recordedOrderAsc` produces.
+    const result = await this.pool.query(
+      `SELECT * FROM cp_investigation_evidence
+        WHERE run_id = $1
+        ORDER BY recorded_at_ms, evidence_id COLLATE "C"`,
+      [runId],
+    );
+    return result.rows.map((row) => mapInvestigationEvidence(row));
+  }
+
+  async purgeInvestigationEvidence(filter: InvestigationEvidencePurgeFilter): Promise<number> {
+    const validated = validateInvestigationEvidencePurgeFilter(filter);
+    if (validated === null) {
+      throw new Error("purgeInvestigationEvidence: malformed filter");
+    }
+    const deleted =
+      "runId" in validated
+        ? await this.pool.query(
+            "DELETE FROM cp_investigation_evidence WHERE run_id = $1 RETURNING evidence_id",
+            [validated.runId],
+          )
+        : await this.pool.query(
+            `DELETE FROM cp_investigation_evidence
+              WHERE recorded_at_ms <= $1 RETURNING evidence_id`,
+            [validated.beforeMs],
+          );
+    return deleted.rowCount ?? 0;
+  }
+
+  async listUsageForRun(runId: string): Promise<UsageRecord[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM cp_usage
+        WHERE run_id = $1
+        ORDER BY recorded_at_ms, usage_id COLLATE "C"`,
+      [runId],
+    );
+    return result.rows.map((row) => mapUsage(row));
+  }
+
   async aggregateUsage(): Promise<UsageAggregate> {
     // One round trip: GROUPING SETS yields the per-(route, role) rows
     // AND the totals bucket (route/role NULL). Provenance is re-derived
@@ -1066,18 +1162,27 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   }
 
   async exportState(): Promise<StateExport> {
-    const [installations, adoptedRepositories, runs, idempotencyKeys, publications, usage, checkpoints] =
-      await Promise.all([
-        this.pool.query("SELECT * FROM cp_installations ORDER BY installation_id"),
-        this.pool.query(
-          "SELECT * FROM cp_adopted_repositories ORDER BY platform, installation_id, repo_full_name",
-        ),
-        this.pool.query("SELECT * FROM cp_runs ORDER BY run_id"),
-        this.pool.query("SELECT * FROM cp_idempotency_keys ORDER BY key"),
-        this.pool.query("SELECT * FROM cp_publications ORDER BY job_id"),
-        this.pool.query("SELECT * FROM cp_usage ORDER BY usage_id"),
-        this.pool.query("SELECT checkpoint FROM cp_review_checkpoints ORDER BY scope_key"),
-      ]);
+    const [
+      installations,
+      adoptedRepositories,
+      runs,
+      idempotencyKeys,
+      publications,
+      usage,
+      checkpoints,
+      investigationEvidence,
+    ] = await Promise.all([
+      this.pool.query("SELECT * FROM cp_installations ORDER BY installation_id"),
+      this.pool.query(
+        "SELECT * FROM cp_adopted_repositories ORDER BY platform, installation_id, repo_full_name",
+      ),
+      this.pool.query("SELECT * FROM cp_runs ORDER BY run_id"),
+      this.pool.query("SELECT * FROM cp_idempotency_keys ORDER BY key"),
+      this.pool.query("SELECT * FROM cp_publications ORDER BY job_id"),
+      this.pool.query("SELECT * FROM cp_usage ORDER BY usage_id"),
+      this.pool.query("SELECT checkpoint FROM cp_review_checkpoints ORDER BY scope_key"),
+      this.pool.query("SELECT * FROM cp_investigation_evidence ORDER BY evidence_id"),
+    ]);
     const exported: StateExport = {
       version: 1,
       installations: installations.rows.map(mapInstallation),
@@ -1087,6 +1192,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       publications: publications.rows.map(mapPublication),
       usage: usage.rows.map(mapUsage),
       checkpoints: checkpoints.rows.map(mapCheckpoint),
+      investigationEvidence: investigationEvidence.rows.map((row) =>
+        mapInvestigationEvidence(row),
+      ),
     };
     return Object.freeze(exported);
   }

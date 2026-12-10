@@ -192,3 +192,30 @@ test("migration 3 adds the cp_runs forge scope columns nullable", () => {
     assert.ok(!/NOT NULL|DEFAULT/i.test(added[0]!), `${column} must stay nullable`);
   }
 });
+
+test("migration 4 creates cp_investigation_evidence keyed on evidence_id", () => {
+  const migration = CONTROL_PLANE_MIGRATIONS.find((m) => m.version === 4);
+  assert.notEqual(migration, undefined, "migration 4 (#1871 evidence ledger) exists");
+  const statements = (migration as { statements: readonly string[] }).statements;
+  const createStatements = statements.filter((statement) =>
+    statement.includes("CREATE TABLE cp_investigation_evidence"),
+  );
+  assert.equal(createStatements.length, 1, "exactly one cp_investigation_evidence CREATE TABLE");
+  const table = createStatements[0]!;
+  assert.equal((table.match(/PRIMARY KEY/g) ?? []).length, 1);
+  const pkLine = table.split("\n").find((line) => line.includes("PRIMARY KEY"));
+  assert.notEqual(pkLine, undefined);
+  // One entry per evidenceId: the idempotency identity is the table's
+  // only key, so a replay can never add a second row.
+  assert.match(pkLine!, /^\s*evidence_id\s+text\s+PRIMARY KEY\b/);
+  // The ledger's two access paths are the per-run listing and the
+  // operator's age purge, so both projections stay NOT NULL (a row
+  // without them is a row no listing can find) and each is indexed.
+  for (const column of ["run_id", "recorded_at_ms"]) {
+    assert.match(table, new RegExp(`^\\s+${column}\\s+(text|bigint)\\s+NOT NULL`, "m"));
+    const indexed = statements.filter((statement) =>
+      new RegExp(`CREATE INDEX \\w+ ON cp_investigation_evidence \\(${column}\\)`).test(statement),
+    );
+    assert.equal(indexed.length, 1, `exactly one index on ${column}`);
+  }
+});

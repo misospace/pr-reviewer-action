@@ -2,7 +2,8 @@
  *
  * `ControlPlaneStore` is the typed persistence boundary for the
  * controller's durable state: installations/profiles, adopted
- * repositories, runs, idempotency keys, publications, and usage. The
+ * repositories, runs, idempotency keys, publications, usage, and the
+ * per-run investigation-evidence ledger (#1871). The
  * #731 `QueueStore` seam remains the scheduling truth (jobs, leases,
  * lifecycle); this seam adds the state AROUND the queue that must
  * survive a controller restart.
@@ -44,6 +45,8 @@ import {
   validateCheckpointScope,
   validateIdempotencyKey,
   validateInstallation,
+  validateInvestigationEvidence,
+  validateInvestigationEvidencePurgeFilter,
   validatePublication,
   validatePublicationHistoryEntry,
   validateReviewCheckpoint,
@@ -56,6 +59,8 @@ import {
   type CheckpointScope,
   type IdempotencyKeyRecord,
   type InstallationRecord,
+  type InvestigationEvidencePurgeFilter,
+  type InvestigationEvidenceRecord,
   type PublicationHistoryEntry,
   type PublicationRecord,
   type ReviewCheckpointRecord,
@@ -141,6 +146,16 @@ export type StateMutation =
     }
   | { readonly kind: "record-usage"; readonly entry: UsageRecord }
   | {
+      /** One investigation-evidence ledger entry (#1871). Idempotent by
+       * `evidenceId` like usage: an identical replay is a no-op, a
+       * divergent one is a conflict. NOT fenced by the writer's lease —
+       * this is an append-only provenance ledger of references and
+       * digests that carries no authority over any decision, and it is
+       * deliberately readable after the run ends (#1872 surfaces it). */
+      readonly kind: "record-investigation-evidence";
+      readonly record: InvestigationEvidenceRecord;
+    }
+  | {
       /** Fenced checkpoint write (#1854): the record's generation/lease
        * claims are validated against the LIVE run row (non-terminal,
        * leased to `leaseOwner`, matching attempt/head/config) inside the
@@ -206,6 +221,9 @@ export interface StateExport {
   /** Optional for forward/backward compatibility with pre-#1854
    * exports: a missing array means "no checkpoints", never malformed. */
   readonly checkpoints?: readonly ReviewCheckpointRecord[];
+  /** Optional for the same reason (#1871): a missing array means "no
+   * investigation evidence", never malformed. */
+  readonly investigationEvidence?: readonly InvestigationEvidenceRecord[];
 }
 
 /** The persistence boundary for control-plane state. Implementations
@@ -247,9 +265,21 @@ export interface ControlPlaneStore {
   /** Delete every checkpoint whose expiry is at or before `nowMs`;
    * returns the number deleted. Retention sweep, not fenced state. */
   purgeExpiredCheckpoints(nowMs: number): Promise<number>;
+  /** Investigation evidence recorded for one run (#1871), in recorded
+   * order (oldest first, ties broken by id — see `recordedOrderAsc`). An
+   * unknown run lists empty; there is no unbounded "list everything". */
+  listInvestigationEvidence(runId: string): Promise<InvestigationEvidenceRecord[]>;
+  /** Operator-requested evidence removal (#1871): by exact run, or by
+   * age. Returns the number deleted; a filter naming neither selector
+   * throws instead of purging the whole ledger. */
+  purgeInvestigationEvidence(filter: InvestigationEvidencePurgeFilter): Promise<number>;
   /** Aggregate usage over all stored records (pure, no I/O): rows per
    * (route, role) sorted by route then role, plus the totals bucket. */
   aggregateUsage(): Promise<UsageAggregate>;
+  /** Usage recorded for one run (#1871), in recorded order (oldest
+   * first, ties broken by id). Lets a per-run surface read its own run
+   * instead of exporting every table and filtering it. */
+  listUsageForRun(runId: string): Promise<UsageRecord[]>;
   /** A frozen deep export of the current state, round-trippable through
    * `seedControlPlaneStore`. */
   exportState(): Promise<StateExport>;
@@ -361,7 +391,7 @@ export function parseStateExport(exported: unknown): StateExport {
     usageIds.add(record.usageId);
     usage.push(record);
   }
-  // Checkpoints are the one optional array (#1854): absent = empty, but
+  // Checkpoints are an optional array (#1854): absent = empty, but
   // a PRESENT array is validated with the same fail-closed rules and
   // must carry unique scope keys.
   const checkpoints: ReviewCheckpointRecord[] = [];
@@ -383,6 +413,27 @@ export function parseStateExport(exported: unknown): StateExport {
       checkpoints.push(record);
     }
   }
+  // Investigation evidence is optional for the same reason (#1871):
+  // absent = empty, a PRESENT array is validated fail-closed and must
+  // carry unique evidence ids (the idempotency identity).
+  const investigationEvidence: InvestigationEvidenceRecord[] = [];
+  const evidenceIds = new Set<string>();
+  if (raw["investigationEvidence"] !== undefined) {
+    if (!Array.isArray(raw["investigationEvidence"])) {
+      throw new Error("control-plane export: \"investigationEvidence\" must be an array");
+    }
+    for (const element of raw["investigationEvidence"] as readonly unknown[]) {
+      const record = validateInvestigationEvidence(element);
+      if (record === null) {
+        throw new Error("control-plane export: malformed investigation-evidence record");
+      }
+      if (evidenceIds.has(record.evidenceId)) {
+        throw new Error("control-plane export: duplicate investigation evidence id");
+      }
+      evidenceIds.add(record.evidenceId);
+      investigationEvidence.push(record);
+    }
+  }
   const seed: StateExport = {
     version: 1,
     installations: Object.freeze(installations),
@@ -392,6 +443,7 @@ export function parseStateExport(exported: unknown): StateExport {
     publications: Object.freeze(publications),
     usage: Object.freeze(usage),
     checkpoints: Object.freeze(checkpoints),
+    investigationEvidence: Object.freeze(investigationEvidence),
   };
   return Object.freeze(seed);
 }
@@ -508,6 +560,7 @@ interface StateTables {
   readonly publications: Map<string, PublicationRecord>;
   readonly usage: Map<string, UsageRecord>;
   readonly checkpoints: Map<string, ReviewCheckpointRecord>;
+  readonly investigationEvidence: Map<string, InvestigationEvidenceRecord>;
 }
 
 function cloneTables(tables: StateTables): StateTables {
@@ -519,6 +572,7 @@ function cloneTables(tables: StateTables): StateTables {
     publications: new Map(tables.publications),
     usage: new Map(tables.usage),
     checkpoints: new Map(tables.checkpoints),
+    investigationEvidence: new Map(tables.investigationEvidence),
   };
 }
 
@@ -539,6 +593,33 @@ function adoptedRepositoryKey(
   repoFullName: string,
 ): string {
   return `${platform}/${installationId}/${repoFullName}`;
+}
+
+/** Recorded-order comparator for per-run listings (#1871): oldest first,
+ * ties broken by the record's own id. Ids are arbitrary non-control
+ * strings, so the tie-break compares UTF-8 BYTES — the order the
+ * PostgreSQL listings get from their `COLLATE "C"` tie-break, so both
+ * backends answer a per-run list identically. This is the in-memory half
+ * of that pair; the PostgreSQL half states the same rule in SQL. */
+export function recordedOrderAsc<T extends { readonly recordedAtMs: number }>(
+  a: T,
+  b: T,
+  idOf: (record: T) => string,
+): number {
+  if (a.recordedAtMs !== b.recordedAtMs) return a.recordedAtMs - b.recordedAtMs;
+  return Buffer.compare(Buffer.from(idOf(a), "utf8"), Buffer.from(idOf(b), "utf8"));
+}
+
+/** Content equality for evidence idempotency — ONE definition shared by
+ * both backends' write paths: the same `evidenceId` with identical
+ * content replays as a no-op, ANY difference is a conflict. The validator
+ * fixes the key set and order, so equal canonical encodings mean equal
+ * fields. */
+export function investigationEvidenceRecordsEqual(
+  a: InvestigationEvidenceRecord,
+  b: InvestigationEvidenceRecord,
+): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function aggregateProvenance(
@@ -577,6 +658,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         publications: new Map(),
         usage: new Map(),
         checkpoints: new Map(),
+        investigationEvidence: new Map(),
       };
       return;
     }
@@ -596,6 +678,9 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       publications: new Map(exported.publications.map((r) => [r.jobId, r])),
       usage: new Map(exported.usage.map((r) => [r.usageId, r])),
       checkpoints: new Map((exported.checkpoints ?? []).map((r) => [checkpointScopeKey(r.identity), r])),
+      investigationEvidence: new Map(
+        (exported.investigationEvidence ?? []).map((r) => [r.evidenceId, r]),
+      ),
     };
   }
 
@@ -840,6 +925,24 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         }
         throw new StateConflictError("record-usage: usage id reused with different content");
       }
+      case "record-investigation-evidence": {
+        const entry = validateInvestigationEvidence(mutation.record);
+        if (entry === null) {
+          throw new Error("record-investigation-evidence: malformed evidence record");
+        }
+        const stored = tables.investigationEvidence.get(entry.evidenceId);
+        if (stored === undefined) {
+          tables.investigationEvidence.set(entry.evidenceId, entry);
+          return;
+        }
+        if (investigationEvidenceRecordsEqual(stored, entry)) {
+          // Idempotent replay: the same ledger entry, already recorded.
+          return;
+        }
+        throw new StateConflictError(
+          "record-investigation-evidence: evidence id reused with different content",
+        );
+      }
       case "put-checkpoint": {
         const record = validateReviewCheckpoint(mutation.record);
         if (record === null) {
@@ -1069,6 +1172,41 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     });
   }
 
+  async listUsageForRun(runId: string): Promise<UsageRecord[]> {
+    const rows: UsageRecord[] = [];
+    for (const entry of this.tables.usage.values()) {
+      if (entry.runId === runId) rows.push(entry);
+    }
+    return rows.sort((a, b) => recordedOrderAsc(a, b, (record) => record.usageId));
+  }
+
+  async listInvestigationEvidence(runId: string): Promise<InvestigationEvidenceRecord[]> {
+    const rows: InvestigationEvidenceRecord[] = [];
+    for (const entry of this.tables.investigationEvidence.values()) {
+      if (entry.runId === runId) rows.push(entry);
+    }
+    return rows.sort((a, b) => recordedOrderAsc(a, b, (record) => record.evidenceId));
+  }
+
+  async purgeInvestigationEvidence(filter: InvestigationEvidencePurgeFilter): Promise<number> {
+    const validated = validateInvestigationEvidencePurgeFilter(filter);
+    if (validated === null) {
+      throw new Error("purgeInvestigationEvidence: malformed filter");
+    }
+    let purged = 0;
+    for (const [id, entry] of this.tables.investigationEvidence) {
+      const hit =
+        "runId" in validated
+          ? entry.runId === validated.runId
+          : entry.recordedAtMs <= validated.beforeMs;
+      if (hit) {
+        this.tables.investigationEvidence.delete(id);
+        purged += 1;
+      }
+    }
+    return purged;
+  }
+
   async exportState(): Promise<StateExport> {
     return this.exportStateSync();
   }
@@ -1084,6 +1222,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       publications: Object.freeze([...this.tables.publications.values()]),
       usage: Object.freeze([...this.tables.usage.values()]),
       checkpoints: Object.freeze([...this.tables.checkpoints.values()]),
+      investigationEvidence: Object.freeze([...this.tables.investigationEvidence.values()]),
     };
     return Object.freeze(exported);
   }

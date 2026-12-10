@@ -6,6 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS,
+  INVESTIGATION_EVIDENCE_PATH_MAX_CHARS,
   PUBLICATION_ENVELOPE_MAX_CHARS,
   PUBLICATION_ENVELOPE_SCHEMA,
   PUBLICATION_HISTORY_CAP,
@@ -14,6 +16,8 @@ import {
   validateAdoptedRepository,
   validateIdempotencyKey,
   validateInstallation,
+  validateInvestigationEvidence,
+  validateInvestigationEvidencePurgeFilter,
   validatePublication,
   validateRun,
   validateUsage,
@@ -569,6 +573,10 @@ test("record surfaces carry no secret-bearing fields", () => {
       Object.keys(validatePublication(validPublication())!),
     ],
     ["usage", Object.keys(validateUsage(validUsage())!)],
+    [
+      "investigationEvidence",
+      Object.keys(validateInvestigationEvidence(validEvidence())!),
+    ],
   ];
   for (const [name, keys] of surfaces) {
     for (const key of keys) {
@@ -677,4 +685,260 @@ test("a bounded failure reason never splits a surrogate pair (#1787)", () => {
   // which the write-path validator would refuse outright.
   const astral = reason("😀".repeat(300));
   assert.equal(astral, `${"😀".repeat((FAILURE_REASON_MAX_CHARS - 2) / 2)}…`);
+});
+
+// ── InvestigationEvidenceRecord (#1871) ─────────────────────────────────
+
+const DIGEST_A = "a".repeat(64);
+
+function validEvidence(): Record<string, unknown> {
+  return {
+    evidenceId: "run-1:0",
+    runId: "run-1",
+    source: "tool",
+    sourceId: "read_file",
+    path: "src/state/store.ts",
+    query: "read the control-plane seam",
+    revision: "abcdef1234567",
+    contentDigest: DIGEST_A,
+    representation: "committed_source",
+    redactionCount: 0,
+    summary: "the seam is async",
+    recordedAtMs: 1000,
+  };
+}
+
+test("validateInvestigationEvidence rebuilds a frozen record and drops extras", () => {
+  const record = validateInvestigationEvidence({
+    ...validEvidence(),
+    secret: "ghp_AbcdEfghIjklMnOpqrStuvwx012345",
+    rawContent: "the whole file body",
+  });
+  assert.notEqual(record, null);
+  assert.equal(Object.isFrozen(record), true);
+  assert.equal("secret" in (record as unknown as Record<string, unknown>), false);
+  assert.equal("rawContent" in (record as unknown as Record<string, unknown>), false);
+  assert.deepEqual(Object.keys(record!).sort(), [
+    "contentDigest",
+    "evidenceId",
+    "path",
+    "query",
+    "recordedAtMs",
+    "redactionCount",
+    "representation",
+    "revision",
+    "runId",
+    "source",
+    "sourceId",
+    "summary",
+  ]);
+});
+
+test("validateInvestigationEvidence refuses a malformed or hostile record", () => {
+  const rejected: ((base: Record<string, unknown>) => Record<string, unknown>)[] = [
+    (b) => ({ ...b, evidenceId: "" }),
+    (b) => ({ ...b, evidenceId: "x".repeat(257) }),
+    // A padded or control-bearing identity is refused, never trimmed in.
+    (b) => ({ ...b, evidenceId: " run-1:0" }),
+    (b) => ({ ...b, evidenceId: "run-1:0\n" }),
+    (b) => ({ ...b, runId: "" }),
+    (b) => ({ ...b, sourceId: "" }),
+    // An unknown provenance source is a vocabulary the schema cannot name.
+    (b) => ({ ...b, source: "vibe" }),
+    (b) => ({ ...b, representation: "definitely_committed" }),
+    (b) => ({ ...b, contentDigest: "nope" }),
+    (b) => ({ ...b, contentDigest: DIGEST_A.toUpperCase() }),
+    (b) => ({ ...b, contentDigest: "a".repeat(63) }),
+    (b) => ({ ...b, revision: "NOT-A-SHA" }),
+    (b) => ({ ...b, redactionCount: -1 }),
+    (b) => ({ ...b, redactionCount: 1.5 }),
+    (b) => ({ ...b, recordedAtMs: -1 }),
+    // Multi-line prose breaks the single-line persisted-field rule.
+    (b) => ({ ...b, summary: "line one\nline two" }),
+    (b) => ({ ...b, query: "x".repeat(INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS + 1) }),
+    // A non-integer revision/number smuggled as a string.
+    (b) => ({ ...b, recordedAtMs: "1000" }),
+  ];
+  for (const mutate of rejected) {
+    const value = mutate(validEvidence());
+    assert.equal(validateInvestigationEvidence(value), null, `must refuse: ${JSON.stringify(value)}`);
+  }
+  // Anything that is not an object at all.
+  for (const value of [null, undefined, "x", 7, [], true]) {
+    assert.equal(validateInvestigationEvidence(value), null);
+  }
+});
+
+test("validateInvestigationEvidence enforces the provenance/redaction coupling", () => {
+  // The #1015 producers' promise is a claim about provenance: committed
+  // bytes were not redacted, sanitized bytes had something masked.
+  assert.notEqual(validateInvestigationEvidence(validEvidence()), null);
+  assert.equal(
+    validateInvestigationEvidence({ ...validEvidence(), redactionCount: 3 }),
+    null,
+    "committed_source with a positive count is a contradiction",
+  );
+  assert.equal(
+    validateInvestigationEvidence({ ...validEvidence(), representation: "sanitized_source" }),
+    null,
+    "sanitized_source with a zero count is a contradiction",
+  );
+  assert.notEqual(
+    validateInvestigationEvidence({
+      ...validEvidence(),
+      representation: "sanitized_source",
+      redactionCount: 2,
+    }),
+    null,
+  );
+  // Untrusted text is not vouched either way, so either count is honest.
+  assert.notEqual(
+    validateInvestigationEvidence({
+      ...validEvidence(),
+      representation: "untrusted_text",
+      redactionCount: 0,
+    }),
+    null,
+  );
+  assert.notEqual(
+    validateInvestigationEvidence({
+      ...validEvidence(),
+      representation: "untrusted_text",
+      redactionCount: 4,
+    }),
+    null,
+  );
+});
+
+test("validateInvestigationEvidence refuses a path that is not repository-relative", () => {
+  for (const path of ["src/a.ts", "a", ".github/workflows/ci.yaml", "src/", "a/b/c.md"]) {
+    assert.notEqual(validateInvestigationEvidence({ ...validEvidence(), path }), null, path);
+  }
+  for (const path of [
+    "/etc/passwd",
+    "//etc/passwd",
+    "../secret",
+    "src/../../secret",
+    "./src/a.ts",
+    "src//a.ts",
+    "src/./a.ts",
+    "C:/Windows/win.ini",
+    "c:/Windows/win.ini",
+    "src\\a.ts",
+    "src/\u0000a.ts",
+    " src/a.ts",
+    "src/a.ts ",
+    "src/a\u0000b.ts",
+    "x".repeat(INVESTIGATION_EVIDENCE_PATH_MAX_CHARS + 1),
+  ]) {
+    assert.equal(
+      validateInvestigationEvidence({ ...validEvidence(), path }),
+      null,
+      `must refuse non-relative path: ${JSON.stringify(path)}`,
+    );
+  }
+  // "" is the legitimate sentinel for a source with no path.
+  assert.notEqual(validateInvestigationEvidence({ ...validEvidence(), path: "" }), null);
+});
+
+test("validateInvestigationEvidence refuses credential-shaped content", () => {
+  // The adversarial-boundary rule (#252): the boundary token itself, in
+  // each free-text field, must be refused — never redacted into place.
+  for (const field of ["summary", "query", "sourceId"] as const) {
+    assert.equal(
+      validateInvestigationEvidence({
+        ...validEvidence(),
+        [field]: "token ghp_AbcdEfghIjklMnOpqrStuvwx012345",
+      }),
+      null,
+      `a credential in ${field} must refuse the record`,
+    );
+  }
+});
+
+test("validateInvestigationEvidence bounds every field of the worst-case record", () => {
+  // The record is flat, so the per-field caps ARE the whole-record bound.
+  // A record with every field at its maximum must validate (the caps are
+  // coherent), and one character over any of them must not.
+  const widestPath = "d/".repeat(INVESTIGATION_EVIDENCE_PATH_MAX_CHARS / 2 - 1) + "le";
+  assert.equal(widestPath.length, INVESTIGATION_EVIDENCE_PATH_MAX_CHARS);
+  const widest = {
+    ...validEvidence(),
+    path: widestPath,
+    query: "q".repeat(INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS),
+    summary: "s".repeat(INVESTIGATION_EVIDENCE_DETAIL_MAX_CHARS),
+  };
+  assert.notEqual(validateInvestigationEvidence(widest), null);
+  assert.equal(
+    validateInvestigationEvidence({ ...widest, query: `${widest.query}q` }),
+    null,
+  );
+  assert.equal(
+    validateInvestigationEvidence({ ...widest, summary: `${widest.summary}s` }),
+    null,
+  );
+  assert.equal(
+    validateInvestigationEvidence({ ...widest, path: `${widestPath}x` }),
+    null,
+  );
+});
+
+test("validateInvestigationEvidencePurgeFilter requires exactly one selector", () => {  assert.deepEqual(validateInvestigationEvidencePurgeFilter({ runId: "run-1" }), { runId: "run-1" });
+  assert.deepEqual(validateInvestigationEvidencePurgeFilter({ beforeMs: 5000 }), { beforeMs: 5000 });
+  assert.deepEqual(validateInvestigationEvidencePurgeFilter({ beforeMs: 0 }), { beforeMs: 0 });
+  for (const value of [
+    {},
+    { runId: "" },
+    { runId: "run-1", beforeMs: 5 },
+    { beforeMs: -1 },
+    { beforeMs: 1.5 },
+    { beforeMs: "5" },
+    { runId: 7 },
+    null,
+    "run-1",
+  ]) {
+    assert.equal(
+      validateInvestigationEvidencePurgeFilter(value),
+      null,
+      `an unscoped or malformed purge must be refused: ${JSON.stringify(value)}`,
+    );
+  }
+});
+
+test("validateInvestigationEvidence refuses a sourceId that is a URL with credentials", () => {
+  // `sourceId` names a tool/provider/host. A URL with userinfo is the
+  // shape a credential hides in, and it is not a name.
+  for (const sourceId of [
+    "https://user:password@host.example/x",
+    "http://u:p1ssw0rd@h:5432/db",
+    "git://tok@internal",
+  ]) {
+    assert.equal(
+      validateInvestigationEvidence({ ...validEvidence(), sourceId }),
+      null,
+      `must refuse a credential-bearing sourceId: ${sourceId}`,
+    );
+  }
+  for (const sourceId of ["read_file", "provider-3", "github.com", "registry.npmjs.org", "user@host"]) {
+    assert.notEqual(validateInvestigationEvidence({ ...validEvidence(), sourceId }), null, sourceId);
+  }
+});
+
+test("validateInvestigationEvidence refuses an unpaired surrogate", () => {
+  // PostgreSQL rewrites one to U+FFFD on store, so the persisted bytes
+  // would not be the record that was validated.
+  for (const field of ["evidenceId", "summary", "query", "path", "sourceId"] as const) {
+    assert.equal(
+      validateInvestigationEvidence({ ...validEvidence(), [field]: `x\uD800y` }),
+      null,
+      `a lone high surrogate in ${field} must refuse the record`,
+    );
+    assert.equal(
+      validateInvestigationEvidence({ ...validEvidence(), [field]: `x\uDC00y` }),
+      null,
+      `a lone low surrogate in ${field} must refuse the record`,
+    );
+  }
+  // Complete pairs are ordinary content and stay accepted.
+  assert.notEqual(validateInvestigationEvidence({ ...validEvidence(), summary: "seen 😀 twice 😀" }), null);
 });
