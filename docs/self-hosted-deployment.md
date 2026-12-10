@@ -406,18 +406,26 @@ extra labels, without touching the product's identity labels:
   credential Secret, so any of the three can select a worker.
 
 The rules are fail-closed on every surface: the Kubernetes label
-key/value grammar, at most 16 entries, and the product's identity keys —
+key/value grammar, at most 16 entries, and the reserved keys are refused
+(the chart at render time, the runtime validator in the instance
+config). The reserved keys are the product's identity keys —
 `app.kubernetes.io/managed-by`, `app.kubernetes.io/name`,
 `app.kubernetes.io/instance`, `app.kubernetes.io/controller`,
-`helm.sh/chart`, and anything under `pr-reviewer.io/` — are refused (the
-chart at render time, the runtime validator in the instance config). One
-deliberate exception: the annotation surfaces enforce the KEY grammar,
-the reserved keys, and the cap — not the value grammar (annotation
-values are arbitrary strings). Inheritance is whole-value: a profile
-that declares `pod-labels` wins outright over the chart's
-`workerExecutor.podLabels`; otherwise the deployment defaults apply — an
-explicitly EMPTY `pod-labels: {}` block resolves to none and inherits
-the defaults rather than clearing them.
+`helm.sh/chart`, and anything under `pr-reviewer.io/` — plus the four
+Job identity keys: `job-name`, `controller-uid`,
+`batch.kubernetes.io/job-name`, and
+`batch.kubernetes.io/controller-uid`. The API server stamps the Job
+identity keys onto `spec.template.metadata.labels` when it creates the
+Job. An operator value that conflicts with a generated value makes the
+API server reject the Job. An empty label value is valid: the Kubernetes
+grammar accepts it, and the guards still check the string type and the
+63-character cap. One deliberate exception: the annotation surfaces
+enforce the KEY grammar, the reserved keys, and the cap — not the value
+grammar (annotation values are arbitrary strings). Inheritance is
+whole-value: a profile that declares `pod-labels` wins outright over the
+chart's `workerExecutor.podLabels`; otherwise the deployment defaults
+apply — an explicitly EMPTY `pod-labels: {}` block resolves to none and
+inherits the defaults rather than clearing them.
 
 Custom labels COMPOSE with the worker NetworkPolicy selector, never
 replace it: `app.kubernetes.io/managed-by: pr-reviewer-action` (plus the

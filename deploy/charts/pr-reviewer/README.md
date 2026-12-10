@@ -171,26 +171,15 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   common library reads its API keys from the component's section (the
   chart re-roots the render values), so operator-side overrides work
   exactly like app-template. The render guard covers every operator
-  label surface that can reach controller pods or their selector:
-  `defaultPodOptions.labels`/`annotations`,
-  `controllers.<name>.extraSelectorLabels` (selector labels: they WIN
-  in the pod template and the immutable Deployment selector),
-  object-level `controllers.<name>.labels`/`annotations`, and
-  `controllers.<name>.pod.labels`/`annotations` — reserved identity
-  keys (`app.kubernetes.io/managed-by`, `/name`, `/instance`,
-  `/controller`, `helm.sh/chart`, anything under `pr-reviewer.io/`)
-  and invalid label grammar refuse the render there. An overriding
-  managed-by would pull controller pods into the worker NetworkPolicy,
-  and a name/instance override is silently dropped by the library's
-  pod-template selector merge — so the render refuses reserved keys
-  instead of pretending the override lands. Component-level sub-resource
-  metadata (`service`/`ingress`/`configMaps`/`persistence`/
-  `serviceAccount`/`route`/`serviceMonitor`/`secrets`/`externalSecrets`
-  labels/annotations) and
-  `global.propagateGlobalMetadataToPods` remain library-owned and
-  unguarded, the same disclosed trust class as the global exclusion —
-  nothing selects those non-Pod objects by the product's identity
-  labels.
+  label surface that can reach controller pods or their selector
+  (`defaultPodOptions.labels`/`annotations`,
+  `controllers.<name>.extraSelectorLabels`,
+  `controllers.<name>.labels`/`annotations`,
+  `controllers.<name>.pod.labels`/`annotations`); reserved identity
+  keys and invalid grammar refuse the render there. Component-level
+  sub-resource metadata and `global.propagateGlobalMetadataToPods` stay
+  library-owned and unguarded. Full rules:
+  docs/self-hosted-deployment.md ("Custom pod labels").
 - `workerExecutor` — provisions the objects AROUND the worker Jobs
   (`mode: kubernetes`): dedicated worker ServiceAccount
   (token never mounted), namespace-scoped Role/RoleBinding granting the
@@ -214,15 +203,10 @@ Standard mode routes the forge intake at `webhook.path` (default `/hook`; Gitea/
   those defaults; omitted values inherit. The default worker image follows
   `Chart.appVersion`, with an optional chart-level digest pin.
   `workerExecutor.podLabels` adds operator labels onto the worker Job,
-  its pod template, and the per-run credential Secrets (NetworkPolicy
-  `podSelector` / cluster-tooling opt-in): at most 16 entries, the
-  Kubernetes label grammar, and the reserved identity keys
-  (`app.kubernetes.io/managed-by`, `/name`, `/instance`, `/controller`,
-  `helm.sh/chart`, anything under `pr-reviewer.io/*`) refused at render
-  time. Inheritance is whole-value: an instance profile's `pod-labels`
-  wins outright when present and non-empty — an explicitly EMPTY block
-  inherits these defaults rather than clearing them — else these
-  deployment defaults apply.
+  its pod template, and the per-run credential Secrets. Reserved identity
+  keys and invalid grammar refuse the render; an instance profile's
+  `pod-labels` wins whole-value when present. Full rules:
+  docs/self-hosted-deployment.md ("Custom pod labels").
 - `networkPolicy` (default **OFF**) — opt-in default-deny policies for controller
   and worker pods; configure only after verifying cluster-specific API, model,
   webhook and admin paths. When disabled the chart renders no NetworkPolicies; the worker selector matches the executor's

@@ -582,27 +582,25 @@ test("the kubernetes spec's pod labels validate the label grammar, reserved keys
   const labeled = withLabels({ team: "platform", "app.example.com/tier": "review" });
   assert.deepEqual(labeled.podLabels, { team: "platform", "app.example.com/tier": "review" });
   assert.ok(Object.isFrozen(labeled.podLabels));
-  // Absent is null (the current default posture); empty is null too — a
-  // present block wins WHOLE-VALUE at resolution, it never merges.
+  // An empty value is valid (the API server accepts it): it parses and stays.
+  assert.deepEqual(withLabels({ team: "" }).podLabels, { team: "" });
+  // Absent or empty is null; a present block wins whole-value, it never merges.
   assert.equal(validate({ ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: baseKubernetes() }] }).executorProfiles[0]!.kubernetes!.podLabels, null);
   assert.equal(withLabels({}).podLabels, null);
-  // The camelCase chart spelling is NOT the profile field: unknown-field
-  // rejection stays intact.
+  // The camelCase chart spelling is not a profile field; unknown-field rejection stays intact.
   expectError(
     { ...baseInstance(), "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: { ...baseKubernetes(), podLabels: { team: "x" } } }] },
     "unsupported field 'podLabels'",
   );
-  // Hostile VALUES fail closed: whitespace, punctuation, empty, non-string,
-  // over-cap.
+  // Hostile VALUES fail closed: whitespace, punctuation, non-string, over-cap.
   for (const [value, fragment] of [
     ["a b", "must be a Kubernetes label value"],
     ["UPPER ok?", "must be a Kubernetes label value"],
     ["ok?", "must be a Kubernetes label value"],
     ["-lead", "must be a Kubernetes label value"],
     ["trail-", "must be a Kubernetes label value"],
-    ["", "must be a non-empty string"],
-    [42, "must be a non-empty string"],
-    [null, "must be a non-empty string"],
+    [42, "must be a string"],
+    [null, "must be a string"],
     ["a".repeat(64), "must be at most 63 characters"],
   ] as const) {
     expectError(
@@ -631,6 +629,8 @@ test("the kubernetes spec's pod labels validate the label grammar, reserved keys
   for (const key of [
     "app.kubernetes.io/managed-by", "app.kubernetes.io/name", "app.kubernetes.io/instance",
     "app.kubernetes.io/controller", "helm.sh/chart",
+    "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name",
+    "controller-uid", "job-name",
     "pr-reviewer.io/job-hash", "pr-reviewer.io/run-hash", "pr-reviewer.io/anything",
   ]) {
     expectError(
@@ -657,11 +657,14 @@ test("deployment defaults carry pod labels with the same grammar and resolve who
   assert.deepEqual(defaults.podLabels, { team: "platform" });
   assert.ok(Object.isFrozen(defaults.podLabels));
   assert.equal(parseKubernetesDeploymentDefaults("{}").podLabels, null);
+  // An empty value is valid: it parses and stays.
+  assert.deepEqual(parseKubernetesDeploymentDefaults('{"podLabels":{"team":""}}').podLabels, { team: "" });
   for (const text of [
     '{"podLabels":{"app.kubernetes.io/managed-by":"x"}}',
     '{"podLabels":{"pr-reviewer.io/job-hash":"x"}}',
+    '{"podLabels":{"job-name":"x"}}',
+    '{"podLabels":{"batch.kubernetes.io/controller-uid":"x"}}',
     '{"podLabels":{"team":"a b"}}',
-    '{"podLabels":{"team":""}}',
     '{"podLabels":{"Bad Key":"v"}}',
     '{"podLabels":{"team":42}}',
     '{"podLabels":[]}',
@@ -669,8 +672,7 @@ test("deployment defaults carry pod labels with the same grammar and resolve who
   ]) {
     assert.throws(() => parseKubernetesDeploymentDefaults(text), /Kubernetes deployment defaults/);
   }
-  // Whole-value resolution: a present profile block wins outright (never
-  // merges), else the defaults, else null.
+  // Whole-value resolution: the present profile block wins, else the defaults, else null.
   const profileOf = (labels: Record<string, string> | undefined) => validate({
     ...baseInstance(),
     "executor-profiles": [{ name: "k8s", kind: "kubernetes", kubernetes: labels === undefined

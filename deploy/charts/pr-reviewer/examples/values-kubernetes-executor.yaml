@@ -141,10 +141,8 @@ workerExecutor:
   # own worker:
   # image:
   #   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  # Extra labels stamped on the worker Job, its pod template, and the
-  # per-run credential Secret (opt into your own NetworkPolicy podSelectors,
-  # cluster tooling, …). Reserved identity keys are refused at render time;
-  # an instance profile's `pod-labels` wins whole-value when present:
+  # Extra worker pod labels (Job, pod template, per-run Secret); the render
+  # guard refuses reserved keys and invalid grammar:
   # podLabels:
   #   team: platform
   # No volumeClaims: the standard shared claims derive from

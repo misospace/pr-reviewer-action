@@ -141,18 +141,15 @@ with an optional exact-byte digest pin. */}}
 {{- $worker := .Values.workerExecutor -}}
 {{- $defaults := dict "image" (include "pr-reviewer.worker-deployment-image" .) "ttlSecondsAfterFinished" $worker.ttlSecondsAfterFinished "resources" $worker.resources -}}
 {{- $podLabels := $worker.podLabels | default dict -}}
-{{- /* Off-state keys are genuinely absent (chart convention): an empty
-        podLabels block never serializes. */ -}}
+{{- /* Off-state: an empty podLabels block never serializes. */ -}}
 {{- if not (empty $podLabels) -}}
 {{- $_ := set $defaults "podLabels" $podLabels -}}
 {{- end -}}
 {{- $defaults | toJson -}}
 {{- end -}}
 
-{{/* Render-time fence: the library passes these surfaces through verbatim
-and the runtime never sees controller pods; "annotations" enforces key
-grammar only (their values are arbitrary). Signature: dict "labels" <map>
-"path" <string> "kind" <"labels"|"annotations">. */}}
+{{/* The library passes these surfaces verbatim onto controller pods/selector, so the render is the only fence.
+Signature: dict "labels" <map> "path" <string> "kind" <"labels"|"annotations">. */}}
 {{- define "pr-reviewer.pod-labels-guard" -}}
 {{- $labels := index . "labels" -}}
 {{- $path := index . "path" -}}
@@ -166,7 +163,7 @@ grammar only (their values are arbitrary). Signature: dict "labels" <map>
 {{- end -}}
 {{- $keyRe := `^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9-._]*[A-Za-z0-9])?$` -}}
 {{- $valueRe := `^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$` -}}
-{{- $reserved := list "app.kubernetes.io/managed-by" "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/controller" "helm.sh/chart" -}}
+{{- $reserved := list "app.kubernetes.io/managed-by" "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/controller" "helm.sh/chart" "batch.kubernetes.io/controller-uid" "batch.kubernetes.io/job-name" "controller-uid" "job-name" -}}
 {{- range $key, $value := $labels -}}
 {{- if or (has $key $reserved) (hasPrefix "pr-reviewer.io/" $key) -}}
 {{- fail (printf "%s: '%s' is reserved for the product's own identity labels" $path $key) -}}
@@ -184,7 +181,8 @@ grammar only (their values are arbitrary). Signature: dict "labels" <map>
 {{- fail (printf "%s: '%s' must map to a string" $path $key) -}}
 {{- end -}}
 {{- if eq $kind "labels" -}}
-{{- if not (regexMatch $valueRe $value) -}}
+{{- /* An empty value is valid; the API server accepts it. */ -}}
+{{- if and (ne $value "") (not (regexMatch $valueRe $value)) -}}
 {{- fail (printf "%s: '%s' must be a Kubernetes label value" $path $key) -}}
 {{- end -}}
 {{- if gt (len $value) 63 -}}
@@ -807,9 +805,7 @@ dict "ctx" <component context> "root" <chart root>
 {{- $workerExecutor := index . "workerExecutor" -}}
 {{- $v := $ctx.Values -}}
 {{- $fullname := include "pr-reviewer.fullname" $ctx -}}
-{{- /* Render-time fence: these surfaces pass onto controller pods/selector
-        verbatim (extraSelectorLabels WIN there). Guarded per surface as
-        dict "labels" <map> "path" <string> "kind" <"labels"|"annotations">. */ -}}
+{{- /* Render-time fence: the library passes these surfaces onto controller pods/selector verbatim. */ -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" ($workerExecutor.podLabels | default dict) "path" "workerExecutor.podLabels" "kind" "labels") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "labels" dict $v) "path" "controller.defaultPodOptions.labels" "kind" "labels") -}}
 {{- include "pr-reviewer.pod-labels-guard" (dict "labels" (dig "defaultPodOptions" "annotations" dict $v) "path" "controller.defaultPodOptions.annotations" "kind" "annotations") -}}

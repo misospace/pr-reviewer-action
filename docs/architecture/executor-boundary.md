@@ -507,9 +507,8 @@ fail-closed, so an unlistable cluster refuses the launch.
   by name.
 - **Pod labels are the second operator-settable field.** The bounded
   `pod-labels` map stamps operator labels on the Job, its pod template,
-  and the per-run Secret through one helper; the Kubernetes label
-  grammar applies and the reserved identity keys are refused fail-closed
-  (the config validator and the builder both enforce it).
+  and the per-run Secret. Reserved identity keys are refused fail-closed.
+  Full rules: docs/self-hosted-deployment.md ("Custom pod labels").
 - **Worker network posture (NetworkPolicy).** #734 lists "worker
   NetworkPolicy guidance/defaults" among the security defaults, and the
   konflate reference carries NetworkPolicy options. The executor's API

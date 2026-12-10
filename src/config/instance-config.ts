@@ -197,8 +197,7 @@ export interface KubernetesExecutorProfileSpec {
     readonly limits: KubernetesResourcePair;
   } | null;
   readonly volumes: readonly KubernetesVolumeMapping[] | null;
-  /** Operator pod labels stamped on the worker Job, its pod template, and
-   * the per-run credential Secret; null when the profile declares none. */
+  /** Operator pod labels; null when the profile declares none. */
   readonly podLabels?: Readonly<Record<string, string>> | null;
   readonly runtimeClassName?: string;
 }
@@ -219,9 +218,7 @@ export interface KubernetesExecutorSpec {
   };
   /** 1..8 controller/pod shared-volume mappings. */
   readonly volumes: readonly KubernetesVolumeMapping[];
-  /** Operator pod labels, resolved WHOLE-VALUE (a present profile block
-   * wins outright; else the deployment defaults; else null — the current
-   * default posture). */
+  /** Operator pod labels, resolved whole-value. */
   readonly podLabels?: Readonly<Record<string, string>> | null;
   /** Optional RuntimeClass pin (#1422): when set, the worker pod template
    * carries `runtimeClassName` so the pod runs under the operator's
@@ -526,8 +523,8 @@ function validateOciImageSpec(value: unknown, path: string): OciImageSpec {
 const KUBERNETES_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** A Kubernetes label VALUE (apimachinery IsLabelValue): alphanumerics
- * with '-', '_', '.' between them, bounded to 63 chars. Empty is refused
- * (fail closed) — never a silent 'no label'. */
+ * with '-', '_', '.' between them, bounded to 63 chars. The API server
+ * also accepts the empty string as a label value. */
 const KUBERNETES_LABEL_VALUE_RE = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
 const MAX_LABEL_VALUE_CHARS = 63;
 const MAX_LABEL_KEY_CHARS = 253;
@@ -536,21 +533,21 @@ const MAX_LABEL_KEY_CHARS = 253;
  * subdomain prefix plus a name segment. */
 const KUBERNETES_LABEL_KEY_RE = /^(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)\/)?[A-Za-z0-9](?:[A-Za-z0-9-._]*[A-Za-z0-9])?$/;
 
-/** Hard cap on operator-declared pod labels per surface (precedent:
- * MAX_KUBERNETES_VOLUMES). */
+/** Hard cap on operator-declared pod labels per surface. */
 export const MAX_WORKER_POD_LABELS = 16;
 
-/** The product's own identity surface: reserved at EVERY operator label
- * surface at ANY value — a collision would silently override or drop the
- * identity the NetworkPolicy selector and the admission guardrails match
- * on (the chart library would drop an overriding name/instance without a
- * word). */
+/** Security invariant: these keys carry the product's identity; the API server stamps
+ * the Job identity keys itself and refuses a Job whose template labels conflict. */
 export const RESERVED_LABEL_KEYS: readonly string[] = Object.freeze([
   "app.kubernetes.io/managed-by",
   "app.kubernetes.io/name",
   "app.kubernetes.io/instance",
   "app.kubernetes.io/controller",
   "helm.sh/chart",
+  "batch.kubernetes.io/controller-uid",
+  "batch.kubernetes.io/job-name",
+  "controller-uid",
+  "job-name",
 ]);
 export const RESERVED_LABEL_KEY_PREFIX = "pr-reviewer.io/";
 
@@ -629,16 +626,15 @@ function podLabelKeyAt(value: unknown, path: string): string {
 }
 
 function podLabelValueAt(value: unknown, path: string): string {
-  const text = stringAt(value, path);
-  if (text.length > MAX_LABEL_VALUE_CHARS) fail(path, `must be at most ${MAX_LABEL_VALUE_CHARS} characters`);
-  if (!KUBERNETES_LABEL_VALUE_RE.test(text)) fail(path, "must be a Kubernetes label value");
-  return text;
+  // Empty is a valid label value; the API server accepts it.
+  if (typeof value !== "string") fail(path, "must be a string");
+  if (value === "") return value;
+  if (value.length > MAX_LABEL_VALUE_CHARS) fail(path, `must be at most ${MAX_LABEL_VALUE_CHARS} characters`);
+  if (!KUBERNETES_LABEL_VALUE_RE.test(value)) fail(path, "must be a Kubernetes label value");
+  return value;
 }
 
-/** Operator pod labels: bounded extra labels the executor stamps on the
- * worker Job, its pod template, and the per-run Secret through ONE helper.
- * Absent or empty is null — the current default posture; a present block
- * wins WHOLE-VALUE at resolution (it never merges with the defaults). */
+/** Operator pod labels; absent or empty is null, a present block wins whole-value. */
 function validatePodLabels(value: unknown, path: string): Readonly<Record<string, string>> | null {
   if (value === undefined) return null;
   const item = objectAt(value, path);
@@ -724,8 +720,7 @@ export interface KubernetesDeploymentDefaults {
   readonly image: string | null;
   readonly ttlSecondsAfterFinished: number | null;
   readonly resources: KubernetesExecutorProfileSpec["resources"];
-  /** Deployment-default worker pod labels; inherited WHOLE-VALUE when a
-   * profile declares none. */
+  /** Deployment-default worker pod labels. */
   readonly podLabels?: Readonly<Record<string, string>> | null;
 }
 

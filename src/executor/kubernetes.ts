@@ -206,11 +206,8 @@ function identityLabels(request: ExecutionRequest): Readonly<Record<string, stri
   });
 }
 
-/** Identity labels plus the operator's extra pod labels — ONE stamping
- * surface for the Job, its pod template, and the per-run Secret, so the
- * three cannot drift. The reserved-key refusal is defense-in-depth: the
- * config layer already rejects these keys, and the builder is the security
- * boundary (the manifest's closed shape is the contract). */
+/** One stamping surface for the Job, its pod template, and the per-run Secret.
+ * The reserved-key refusal is defense-in-depth: the builder is the security boundary. */
 function workerObjectLabels(
   request: ExecutionRequest,
   extra: Readonly<Record<string, string>>,
@@ -691,11 +688,7 @@ export function buildReviewJobManifest(
     { name: EXECUTION_RESULT_ENV_KEY, value: request.resultPath },
   ];
   if (request.credentials.length > 0) {
-    // One ephemeral Secret per run, named after the correlation identity
-    // — never after a credential reference (opaque broker handles are
-    // valid under EXECUTION_CREDENTIAL_REF_RE without being nameable
-    // objects; `start` projects the resolved material into this Secret
-    // before the Job is created and deletes it when the run settles).
+    // One ephemeral Secret per run, named after the correlation identity.
     const credentialSecretName = kubernetesCredentialSecretName(request.runId);
     const seenNames = new Set<string>();
     for (const credential of request.credentials) {
@@ -718,8 +711,6 @@ export function buildReviewJobManifest(
       });
     }
   }
-  // One stamping surface for the Job and its pod template: identity plus
-  // the operator's extra pod labels, never drifting apart.
   const podLabels = workerObjectLabels(request, spec.podLabels ?? {});
   const manifest: KubernetesJobManifest = {
     name: kubernetesJobName(request.runId),
@@ -1842,9 +1833,7 @@ export class KubernetesExecutor implements Executor {
       await store.putSecret(Object.freeze({
         name: kubernetesCredentialSecretName(request.runId),
         namespace: this.spec.namespace,
-        // Hashed correlation labels plus the operator's pod labels — the
-        // same stamping surface as the Job manifest: no raw run/job
-        // identity in cluster metadata.
+        // The same stamping surface as the Job manifest.
         labels: workerObjectLabels(request, this.spec.podLabels ?? {}),
         // The OWNING Job, named by the executor: the store
         // implementation binds the Secret to that Job WHEN the Job

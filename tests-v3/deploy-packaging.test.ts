@@ -1283,8 +1283,7 @@ test("chart deployment-default JSON matches the runtime grammar, including diges
     () => parseKubernetesDeploymentDefaults(JSON.stringify({ ttl_seconds_after_finished: 1800 })),
     /unsupported field 'ttl_seconds_after_finished'/,
   );
-  // podLabels round-trips through the runtime parser when the chart emits
-  // it, and the off-state key is genuinely absent (not an empty object).
+  // podLabels round-trips through the runtime parser; the off-state key stays absent.
   assert.deepEqual(
     parseKubernetesDeploymentDefaults(JSON.stringify({
       image: imageFor(undefined),
@@ -1347,6 +1346,8 @@ test("every operator label surface is guarded at render time (reserved keys and 
   for (const key of [
     "app.kubernetes.io/managed-by", "app.kubernetes.io/name", "app.kubernetes.io/instance",
     "app.kubernetes.io/controller", "helm.sh/chart",
+    "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name",
+    "controller-uid", "job-name",
   ]) {
     assert.ok(helpers.includes(`"${key}"`), `the guard must reserve ${key}`);
   }
@@ -1362,6 +1363,12 @@ test("every operator label surface is guarded at render time (reserved keys and 
   assert.match(workflow, /controller\.controllers\.main\.extraSelectorLabels=\{"Bad Key":"x"\}\|qualified label key'/);
   assert.match(workflow, /controller\.controllers\.main\.labels=\{"app\.kubernetes\.io\/managed-by":"evil"\}\|is reserved'/);
   assert.match(workflow, /controller\.controllers\.main\.annotations=\{"app\.kubernetes\.io\/managed-by":"x"\}\|is reserved'/);
+  // The Job identity keys refuse on both the worker and the controller surface.
+  assert.match(workflow, /workerExecutor\.podLabels=\{"job-name":"x"\}\|is reserved'/);
+  assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"controller-uid":"x"\}\|is reserved'/);
+  // An empty value is a valid label value: both surfaces render it.
+  assert.match(workflow, /workerExecutor\.podLabels=\{"team":""\}/);
+  assert.match(workflow, /controller\.defaultPodOptions\.labels=\{"team":""\}/);
 });
 
 test("#1709: worker model-endpoint egress exception is worker-only and fail-closed", () => {
