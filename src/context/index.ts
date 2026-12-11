@@ -76,13 +76,17 @@ export {
 export { endsWithNewline, escapeCodeSpan, fenceDelimiterFor, longestBacktickRun } from "./fence.js";
 export {
   FINDING_TRAILER,
+  LEADS_SECTION_HEADER as REVIEW_THREADS_LEADS_SECTION_HEADER,
   MAX_BYTES_DEFAULT as REVIEW_THREADS_MAX_BYTES_DEFAULT,
   MAX_THREADS_DEFAULT,
   SECTION_HEADER as REVIEW_THREADS_SECTION_HEADER,
   enforcementView,
+  isFindingRoot,
   normalizeThread,
   prepareThreads,
+  renderResolvedFindingLeads,
   renderReviewThreads,
+  selectResolvedFindingLeads,
   selectUnresolved,
   type ReviewThread,
   type ReviewThreadView,

@@ -9,6 +9,7 @@ import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA, dedupeVerdictCorpus, VERDICT_DEDUP_NOT
 import { STOP_BUDGET, STOP_INVESTIGATION_COMPLETE, STOP_WALL_CLOCK_RESERVE } from "../src/tools/loop.js";
 import type { LoopOutcome } from "../src/tools/loop.js";
 import { renderSpecialistLeadsSection } from "../src/specialists/index.js";
+import { FINDING_TRAILER, prepareThreads, renderResolvedFindingLeads } from "../src/context/review-threads.js";
 import { KNOWN_SECRET_REDACTED, redactText } from "../src/context/redact.js";
 import { redactPrTextDeep } from "../src/context/redact.js";
 import { parseVerdictResponse } from "../src/model/verdict.js";
@@ -2052,6 +2053,111 @@ test("planner leads with PR metadata and linked issues and lists what it already
   assert.match(notes, /PR Diff \(head\)\.$/m);
 });
 
+test("#1974: the first planning turn carries prior-review findings beside the linked criteria", () => {
+  // A re-review whose delta is unrelated must still see the prior findings it
+  // has to settle: the planner's first turn carries the corpus's
+  // prior-finding sections (unresolved threads, outstanding human change
+  // requests) next to the linked-issue acceptance criteria, so the preamble's
+  // settle-prior-findings-first order is actionable during the loop. Prior
+  // findings stay untrusted leads: corpus evidence, never instructions.
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), [
+    "# Linked Issue Context",
+    "## owner/repo#1965",
+    "Ambiguous or incomplete authorization recovery must fail closed.",
+    "",
+    "# Unresolved Review Threads",
+    "## Thread PRRT_1 — `scripts/fork_review_gate.py` line 424",
+    "### Finding (this reviewer) — 2026-12-10T03:06:34Z",
+    "Truncated recovery walks can authorize a candidate beyond the page bound.",
+    "",
+    "# Outstanding Human Change Requests",
+    "## Review 42 — @reviewer",
+    "The recovery bound must fail closed on incomplete enumeration.",
+    "",
+    "# PR Diff",
+    "```diff",
+    "diff --git a/scripts/fork_review_gate.py b/scripts/fork_review_gate.py",
+    "+# pin guard",
+    "```",
+    "",
+  ].join("\n"));
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.match(text, /# Linked Issue Context/);
+  assert.match(text, /# Unresolved Review Threads/);
+  assert.match(text, /# Outstanding Human Change Requests/);
+  assert.match(text, /Ambiguous or incomplete authorization recovery must fail closed\./);
+  assert.match(text, /Truncated recovery walks can authorize a candidate beyond the page bound\./);
+  assert.match(text, /The recovery bound must fail closed on incomplete enumeration\./);
+});
+
+test("#1974: a resolved-but-unfixed prior finding rides the first planning turn", () => {
+  // With every prior finding thread resolved, the unresolved section is
+  // empty and only the leads keep the concern reachable at head. The lead
+  // bytes come from the PRODUCTION renderer over raw forge rows — never
+  // hand-written — placed in both the corpus and the lead file exactly as
+  // the context stage writes them.
+  const { root, deps } = workspace();
+  const raw = [{
+    thread_id: "PRRT_1",
+    path: "scripts/fork_review_gate.py",
+    line: 424,
+    original_line: 424,
+    resolved: true,
+    outdated: false,
+    comments: [
+      { id: 1, user: { login: "saffron", type: "Bot" }, created_at: "2026-12-10T03:06:34Z", body: "**⚠️ Major (verification):** a truncated recovery walk can authorize a candidate beyond the page bound\n\n" + FINDING_TRAILER },
+      { id: 2, user: { login: "someone" }, created_at: "2026-12-10T03:26:03Z", body: "Not changing the behavior; the asymmetry is deliberate." },
+    ],
+  }];
+  const leads = renderResolvedFindingLeads(prepareThreads(raw, undefined, "saffron"));
+  assert.ok(leads.startsWith("# Resolved Prior Findings (Investigation Leads)\n"), "the renderer, not the test, frames the lead");
+  fs.writeFileSync(path.join(root, "review-thread-leads.md"), leads);
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), [
+    "# Linked Issue Context",
+    "## owner/repo#1965",
+    "Ambiguous or incomplete authorization recovery must fail closed.",
+    "",
+    leads,
+    "# PR Diff",
+    "```diff",
+    "diff --git a/scripts/fork_review_gate.py b/scripts/fork_review_gate.py",
+    "+# pin guard",
+    "```",
+    "",
+  ].join("\n"));
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.match(text, /# Linked Issue Context/);
+  assert.match(text, /# Resolved Prior Findings \(Investigation Leads\)/);
+  assert.match(text, /a truncated recovery walk can authorize a candidate beyond the page bound/);
+  assert.match(text, /Not changing the behavior; the asymmetry is deliberate\./);
+  assert.doesNotMatch(text, /# Unresolved Review Threads/, "nothing was unresolved: that section must not appear");
+});
+
+test("#1974: a clean control with no prior-review context fabricates no prior-finding section", () => {
+  // Missing prior-review context (a fresh review with no unresolved thread and
+  // no outstanding human change request) stays byte-clean: the planner sees the
+  // linked criteria and the diff, and never an invented prior-finding section.
+  const { root, deps } = workspace();
+  fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), [
+    "# Linked Issue Context",
+    "## owner/repo#1",
+    "The gate must fail closed.",
+    "",
+    "# PR Diff",
+    "```diff",
+    "diff --git a/x b/x",
+    "+change",
+    "```",
+    "",
+  ].join("\n"));
+  const { text } = buildPlanningContext(50000, deps(), "review-corpus.truncated.md");
+  assert.match(text, /# Linked Issue Context/);
+  assert.doesNotMatch(text, /# Unresolved Review Threads/);
+  assert.doesNotMatch(text, /# Resolved Prior Findings/);
+  assert.doesNotMatch(text, /# Outstanding Human Change Requests/);
+});
+
 test("#1831: planner candidate projection preserves raw dependency version authority", () => {
   const { root, deps } = workspace();
   fs.writeFileSync(path.join(root, "classification.json"), JSON.stringify({
@@ -3022,14 +3128,14 @@ test("#1199: Anthropic rounds + verdict derive the aggregate usage (cache tokens
 test("#1199: the compaction digest's spend is persisted in unrecorded_usage, so the records derive the aggregate", async () => {
   const { root, deps } = workspace();
   // A conversation budget small enough that compaction fires mid-loop:
-  // context 8801 → conversation budget 4101 approx tokens (what's left after
+  // context 9000 → conversation budget 4300 approx tokens (what's left after
   // the completion, framing and tool-schema reserves), result envelope cap
-  // 2000 bytes, corpus cap 7200 bytes (both pinned). The 101 tokens over the
-  // 4000 floor carry TOOL_USE_PREAMBLE's #1800 planning sentences, so the
-  // compaction point is unchanged. The corpus (~1850 tokens) plus four
-  // read results (~512 tokens each) crosses the budget before round 5, so the
-  // single digest model call happens exactly there — between rounds, carrying
-  // NO round record of its own.
+  // 2000 bytes, corpus cap 7200 bytes (both pinned). The budget clears the
+  // 4000 floor with headroom for TOOL_USE_PREAMBLE's #1974 planning sentences,
+  // so the single compaction point is unchanged. The corpus (~1850 tokens)
+  // plus four read results (~512 tokens each) crosses the budget before
+  // round 5, so the single digest model call happens exactly there — between
+  // rounds, carrying NO round record of its own.
   fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n" + "d".repeat(7400) + "\n");
   for (let i = 1; i <= 6; i++) fs.writeFileSync(path.join(root, `big${i}.txt`), "e".repeat(6000));
   const readCall = (id: string, file: string, prompt: number, completion: number) => ({
@@ -3054,7 +3160,7 @@ test("#1199: the compaction digest's spend is persisted in unrecorded_usage, so 
   ];
   let n = 0;
   const { result } = await runToolHarness(deps({
-    env: { ...withPrompt.env, MODEL_CONTEXT_TOKENS: "8801", TOOL_CORPUS_MAX_BYTES: "7200", TOOL_MAX_RESPONSE_BYTES: "2000", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_ROUNDS: "6" },
+    env: { ...withPrompt.env, MODEL_CONTEXT_TOKENS: "9000", TOOL_CORPUS_MAX_BYTES: "7200", TOOL_MAX_RESPONSE_BYTES: "2000", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_ROUNDS: "6" },
     transport: async () => scripted[n++],
   }));
   assert.equal(result.native_loop_verdict_produced, true);
