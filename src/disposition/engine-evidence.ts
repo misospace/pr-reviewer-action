@@ -16,7 +16,8 @@
  *   3), an unresolved behavioral required check (the
  *   `required_check=incomplete` BIT itself is never read), a risk-scan
  *   unread affected path, an undischarged derived/trusted-base
- *   obligation, an unverified current-head blocker/major claim, a tool
+ *   obligation, an unverified current-head blocker/major claim (advisory
+ *   only under the reviewer's own completed `approve`, #1973), a tool
  *   CAPABILITY failure (planning/execution error, every call failed), a
  *   RECORDED zero-evidence loop degradation (lane-independent — the
  *   harness's own record, never a route/tier name), and known-failing
@@ -28,7 +29,9 @@
  *   only — a count must never define adequacy — plus, #1973, the
  *   reviewer's declared questions: the whole-review `incomplete` verdict is
  *   the semantic withholding decision, so a completed decision's
- *   question-level uncertainty never withholds review-wide. No
+ *   question-level uncertainty never withholds review-wide. Neither
+ *   demotion applies to an `approve` enforcement relaxed out of the
+ *   reviewer's `request_changes` — that is not their completed decision. No
  *   prose/wording matching exists anywhere in this module: lexical
  *   materiality inference is forbidden (#1656 audit round 2).
  * - TRANSITIONAL CONSERVATIVE (material, until #1657/#1659 replace
@@ -71,6 +74,18 @@ export interface DispositionEvidenceParts {
    * Absent/empty for legacy artifacts and runs that declared nothing,
    * keeping their evidence bytes identical. */
   declaredMaterialUnknowns?: ReadonlyArray<DeclaredMaterialUnknown>;
+  /** #1973 round 4: the reviewer's OWN closing verdict, captured before any
+   * enforcement mapping (#811 `verdict_policy: strict`, the relaxers). It is
+   * verdict PROVENANCE, never a second authority: it says whether the
+   * completed decision under this review is the reviewer's. Absent means
+   * unknown, and unknown fails closed to the pre-#1973 material reading. */
+  modelVerdict?: string;
+  /** #1973 round 4: the effective verdict the authoritative disposition
+   * receives, AFTER the enforcement mapping. Paired with `modelVerdict` it
+   * identifies an `approve` that enforcement relaxed out of the reviewer's
+   * own `request_changes` — a relaxation is not a completed reviewer
+   * decision, so the #1973 advisory demotion never applies to it. */
+  effectiveVerdict?: string;
   /** The tool CAPABILITY failure reason (planning/execution error, every
    * call failed), or null. Never a call count. */
   toolCapabilityFailure: string | null;
@@ -299,14 +314,36 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
   // the model asserted stays subject to the material-unknown floor.
   provenUnmetRequirement = parts.mechanicallyProvenUnmetRequirements > 0;
 
-  // An unverified blocker/major demotion (the verifier could not check the
-  // claim) is a MATERIAL UNKNOWN, not a forced code blocker (#1656).
+  // Verdict provenance decides what a completed semantic decision is (#1973
+  // round 4). An unverified blocker/major demotion means the verifier could
+  // not check the claim — an epistemic coverage signal, not a proven defect —
+  // so under the reviewer's OWN completed approve it rides the ADVISORY
+  // projection beside the demoted finding. Anywhere else it stays the MATERIAL
+  // unknown #1656 pinned: #1016's "an approve never certifies a claim the
+  // verifier never confirmed" is answered by an abstention, and an
+  // enforcement relaxation must not hand back the approval the reviewer
+  // withheld.
+  const reviewerCompletedApprove = parts.modelVerdict === "approve";
+  // An `approve` relaxed out of the reviewer's own `request_changes` is not a
+  // completed reviewer decision, so their declared question keeps its material
+  // reading rather than riding the completed-decision ADVISORY projection:
+  // relaxation must never lose a merge-critical risk (#1973).
+  const relaxedToApprove = parts.modelVerdict === "request_changes"
+    && parts.effectiveVerdict === "approve";
+
+  // The demotion the verifier could not check, material unless the reviewer
+  // themselves approved (#1656/#1973).
   for (const finding of parts.findings) {
     if (isUnverifiedBlockingGrounding(finding as never)) {
       const record = finding as { file?: unknown; line?: unknown };
       const file = typeof record.file === "string" ? record.file : "unlocated";
       const line = typeof record.line === "number" && Number.isInteger(record.line) ? `:${record.line}` : "";
-      evidence.push(dispositionEvidence("unverified_blocking_claim", "deterministic", "material", `${file}${line}`));
+      evidence.push(dispositionEvidence(
+        "unverified_blocking_claim",
+        "deterministic",
+        reviewerCompletedApprove ? "advisory" : "material",
+        `${file}${line}`,
+      ));
     }
   }
 
@@ -322,16 +359,22 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
   // (its own `affects` citation, matched by the canonical grammar) still
   // discloses THAT finding as an unverified blocking claim: the reviewer's
   // "could not resolve this" contradicts that finding's categorical
-  // establishment — that finding alone, never review-wide.
+  // establishment — that finding alone, never review-wide. #1973 round 4:
+  // the ADVISORY projection answers question-level doubt on a decision the
+  // reviewer COMPLETED, so an enforcement-relaxed approve keeps the
+  // declaration MATERIAL (`relaxedToApprove` above).
   const declaredUnknowns = parts.declaredMaterialUnknowns ?? [];
   for (const unknown of declaredUnknowns) {
     evidence.push(dispositionEvidence(
       "reviewer_declared_unknown",
       "reviewer",
-      unknown.subject === MATERIAL_UNKNOWNS_UNUSABLE ? "material" : "advisory",
+      unknown.subject === MATERIAL_UNKNOWNS_UNUSABLE || relaxedToApprove ? "material" : "advisory",
       unknown.subject,
     ));
   }
+  // The undermined claim stays MATERIAL in every case: the finding is still
+  // an OPEN blocker/major the reviewer's own declaration leaves unresolved,
+  // not a claim the verification boundary discarded (#1835).
   for (const index of underminedBlockingFindingIndexes(parts.findings, declaredUnknowns)) {
     const record = (parts.findings[index] ?? {}) as { file?: unknown; line?: unknown };
     const file = typeof record.file === "string" ? record.file : "unlocated";

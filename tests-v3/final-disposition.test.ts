@@ -1211,24 +1211,30 @@ test("pin: the min-successful section is diagnostic-only and cannot contradict a
 });
 
 // ---------------------------------------------------------------------------
-// Vocabulary discipline: the closed sets stay total; #1973 added the one
-// deliberate dual-role code (`reviewer_declared_unknown` — material in
-// historical artifacts and the synthesized whole-review abstention entry,
-// advisory as a completed decision's question-level projection).
+// Vocabulary discipline: the closed sets stay total; exactly two codes are
+// deliberately DUAL-ROLE, each with a documented material and advisory
+// reading: `reviewer_declared_unknown` (material in historical artifacts and
+// the synthesized whole-review abstention entry, advisory as a completed
+// decision's question-level projection) and #1973's
+// `unverified_blocking_claim` (material unknown evidence by default, advisory
+// only when the reviewer's own completed approve already weighed the claim
+// the verification boundary discarded).
 // ---------------------------------------------------------------------------
 
-test("the evidence vocabularies are closed, with the one documented dual-role code", () => {
+const DUAL_ROLE_CODES = new Set(["reviewer_declared_unknown", "unverified_blocking_claim"]);
+
+test("the evidence vocabularies are closed, with the two documented dual-role codes", () => {
   const material = new Set<string>(MATERIAL_DISPOSITION_CODES);
   const advisory = new Set<string>(ADVISORY_DISPOSITION_CODES);
   let dual = 0;
   for (const code of material) {
     if (advisory.has(code)) {
       dual += 1;
-      assert.equal(code, "reviewer_declared_unknown");
+      assert.ok(DUAL_ROLE_CODES.has(code), `${code} is not a documented dual-role code`);
     }
   }
-  for (const code of advisory) assert.equal(material.has(code), code === "reviewer_declared_unknown");
-  assert.equal(dual, 1);
+  for (const code of advisory) assert.equal(material.has(code), DUAL_ROLE_CODES.has(code));
+  assert.equal(dual, DUAL_ROLE_CODES.size);
 });
 
 // ---------------------------------------------------------------------------

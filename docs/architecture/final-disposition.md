@@ -114,8 +114,14 @@ Advisory codes (observable, never vetoing, never independent authorities):
 `serialization_diagnostic`, `investigation_floor_unmet`,
 `investigation_partial`, `reviewer_declared_unknown` (#1973 — a genuine
 reviewer declaration under a completed verdict: question-level uncertainty
-stays observable and never withholds review-wide; the code is the one
-deliberate dual-role member of both closed sets). These are SEAM vocabulary: the engine feeds
+stays observable and never withholds review-wide) and
+`unverified_blocking_claim` (#1973 — a blocker/major claim the verification
+boundary discarded as unchecked, under the reviewer's own completed
+`approve`). These two codes are the deliberate dual-role members of both
+closed sets: each has one documented material reading and one documented
+advisory reading, and `parseFinalDisposition` still refuses any other
+cross-pairing.
+ These are SEAM vocabulary: the engine feeds
 `investigation_floor_unmet` (the configured min-successful CALL-COUNT floor —
 a count never defines adequacy), `generic_scrutiny_row_missing` and
 `investigation_partial` (#1657/#1659 row metadata, and since #1636 a #810 budget stop that left changed files unread — only an unusable execution stop stays material `investigation_unavailable`), and `stale_thread_bookkeeping`
@@ -203,7 +209,29 @@ settle a state:
   unknown — so unrelated pending CI can never blanket-withhold an otherwise
   settled review, and `exact_head_evidence_unavailable` is now reserved
   seam vocabulary the engine does not emit;
-- #1835/#1973: the reviewer's own declared merge-critical unresolved
+ - #1973 round 4: verdict PROVENANCE decides what a completed decision is.
+   The engine passes the reviewer's own verdict (`modelVerdict`, captured
+   before any enforcement mapping) beside the effective one
+   (`effectiveVerdict`, what the disposition reads). A blocker/major the
+   verification boundary demoted with `grounding_status: unverified` means
+   "could not check", not "wrong". Under the reviewer's OWN completed
+   `approve` that discarded claim rides the ADVISORY
+   `unverified_blocking_claim` projection beside the demoted finding, so it
+   stays observable but cannot veto a decision the reviewer finished. Under
+   any other verdict, or when the provenance is absent, it keeps the #1656
+   MATERIAL reading, so #1016's guarantee (an approve never certifies a
+   claim the verifier never confirmed) still answers with an abstention.
+   The same provenance guards the relaxation: an `approve` enforced out of
+   the reviewer's `request_changes` is not their completed decision, so
+   their declared question stays MATERIAL instead of riding the advisory
+   projection, and the relaxed review publishes INCOMPLETE/COMMENT. A
+   relaxation with nothing declared still certifies. Every objective floor
+   (an unresolved mandatory requirement, unread material path, failing
+   exact-head CI, unusable execution, a carried thread never reassessed
+   (#1663)) and the #1835 per-finding undermining below stay material in
+   both readings;
+ - #1835/#1973: the reviewer's own declared merge-critical unresolved
+
   questions (the parser's fail-closed `material_unknowns` normalization on
   the verdict — the structured counterpart of the Unknowns or Needs
   Verification section). #1973 narrowed the review-wide veto: a genuine

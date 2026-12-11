@@ -75,7 +75,10 @@ export const MATERIAL_DISPOSITION_CODES = [
   /** A necessary upstream/source fact could not be acquired. */
   "upstream_source_unavailable",
   /** A blocker/major claim remains current-head relevant but could not be
-   * grounded or refuted (unknown evidence, not a refutation). */
+   * grounded or refuted (unknown evidence, not a refutation). #1973 gives
+   * this code one documented advisory reading: a claim the boundary demoted
+   * under the reviewer's own completed `approve` (see
+   * `ADVISORY_DISPOSITION_CODES`). */
   "unverified_blocking_claim",
   /** An applicable mandatory objective requirement remains genuinely
    * unresolved. */
@@ -153,8 +156,19 @@ export const ADVISORY_DISPOSITION_CODES = [
    * question-level uncertainty stays observable as advisory evidence and
    * never withholds review-wide. The code's material role (the synthesized
    * whole-review abstention entry and the historical artifact reading) is
-   * unchanged; it is the one code deliberately present in both closed sets. */
+   * unchanged; it is one of the two codes deliberately present in both
+   * closed sets (see `unverified_blocking_claim` below). */
   "reviewer_declared_unknown",
+  /** #1973 round 4: a blocker/major claim the verification boundary
+   * discarded (demoted with `grounding_status: "unverified"` because it
+   * could not check it) under the reviewer's OWN completed `approve`. The
+   * reviewer already weighed that claim and finished the review; the
+   * verifier's coverage gap stays observable beside the demoted finding and
+   * cannot veto the completed semantic decision. Every other reading of the
+   * same claim — an un-attested open blocker/major, a reviewer declaration
+   * that undermines one, a relaxed approve, a carried thread never
+   * reassessed (#1663) — stays the MATERIAL entry above. */
+  "unverified_blocking_claim",
 ] as const;
 export type AdvisoryDispositionCode = (typeof ADVISORY_DISPOSITION_CODES)[number];
 

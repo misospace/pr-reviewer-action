@@ -281,10 +281,12 @@ function isUnverifiedGrounding(finding: ArtifactFinding): boolean {
  * current-head relevant but could not be grounded or refuted), published as
  * an abstention (`incomplete`) by the authoritative disposition, never as a
  * fabricated code blocker. The engine builds the disposition's
- * `unverified_blocking_claim` evidence from this exact predicate, so the
- * #1016 fail-closed guarantee (an approve can never silently certify a
- * claim the verifier never confirmed) holds through the disposition's
- * withheld certification instead of a forced verdict.
+ * `unverified_blocking_claim` evidence from this exact predicate. #1973
+ * round 4 narrowed one case: under the reviewer's OWN completed `approve`
+ * the discarded claim is the ADVISORY disclosure instead, because the
+ * reviewer already weighed it and finished the review; everywhere else the
+ * #1016 fail-closed guarantee holds through the disposition's withheld
+ * certification.
  */
 export function isUnverifiedBlockingGrounding(finding: ArtifactFinding): boolean {
   const status = (finding as { grounding_status?: unknown }).grounding_status;
@@ -618,7 +620,11 @@ function strictRequestChangesDetail(input: {
  * can never silently certify a claim the verifier never confirmed — without
  * manufacturing a code blocker the reviewer did not prove. The engine
  * builds that evidence from `isUnverifiedBlockingGrounding` over the same
- * final findings set this mapping reads.
+ * final findings set this mapping reads. #1973 round 4: the provenance this
+ * mapping records is what decides the claim's materiality there — a
+ * reviewer-owned `approve` discloses it as advisory, and an `approve` this
+ * mapping derived from a `request_changes` keeps it material, so a
+ * relaxation never certifies the review the reviewer declined to approve.
  *
  * When an override flips the model verdict, the attribution note names
  * EVERY contributing safety signal — blocker counts and forced
