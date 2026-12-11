@@ -2,14 +2,8 @@ export type ApiFormat = "openai" | "anthropic";
 export type RequestShape = "default" | "trailing_task";
 export type ResponseFormatMode = "off" | "json_object" | "json_schema";
 export type TokensParam = "max_tokens" | "max_completion_tokens";
-/**
- * #1973: the reviewer's one explicit semantic choice. `approve` states no
- * outstanding merge-critical concern, `request_changes` a supported material
- * defect or an unmet mandatory requirement, and `incomplete` a specific
- * unresolved material question that prevents certification. Historical binary
- * (`approve` / `request_changes`) artifacts read unchanged; a model choice is
- * never by itself a native approval — the final disposition owns publication.
- */
+/** #1973: the reviewer's one explicit semantic choice. Historical binary verdicts still parse;
+ * a model verdict is never by itself a native approval — the final disposition owns publication. */
 export type VerdictValue = "approve" | "request_changes" | "incomplete";
 
 /**

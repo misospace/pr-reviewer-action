@@ -862,6 +862,10 @@ def classify_run_assessment(run: ReviewRun) -> str:
         return ASSESSMENT_COMPLETED
     # No disposition artifact (an older runtime or a stub orchestrator): the
     # artifact verdict is then the only evidence an answer exists at all.
+    # #1973: a bare `incomplete` is the reviewer's abstention, so it scores as
+    # an unknown disposition, never a completed verdict.
+    if run.verdict == "incomplete":
+        return ASSESSMENT_UNKNOWN_DISPOSITION
     return (
         ASSESSMENT_COMPLETED
         if run.verdict in ARTIFACT_VERDICT_VALUES

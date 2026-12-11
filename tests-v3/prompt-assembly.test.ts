@@ -944,3 +944,20 @@ test("#1636: one materiality bar rides the system prompt, the closing verdict tu
   assert.match(MATERIAL_UNKNOWN_BAR, /is a dependency_coverage gap, material only when it leaves a concrete concern open/);
   assert.match(MATERIAL_UNKNOWN_BAR, /a changed publisher, repository or tag, a specific applicable advisory or security policy, or a compatibility requirement the update must meet/);
 });
+
+test("#1973: no surface points an unresolved required-check risk at request_changes", () => {
+  // The three-choice contract routes an unresolved material question to
+  // `incomplete` and reserves `request_changes` for a supported defect or a
+  // confirmed unmet requirement; the older required-check sentence that sent
+  // an unresolved applicable risk to request_changes must not return on the
+  // closing turn, the verdict schema, or the assembled system prompt.
+  const contradictory = /request changes only when the underlying applicable risk is unresolved/;
+  const schemaText = JSON.stringify(OPENAI_VERDICT_JSON_SCHEMA);
+  withWorkspace({}, (dir) => {
+    const ws = workspaceAt(dir);
+    const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws).systemPrompt;
+    for (const surface of [assembled, VERDICT_USER_INSTRUCTION, schemaText]) {
+      assert.doesNotMatch(surface, contradictory);
+    }
+  });
+});

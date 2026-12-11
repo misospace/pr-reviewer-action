@@ -38,11 +38,8 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
     schema: {
       type: "object",
       properties: {
-        // #1973: one explicit semantic choice. `incomplete` is the reviewer's
-        // abstention when a specific unresolved material question prevents
-        // certification — replacing the instruction to approve AND declare an
-        // unknown at once. Historical binary verdicts still parse; this is the
-        // only vocabulary addition to the v2-carried enum.
+        // #1973: `incomplete` is the explicit abstention; historical binary verdicts still parse —
+        // the only vocabulary addition to the v2-carried enum.
         verdict: { type: "string", enum: ["approve", "request_changes", "incomplete"] },
         review_markdown: { type: "string" },
         smart_review_requested: { type: "boolean" },
