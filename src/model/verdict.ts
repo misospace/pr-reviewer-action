@@ -2,7 +2,7 @@ import type { DeclaredMaterialUnknown, NormalizedFinding, NormalizedHumanReviewD
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { resolveReviewTriageDecision } from "./triage.js";
 import { normalizeDependencyCoverage } from "./dependency-coverage.js";
-import { VerdictParseFailure } from "./types.js";
+import { MATERIAL_UNKNOWNS_UNUSABLE, VerdictParseFailure } from "./types.js";
 import { containsKnownSecret, maskDiagnostic } from "../context/redact.js";
 import { pyCodepointSlice } from "../platform/py.js";
 import { stripRevealedCapNoteTails } from "../confidence/result.js";
@@ -201,8 +201,6 @@ function normalizeRequiredCheckDispositions(
  * so a normalized subject never needs re-bounding downstream. */
 const MAX_MATERIAL_UNKNOWNS = 8;
 const MAX_MATERIAL_UNKNOWN_CHARS = 200;
-/** The fail-closed subject for a declaration the run cannot read. */
-const MATERIAL_UNKNOWNS_UNUSABLE = "material_unknowns present but unusable";
 
 /**
  * #1835: normalize the model's declared materially-relevant unresolved

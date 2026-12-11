@@ -84,15 +84,17 @@ export const MATERIAL_DISPOSITION_CODES = [
    * execution failure, every call failed, the loop recorded a no-evidence
    * degradation) — a genuine capability failure, never a call count. */
   "investigation_unavailable",
-  /** #1835: the reviewer itself declared a materially relevant question
-   * unresolved (the structured counterpart of the Unknowns or Needs
-   * Verification section, `ruledBy: "reviewer"`). The reviewer's own
-   * materiality judgment: its answer could change the verdict, so the run
-   * can never certify an approval while it stands. A declaration whose
-   * `affects` citation names the location of an open blocker/major finding
-   * the verification boundary never decided also undermines THAT finding's
-   * categorical authority — upstream, per finding (`hasUnunderminedBlockingFinding`),
-   * never review-wide. */
+  /** #1835/#1973: the whole-review abstention's explanation and the
+   * historical reading. #1973 narrowed the per-question veto: declarations
+   * from a COMPLETED decision ride the ADVISORY projection instead (same
+   * code, advisory materiality, added to `ADVISORY_DISPOSITION_CODES`), and
+   * the semantic withholding decision is the reviewer's explicit `incomplete`
+   * verdict — this module synthesizes one material entry for it. Historical
+   * artifacts keep the material reading, so the code stays in BOTH closed
+   * sets. A declaration whose `affects` citation names the location of an
+   * open blocker/major finding the verification boundary never decided also
+   * undermines THAT finding's categorical authority — upstream, per finding
+   * (`hasUnunderminedBlockingFinding`), never review-wide. */
   "reviewer_declared_unknown",
   /** #1678 hardening: the authoritative closing verdict failed the exact
    * requirement-decision contract (missing/duplicate/unexpected/malformed
@@ -147,6 +149,12 @@ export const ADVISORY_DISPOSITION_CODES = [
    * (#1659). A partial investigation, not a capability failure — an
    * unusable execution stays MATERIAL `investigation_unavailable`. */
   "investigation_partial",
+  /** #1973: a reviewer-declared question on a COMPLETED decision — the
+   * question-level uncertainty stays observable as advisory evidence and
+   * never withholds review-wide. The code's material role (the synthesized
+   * whole-review abstention entry and the historical artifact reading) is
+   * unchanged; it is the one code deliberately present in both closed sets. */
+  "reviewer_declared_unknown",
 ] as const;
 export type AdvisoryDispositionCode = (typeof ADVISORY_DISPOSITION_CODES)[number];
 
@@ -457,13 +465,16 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
       kind = "request_changes";
       reason = findingBlocker || !input.provenUnmetRequirement ? "blocker_proven" : "requirement_unmet";
     } else {
-      // #1973: the reviewer's explicit `incomplete` choice is a semantic
-      // abstention, never a clean approve. A grounded blocker still outranks
-      // it (the `findingBlocker` branch above owns that). A declared material
-      // unknown already withholds here; an abstention that declared none still
-      // must not certify, so it rides the same reviewer-ruled
-      // `reviewer_declared_unknown` material code the structured field feeds —
-      // a model choice, not a fabricated defect and not a silent approve.
+      // #1973: the reviewer's explicit `incomplete` choice is THE semantic
+      // withholding decision — a whole-review abstention, never a clean
+      // approve. A grounded blocker still outranks it (the `findingBlocker`
+      // branch above owns that). An abstention that met an objective material
+      // floor is already withheld above; one that met none still must not
+      // certify, so it rides the reviewer-ruled `reviewer_declared_unknown`
+      // material code — a model choice, not a fabricated defect and not a
+      // silent approve. The reviewer's declared questions on a completed
+      // decision (#1973) ride the ADVISORY projection upstream and never
+      // withhold review-wide.
       const evidenceUnknowns = input.verdict === "request_changes"
         ? [
             ...materialUnknowns,

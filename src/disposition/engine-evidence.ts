@@ -25,9 +25,12 @@
  *   obligation folds, whose test-run asks stay unresolved with their
  *   `ci-evidence-*` reasons while CI has not answered.
  * - ADVISORY: the operator-configured min-successful CALL-COUNT floor
- *   only — a count must never define adequacy. No prose/wording matching
- *   exists anywhere in this module: lexical materiality inference is
- *   forbidden (#1656 audit round 2).
+ *   only — a count must never define adequacy — plus, #1973, the
+ *   reviewer's declared questions: the whole-review `incomplete` verdict is
+ *   the semantic withholding decision, so a completed decision's
+ *   question-level uncertainty never withholds review-wide. No
+ *   prose/wording matching exists anywhere in this module: lexical
+ *   materiality inference is forbidden (#1656 audit round 2).
  * - TRANSITIONAL CONSERVATIVE (material, until #1657/#1659 replace
  *   them with principled settlement): unresolved required-check rows
  *   and the #810 loop-stopped-early record. #1656 must not raise native
@@ -43,7 +46,7 @@ import { isUnverifiedBlockingGrounding, underminedBlockingFindingIndexes } from 
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { foldOwnershipForDependencyQuestions, type FinalSettlementRow } from "../enforcement/settlement.js";
 import { dispositionEvidence, type DispositionEvidence } from "./final.js";
-import type { DeclaredMaterialUnknown } from "../model/types.js";
+import { MATERIAL_UNKNOWNS_UNUSABLE, type DeclaredMaterialUnknown } from "../model/types.js";
 import { isUnusableExecutionStopReason } from "../tools/coverage.js";
 
 export interface DispositionEvidenceParts {
@@ -56,15 +59,17 @@ export interface DispositionEvidenceParts {
   obligations: ReadonlyArray<ReviewObligation>;
   /** The final verified findings (for the unverified-blocking-claim floor). */
   findings: ReadonlyArray<unknown>;
-  /** #1835: the reviewer's declared materially-relevant unresolved
-   * questions (the parser's fail-closed `material_unknowns` normalization).
-   * Each becomes a MATERIAL `reviewer_declared_unknown` entry ruled by the
-   * reviewer; a declaration whose `affects` citation names the location of
-   * an open blocker/major finding additionally discloses THAT finding as an
-   * `unverified_blocking_claim` — the reviewer's own record then contradicts
-   * that finding's categorical establishment, per finding. Absent/empty for
-   * legacy artifacts and runs that declared nothing, keeping their evidence
-   * bytes identical. */
+  /** #1835/#1973: the reviewer's declared unresolved questions (the parser's
+   * fail-closed `material_unknowns` normalization). #1973: each rides the
+   * ADVISORY `reviewer_declared_unknown` projection ruled by the reviewer —
+   * the whole-review `incomplete` verdict is the semantic withholding
+   * decision, so a completed decision's question-level uncertainty never
+   * withholds review-wide; a declaration whose `affects` citation names the
+   * location of an open blocker/major finding additionally discloses THAT
+   * finding as an `unverified_blocking_claim` — the reviewer's own record
+   * then contradicts that finding's categorical establishment, per finding.
+   * Absent/empty for legacy artifacts and runs that declared nothing,
+   * keeping their evidence bytes identical. */
   declaredMaterialUnknowns?: ReadonlyArray<DeclaredMaterialUnknown>;
   /** The tool CAPABILITY failure reason (planning/execution error, every
    * call failed), or null. Never a call count. */
@@ -305,16 +310,27 @@ export function buildDispositionEvidence(parts: DispositionEvidenceParts): Dispo
     }
   }
 
-  // #1835: the reviewer's declared material unknowns are the reviewer's own
-  // materiality call — never re-derived or validated here. A declaration
-  // associated with an open blocker/major finding (its own `affects`
-  // citation, matched by the canonical grammar) discloses THAT finding as
-  // an unverified blocking claim: the reviewer's "could not resolve this"
-  // contradicts that finding's categorical establishment — that finding
-  // alone, never review-wide.
+  // #1973: the reviewer's declared questions are never re-derived or
+  // validated here, and they are no longer a review-wide veto — the
+  // whole-review `incomplete` verdict is the ONE semantic withholding
+  // decision, so a genuine declaration rides the ADVISORY projection
+  // (observable on the disposition, never certifying or withholding by
+  // itself). The fail-closed sentinel — a declaration the run cannot read —
+  // stays MATERIAL: an unreadable declaration withholds rather than reading
+  // as "no unknowns" (#1835/#1859). The objective floors above stay
+  // material. A declaration associated with an open blocker/major finding
+  // (its own `affects` citation, matched by the canonical grammar) still
+  // discloses THAT finding as an unverified blocking claim: the reviewer's
+  // "could not resolve this" contradicts that finding's categorical
+  // establishment — that finding alone, never review-wide.
   const declaredUnknowns = parts.declaredMaterialUnknowns ?? [];
   for (const unknown of declaredUnknowns) {
-    evidence.push(dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", unknown.subject));
+    evidence.push(dispositionEvidence(
+      "reviewer_declared_unknown",
+      "reviewer",
+      unknown.subject === MATERIAL_UNKNOWNS_UNUSABLE ? "material" : "advisory",
+      unknown.subject,
+    ));
   }
   for (const index of underminedBlockingFindingIndexes(parts.findings, declaredUnknowns)) {
     const record = (parts.findings[index] ?? {}) as { file?: unknown; line?: unknown };

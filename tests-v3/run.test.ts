@@ -4059,13 +4059,19 @@ test("#810/#1636: a budget-exhausted loop with an approving reviewer publishes a
   assert.ok(!body.includes("Approval withheld"));
 });
 
-test("#1636 control: the same budget stop withholds approval when the reviewer declares the unread change material", async () => {
+test("#1973 control: the same budget stop withholds approval when the reviewer abstains over the unread change", async () => {
+  // #1973: the unread change is no longer elevated into a review-wide veto
+  // by the declaration alone — the reviewer states the merge-critical reading
+  // as the whole-review abstention it is.
   const { result, api, verdictRequest } = await runBudgetStoppedReview(baseVerdict({
+    verdict: "incomplete",
+    review_markdown: "The rewritten guide's upgrade steps were never read.\n",
     material_unknowns: [{ subject: "The rewritten guide's upgrade steps were never read, so their correctness is unverified", affects: "docs/big-guide.md" }],
   }));
   assert.ok(verdictRequest.includes("Changed files never read (1 of 2): `docs/big-guide.md`"));
-  assert.equal(result.outputs.verdict, "approve");
+  assert.equal(result.outputs.verdict, "incomplete");
   assert.equal(result.finalDisposition?.kind, "incomplete");
+  assert.equal(result.finalDisposition?.reason, "material_unknown");
   assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "reviewer_declared_unknown"));
   assert.equal(api.submitted[0]!.event, "COMMENT");
   assert.match(result.marker, /"review_result":"partial"/);

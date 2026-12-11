@@ -17,14 +17,16 @@ import { publishReview } from "../src/publish/publish.js";
 import type { NativeReviewSurface, PublishPlatformApi } from "../src/platform/publish-api.js";
 
 // ---------------------------------------------------------------------------
-// #1859 — the reviewer-declared material unknown stays authoritative through
-// to the published INCOMPLETE body. Provider-free regression pins over the
-// chain verdict.ts normalization -> artifact -> engine-evidence -> final
+// #1859/#1973 — the reviewer-declared questions stay observable through to
+// the published body. Provider-free regression pins over the chain
+// verdict.ts normalization -> artifact -> engine-evidence -> final
 // disposition -> publish: minor/advisory findings alone never withhold the
-// approval; a genuine declaration keeps INCOMPLETE with its SPECIFIC subject
-// rendered beside the generic code clause (code/subject distinction); the
-// fail-closed unusable-declaration sentinel stays distinct from a real
-// subject; a supported major still blocks.
+// approval; #1973 — a genuine declaration under a completed verdict rides
+// the ADVISORY projection (the whole-review abstention is the withholding
+// decision) and an abstention publishes the declared questions' SPECIFIC
+// subjects beside the generic code clause (code/subject distinction); the
+// fail-closed unusable-declaration sentinel stays a distinct MATERIAL entry;
+// a supported major still blocks.
 // ---------------------------------------------------------------------------
 
 const HEAD = "b".repeat(40);
@@ -170,28 +172,33 @@ test("#1859: minor findings with advisory diagnostics alone never withhold the a
   assert.doesNotMatch(api.submitted[0]!.body, /Reviewer-declared/);
 });
 
-test("#1859: a genuine declared unknown stays INCOMPLETE and publishes its specific subject beside the generic clause", async () => {
+test("#1859/#1973: an abstention publishes its declared questions' specific subjects beside the generic clause", async () => {
   const { build } = reviewChain({
-    verdict: "approve",
-    review_markdown: "## OK",
+    verdict: "incomplete",
+    review_markdown: "## Blocked\nThe license comparison was not performed.",
     material_unknowns: [{ subject: GENUINE_SUBJECT, affects: null }],
   });
+  // #1973: the declaration rides the ADVISORY projection — the whole-review
+  // abstention verdict is the semantic withholding decision, so the question
+  // is never an independent review-wide veto.
   assert.deepEqual(build.evidence.map((entry) => [entry.code, entry.ruledBy, entry.materiality, entry.subject]), [
-    ["reviewer_declared_unknown", "reviewer", "material", GENUINE_SUBJECT],
+    ["reviewer_declared_unknown", "reviewer", "advisory", GENUINE_SUBJECT],
   ]);
-  const disposition = computeFinalDisposition(input({ evidence: build.evidence }));
+  const disposition = computeFinalDisposition(input({ verdict: "incomplete", evidence: build.evidence }));
   assert.equal(disposition.kind, "incomplete");
   assert.equal(disposition.reason, "material_unknown");
   assert.equal(disposition.nativeEvent, "COMMENT");
   assert.equal(disposition.approvalCertified, false);
   // Code/subject distinction: the recommendation line carries the generic
-  // clause for the code; the specific authority is the entry's own subject.
+  // clause for the abstention code; the specific authority is the declared
+  // question's own subject, rendered from the advisory projection.
   assert.ok(disposition.recommendation.includes(MATERIAL_CODE_CLAUSES.reviewer_declared_unknown));
-  assert.equal(disposition.materialUnknowns[0]!.code, "reviewer_declared_unknown");
-  assert.equal(disposition.materialUnknowns[0]!.subject, GENUINE_SUBJECT);
+  assert.equal(disposition.advisoryDiagnostics[0]!.code, "reviewer_declared_unknown");
+  assert.equal(disposition.advisoryDiagnostics[0]!.subject, GENUINE_SUBJECT);
 
   const api = new MockPublishApi();
   const result = await publishReview(publishInput({
+    verdict: "incomplete",
     finalDisposition: disposition,
     reviewResult: reviewResultFromDisposition(disposition, { strict: true, openFindings: 0 }),
   }), api, { diffText: "" });
@@ -204,6 +211,19 @@ test("#1859: a genuine declared unknown stays INCOMPLETE and publishes its speci
   assert.ok(body.includes(GENUINE_SUBJECT), body);
   assert.ok(body.includes(MATERIAL_CODE_CLAUSES.reviewer_declared_unknown));
   assert.equal(handoffPayload(body).review_result, "partial");
+});
+
+test("#1973: a completed approve with the same declared question certifies — the question stays advisory", async () => {
+  const { build } = reviewChain({
+    verdict: "approve",
+    review_markdown: "## OK",
+    material_unknowns: [{ subject: GENUINE_SUBJECT, affects: null }],
+  });
+  const disposition = computeFinalDisposition(input({ verdict: "approve", evidence: build.evidence }));
+  assert.equal(disposition.kind, "approve");
+  assert.equal(disposition.approvalCertified, true);
+  assert.equal(disposition.advisoryDiagnostics[0]!.code, "reviewer_declared_unknown");
+  assert.deepEqual(disposition.materialUnknowns, []);
 });
 
 test("#1859: the malformed-declaration sentinel stays fail-closed and distinct from a real subject", async () => {

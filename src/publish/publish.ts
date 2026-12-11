@@ -1733,7 +1733,14 @@ function dispositionReasonText(disposition: { materialUnknowns: ReadonlyArray<{ 
 
 function renderReviewerDeclaredUnknowns(disposition: FinalDisposition, linkMode: UpstreamLinkMode): string {
   if (disposition.kind !== "incomplete" || disposition.reason !== "material_unknown") return "";
-  const subjects = disposition.materialUnknowns.filter((entry) => entry.code === "reviewer_declared_unknown");
+  // #1973: declared questions ride the ADVISORY projection on the current
+  // seam and the material list on historical artifacts; the internal
+  // `model-verdict` subject is the synthesized abstention entry's
+  // provenance marker, never a published question.
+  const subjects = [
+    ...disposition.materialUnknowns,
+    ...disposition.advisoryDiagnostics,
+  ].filter((entry) => entry.code === "reviewer_declared_unknown" && entry.subject !== "model-verdict");
   if (subjects.length === 0) return "";
   const lines = subjects.slice(0, 8).map((entry) => {
     const safe = escapeCodeSpan(stripReservedMarkers(redactText(entry.subject)), 200);

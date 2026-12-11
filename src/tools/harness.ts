@@ -2436,9 +2436,9 @@ export function verdictHarnessFindingsBody(outcome: LoopOutcome, coverage?: Part
       lines.push("Coverage gap recorded by the harness when the loop stopped:");
       for (const line of gapLines) lines.push(`- ${line}`);
       lines.push(
-        "Declare a gap in `material_unknowns` when it leaves a question open " +
-          "that materially bears on the verdict; otherwise it is disclosed to " +
-          "the reader as-is.",
+        "Declare a gap in `material_unknowns` when it leaves a merge-critical question open " +
+          "— one that prevents a defensible judgment about the pull request as a whole; " +
+          "otherwise it is disclosed to the reader as-is.",
       );
       lines.push("");
     }

@@ -104,13 +104,18 @@ Material codes (each can withhold approval when applicable to the changed
 behavior): `unread_affected_path`, `exact_head_evidence_unavailable`,
 `required_ci_failing`, `upstream_source_unavailable`,
 `unverified_blocking_claim`, `mandatory_requirement_unresolved`,
-`investigation_unavailable`, `reviewer_declared_unknown` (#1835).
+`investigation_unavailable`, `reviewer_declared_unknown` (#1835/#1973 —
+the synthesized whole-review abstention entry and the fail-closed
+unreadable sentinel; historical artifacts keep the material reading).
 
 Advisory codes (observable, never vetoing, never independent authorities):
 `proof_shape_mismatch`, `citation_allocation_failed`,
 `stale_thread_bookkeeping`, `generic_scrutiny_row_missing`,
 `serialization_diagnostic`, `investigation_floor_unmet`,
-`investigation_partial`. These are SEAM vocabulary: the engine feeds
+`investigation_partial`, `reviewer_declared_unknown` (#1973 — a genuine
+reviewer declaration under a completed verdict: question-level uncertainty
+stays observable and never withholds review-wide; the code is the one
+deliberate dual-role member of both closed sets). These are SEAM vocabulary: the engine feeds
 `investigation_floor_unmet` (the configured min-successful CALL-COUNT floor —
 a count never defines adequacy), `generic_scrutiny_row_missing` and
 `investigation_partial` (#1657/#1659 row metadata, and since #1636 a #810 budget stop that left changed files unread — only an unusable execution stop stays material `investigation_unavailable`), and `stale_thread_bookkeeping`
@@ -198,11 +203,17 @@ settle a state:
   unknown — so unrelated pending CI can never blanket-withhold an otherwise
   settled review, and `exact_head_evidence_unavailable` is now reserved
   seam vocabulary the engine does not emit;
-- #1835: the reviewer's own declared materially-relevant unresolved
+- #1835/#1973: the reviewer's own declared merge-critical unresolved
   questions (the parser's fail-closed `material_unknowns` normalization on
   the verdict — the structured counterpart of the Unknowns or Needs
-  Verification section) each become a MATERIAL `reviewer_declared_unknown`
-  entry ruled by the reviewer. The disposition never validates the subject:
+  Verification section). #1973 narrowed the review-wide veto: a genuine
+  declaration rides the ADVISORY `reviewer_declared_unknown` projection —
+  a completed decision's question-level uncertainty never withholds
+  review-wide, because the model's explicit whole-review `incomplete`
+  verdict is the semantic withholding decision (the disposition
+  synthesizes one material abstention entry for it) — while only the
+  fail-closed unreadable sentinel stays a MATERIAL entry. The disposition
+  never validates the subject:
   the reviewer judges what relevant evidence means. Round 2 made the
   undermining PER FINDING: a declaration's own `affects` citation — the
   reviewer's answer to WHICH location's finding the question contradicts —

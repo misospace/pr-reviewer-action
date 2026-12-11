@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { normalizeVerdict, parseVerdictResponse } from "../src/model/verdict.js";
 import type { ParsedReviewVerdict } from "../src/model/types.js";
 import { declaredMaterialUnknownsOf, reviewArtifactFromParsed, type ReviewArtifact } from "../src/enforcement/artifact.js";
-import { applyStrictVerdictPolicy, strictReviewResult } from "../src/enforcement/verdict-policy.js";
+import { applyStrictVerdictPolicy, hasUnunderminedBlockingFinding, strictReviewResult } from "../src/enforcement/verdict-policy.js";
 import { buildDispositionEvidence, type DispositionEvidenceParts } from "../src/disposition/engine-evidence.js";
 import {
   computeFinalDisposition,
+  dispositionEvidence,
   parseFinalDisposition,
   reviewResultFromDisposition,
   type FinalDispositionInput,
@@ -191,16 +192,103 @@ test("#1973: a grounded blocker outranks an explicit abstention into request_cha
   assert.equal(disposition.nativeEvent, "REQUEST_CHANGES");
 });
 
-test("#1973: a contradictory approve-plus-material-unknown fails closed to the incomplete state", () => {
+test("#1973: a completed approve with a declared question certifies — the question stays visible as advisory evidence, never a review-wide veto", () => {
   const { build } = reviewChain({
     verdict: "approve",
     review_markdown: "## OK",
-    material_unknowns: [{ subject: "the trust-boundary caller could not be traced", affects: null }],
+    material_unknowns: [{ subject: "the caller list was not exhaustive", affects: null }],
   });
+  assert.deepEqual(build.evidence.map((e) => [e.code, e.ruledBy, e.materiality]), [
+    ["reviewer_declared_unknown", "reviewer", "advisory"],
+  ]);
   const disposition = computeFinalDisposition(input({ verdict: "approve", evidence: build.evidence }));
+  assert.equal(disposition.kind, "approve");
+  assert.equal(disposition.reason, "approval_certified");
+  assert.equal(disposition.nativeEvent, "APPROVE");
+  assert.equal(disposition.approvalCertified, true);
+  // The ordinary question remains visible as advisory evidence.
+  assert.deepEqual(disposition.advisoryDiagnostics.map((e) => [e.code, e.subject]), [
+    ["reviewer_declared_unknown", "the caller list was not exhaustive"],
+  ]);
+  assert.deepEqual(disposition.materialUnknowns, []);
+});
+
+test("#1973: a budget stop after adequate investigation is advisory — the completed approve certifies", () => {
+  const evidence = evidenceOnly({ partialCoverageStopReason: "tool-call-budget-exhausted" });
+  assert.deepEqual(evidence.map((e) => [e.code, e.materiality]), [["investigation_partial", "advisory"]]);
+  const disposition = computeFinalDisposition(input({ verdict: "approve", evidence }));
+  assert.equal(disposition.kind, "approve");
+  assert.equal(disposition.nativeEvent, "APPROVE");
+});
+
+test("#1973: an unverified suspicion with no demonstrated material defect does not become INCOMPLETE", () => {
+  const { build } = reviewChain({
+    verdict: "approve",
+    review_markdown: "## OK\nOne suspicion recorded in Unknowns: the retry path might drop a queued event, but no reachable call site shows it.",
+    material_unknowns: null,
+  });
+  assert.deepEqual(build.evidence, []);
+  const disposition = computeFinalDisposition(input({ verdict: "approve", evidence: build.evidence }));
+  assert.equal(disposition.kind, "approve");
+  assert.equal(disposition.approvalCertified, true);
+});
+
+test("#1973: a supported blocker still yields REQUEST_CHANGES regardless of uncertainty elsewhere", () => {
+  const evidence = evidenceOnly({
+    declaredMaterialUnknowns: [{ subject: "an ordinary detail question", affects: null }],
+  });
+  const disposition = computeFinalDisposition(input({
+    verdict: "approve", blockingFindingOpen: true, evidence,
+  }));
+  assert.equal(disposition.kind, "request_changes");
+  assert.equal(disposition.reason, "blocker_proven");
+  assert.equal(disposition.nativeEvent, "REQUEST_CHANGES");
+});
+
+test("#1973: a genuinely unresolved mandatory requirement still withholds the approval", () => {
+  const evidence = evidenceOnly({
+    completenessChecks: [{ check: "sign the release artifacts", status: "unresolved", reason: "ci-evidence-pending" }],
+  });
+  assert.deepEqual(evidence.map((e) => [e.code, e.materiality]), [["mandatory_requirement_unresolved", "material"]]);
+  const disposition = computeFinalDisposition(input({ verdict: "approve", evidence }));
   assert.equal(disposition.kind, "incomplete");
   assert.equal(disposition.reason, "material_unknown");
+  assert.equal(disposition.nativeEvent, "COMMENT");
+});
+
+test("#1973: uncertainty cannot certify a blocker — an association undermining the sole open blocker withholds it", () => {
+  const { build, artifact } = reviewChain({
+    verdict: "approve",
+    review_markdown: "## Review",
+    findings: [BLOCKER],
+    material_unknowns: [{ subject: "the token format could not be compared against the profile", affects: "src/a.ts:3" }],
+  });
+  const declared = declaredMaterialUnknownsOf(artifact);
+  const blocking = hasUnunderminedBlockingFinding(artifact.findings, declared);
+  assert.equal(blocking, false, "the association undermines the sole open blocker");
+  assert.ok(build.evidence.some((e) => e.code === "unverified_blocking_claim" && e.materiality === "material"));
+  const disposition = computeFinalDisposition(input({
+    verdict: "approve", blockingFindingOpen: blocking, evidence: build.evidence,
+  }));
+  assert.equal(disposition.kind, "incomplete");
+  assert.equal(disposition.nativeEvent, "COMMENT");
   assert.equal(disposition.approvalCertified, false);
+});
+
+test("#1973: a historical incomplete artifact with a material declared unknown still reads as partial", () => {
+  // Pre-#1973 artifacts carry the declared question as a MATERIAL entry; the
+  // strict reader keeps that reading and the marker projection stays partial.
+  const disposition = computeFinalDisposition(input({
+    verdict: "incomplete",
+    evidence: [dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", "the license comparison was not performed")],
+  }));
+  assert.equal(disposition.kind, "incomplete");
+  assert.equal(disposition.reason, "material_unknown");
+  assert.equal(reviewResultFromDisposition(disposition, { strict: true, openFindings: 0 }), "partial");
+  const reparsed = parseFinalDisposition(JSON.parse(JSON.stringify(disposition)));
+  assert.equal(reparsed?.kind, "incomplete");
+  assert.equal(reparsed?.materialUnknowns[0]?.code, "reviewer_declared_unknown");
+  assert.equal(reparsed?.materialUnknowns[0]?.materiality, "material");
 });
 
 // ── publication / handoff ─────────────────────────────────────────────────────

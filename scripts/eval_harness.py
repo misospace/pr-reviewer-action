@@ -120,6 +120,11 @@ ADVISORY_DISPOSITION_CODES = (
     "serialization_diagnostic",
     "investigation_floor_unmet",
     "investigation_partial",
+    # #1973 dual role: genuine reviewer declarations under a completed verdict
+    # project here; the material reading (the synthesized whole-review
+    # abstention entry, the fail-closed sentinel, and historical artifacts)
+    # stays in MATERIAL_DISPOSITION_CODES above.
+    "reviewer_declared_unknown",
 )
 DISPOSITION_SUBJECT_MAX_CHARS = 200
 

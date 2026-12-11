@@ -1211,14 +1211,24 @@ test("pin: the min-successful section is diagnostic-only and cannot contradict a
 });
 
 // ---------------------------------------------------------------------------
-// Vocabulary discipline: the closed sets stay disjoint and total.
+// Vocabulary discipline: the closed sets stay total; #1973 added the one
+// deliberate dual-role code (`reviewer_declared_unknown` — material in
+// historical artifacts and the synthesized whole-review abstention entry,
+// advisory as a completed decision's question-level projection).
 // ---------------------------------------------------------------------------
 
-test("the evidence vocabularies are closed and disjoint", () => {
+test("the evidence vocabularies are closed, with the one documented dual-role code", () => {
   const material = new Set<string>(MATERIAL_DISPOSITION_CODES);
   const advisory = new Set<string>(ADVISORY_DISPOSITION_CODES);
-  for (const code of material) assert.equal(advisory.has(code), false);
-  for (const code of advisory) assert.equal(material.has(code), false);
+  let dual = 0;
+  for (const code of material) {
+    if (advisory.has(code)) {
+      dual += 1;
+      assert.equal(code, "reviewer_declared_unknown");
+    }
+  }
+  for (const code of advisory) assert.equal(material.has(code), code === "reviewer_declared_unknown");
+  assert.equal(dual, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -1706,21 +1716,22 @@ test("#1835: without a declaration the standing authority of an undecided blocke
   assert.equal(disposition.nativeEvent, "REQUEST_CHANGES");
 });
 
-test("#1835: a declaration without an association still withholds certification — and never touches a finding", async () => {
+test("#1973/#1835: a declaration without an association reaches no finding — the abstention verdict withholds certification on its own", async () => {
   // An otherwise clean review (no blocker/major) with one outstanding
-  // material question: the declaration withholds the approval on its own.
+  // merge-critical question: under #1973 the reviewer states it as the
+  // whole-review abstention, and the declaration never touches a finding.
   const { findings, declared } = await productionReview(
     [
       { severity: "minor", category: "docs", file: "README.md", line: 4, message: "the setup steps are out of order" },
     ],
     {
-      verdict: "approve",
-      review_markdown: "## Review\nOne question outstanding.",
+      verdict: "incomplete",
+      review_markdown: "## Review\nOne merge-critical question outstanding.",
       material_unknowns: [{ subject: "the upstream release delta could not be inspected", affects: null }],
     },
   );
   assert.deepEqual([...underminedBlockingFindingIndexes(findings, declared)], []);
-  const { input } = dispositionInput(findings, declared, "approve");
+  const { input } = dispositionInput(findings, declared, "incomplete");
   const disposition = computeFinalDisposition(input);
   assert.equal(disposition.kind, "incomplete");
   assert.equal(disposition.reason, "material_unknown");
@@ -1910,10 +1921,12 @@ test("#1636 (home-ops#12698): a digest-only refresh whose only gaps are optional
   assert.equal(handoffPayload(run.body).review_result, "clean");
 });
 
-test("#1636 control: a concrete supply-chain concern the reviewer declares still withholds approval", async () => {
+test("#1636 control: a concrete supply-chain concern still withholds approval when the reviewer abstains over it", async () => {
+  // #1973: the declared concern is no longer an independent review-wide
+  // veto — the reviewer states it as the whole-review abstention it is.
   const run = await publishRun(
     {
-      verdict: "approve",
+      verdict: "incomplete",
       review_markdown: "## Review\nThe digest could not be tied to the claimed repository.",
       dependency_coverage: DIGEST_ONLY_COVERAGE,
       material_unknowns: [{ subject: "The new digest resolves under a different publisher than the pinned repository", affects: null }],
@@ -1921,9 +1934,12 @@ test("#1636 control: a concrete supply-chain concern the reviewer declares still
     {},
   );
   assert.equal(run.disposition.kind, "incomplete");
+  assert.equal(run.disposition.reason, "material_unknown");
   assert.deepEqual(run.disposition.materialUnknowns.map((entry) => entry.code), ["reviewer_declared_unknown"]);
   assert.equal(run.event, "COMMENT");
   assert.equal(handoffPayload(run.body).review_result, "partial");
+  // The concrete concern stays visible on the published body.
+  assert.ok(run.body.includes("different publisher"), run.body);
 });
 
 test("#1636 control: a budget stop that left affected behavior uninvestigated still withholds approval", async () => {
@@ -1941,10 +1957,11 @@ test("#1636 control: a budget stop that left affected behavior uninvestigated st
   assert.equal(run.disposition.kind, "incomplete");
   assert.deepEqual(run.disposition.materialUnknowns.map((entry) => entry.code), ["unread_affected_path"]);
   assert.equal(run.event, "COMMENT");
-  // The same stop with the reviewer's own declared unknown also withholds.
+  // The same stop with the reviewer abstaining over the unread path also
+  // withholds (#1973: the merge-critical reading is the abstention verdict).
   const declared = await publishRun(
     {
-      verdict: "approve",
+      verdict: "incomplete",
       review_markdown: "## Review\nThe session path was never read.",
       material_unknowns: [{ subject: "Token expiry handling in the changed session path was not inspected", affects: "src/auth/session.ts" }],
     },
