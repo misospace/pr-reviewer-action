@@ -155,6 +155,72 @@ test("runs the full review end to end: artifacts, outputs, marker", async () => 
   }
 });
 
+test("#1974: a resolved-but-unfixed prior finding reaches the corpus as an investigation lead", async () => {
+  // Resolved is not proof of fixed: production assembly must deliver a
+  // resolved finding at head as a lead, while the enforcement view (the only
+  // source of `thread_dispositions` duties) stays empty, so a lead reopens
+  // nothing and demands no disposition.
+  const server = await startMockServer((_req, _body, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(verdictBody(baseVerdict()));
+  });
+  const { runDir, cleanup } = withRunDir();
+  try {
+    const threads = [{
+      thread_id: "PRRT_1",
+      path: "README.md",
+      line: 1,
+      original_line: 1,
+      resolved: true,
+      outdated: false,
+      comments: [
+        {
+          id: 1,
+          user: { login: "saffron", type: "Bot" },
+          created_at: "2026-12-10T03:06:34Z",
+          updated_at: "2026-12-10T03:06:34Z",
+          body: `**⚠️ Major (verification):** a truncated recovery walk can authorize beyond the page bound\n\n${FINDING_TRAILER}`,
+        },
+        {
+          id: 2,
+          user: { login: "someone" },
+          created_at: "2026-12-10T03:26:03Z",
+          updated_at: "2026-12-10T03:26:03Z",
+          body: "Not changing the behavior; the asymmetry is deliberate.",
+        },
+      ],
+    }];
+    const result = await runReview({
+      env: {},
+      inputs: {
+        "github-token": "tok",
+        repo: "o/r",
+        "pr-number": "7",
+        "ai-base-url": server.url,
+        "ai-model": "m",
+        "ai-stream": "false",
+        "ai-api-key": "k",
+      },
+      runDir,
+      workspace: runDir,
+      platformAdapter: mockPlatform({ threads }),
+      persistArtifacts: true,
+      quiet: true,
+    });
+    assert.equal(result.outputs.verdict, "approve", "a lead is an investigation cue, never a verdict override of its own");
+    const corpus = readFileSync(join(runDir, "review-corpus.truncated.md"), "utf8");
+    assert.match(corpus, /# Resolved Prior Findings \(Investigation Leads\)/);
+    assert.match(corpus, /a truncated recovery walk can authorize beyond the page bound/);
+    assert.match(corpus, /Not changing the behavior; the asymmetry is deliberate\./);
+    assert.ok(!corpus.includes("# Unresolved Review Threads"), "nothing was unresolved: the disposition-bearing section stays absent");
+    assert.equal(readFileSync(join(runDir, "review-threads.json"), "utf8").trim(), "");
+    assert.equal(readFileSync(join(runDir, "review-threads-present.txt"), "utf8").trim(), "");
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});
+
 // #1428: an endpoint URL may carry its model credential in the userinfo; that
 // URL is then a resolved profile field, so EVERY diagnostic surface that
 // interpolates it — the per-attempt log line, the analysis-engine string, the

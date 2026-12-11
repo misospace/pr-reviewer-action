@@ -214,11 +214,19 @@ export const TOOL_USE_PREAMBLE =
   "changelogs, security advisories, compatibility matrices), gather that " +
   "evidence with your tools before concluding. Prioritize exact repository " +
   "paths and upstream sources named by those standards before broad " +
-  "discovery calls. Once any required evidence is gathered, spend calls on " +
-  "falsifying the merge-critical assumptions — the code that would make this " +
-  "change unsafe or incomplete to merge if it were wrong — before more " +
-  "happy-path confirmation. Stop when those assumptions have been challenged " +
-  "and no supported blocker or material unknown remains; there is no minimum " +
+  "discovery calls. Once any required evidence is gathered, spend calls in " +
+  "this order: first settle the material or potentially material prior-review " +
+  "findings the context carries — an unresolved review thread, a resolved " +
+  "prior-finding lead, or an outstanding human change request — against the " +
+  "current head, re-evaluating their severity from the code you can show " +
+  "instead of inheriting the earlier verdict, and never letting an unrelated " +
+  "clean delta erase a defect that is still reachable; next try to falsify " +
+  "the change against the linked acceptance criteria and the merge-critical " +
+  "assumptions — the code that would make this change unsafe or incomplete " +
+  "to merge if it were wrong — with a reachable counterexample, before more " +
+  "happy-path confirmation; then investigate other material risks. Stop when " +
+  "those checks have been challenged and no supported blocker or material " +
+  "unknown remains; there is no minimum " +
   "call count. When you have gathered " +
   "sufficient evidence, stop calling tools; you will then be asked to produce " +
   "the final review verdict.";
@@ -1584,6 +1592,7 @@ const STANDARDS_PATH_RE =
 const CORPUS_TITLES = new Set([
   "Changed Manifest Context", "PR Metadata", "PR Classification",
   "Related Code Context", "Syntax-Aware Context", "Repository Map", "Linked Issue Context", "Unresolved Review Threads",
+  "Resolved Prior Findings (Investigation Leads)",
   "Outstanding Human Change Requests",
   "PR Files", "Version Hints from Diff", "PR Diff",
   "Tool Harness Findings", "Evidence Providers", "CI Check Results",
@@ -1611,7 +1620,7 @@ export function extractCorpusRegions(corpusText: string): Record<string, string>
   const bounds = [...starts, lines.length];
   for (let i = 0; i < starts.length; i++) {
     const title = (lines[starts[i]!] ?? "").slice(2).trim();
-    if (["PR Metadata", "PR Classification", "Linked Issue Context", "Related Code Context", "Repository Map", "PR Files", "Version Hints from Diff", "Specialist Review Leads", "Claims to Falsify", "Derived Architectural Obligations"].includes(title)) {
+    if (["PR Metadata", "PR Classification", "Linked Issue Context", "Unresolved Review Threads", "Resolved Prior Findings (Investigation Leads)", "Outstanding Human Change Requests", "Related Code Context", "Repository Map", "PR Files", "Version Hints from Diff", "Specialist Review Leads", "Claims to Falsify", "Derived Architectural Obligations"].includes(title)) {
       if (regions[title] === undefined) {
         regions[title] = lines.slice(starts[i]!, bounds[i + 1] ?? lines.length).join("\n").replace(/\s+$/, "");
       }
@@ -2286,6 +2295,11 @@ export function buildPlanningContext(
     ["PR Metadata", "PR Metadata", "pr.json", 4500, "json"],
     ["PR Classification", "PR Classification", "classification.json", 4000, "json"],
     ["Linked Issue Context", "Linked Issue Context", "linked-issues.md", 3000, null],
+    // Prior-finding sections ride the FIRST planning turn (whole regions
+    // when they fit, so verdict dedup stays byte-exact).
+    ["Unresolved Review Threads", "Unresolved Review Threads", "review-threads.md", 4000, null],
+    ["Resolved Prior Findings (Investigation Leads)", "Resolved Prior Findings (Investigation Leads)", "review-thread-leads.md", 2500, null],
+    ["Outstanding Human Change Requests", "Outstanding Human Change Requests", "human-reviews.md", 4000, null],
     ["Related Code Context", "Related Code Context", "related-code.truncated.md", 10000, null],
     ["Equivalent Paths", "Equivalent Paths to Compare", "equivalent-paths.truncated.md", 6000, null],
     ["PR Files", "Changed Files", "pr-files.truncated.json", 6000, "json"],

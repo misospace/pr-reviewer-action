@@ -50,7 +50,7 @@ import {
   resolveSyntaxProvider,
   syntaxContextToArtifact,
 } from "../context/syntax/index.js";
-import { enforcementView as threadEnforcementView, prepareThreads, renderReviewThreads } from "../context/review-threads.js";
+import { enforcementView as threadEnforcementView, prepareThreads, renderResolvedFindingLeads, renderReviewThreads } from "../context/review-threads.js";
 import { enforcementView as humanEnforcementView, prepareReviews, renderOutstanding } from "../context/human-reviews.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
@@ -226,6 +226,7 @@ export async function generatedAttributePaths(workspace: string, diffText: strin
 export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: PlatformReadAdapter, env: StageEnv, supersededCutoff: string | null): Promise<void> {
   ws.write("review-threads.raw.json", "");
   ws.write("review-threads.md", "");
+  ws.write("review-thread-leads.md", "");
   ws.write("review-threads.json", "");
   ws.write("review-threads-present.txt", "");
   if ((env.REVIEW_THREADS_CONTEXT ?? "true").toLowerCase() !== "true") return;
@@ -259,10 +260,16 @@ export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: Platf
     const threads = prepareThreads(fetched.data, undefined, botIdentity);
     const [markdown, rendered] = renderReviewThreads(threads, undefined, maxBytes, supersededCutoff);
     ws.write("review-threads.md", markdown);
+    // #1974: resolved threads carrying prior findings ride the corpus as
+    // investigation leads on the SAME fetched history — a resolve without a
+    // fix is not evidence the concern closed. Leads never enter
+    // review-threads.json, so no disposition is ever demanded for them.
+    ws.write("review-thread-leads.md", renderResolvedFindingLeads(threads, undefined, supersededCutoff));
     ws.write("review-threads.json", rendered.length > 0 ? `${pythonJsonStringify(threadEnforcementView(rendered))}\n` : "");
     ws.write("review-threads-present.txt", rendered.length > 0 ? `${rendered.length}\n` : "");
   } catch {
     ws.write("review-threads.md", "");
+    ws.write("review-thread-leads.md", "");
     ws.write("review-threads.json", "");
     ws.write("review-threads-present.txt", "");
   }
@@ -693,6 +700,7 @@ export function assembleCorpus(
       repoMapMd: ws.read("repo-map.md"),
       prThreadMd: ws.read("pr-thread.md"),
       reviewThreadsMd: ws.read("review-threads.md"),
+      reviewThreadLeadsMd: ws.read("review-thread-leads.md"),
       humanReviewsMd: ws.read("human-reviews.md"),
       linkedIssuesMd: ws.read("linked-issues.md"),
       ciChecksContent,

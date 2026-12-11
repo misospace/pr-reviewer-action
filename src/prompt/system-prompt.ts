@@ -344,16 +344,18 @@ export const SUPERSEDED_DISCUSSION_GUIDANCE =
   "The current PR description and any linked issues are authoritative context and outrank the discussion sections: a claim in earlier discussion (PR conversation comments or review threads, including a comment labeled \"earlier discussion (may be superseded by the current description)\") that the current PR description or a linked issue overrides or supersedes is not a blocker and must not be cited as a merge gate.";
 
 /** Append `SUPERSEDED_DISCUSSION_GUIDANCE` once, when the default prompt is
- * in use and the corpus carries discussion (the PR-thread or review-threads
- * section); idempotent. Operator replace-mode prompts are left untouched,
- * like every other fragment. */
+ * in use and the corpus carries discussion (the PR-thread, review-threads, or
+ * resolved-prior-finding leads section); idempotent. Operator replace-mode
+ * prompts are left untouched, like every other fragment. */
 export function applySupersededDiscussionFragment(
   state: SystemPromptState,
   workspace: PromptWorkspace,
 ): SystemPromptState {
   if (!state.isDefault) return state;
   if (state.systemPrompt.includes(SUPERSEDED_DISCUSSION_GUIDANCE)) return state;
-  const hasDiscussion = workspace.isNonEmpty("pr-thread.md") || workspace.isNonEmpty("review-threads.md");
+  const hasDiscussion = workspace.isNonEmpty("pr-thread.md")
+    || workspace.isNonEmpty("review-threads.md")
+    || workspace.isNonEmpty("review-thread-leads.md");
   if (!hasDiscussion) return state;
   return { ...state, systemPrompt: `${state.systemPrompt}\n${SUPERSEDED_DISCUSSION_GUIDANCE}` };
 }
