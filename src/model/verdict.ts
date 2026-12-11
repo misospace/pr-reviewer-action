@@ -19,6 +19,15 @@ const REQUEST_CHANGES_VERDICTS = new Set([
   "changes_requested", "change_requested", "needs_changes",
   "needs_change", "reject", "rejected",
 ]);
+// #1973: the abstention choice. A reviewer that cannot certify states it
+// here rather than approving while declaring an unknown; the aliases are the
+// prose words a model reaches for, and an unrecognized value still fails
+// closed to a parse error (never silently coerced to a clean verdict).
+const INCOMPLETE_VERDICTS = new Set([
+  "incomplete", "abstain", "abstained", "abstention",
+  "cannot_certify", "need_more_information", "need_more_info",
+  "insufficient_information", "insufficient_evidence",
+]);
 
 const SEVERITY_ALIASES: Readonly<Record<string, NormalizedFinding["severity"]>> = {
   blocker: "blocker", critical: "blocker",
@@ -441,6 +450,7 @@ export function normalizeVerdict(value: unknown): VerdictValue | null {
   const collapsed = value.trim().toLowerCase().split(/\s+/).join("_").replaceAll("-", "_");
   if (APPROVE_VERDICTS.has(collapsed)) return "approve";
   if (REQUEST_CHANGES_VERDICTS.has(collapsed)) return "request_changes";
+  if (INCOMPLETE_VERDICTS.has(collapsed)) return "incomplete";
   return null;
 }
 
@@ -882,7 +892,7 @@ function parseVerdictResponseUnmasked(response: unknown): ParsedReviewVerdict {
   if (verdict === null) {
     throw new VerdictParseFailure(
       "invalid_verdict",
-      `Expected verdict to be 'approve' or 'request_changes', got '${pyStr(parsed.verdict)}'`,
+      `Expected verdict to be 'approve', 'request_changes', or 'incomplete', got '${pyStr(parsed.verdict)}'`,
     );
   }
 

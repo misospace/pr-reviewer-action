@@ -3196,7 +3196,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const dispositionExactHead = isProvenHeadSha(context.headSha || String(pr.headRefOid ?? ""));
   const finalDisposition: FinalDisposition = computeFinalDisposition({
     reviewProduced: analysisEngine !== MODEL_UNAVAILABLE_ENGINE,
-    validVerdict: outputVerdict === "approve" || outputVerdict === "request_changes",
+    validVerdict: outputVerdict === "approve" || outputVerdict === "request_changes" || outputVerdict === "incomplete",
     // #1678 round 3: a contract-CLOSED lane settles INCOMPLETE over the
     // serialization code, not as a generic capability abstention.
     verdictContractFailed: contractLaneRejectedSerialization,

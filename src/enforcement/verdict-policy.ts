@@ -531,6 +531,9 @@ export function strictReviewResult(
   requiredChecks: unknown,
 ): StrictReviewResult {
   if (verdict === "request_changes") return "issues";
+  // #1973: an explicit abstention is a coverage-like `partial` for the marker,
+  // matching `reviewResultFromDisposition` — never a `clean`/`findings` approve.
+  if (verdict === "incomplete") return "partial";
   if (requiredChecks === "incomplete") return "partial";
   if (Array.isArray(findings) && findings.length > 0) return "findings";
   return "clean";
@@ -704,6 +707,16 @@ export function applyStrictVerdictPolicy(
       detail(),
       modelVerdict,
     );
+  } else if (modelVerdict === "incomplete") {
+    // #1973: no open blocker, no fail-closed layer, no confirmed-negative
+    // obligation — the reviewer's explicit abstention is the published
+    // verdict, not a silent approve. A proven defect above would already have
+    // taken `request_changes`, so abstention never outranks a real finding,
+    // and the authoritative disposition withholds approval over it (the
+    // `partial` review_result below is the marker projection of that).
+    verdict = "incomplete";
+    overridden = false;
+    source = "model";
   } else {
     verdict = "approve";
     overridden = modelVerdict !== "approve";

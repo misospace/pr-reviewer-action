@@ -187,11 +187,14 @@ export function computeReviewDisposition(input: {
   const coverageIncomplete = input.coverageIncomplete === true || input.reviewResult === "partial";
   const blockerProven = input.validVerdict === true
     && (input.verdict === "request_changes" || input.blockingFindingOpen === true);
+  // #1973: an explicit `incomplete` verdict is an abstention on this legacy
+  // fallback too — never a clean approve (the authoritative path already
+  // withholds it via `computeFinalDisposition`).
   const kind: ReviewDispositionKind = !input.validVerdict
     ? "unavailable"
     : blockerProven
       ? "request_changes"
-      : coverageIncomplete
+      : coverageIncomplete || input.verdict === "incomplete"
         ? "incomplete"
         : "approve";
   const nativeEvent: ReviewDisposition["nativeEvent"] = kind === "request_changes"

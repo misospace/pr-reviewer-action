@@ -1,5 +1,5 @@
 import test from "node:test";
-import { MATERIAL_UNKNOWN_BAR } from "../src/model/materiality.js";
+import { MATERIAL_UNKNOWN_BAR, VERDICT_CHOICES_RULE } from "../src/model/materiality.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { VERDICT_USER_INSTRUCTION } from "../src/model/conversation.js";
@@ -851,10 +851,13 @@ test("#1845: the declaration route defines material unknowns by current-head con
     });
     for (const text of [assembled, harnessFallback]) {
       for (const phrase of materialityDefinition) assert.equal(text.includes(phrase), true, phrase);
-      // #1848: an approve-shaped recommendation and green CI do not resolve a
-      // genuine material unknown — the declaration route stays open.
-      assert.equal(text.includes("declare a genuine material unknown even when your recommendation is approve"), true);
-      assert.equal(text.includes("green CI and the recommendation itself do not resolve it"), true);
+      // #1973: the three-choice rule is the ONE verdict contract on every
+      // declaration surface, and the old instruction to recommend approve AND
+      // declare a genuine material unknown at once is gone — no surface may
+      // restate that contradiction. An unresolved question meeting the bar is
+      // now the `incomplete` verdict, not an approve carrying its own veto.
+      assert.equal(text.includes(VERDICT_CHOICES_RULE), true);
+      assert.doesNotMatch(text, /declare a genuine material unknown even when your recommendation is approve/);
       // The conservative-recommendation instruction binds to materiality, not
       // to any fetch failure.
       assert.equal(
@@ -876,7 +879,10 @@ test("#1845: the declaration route defines material unknowns by current-head con
     /Declare an unresolved question you raise in the Unknowns or Needs Verification section there too only when it meets that bar/,
   );
   assert.doesNotMatch(VERDICT_USER_INSTRUCTION, /Needs Verification section there too, including/);
-  assert.equal(VERDICT_USER_INSTRUCTION.includes("declare a genuine material unknown even when your verdict is approve"), true);
+  // #1973: the closing verdict turn carries the same single three-choice rule
+  // and no longer tells the reviewer to approve AND declare an unknown.
+  assert.equal(VERDICT_USER_INSTRUCTION.includes(VERDICT_CHOICES_RULE), true);
+  assert.doesNotMatch(VERDICT_USER_INSTRUCTION, /declare a genuine material unknown even when your verdict is approve/);
   // Definition sits between the affects clause and the bridge: the model
   // reads the materiality test before the instruction that applies it.
   const affects = VERDICT_USER_INSTRUCTION.indexOf("affects (the path or path:LINE");
@@ -893,7 +899,10 @@ test("#1845: the declaration route defines material unknowns by current-head con
   );
   // #1636: the schema carries the same bar as the other two surfaces.
   for (const phrase of materialityDefinition) assert.equal(description.includes(phrase), true, phrase);
-  assert.equal(description.includes("declare a genuine material unknown even when the verdict is approve"), true);
+  // #1973: the strict schema carries the same three-choice rule and no longer
+  // instructs the model to declare a material unknown alongside an approve.
+  assert.equal(description.includes(VERDICT_CHOICES_RULE), true);
+  assert.doesNotMatch(description, /declare a genuine material unknown even when the verdict is approve/);
 });
 
 test("#1636: one materiality bar rides the system prompt, the closing verdict turn and the verdict schema", () => {

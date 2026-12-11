@@ -100,7 +100,7 @@ FINAL_DISPOSITION_NATIVE_EVENTS = ("REQUEST_CHANGES", "COMMENT", "APPROVE")
 # (VerdictValue, src/model/types.ts). A mirrored closed vocabulary: an
 # authoritative artifact carrying anything else is the wrong shape, not a
 # usable answer; a test pins this mirror to the TypeScript source.
-ARTIFACT_VERDICT_VALUES = ("approve", "request_changes")
+ARTIFACT_VERDICT_VALUES = ("approve", "request_changes", "incomplete")
 MATERIAL_DISPOSITION_CODES = (
     "unread_affected_path",
     "exact_head_evidence_unavailable",

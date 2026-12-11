@@ -261,10 +261,11 @@ export interface FinalDispositionInput {
    * generic `unavailable` abstention (which would misname a quality
    * stop as a capability failure). */
   verdictContractFailed?: boolean;
-  /** The final verdict ("approve" | "request_changes" | "" when none). It
-   * is an input, never proof of a defect on its own — a blocking
-   * conclusion with no grounded/proven evidence behind it is a material
-   * unknown (see `computeFinalDisposition` step 2). */
+  /** The final verdict ("approve" | "request_changes" | "incomplete" | ""
+    * when none). It is an input, never proof of a defect on its own — a
+    * blocking conclusion with no grounded/proven evidence behind it is a
+    * material unknown, and an explicit `incomplete` is a semantic abstention
+    * that never certifies (see `computeFinalDisposition` step 2). */
   verdict: string;
   /** True when the verdict came from a degraded no-evidence fallback (or
    * the model-failure notice) — the review capability was effectively
@@ -456,12 +457,23 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
       kind = "request_changes";
       reason = findingBlocker || !input.provenUnmetRequirement ? "blocker_proven" : "requirement_unmet";
     } else {
+      // #1973: the reviewer's explicit `incomplete` choice is a semantic
+      // abstention, never a clean approve. A grounded blocker still outranks
+      // it (the `findingBlocker` branch above owns that). A declared material
+      // unknown already withholds here; an abstention that declared none still
+      // must not certify, so it rides the same reviewer-ruled
+      // `reviewer_declared_unknown` material code the structured field feeds —
+      // a model choice, not a fabricated defect and not a silent approve.
       const evidenceUnknowns = input.verdict === "request_changes"
         ? [
             ...materialUnknowns,
             dispositionEvidence("unverified_blocking_claim", "deterministic", "material", "model-verdict"),
           ]
-        : materialUnknowns;
+        : input.verdict === "incomplete" && materialUnknowns.length === 0
+          ? [
+              dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", "model-verdict"),
+            ]
+          : materialUnknowns;
       if (evidenceUnknowns.length > 0) {
         kind = "incomplete";
         reason = "material_unknown";

@@ -269,11 +269,11 @@ export interface PublishResult {
   nativeReviewId?: number | string;
 }
 
-/** (#1161) The only two verdicts that can carry a native review event. A
- * missing or invalid verdict is neither an approval nor a blocking
- * request. */
-export function isValidPublishVerdict(verdict: string): verdict is "approve" | "request_changes" {
-  return verdict === "approve" || verdict === "request_changes";
+/** (#1161) The verdicts that carry a meaningful review decision: an approval,
+ * a blocking request, or (#1973) an explicit abstention. A missing or invalid
+ * verdict is neither — it is a failed run, never a native review event. */
+export function isValidPublishVerdict(verdict: string): verdict is "approve" | "request_changes" | "incomplete" {
+  return verdict === "approve" || verdict === "request_changes" || verdict === "incomplete";
 }
 
 /** (#1161) The publish modes whose authoritative published body lives in a
@@ -367,6 +367,9 @@ export function markerReviewResult(input: {
   const coverageIncomplete = input.requiredChecks === "incomplete" || coverageGap;
   if (input.verdictPolicy !== "strict") {
     if (input.verdict === "request_changes") return "issues";
+    // #1973: an explicit abstention is never a `clean` approve, whatever the
+    // coverage says — it withheld certification by the reviewer's own choice.
+    if (input.verdict === "incomplete") return "partial";
     return coverageIncomplete ? "partial" : "clean";
   }
   const result = strictReviewResult(input.verdict, input.findings, input.requiredChecks);

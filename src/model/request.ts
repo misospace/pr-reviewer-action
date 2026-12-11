@@ -1,4 +1,4 @@
-import { MATERIAL_UNKNOWN_BAR } from "./materiality.js";
+import { MATERIAL_UNKNOWN_BAR, VERDICT_CHOICES_RULE } from "./materiality.js";
 import type { AnthropicSystem, AnthropicWireBody, ModelRequestConfig, OpenAiWireBody, TransportWirePayload } from "./types.js";
 
 /**
@@ -38,7 +38,12 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
     schema: {
       type: "object",
       properties: {
-        verdict: { type: "string", enum: ["approve", "request_changes"] },
+        // #1973: one explicit semantic choice. `incomplete` is the reviewer's
+        // abstention when a specific unresolved material question prevents
+        // certification — replacing the instruction to approve AND declare an
+        // unknown at once. Historical binary verdicts still parse; this is the
+        // only vocabulary addition to the v2-carried enum.
+        verdict: { type: "string", enum: ["approve", "request_changes", "incomplete"] },
         review_markdown: { type: "string" },
         smart_review_requested: { type: "boolean" },
         smart_review_reason: { type: ["string", "null"] },
@@ -162,7 +167,7 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
         // declared here rather than left in prose.
         material_unknowns: {
           type: ["array", "null"],
-          description: "Declare each unresolved question that materially bears on the verdict — not every unavailable reference or unperformed comparison — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved, and declare a genuine material unknown even when the verdict is approve; do not declare routine tool unavailability that bore on no conclusion.",
+          description: "Declare each unresolved question that materially bears on the verdict — not every unavailable reference or unperformed comparison — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved. " + VERDICT_CHOICES_RULE + ". Do not declare routine tool unavailability that bore on no conclusion.",
           items: {
             type: "object",
             properties: {

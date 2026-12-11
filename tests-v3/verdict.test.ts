@@ -299,7 +299,7 @@ test("invalid verdict fails with the v2 message", () => {
   assert.throws(() => parseVerdictResponse(openaiResponse('{"verdict": "maybe", "review_markdown": "x"}')), (error: unknown) => {
     assert.ok(error instanceof VerdictParseFailure);
     assert.equal(error.kind, "invalid_verdict");
-    assert.equal(error.message, "Expected verdict to be 'approve' or 'request_changes', got 'maybe'");
+    assert.equal(error.message, "Expected verdict to be 'approve', 'request_changes', or 'incomplete', got 'maybe'");
     return true;
   });
 });

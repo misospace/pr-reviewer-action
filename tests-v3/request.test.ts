@@ -483,6 +483,12 @@ test("the strict verdict schema matches the frozen v2 bash literal plus only the
   delete dispositions.items.description;
   const dispositionStatus = dispositions.items.properties.status;
   dispositionStatus.enum = dispositionStatus.enum.filter((value) => value !== "unmet");
+  // #1973: `incomplete` is the one vocabulary addition to the v2-carried
+  // verdict enum (the abstention choice that retires approve-plus-unknown);
+  // strip it exactly as `unmet` is stripped above so the pin still catches any
+  // OTHER drift in the v2 shape.
+  const verdict = schema.properties.verdict as { enum: string[] };
+  verdict.enum = verdict.enum.filter((value) => value !== "incomplete");
   assert.deepEqual(live, JSON.parse(V2_RF_JSON_SCHEMA_LITERAL));
 });
 
