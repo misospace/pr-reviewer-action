@@ -283,7 +283,7 @@ Diff skip, forced re-review, waiting for CI.
 
 | Output | Description |
 |--------|-------------|
-| `verdict` | AI verdict, approve or request_changes |
+| `verdict` | AI verdict: approve, request_changes, or incomplete |
 | `verdict-source` | Where the final verdict came from ('model' or 'findings' per verdict-policy, 'enforcement' when a fail-closed enforcement layer forced it, or 'carry_forward' when an unchanged-diff skip retains the prior verdict) |
 | `required-checks` | Required-check validation status ('complete', 'incomplete', or 'none' when validation did not run) |
 | `review-result` | The metadata marker's review_result state ('clean', 'findings', 'partial', or 'issues'), from the same still-open findings and coverage the marker records. #873/#954: 'partial' means the review has an execution, requirement-traceability, or derived-obligation gap — 'verdict: approve' with 'review-result: partial' is not an approval; gate merges on both, never on verdict alone. Use incomplete-reason to distinguish the execution and requirement-trace gaps; a derived-obligation gap (#1449) is reported by the marker's derived_obligation_state instead. |

@@ -944,7 +944,7 @@ inputs:
 outputs:
   - id: verdict
     v2_id: verdict
-    description: "AI verdict, approve or request_changes"
+    description: "AI verdict: approve, request_changes, or incomplete"
   - id: verdict-source
     v2_id: verdict_source
     description: "Where the final verdict came from ('model' or 'findings' per verdict_policy, 'enforcement' when a fail-closed enforcement layer forced it, or 'carry_forward' when an unchanged-diff skip retains the prior verdict)"

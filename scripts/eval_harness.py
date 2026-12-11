@@ -214,7 +214,7 @@ class ReviewRun:
     tokens_input: int = 0
     tokens_output: int = 0
     wall_clock_sec: float = 0.0
-    verdict: str | None = None          # "approve" or "request_changes"
+    verdict: str | None = None          # "approve" / "request_changes" / "incomplete"
     verdict_source: str | None = None   # "model" / "findings" / "carry_forward"
     findings: list[dict[str, Any]] = field(default_factory=list)
     review_markdown: str = ""

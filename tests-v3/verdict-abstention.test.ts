@@ -116,6 +116,15 @@ function artifactWithFindings(findings: unknown[]): ReviewArtifact {
   return { verdict: "approve", review_markdown: "## Review", findings } as unknown as ReviewArtifact;
 }
 
+function evidenceOnly(overrides: Partial<DispositionEvidenceParts> = {}) {
+  return buildDispositionEvidence({
+    completenessChecks: [], obligations: [], findings: [], declaredMaterialUnknowns: [],
+    toolCapabilityFailure: null, toolFloorUnmet: false, noEvidenceReason: null,
+    partialCoverageStopReason: null, traceUnresolvedMaterial: false, traceUnmetClaimed: false,
+    mechanicallyProvenUnmetRequirements: 0, ciConclusion: null, ...overrides,
+  }).evidence;
+}
+
 const BLOCKER = { severity: "blocker", category: "security", file: "src/a.ts", line: 3, message: "auth bypass" };
 
 // ── parse ───────────────────────────────────────────────────────────────────
@@ -231,4 +240,57 @@ test("#1973: a historical binary approve artifact is never reinterpreted as a cl
   assert.equal(disposition.kind, "approve");
   // And its serialized disposition still round-trips through the strict reader.
   assert.deepEqual(parseFinalDisposition(disposition)?.kind, "approve");
+});
+
+// ── objective gates outrank the semantic choice ───────────────────────────────
+
+test("#1973: a verified blocker outranks a model approval, and an ungrounded claim stays an incomplete claim", () => {
+  const grounded = computeFinalDisposition(input({ verdict: "approve", blockingFindingOpen: true }));
+  assert.equal(grounded.kind, "request_changes");
+  assert.equal(grounded.reason, "blocker_proven");
+  assert.equal(grounded.nativeEvent, "REQUEST_CHANGES");
+
+  // The supported-blocker vs ungrounded-claim distinction is unchanged: a raw
+  // blocking conclusion with no evidence behind it never fabricates a block.
+  const ungrounded = computeFinalDisposition(input({ verdict: "request_changes", evidence: [] }));
+  assert.equal(ungrounded.kind, "incomplete");
+  assert.deepEqual(ungrounded.materialUnknowns.map((e) => e.code), ["unverified_blocking_claim"]);
+});
+
+test("#1973: an objectively proven unmet mandatory requirement outranks the abstention", () => {
+  const disposition = computeFinalDisposition(input({ verdict: "incomplete", provenUnmetRequirement: true }));
+  assert.equal(disposition.kind, "request_changes");
+  assert.equal(disposition.reason, "requirement_unmet");
+});
+
+test("#1973: unusable execution stays a material unknown, never a fabricated defect or an approval", () => {
+  const evidence = evidenceOnly({ toolCapabilityFailure: "git_diff_stat exited 128" });
+  assert.deepEqual(evidence.map((e) => [e.code, e.materiality]), [["investigation_unavailable", "material"]]);
+  const disposition = computeFinalDisposition(input({ verdict: "incomplete", evidence }));
+  assert.equal(disposition.kind, "incomplete");
+  assert.equal(disposition.reason, "material_unknown");
+  assert.equal(disposition.nativeEvent, "COMMENT");
+  assert.equal(disposition.blockerProven, false);
+});
+
+test("#1973: a stale or unbound head withholds certification; an abstention is never an approve", () => {
+  const stale = computeFinalDisposition(input({ verdict: "approve", exactHead: false }));
+  assert.equal(stale.kind, "incomplete");
+  assert.equal(stale.reason, "approval_withheld");
+
+  // The abstention rides the same non-blocking surface on an advisory lane.
+  const advisory = computeFinalDisposition(input({ verdict: "incomplete", verdictBearing: false }));
+  assert.equal(advisory.kind, "incomplete");
+  assert.equal(advisory.nativeEvent, "COMMENT");
+  assert.equal(advisory.approvalCertified, false);
+});
+
+test("#1973: a malformed verdict is a refusal, not an abstention", () => {
+  assert.throws(
+    () => parseVerdictResponse(openaiResponse(JSON.stringify({ verdict: "maybe", review_markdown: "x" }))),
+    /'approve', 'request_changes', or 'incomplete'/,
+  );
+  const disposition = computeFinalDisposition(input({ verdict: "", validVerdict: false }));
+  assert.equal(disposition.kind, "unavailable");
+  assert.equal(disposition.reason, "no_verdict");
 });

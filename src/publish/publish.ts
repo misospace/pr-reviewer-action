@@ -2697,7 +2697,7 @@ export async function publishReview(
         return {
           status: "failed",
           messages,
-          error: `review_verdict mode requires a final verdict of approve or request_changes, got "${input.verdict}" — refusing to publish a COMMENT substitute (#1145)`,
+          error: `review_verdict mode requires a final verdict of approve, request_changes, or incomplete, got "${input.verdict}" — refusing to publish a COMMENT substitute (#1145)`,
         };
       }
       // #588: on a platform without a native review surface there is no
