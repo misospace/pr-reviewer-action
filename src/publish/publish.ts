@@ -269,11 +269,11 @@ export interface PublishResult {
   nativeReviewId?: number | string;
 }
 
-/** (#1161) The only two verdicts that can carry a native review event. A
- * missing or invalid verdict is neither an approval nor a blocking
- * request. */
-export function isValidPublishVerdict(verdict: string): verdict is "approve" | "request_changes" {
-  return verdict === "approve" || verdict === "request_changes";
+/** (#1161) The verdicts that carry a meaningful review decision: an approval,
+ * a blocking request, or (#1973) an explicit abstention. A missing or invalid
+ * verdict is neither — it is a failed run, never a native review event. */
+export function isValidPublishVerdict(verdict: string): verdict is "approve" | "request_changes" | "incomplete" {
+  return verdict === "approve" || verdict === "request_changes" || verdict === "incomplete";
 }
 
 /** (#1161) The publish modes whose authoritative published body lives in a
@@ -367,6 +367,9 @@ export function markerReviewResult(input: {
   const coverageIncomplete = input.requiredChecks === "incomplete" || coverageGap;
   if (input.verdictPolicy !== "strict") {
     if (input.verdict === "request_changes") return "issues";
+    // #1973: an explicit abstention is never a `clean` approve, whatever the
+    // coverage says — it withheld certification by the reviewer's own choice.
+    if (input.verdict === "incomplete") return "partial";
     return coverageIncomplete ? "partial" : "clean";
   }
   const result = strictReviewResult(input.verdict, input.findings, input.requiredChecks);
@@ -1730,7 +1733,14 @@ function dispositionReasonText(disposition: { materialUnknowns: ReadonlyArray<{ 
 
 function renderReviewerDeclaredUnknowns(disposition: FinalDisposition, linkMode: UpstreamLinkMode): string {
   if (disposition.kind !== "incomplete" || disposition.reason !== "material_unknown") return "";
-  const subjects = disposition.materialUnknowns.filter((entry) => entry.code === "reviewer_declared_unknown");
+  // #1973: declared questions ride the ADVISORY projection on the current
+  // seam and the material list on historical artifacts; the internal
+  // `model-verdict` subject is the synthesized abstention entry's
+  // provenance marker, never a published question.
+  const subjects = [
+    ...disposition.materialUnknowns,
+    ...disposition.advisoryDiagnostics,
+  ].filter((entry) => entry.code === "reviewer_declared_unknown" && entry.subject !== "model-verdict");
   if (subjects.length === 0) return "";
   const lines = subjects.slice(0, 8).map((entry) => {
     const safe = escapeCodeSpan(stripReservedMarkers(redactText(entry.subject)), 200);
@@ -2694,7 +2704,7 @@ export async function publishReview(
         return {
           status: "failed",
           messages,
-          error: `review_verdict mode requires a final verdict of approve or request_changes, got "${input.verdict}" — refusing to publish a COMMENT substitute (#1145)`,
+          error: `review_verdict mode requires a final verdict of approve, request_changes, or incomplete, got "${input.verdict}" — refusing to publish a COMMENT substitute (#1145)`,
         };
       }
       // #588: on a platform without a native review surface there is no

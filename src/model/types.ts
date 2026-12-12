@@ -2,7 +2,9 @@ export type ApiFormat = "openai" | "anthropic";
 export type RequestShape = "default" | "trailing_task";
 export type ResponseFormatMode = "off" | "json_object" | "json_schema";
 export type TokensParam = "max_tokens" | "max_completion_tokens";
-export type VerdictValue = "approve" | "request_changes";
+/** #1973: the reviewer's one explicit semantic choice. Historical binary verdicts still parse;
+ * a model verdict is never by itself a native approval — the final disposition owns publication. */
+export type VerdictValue = "approve" | "request_changes" | "incomplete";
 
 /**
  * Contract 1: model request config. Everything the request builder needs,
@@ -368,16 +370,18 @@ export interface ParsedReviewVerdict {
   /** True iff the model emitted the `dependency_coverage` key at all. */
   dependencyCoverageEmitted: boolean;
   /**
-   * #1835: the reviewer's declared materially-relevant unresolved questions
+   * #1835/#1973: the reviewer's declared merge-critical unresolved questions
    * — normalized fail-closed (a present but unusable serialization collapses
    * to one generic subject, never to "no unknowns"). Empty unless usable
    * declarations exist. This is the structured counterpart of the Unknowns
-   * or Needs Verification section: the reviewer's own materiality judgment,
-   * consumed by the authoritative disposition as `reviewer_declared_unknown`
-   * evidence; a declaration whose `affects` citation names the location of
-   * an open blocker/major finding the verification boundary never decided
-   * undermines that finding's categorical authority (per finding — never
-   * review-wide).
+   * or Needs Verification section: consumed by the authoritative disposition
+   * as `reviewer_declared_unknown` evidence — an ADVISORY projection under a
+   * completed verdict (#1973: the whole-review `incomplete` choice is the
+   * semantic withholding decision), and a fail-closed MATERIAL entry when the
+   * declaration is the unreadable sentinel. A declaration whose `affects`
+   * citation names the location of an open blocker/major finding the
+   * verification boundary never decided undermines that finding's categorical
+   * authority (per finding — never review-wide).
    */
   materialUnknowns: DeclaredMaterialUnknown[];
   /** True iff the model emitted the `material_unknowns` key at all. */
@@ -385,16 +389,23 @@ export interface ParsedReviewVerdict {
   extra: Record<string, unknown>;
 }
 
-/** #1835: one declared materially-relevant unresolved question. `subject` is
+/** #1835: one declared merge-critical unresolved question. `subject` is
  * a bounded one-sentence identity; `affects` is the reviewer's own
  * association — a repository-relative citation (`path`, `path:LINE`) naming
  * the location whose finding the question undermines — or null when the
- * question ties to no specific location (it then withholds certification
- * without touching any finding's categorical authority). */
+ * question ties to no specific location (it then reaches no finding's
+ * categorical authority). */
 export interface DeclaredMaterialUnknown {
   subject: string;
   affects: string | null;
 }
+
+/** #1835/#1973: the fail-closed subject for a declaration the run cannot
+ * read. The parser collapses an unusable serialization to this one bounded
+ * subject; the disposition seam keeps it MATERIAL (an unreadable declaration
+ * withholds, never reading as "no unknowns"), while genuine declarations
+ * under a completed verdict ride the ADVISORY projection (#1973). */
+export const MATERIAL_UNKNOWNS_UNUSABLE = "material_unknowns present but unusable";
 
 /** Why a response could not be turned into a valid review verdict. */
 export type VerdictParseErrorKind =

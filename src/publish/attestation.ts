@@ -321,6 +321,11 @@ export function computeReviewAttestation(signals: ReviewAttestationSignals): Rev
     if (signals.publication.status === "superseded") return finish("incomplete", "superseded_head");
     return finish("incomplete", "advisory_only");
   }
+  // #1973: an explicit abstention is a completed review that certified nothing
+  // — an `incomplete` attestation, never `approved` and never `no_verdict`
+  // (its `review_result` is `partial`, so `coverage_incomplete` is the honest
+  // legacy reason; the authoritative path already reads the disposition).
+  if (verdict === "incomplete") return finish("incomplete", "coverage_incomplete");
   if (verdict !== "approve") return finish("unavailable", "no_verdict");
   if ((signals.requiredChecks ?? "none") === "incomplete") return finish("incomplete", "required_checks_incomplete");
   if ((signals.incompleteReason ?? "none") !== "none"

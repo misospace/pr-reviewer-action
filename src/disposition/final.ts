@@ -75,7 +75,10 @@ export const MATERIAL_DISPOSITION_CODES = [
   /** A necessary upstream/source fact could not be acquired. */
   "upstream_source_unavailable",
   /** A blocker/major claim remains current-head relevant but could not be
-   * grounded or refuted (unknown evidence, not a refutation). */
+   * grounded or refuted (unknown evidence, not a refutation). #1973 gives
+   * this code one documented advisory reading: a claim the boundary demoted
+   * under the reviewer's own completed `approve` (see
+   * `ADVISORY_DISPOSITION_CODES`). */
   "unverified_blocking_claim",
   /** An applicable mandatory objective requirement remains genuinely
    * unresolved. */
@@ -84,15 +87,17 @@ export const MATERIAL_DISPOSITION_CODES = [
    * execution failure, every call failed, the loop recorded a no-evidence
    * degradation) — a genuine capability failure, never a call count. */
   "investigation_unavailable",
-  /** #1835: the reviewer itself declared a materially relevant question
-   * unresolved (the structured counterpart of the Unknowns or Needs
-   * Verification section, `ruledBy: "reviewer"`). The reviewer's own
-   * materiality judgment: its answer could change the verdict, so the run
-   * can never certify an approval while it stands. A declaration whose
-   * `affects` citation names the location of an open blocker/major finding
-   * the verification boundary never decided also undermines THAT finding's
-   * categorical authority — upstream, per finding (`hasUnunderminedBlockingFinding`),
-   * never review-wide. */
+  /** #1835/#1973: the whole-review abstention's explanation and the
+   * historical reading. #1973 narrowed the per-question veto: declarations
+   * from a COMPLETED decision ride the ADVISORY projection instead (same
+   * code, advisory materiality, added to `ADVISORY_DISPOSITION_CODES`), and
+   * the semantic withholding decision is the reviewer's explicit `incomplete`
+   * verdict — this module synthesizes one material entry for it. Historical
+   * artifacts keep the material reading, so the code stays in BOTH closed
+   * sets. A declaration whose `affects` citation names the location of an
+   * open blocker/major finding the verification boundary never decided also
+   * undermines THAT finding's categorical authority — upstream, per finding
+   * (`hasUnunderminedBlockingFinding`), never review-wide. */
   "reviewer_declared_unknown",
   /** #1678 hardening: the authoritative closing verdict failed the exact
    * requirement-decision contract (missing/duplicate/unexpected/malformed
@@ -147,6 +152,23 @@ export const ADVISORY_DISPOSITION_CODES = [
    * (#1659). A partial investigation, not a capability failure — an
    * unusable execution stays MATERIAL `investigation_unavailable`. */
   "investigation_partial",
+  /** #1973: a reviewer-declared question on a COMPLETED decision — the
+   * question-level uncertainty stays observable as advisory evidence and
+   * never withholds review-wide. The code's material role (the synthesized
+   * whole-review abstention entry and the historical artifact reading) is
+   * unchanged; it is one of the two codes deliberately present in both
+   * closed sets (see `unverified_blocking_claim` below). */
+  "reviewer_declared_unknown",
+  /** #1973 round 4: a blocker/major claim the verification boundary
+   * discarded (demoted with `grounding_status: "unverified"` because it
+   * could not check it) under the reviewer's OWN completed `approve`. The
+   * reviewer already weighed that claim and finished the review; the
+   * verifier's coverage gap stays observable beside the demoted finding and
+   * cannot veto the completed semantic decision. Every other reading of the
+   * same claim — an un-attested open blocker/major, a reviewer declaration
+   * that undermines one, a relaxed approve, a carried thread never
+   * reassessed (#1663) — stays the MATERIAL entry above. */
+  "unverified_blocking_claim",
 ] as const;
 export type AdvisoryDispositionCode = (typeof ADVISORY_DISPOSITION_CODES)[number];
 
@@ -261,10 +283,11 @@ export interface FinalDispositionInput {
    * generic `unavailable` abstention (which would misname a quality
    * stop as a capability failure). */
   verdictContractFailed?: boolean;
-  /** The final verdict ("approve" | "request_changes" | "" when none). It
-   * is an input, never proof of a defect on its own — a blocking
-   * conclusion with no grounded/proven evidence behind it is a material
-   * unknown (see `computeFinalDisposition` step 2). */
+  /** The final verdict ("approve" | "request_changes" | "incomplete" | ""
+    * when none). It is an input, never proof of a defect on its own — a
+    * blocking conclusion with no grounded/proven evidence behind it is a
+    * material unknown, and an explicit `incomplete` is a semantic abstention
+    * that never certifies (see `computeFinalDisposition` step 2). */
   verdict: string;
   /** True when the verdict came from a degraded no-evidence fallback (or
    * the model-failure notice) — the review capability was effectively
@@ -456,12 +479,26 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
       kind = "request_changes";
       reason = findingBlocker || !input.provenUnmetRequirement ? "blocker_proven" : "requirement_unmet";
     } else {
+      // #1973: the reviewer's explicit `incomplete` choice is THE semantic
+      // withholding decision — a whole-review abstention, never a clean
+      // approve. A grounded blocker still outranks it (the `findingBlocker`
+      // branch above owns that). An abstention that met an objective material
+      // floor is already withheld above; one that met none still must not
+      // certify, so it rides the reviewer-ruled `reviewer_declared_unknown`
+      // material code — a model choice, not a fabricated defect and not a
+      // silent approve. The reviewer's declared questions on a completed
+      // decision (#1973) ride the ADVISORY projection upstream and never
+      // withhold review-wide.
       const evidenceUnknowns = input.verdict === "request_changes"
         ? [
             ...materialUnknowns,
             dispositionEvidence("unverified_blocking_claim", "deterministic", "material", "model-verdict"),
           ]
-        : materialUnknowns;
+        : input.verdict === "incomplete" && materialUnknowns.length === 0
+          ? [
+              dispositionEvidence("reviewer_declared_unknown", "reviewer", "material", "model-verdict"),
+            ]
+          : materialUnknowns;
       if (evidenceUnknowns.length > 0) {
         kind = "incomplete";
         reason = "material_unknown";

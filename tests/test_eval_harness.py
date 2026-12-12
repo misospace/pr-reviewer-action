@@ -819,6 +819,33 @@ class TestCompletedRunCounts:
         assert block["successful_runs"] == 0
         assert block["no_assessment"] == 0
 
+    def test_bare_incomplete_verdict_is_unknown_disposition_not_completed(self):
+        """#1973: with no disposition artifact (an older runtime or a stub
+        orchestrator), a bare `incomplete` verdict is the reviewer's
+        abstention — it scores as an unknown disposition, never a completed
+        verdict."""
+        corpus = BenchmarkCorpus(prs=[{
+            "number": 1,
+            "repo_full_name": "test/repo",
+            "url": "https://github.com/test/repo/pull/1",
+            "known_findings": [],
+        }])
+        abstention = ReviewRun(
+            mode="tools_off", pr_number=1, repo_full_name="test/repo",
+            verdict="incomplete",
+        )
+        report = generate_report(
+            [BenchmarkResult(pr_number=1, repo_full_name="test/repo",
+                             runs=[abstention])],
+            corpus,
+        )
+        assert report["metadata"]["completed_runs"] == 0
+        assert report["metadata"]["unknown_disposition_runs"] == 1
+        block = report["mode_summary"]["tools_off"]
+        assert block["unknown_dispositions"] == 1
+        assert block["successful_runs"] == 0
+        assert block["no_assessment"] == 0
+
     def test_notice_run_is_not_completed_but_no_assessment(self):
         """#1946: a no-error run that produced no review (neither a verdict
         nor a disposition) is disclosed as no-assessment, never completed."""

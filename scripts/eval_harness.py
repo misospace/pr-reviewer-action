@@ -100,7 +100,7 @@ FINAL_DISPOSITION_NATIVE_EVENTS = ("REQUEST_CHANGES", "COMMENT", "APPROVE")
 # (VerdictValue, src/model/types.ts). A mirrored closed vocabulary: an
 # authoritative artifact carrying anything else is the wrong shape, not a
 # usable answer; a test pins this mirror to the TypeScript source.
-ARTIFACT_VERDICT_VALUES = ("approve", "request_changes")
+ARTIFACT_VERDICT_VALUES = ("approve", "request_changes", "incomplete")
 MATERIAL_DISPOSITION_CODES = (
     "unread_affected_path",
     "exact_head_evidence_unavailable",
@@ -120,6 +120,15 @@ ADVISORY_DISPOSITION_CODES = (
     "serialization_diagnostic",
     "investigation_floor_unmet",
     "investigation_partial",
+    # #1973 dual role: genuine reviewer declarations under a completed verdict
+    # project here; the material reading (the synthesized whole-review
+    # abstention entry, the fail-closed sentinel, and historical artifacts)
+    # stays in MATERIAL_DISPOSITION_CODES above.
+    "reviewer_declared_unknown",
+    # #1973 round 4, the second dual role: a blocker/major the verification
+    # boundary discarded under the reviewer's own completed approve is
+    # advisory; every other reading keeps the material veto above.
+    "unverified_blocking_claim",
 )
 DISPOSITION_SUBJECT_MAX_CHARS = 200
 
@@ -214,7 +223,7 @@ class ReviewRun:
     tokens_input: int = 0
     tokens_output: int = 0
     wall_clock_sec: float = 0.0
-    verdict: str | None = None          # "approve" or "request_changes"
+    verdict: str | None = None          # "approve" / "request_changes" / "incomplete"
     verdict_source: str | None = None   # "model" / "findings" / "carry_forward"
     findings: list[dict[str, Any]] = field(default_factory=list)
     review_markdown: str = ""
@@ -862,6 +871,10 @@ def classify_run_assessment(run: ReviewRun) -> str:
         return ASSESSMENT_COMPLETED
     # No disposition artifact (an older runtime or a stub orchestrator): the
     # artifact verdict is then the only evidence an answer exists at all.
+    # #1973: a bare `incomplete` is the reviewer's abstention, so it scores as
+    # an unknown disposition, never a completed verdict.
+    if run.verdict == "incomplete":
+        return ASSESSMENT_UNKNOWN_DISPOSITION
     return (
         ASSESSMENT_COMPLETED
         if run.verdict in ARTIFACT_VERDICT_VALUES

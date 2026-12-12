@@ -985,7 +985,7 @@ test("#1094: a canary embedded in a native-loop VERDICT BODY reaches no artifact
   };
   assert.equal(harness.native_loop_verdict_status, "fallback");
   assert.equal(harness.native_loop_verdict_reason, "parse");
-  assert.match(String(harness.native_loop_verdict_error), /Expected verdict to be 'approve' or 'request_changes'/);
+  assert.match(String(harness.native_loop_verdict_error), /Expected verdict to be 'approve', 'request_changes', or 'incomplete'/);
   assert.ok(String(harness.native_loop_verdict_error).includes(KNOWN_SECRET_REDACTED), String(harness.native_loop_verdict_error));
   assert.equal(run.output.verdict, "approve");
 });
@@ -1015,7 +1015,7 @@ test("#1094: configuredKnownSecrets merges API keys + every configured header VA
   } catch (error) {
     thrown = error instanceof Error ? error.message : String(error);
   }
-  assert.match(thrown, /Expected verdict to be 'approve' or 'request_changes'/);
+  assert.match(thrown, /Expected verdict to be 'approve', 'request_changes', or 'incomplete'/);
   assert.equal(thrown.includes(CANARY), false, thrown);
   assert.ok(thrown.includes(KNOWN_SECRET_REDACTED), thrown);
 });

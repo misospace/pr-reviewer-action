@@ -2004,9 +2004,9 @@ export async function applyBlockerVerification(
     //     carries a positively confirmed claim is not demoted because a
     //     sibling claim was contradicted.
     //   - Unknown evidence must never be erased by a sibling
-    //     contradiction (#1016, #1262): unverified outranks refuted, and
-    //     the strict verdict mapping keeps an unverified blocker/major
-    //     blocking.
+    //     contradiction (#1016, #1262): unverified outranks refuted, so the
+    //     demotion records the coverage gap, which the authoritative
+    //     disposition reads (#1656/#1973) — never a refutation.
     //   - A finding every decidable claim of which is positively
     //     contradicted is refuted and demoted (the unchanged rule).
     //   - Weakest is a finding with no evidence at all (unsupported).

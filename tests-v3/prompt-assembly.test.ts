@@ -1,5 +1,5 @@
 import test from "node:test";
-import { MATERIAL_UNKNOWN_BAR } from "../src/model/materiality.js";
+import { MATERIAL_UNKNOWN_BAR, VERDICT_CHOICES_RULE } from "../src/model/materiality.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { VERDICT_USER_INSTRUCTION } from "../src/model/conversation.js";
@@ -745,7 +745,8 @@ test("#1800: author residual claims need verification and unverified allegations
     "never a categorical contradiction",
     // #1835: the disclosed question gets a structured home the disposition
     // consumes — the prose route alone is invisible to deterministic policy.
-    "Declare each such unresolved question that materially bears on the verdict",
+    // #1973: the structured route carries the merge-critical bar.
+    "declare only a merge-critical unresolved question",
     "in the top-level `material_unknowns` array",
     // #1835 round 2: the declaration carries the reviewer's own association
     // (which location's finding the question undermines), and the
@@ -825,8 +826,8 @@ test("#1835: the in-conversation verdict instruction carries the material_unknow
   // and NO required_check_dispositions exclusion (an excluded question
   // would leave the unsupported categorical finding authoritative).
   assert.match(VERDICT_USER_INSTRUCTION, /Emit 'material_unknowns' as null when none/);
-  assert.match(VERDICT_USER_INSTRUCTION, /one object per unresolved question that materially bears on the verdict/);
-  assert.match(VERDICT_USER_INSTRUCTION, /not every unavailable reference or unperformed comparison/);
+  assert.match(VERDICT_USER_INSTRUCTION, /one object per merge-critical unresolved question/);
+  assert.match(VERDICT_USER_INSTRUCTION, /not every unavailable reference, unperformed comparison, or ordinary detail question/);
   assert.match(VERDICT_USER_INSTRUCTION, /affects \(the path or path:LINE citation naming the location whose finding the unresolved question undermines; null when it ties to no specific location\)/);
   assert.match(VERDICT_USER_INSTRUCTION, /including a question required_check_dispositions also carries as unresolved/);
   assert.match(VERDICT_USER_INSTRUCTION, /do not declare routine tool unavailability that bore on no conclusion/);
@@ -840,22 +841,26 @@ test("#1845: the declaration route defines material unknowns by current-head con
   // incident that motivated the fix, and unchanged implementations it was
   // never asked to re-prove — after the tool budget ran out. The declaration
   // guidance must give the reviewer a materiality test instead of bridging
-  // every Unknowns-section question into the structured route. #1848 is the
-  // counterexample the same guidance must keep material: uncertainty about
-  // the actual changed contract is declared even under an approve verdict.
+  // every Unknowns-section question into the structured route. #1973 made
+  // the bar whole-review criticality: a question is declared only when its
+  // unresolved answer prevents a defensible judgment about the PR as a whole
+  // (and then the verdict is `incomplete`); ordinary uncertainty about the
+  // changed contract stays advisory prose.
   const materialityDefinition = [
-    "A question materially bears on the verdict only when the unresolved fact is about the implementation under review and leaves open a specific current-head contract",
-    "whose answer could change the merge recommendation",
+    "prevents a defensible judgment about the pull request as a whole",
+    "a specific current-head contract",
+    "could change the merge recommendation",
     // #1843: a failed attempt to reproduce the motivating incident must not
     // withhold a review whose implementation contract is established.
-    "a historical incident that motivated the change is an investigation lead, not an approval prerequisite once the current fix and its acceptance criteria are established",
+    "A historical incident that motivated the change is an investigation lead, not an approval prerequisite once the current fix and its acceptance criteria are established",
     // #1847 vs the counterexample the rule must keep: no blanket
     // unchanged-file exemption — dependence or a trust-boundary crossing
-    // still makes unverified unchanged behavior material.
-    "unchanged code you did not inspect is material only when the changed behavior depends on it, crosses its trust boundary, or could invalidate its guarantees",
+    // still makes unverified unchanged behavior merge-critical.
+    "unchanged code you did not inspect is merge-critical only when the changed behavior depends on it, crosses its trust boundary, or could invalidate its guarantees",
     // The #1843 run ended tool-call-budget-exhausted; the leftover questions
-    // did not thereby become material.
-    "an exhausted tool budget does not make every outstanding question material",
+    // did not thereby become merge-critical (#1973: budget exhaustion after
+    // adequate investigation is advisory).
+    "budget exhaustion after adequate investigation never drive the verdict alone",
   ];
   withWorkspace({}, (dir) => {
     const ws = workspaceAt(dir);
@@ -870,10 +875,13 @@ test("#1845: the declaration route defines material unknowns by current-head con
     });
     for (const text of [assembled, harnessFallback]) {
       for (const phrase of materialityDefinition) assert.equal(text.includes(phrase), true, phrase);
-      // #1848: an approve-shaped recommendation and green CI do not resolve a
-      // genuine material unknown — the declaration route stays open.
-      assert.equal(text.includes("declare a genuine material unknown even when your recommendation is approve"), true);
-      assert.equal(text.includes("green CI and the recommendation itself do not resolve it"), true);
+      // #1973: the three-choice rule is the ONE verdict contract on every
+      // declaration surface, and the old instruction to recommend approve AND
+      // declare a genuine material unknown at once is gone — no surface may
+      // restate that contradiction. An unresolved question meeting the bar is
+      // now the `incomplete` verdict, not an approve carrying its own veto.
+      assert.equal(text.includes(VERDICT_CHOICES_RULE), true);
+      assert.doesNotMatch(text, /declare a genuine material unknown even when your recommendation is approve/);
       // The conservative-recommendation instruction binds to materiality, not
       // to any fetch failure.
       assert.equal(
@@ -895,11 +903,14 @@ test("#1845: the declaration route defines material unknowns by current-head con
     /Declare an unresolved question you raise in the Unknowns or Needs Verification section there too only when it meets that bar/,
   );
   assert.doesNotMatch(VERDICT_USER_INSTRUCTION, /Needs Verification section there too, including/);
-  assert.equal(VERDICT_USER_INSTRUCTION.includes("declare a genuine material unknown even when your verdict is approve"), true);
+  // #1973: the closing verdict turn carries the same single three-choice rule
+  // and no longer tells the reviewer to approve AND declare an unknown.
+  assert.equal(VERDICT_USER_INSTRUCTION.includes(VERDICT_CHOICES_RULE), true);
+  assert.doesNotMatch(VERDICT_USER_INSTRUCTION, /declare a genuine material unknown even when your verdict is approve/);
   // Definition sits between the affects clause and the bridge: the model
   // reads the materiality test before the instruction that applies it.
   const affects = VERDICT_USER_INSTRUCTION.indexOf("affects (the path or path:LINE");
-  const definition = VERDICT_USER_INSTRUCTION.indexOf("A question materially bears on the verdict only when");
+  const definition = VERDICT_USER_INSTRUCTION.indexOf("Declare an unresolved question in `material_unknowns` only when it is merge-critical");
   const bridge = VERDICT_USER_INSTRUCTION.indexOf("Declare an unresolved question you raise in the Unknowns");
   assert.ok(affects >= 0 && affects < definition && definition < bridge);
   // The strict verdict schema's own description answers the same way.
@@ -907,12 +918,15 @@ test("#1845: the declaration route defines material unknowns by current-head con
     json_schema?: { schema: { properties: { material_unknowns?: { description: string } } } };
   }).json_schema?.schema.properties.material_unknowns ?? {}).description ?? "";
   assert.equal(
-    description.includes("A question materially bears on the verdict only when the unresolved fact is about the implementation under review and leaves open a specific current-head contract"),
+    description.includes("Declare an unresolved question in `material_unknowns` only when it is merge-critical"),
     true,
   );
   // #1636: the schema carries the same bar as the other two surfaces.
   for (const phrase of materialityDefinition) assert.equal(description.includes(phrase), true, phrase);
-  assert.equal(description.includes("declare a genuine material unknown even when the verdict is approve"), true);
+  // #1973: the strict schema carries the same three-choice rule and no longer
+  // instructs the model to declare a material unknown alongside an approve.
+  assert.equal(description.includes(VERDICT_CHOICES_RULE), true);
+  assert.doesNotMatch(description, /declare a genuine material unknown even when the verdict is approve/);
 });
 
 test("#1636: one materiality bar rides the system prompt, the closing verdict turn and the verdict schema", () => {
@@ -920,7 +934,8 @@ test("#1636: one materiality bar rides the system prompt, the closing verdict tu
   // absent OCI labels. The three declaration surfaces used to restate the
   // bar in different words; they now carry one constant, and it names
   // optional dependency evidence as a coverage gap unless a concrete concern
-  // stays open — the concerns themselves are listed, so they stay material.
+  // stays open — the concerns themselves are listed, so they stay
+  // merge-critical (#1973).
   const description = ((OPENAI_VERDICT_JSON_SCHEMA as {
     json_schema?: { schema: { properties: { material_unknowns?: { description: string } } } };
   }).json_schema?.schema.properties.material_unknowns ?? {}).description ?? "";
@@ -932,6 +947,23 @@ test("#1636: one materiality bar rides the system prompt, the closing verdict tu
     }
   });
   assert.match(MATERIAL_UNKNOWN_BAR, /dependency evidence no applicable required check demands/);
-  assert.match(MATERIAL_UNKNOWN_BAR, /is a dependency_coverage gap, material only when it leaves a concrete concern open/);
+  assert.match(MATERIAL_UNKNOWN_BAR, /is a dependency_coverage gap, merge-critical only when it leaves a concrete concern open/);
   assert.match(MATERIAL_UNKNOWN_BAR, /a changed publisher, repository or tag, a specific applicable advisory or security policy, or a compatibility requirement the update must meet/);
+});
+
+test("#1973: no surface points an unresolved required-check risk at request_changes", () => {
+  // The three-choice contract routes an unresolved material question to
+  // `incomplete` and reserves `request_changes` for a supported defect or a
+  // confirmed unmet requirement; the older required-check sentence that sent
+  // an unresolved applicable risk to request_changes must not return on the
+  // closing turn, the verdict schema, or the assembled system prompt.
+  const contradictory = /request changes only when the underlying applicable risk is unresolved/;
+  const schemaText = JSON.stringify(OPENAI_VERDICT_JSON_SCHEMA);
+  withWorkspace({}, (dir) => {
+    const ws = workspaceAt(dir);
+    const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws).systemPrompt;
+    for (const surface of [assembled, VERDICT_USER_INSTRUCTION, schemaText]) {
+      assert.doesNotMatch(surface, contradictory);
+    }
+  });
 });

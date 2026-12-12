@@ -2806,11 +2806,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // verdict it forced.
     const forced = failClosedEnforcementFired(enforcementInputs)
       || (completenessResult.status === "incomplete" && completenessResult.mode === "fail");
-    // #1016: the strict mapping computes the unknown-evidence forcing
-    // signal from the artifact's own `grounding_status` field — any
-    // demoted finding with `grounding_status === "unverified"` forces
-    // `request_changes` with a #1016 attribution note so an approve cannot
-    // silently certify a claim the verifier never checked.
+    // #1656 removed #1016's unknown-evidence forcing: a demoted unverified
+    // finding never forces `request_changes` here; the disposition below
+    // answers it with its `unverified_blocking_claim` evidence instead.
     applyStrictVerdictPolicy(reviewRecord as never, {
       modelVerdict,
       forced,
@@ -3101,6 +3099,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // #1835: the reviewer's declared materially-relevant unresolved
     // questions (the parser's fail-closed normalization on the artifact).
     declaredMaterialUnknowns: declaredMaterialUnknownsOf(reviewRecord),
+    // #1973 round 4: the reviewer's own verdict versus the effective one, so
+    // the fold can tell a completed reviewer decision from an enforcement
+    // relaxation. Provenance only — it never decides the verdict here.
+    modelVerdict,
+    effectiveVerdict: outputVerdict,
     // A tool CAPABILITY failure is material; the configured min-successful
     // CALL-COUNT floor is advisory — a count never defines adequacy
     // (#1656 audit delta).
@@ -3196,7 +3199,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const dispositionExactHead = isProvenHeadSha(context.headSha || String(pr.headRefOid ?? ""));
   const finalDisposition: FinalDisposition = computeFinalDisposition({
     reviewProduced: analysisEngine !== MODEL_UNAVAILABLE_ENGINE,
-    validVerdict: outputVerdict === "approve" || outputVerdict === "request_changes",
+    validVerdict: outputVerdict === "approve" || outputVerdict === "request_changes" || outputVerdict === "incomplete",
     // #1678 round 3: a contract-CLOSED lane settles INCOMPLETE over the
     // serialization code, not as a generic capability abstention.
     verdictContractFailed: contractLaneRejectedSerialization,

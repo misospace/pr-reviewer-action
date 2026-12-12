@@ -621,7 +621,9 @@ test("the strict verdict schema literal stays contractually identical", () => {
     "material_unknowns",
   ]);
   const props = schema.properties as Record<string, { enum?: string[]; type?: unknown }>;
-  assert.deepEqual(props.verdict!.enum, ["approve", "request_changes"]);
+  // #1973: the reviewer's one explicit choice — approve, request_changes, or
+  // the abstention (incomplete) that retires "approve plus a material unknown".
+  assert.deepEqual(props.verdict!.enum, ["approve", "request_changes", "incomplete"]);
   // #1003: both schema copies are kept in lockstep — the triage pair is
   // present here exactly as in src/model/request.ts.
   assert.deepEqual(props.review_triage_decision!.enum, ["not_required", "required", "unknown"]);

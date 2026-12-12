@@ -92,17 +92,20 @@ export interface ArtifactFinding {
     decision: "demoted" | "unchanged";
     reason: string;
   };
-  /** #1835: the reviewer's own declared materially-relevant unresolved
+  /** #1835/#1973: the reviewer's own declared merge-critical unresolved
    * questions — the structured counterpart of the Unknowns or Needs
    * Verification section, normalized fail-closed by the parser (present but
    * unusable serializations collapse to one generic bounded subject). Each
    * entry is a bounded subject sentence plus the optional `affects`
    * association — the reviewer's own citation naming the location whose
    * finding the question undermines. The authoritative disposition consumes
-   * them as `reviewer_declared_unknown` material evidence: they withhold
-   * certification, and a declaration associated with an open blocker/major
-   * finding the verification boundary never decided withholds that finding's
-   * categorical REQUEST_CHANGES — that finding alone, never review-wide. */
+   * them as `reviewer_declared_unknown` evidence: under a completed verdict
+   * they are the ADVISORY projection (#1973 — the whole-review `incomplete`
+   * choice is the semantic withholding decision), and the unreadable sentinel
+   * stays a fail-closed material entry; a declaration associated with an open
+   * blocker/major finding the verification boundary never decided withholds
+   * that finding's categorical REQUEST_CHANGES — that finding alone, never
+   * review-wide. */
   material_unknowns?: Array<{ subject: string; affects?: string | null }>;
 }
 

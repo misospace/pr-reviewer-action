@@ -1,4 +1,4 @@
-import { MATERIAL_UNKNOWN_BAR } from "./materiality.js";
+import { MATERIAL_UNKNOWN_BAR, VERDICT_CHOICES_RULE } from "./materiality.js";
 import type { AnthropicSystem, AnthropicWireBody, ModelRequestConfig, OpenAiWireBody, TransportWirePayload } from "./types.js";
 
 /**
@@ -38,7 +38,9 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
     schema: {
       type: "object",
       properties: {
-        verdict: { type: "string", enum: ["approve", "request_changes"] },
+        // #1973: `incomplete` is the explicit abstention; historical binary verdicts still parse —
+        // the only vocabulary addition to the v2-carried enum.
+        verdict: { type: "string", enum: ["approve", "request_changes", "incomplete"] },
         review_markdown: { type: "string" },
         smart_review_requested: { type: "boolean" },
         smart_review_reason: { type: ["string", "null"] },
@@ -153,16 +155,16 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
             additionalProperties: false,
           },
         },
-        // #1835: the reviewer's declared materially-relevant unresolved
+        // #1835/#1973: the reviewer's declared merge-critical unresolved
         // questions — the structured counterpart of the Unknowns or Needs
         // Verification section. Each entry is one concise subject sentence
         // plus the optional `affects` association: the reviewer's own answer
         // to WHICH finding the question undermines, as a repository-relative
-        // citation. A question whose answer could change the verdict must be
-        // declared here rather than left in prose.
+        // citation. A question that prevents a defensible whole-review
+        // judgment must be declared here rather than left in prose.
         material_unknowns: {
           type: ["array", "null"],
-          description: "Declare each unresolved question that materially bears on the verdict — not every unavailable reference or unperformed comparison — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved, and declare a genuine material unknown even when the verdict is approve; do not declare routine tool unavailability that bore on no conclusion.",
+          description: "Declare each merge-critical unresolved question — not every unavailable reference, unperformed comparison, or ordinary detail question — as one object per question: subject (one concise sentence) and affects (the path or path:LINE citation of the location whose finding the question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". An association that matches several unresolved findings is ambiguous and takes no effect. Null when none; at most 8 are kept. Declare a question required_check_dispositions also carries as unresolved. " + VERDICT_CHOICES_RULE + ". Do not declare routine tool unavailability that bore on no conclusion.",
           items: {
             type: "object",
             properties: {

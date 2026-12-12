@@ -2,7 +2,7 @@ import type { DeclaredMaterialUnknown, NormalizedFinding, NormalizedHumanReviewD
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { resolveReviewTriageDecision } from "./triage.js";
 import { normalizeDependencyCoverage } from "./dependency-coverage.js";
-import { VerdictParseFailure } from "./types.js";
+import { MATERIAL_UNKNOWNS_UNUSABLE, VerdictParseFailure } from "./types.js";
 import { containsKnownSecret, maskDiagnostic } from "../context/redact.js";
 import { pyCodepointSlice } from "../platform/py.js";
 import { stripRevealedCapNoteTails } from "../confidence/result.js";
@@ -18,6 +18,15 @@ const REQUEST_CHANGES_VERDICTS = new Set([
   "request_changes", "request_change", "requestchanges",
   "changes_requested", "change_requested", "needs_changes",
   "needs_change", "reject", "rejected",
+]);
+// #1973: the abstention choice. A reviewer that cannot certify states it
+// here rather than approving while declaring an unknown; the aliases are the
+// prose words a model reaches for, and an unrecognized value still fails
+// closed to a parse error (never silently coerced to a clean verdict).
+const INCOMPLETE_VERDICTS = new Set([
+  "incomplete", "abstain", "abstained", "abstention",
+  "cannot_certify", "need_more_information", "need_more_info",
+  "insufficient_information", "insufficient_evidence",
 ]);
 
 const SEVERITY_ALIASES: Readonly<Record<string, NormalizedFinding["severity"]>> = {
@@ -192,8 +201,6 @@ function normalizeRequiredCheckDispositions(
  * so a normalized subject never needs re-bounding downstream. */
 const MAX_MATERIAL_UNKNOWNS = 8;
 const MAX_MATERIAL_UNKNOWN_CHARS = 200;
-/** The fail-closed subject for a declaration the run cannot read. */
-const MATERIAL_UNKNOWNS_UNUSABLE = "material_unknowns present but unusable";
 
 /**
  * #1835: normalize the model's declared materially-relevant unresolved
@@ -441,6 +448,7 @@ export function normalizeVerdict(value: unknown): VerdictValue | null {
   const collapsed = value.trim().toLowerCase().split(/\s+/).join("_").replaceAll("-", "_");
   if (APPROVE_VERDICTS.has(collapsed)) return "approve";
   if (REQUEST_CHANGES_VERDICTS.has(collapsed)) return "request_changes";
+  if (INCOMPLETE_VERDICTS.has(collapsed)) return "incomplete";
   return null;
 }
 
@@ -882,7 +890,7 @@ function parseVerdictResponseUnmasked(response: unknown): ParsedReviewVerdict {
   if (verdict === null) {
     throw new VerdictParseFailure(
       "invalid_verdict",
-      `Expected verdict to be 'approve' or 'request_changes', got '${pyStr(parsed.verdict)}'`,
+      `Expected verdict to be 'approve', 'request_changes', or 'incomplete', got '${pyStr(parsed.verdict)}'`,
     );
   }
 

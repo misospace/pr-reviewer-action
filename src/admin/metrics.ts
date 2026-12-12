@@ -14,14 +14,14 @@ export type AdminFailureCategory = "timeout" | "provider" | "executor" | "public
 export type AdminToolStopReason = "completed" | "budget" | "denied" | "error" | "unknown";
 export type AdminPublicationOutcome = "retry" | "failure";
 export type AdminWebhookOutcome = "accepted" | "rejected";
-export type AdminVerdict = "approve" | "request_changes";
+export type AdminVerdict = "approve" | "request_changes" | "incomplete";
 export type AdminMetricKind = "counter" | "gauge" | "histogram";
 export interface AdminMetricDefinition { readonly name: string; readonly help: string; readonly kind: AdminMetricKind; readonly labelNames: readonly string[] }
 interface Series { readonly definition: AdminMetricDefinition; readonly labels: Readonly<Record<string, string>>; value: number }
 
 const STATES: readonly JobLifecycleState[] = ["queued", "starting", "running", "publishing", "completed", "failed", "cancelled", "superseded"];
 const ROLES: readonly UsageRole[] = ["primary", "specialist", "tool", "evidence", "judge"];
-const VERDICTS: readonly AdminVerdict[] = ["approve", "request_changes"];
+const VERDICTS: readonly AdminVerdict[] = ["approve", "request_changes", "incomplete"];
 const FAILURES: readonly AdminFailureCategory[] = ["timeout", "provider", "executor", "publication", "cancelled", "unknown"];
 const STOP_REASONS: readonly AdminToolStopReason[] = ["completed", "budget", "denied", "error", "unknown"];
 const PROVENANCE = ["provider-reported", "configured-estimate", "unknown", "mixed"] as const;
