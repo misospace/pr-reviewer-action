@@ -1,5 +1,56 @@
 # Changelog
 
+## [3.12.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.2...source-v3.12.0) (2026-12-12)
+
+
+### Features
+
+* **#1855:** resume interrupted native investigation from digest-verified checkpoints ([#1938](https://github.com/misospace/pr-reviewer-action/issues/1938)) ([571ebbd](https://github.com/misospace/pr-reviewer-action/commit/571ebbdf02f3c220bd039ae1b7e1fc47289d9f43))
+* **#1911:** add configurable §13 source offer for modified deployments ([#1956](https://github.com/misospace/pr-reviewer-action/issues/1956)) ([c117781](https://github.com/misospace/pr-reviewer-action/commit/c1177819010735def1a70c3ba00863612c961551))
+* add custom pod labels for network-policy opt-in ([#1964](https://github.com/misospace/pr-reviewer-action/issues/1964)) ([9ef607a](https://github.com/misospace/pr-reviewer-action/commit/9ef607ade878f48d0070043621d330804f6cb526))
+* **agpl:** verify published artifacts before release ([#1913](https://github.com/misospace/pr-reviewer-action/issues/1913)) ([#1953](https://github.com/misospace/pr-reviewer-action/issues/1953)) ([5939246](https://github.com/misospace/pr-reviewer-action/commit/5939246ebae7ec7507a2f81b67bdc8cac699b7e5))
+* **config:** add allowed-source-hosts-mode to append onto the shipped defaults ([#1933](https://github.com/misospace/pr-reviewer-action/issues/1933)) ([8eeb677](https://github.com/misospace/pr-reviewer-action/commit/8eeb677e2d9f3952c4ef5c80b06f717bee770bb9))
+* **controller:** deliver review verdicts natively via review-delivery-mode ([#1941](https://github.com/misospace/pr-reviewer-action/issues/1941)) ([9d22187](https://github.com/misospace/pr-reviewer-action/commit/9d221874f696cfe1fc93d5a95042a8e7be3a32ae))
+* **deps:** update dependency astro (7.4.14 → 7.5.0) ([#1969](https://github.com/misospace/pr-reviewer-action/issues/1969)) ([d7734eb](https://github.com/misospace/pr-reviewer-action/commit/d7734eb8c6d38c2aa99c1130b3df2fa7d4a3bc94))
+* **deps:** update node.js (26.14.0 → v26.15.0) ([#1957](https://github.com/misospace/pr-reviewer-action/issues/1957)) ([f01657d](https://github.com/misospace/pr-reviewer-action/commit/f01657d4c11d420daaf37982cfb53d9571b38ae2))
+* **helm:** update chart common (5.3.0 → 5.4.0) ([#1958](https://github.com/misospace/pr-reviewer-action/issues/1958)) ([5018b78](https://github.com/misospace/pr-reviewer-action/commit/5018b78449611ca3c8f63f0f5fbe30b44d1ed67c))
+* **provenance:** bind published images and release tags to the exact source revision ([#1939](https://github.com/misospace/pr-reviewer-action/issues/1939)) ([18b98b2](https://github.com/misospace/pr-reviewer-action/commit/18b98b2b63876b752ec633e94adf1d770521c3d5))
+
+
+### Bug Fixes
+
+* **#1892:** resolve dashboard client paths under the deployment prefix ([#1952](https://github.com/misospace/pr-reviewer-action/issues/1952)) ([9549145](https://github.com/misospace/pr-reviewer-action/commit/95491453834c3a46baa21967d026fd6761b91b84))
+* **#1912:** restore third-party notices in every artifact family ([#1940](https://github.com/misospace/pr-reviewer-action/issues/1940)) ([e33482f](https://github.com/misospace/pr-reviewer-action/commit/e33482f299a74bb33133c36295fa9554374c8d0c))
+* **#1930:** stop withholding approval on pending CI that no review question needs ([#1936](https://github.com/misospace/pr-reviewer-action/issues/1936)) ([9fe01a5](https://github.com/misospace/pr-reviewer-action/commit/9fe01a5ee56d37cb520bdc881505e07c63801001))
+* **#1943:** acquire npm advisories deterministically for verified comparisons ([#1950](https://github.com/misospace/pr-reviewer-action/issues/1950)) ([a90dc6e](https://github.com/misospace/pr-reviewer-action/commit/a90dc6ea757da305d75458f77ad50502e5ebb759))
+* **#1944:** delete the forced investigation-completion confirmation ([#1948](https://github.com/misospace/pr-reviewer-action/issues/1948)) ([12f2ba3](https://github.com/misospace/pr-reviewer-action/commit/12f2ba3437156c233d1fb90e9833eada560b37ee))
+* **#1945:** compress the core system prompt and calibrate severity both ways ([#1949](https://github.com/misospace/pr-reviewer-action/issues/1949)) ([200ae09](https://github.com/misospace/pr-reviewer-action/commit/200ae09cf7b533c9a086ecda5f516b4d56645517))
+* **#1946:** repair scheduled eval execution and report decision quality honestly ([#1951](https://github.com/misospace/pr-reviewer-action/issues/1951)) ([c3e6a78](https://github.com/misospace/pr-reviewer-action/commit/c3e6a78b5d230514c3bf464c76d9a3a28691eca1))
+* **#1974:** settle prior findings and falsify acceptance criteria before approval ([#1976](https://github.com/misospace/pr-reviewer-action/issues/1976)) ([dcc2616](https://github.com/misospace/pr-reviewer-action/commit/dcc2616f3878c7a23a0b171f9c3adefd58e99b05))
+* **admin:** report a mixed usage bucket as one cost provenance ([#1960](https://github.com/misospace/pr-reviewer-action/issues/1960)) ([#1975](https://github.com/misospace/pr-reviewer-action/issues/1975)) ([3b4e341](https://github.com/misospace/pr-reviewer-action/commit/3b4e341acbbd970067a4ad4aaf6c8140ad235fd0))
+* **chart:** lowercase fullname-derived names to match the common library ([#1955](https://github.com/misospace/pr-reviewer-action/issues/1955)) ([2fb64d7](https://github.com/misospace/pr-reviewer-action/commit/2fb64d7540f7ce9b258f35a894a0e1e9dc7f626d))
+* **config:** keep an empty allowed-source-hosts as deny-all ([#1935](https://github.com/misospace/pr-reviewer-action/issues/1935)) ([2e6e02f](https://github.com/misospace/pr-reviewer-action/commit/2e6e02fd151f21c3ea7dcc250762617451ed1221))
+* **deps:** update dependency @types/node (26.6.11 → 26.6.12) ([#1968](https://github.com/misospace/pr-reviewer-action/issues/1968)) ([9a29ecb](https://github.com/misospace/pr-reviewer-action/commit/9a29ecb0ceff356ae1592305de7e3f2b87e59cde))
+* **deps:** update dependency astro (7.5.0 → 7.5.1) ([#1980](https://github.com/misospace/pr-reviewer-action/issues/1980)) ([ffe99ba](https://github.com/misospace/pr-reviewer-action/commit/ffe99ba5791d00798711665f3f41994074511b82))
+* replace the contradictory binary verdict with an explicit abstention ([#1973](https://github.com/misospace/pr-reviewer-action/issues/1973)) ([#1979](https://github.com/misospace/pr-reviewer-action/issues/1979)) ([7a12cd7](https://github.com/misospace/pr-reviewer-action/commit/7a12cd75dab1e43a0d68f5a4708db41bd33f0271))
+
+
+### Chores
+
+* **container:** update image node (abe7e5a → 0266f6c) ([#1931](https://github.com/misospace/pr-reviewer-action/issues/1931)) ([9ca27f0](https://github.com/misospace/pr-reviewer-action/commit/9ca27f0c89d5efeb61ba885cb7384a15754f7a70))
+* **deps:** lock file maintenance ([#1942](https://github.com/misospace/pr-reviewer-action/issues/1942)) ([38f6f24](https://github.com/misospace/pr-reviewer-action/commit/38f6f24348f220f50c0f6cffb7c9e477e0e2699e))
+
+
+### Documentation
+
+* add vulnerability reporting section ([#1978](https://github.com/misospace/pr-reviewer-action/issues/1978)) ([8de017f](https://github.com/misospace/pr-reviewer-action/commit/8de017f593f1f725a5d2dfdf2d235147aa70223a))
+
+
+### Refactors
+
+* one shared pre-pass user-message builder for the claims and derived model passes ([#1937](https://github.com/misospace/pr-reviewer-action/issues/1937)) ([39b4fb2](https://github.com/misospace/pr-reviewer-action/commit/39b4fb234a763b471dcbbcd015223bc97f9f50d3))
+* remove dead exports and deduplicate the requirement-id shape regex ([#1954](https://github.com/misospace/pr-reviewer-action/issues/1954)) ([c16c07e](https://github.com/misospace/pr-reviewer-action/commit/c16c07e32a3be7f39c78823d9028d5accd39bdc8))
+
 ## [3.11.2](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.1...source-v3.11.2) (2026-12-03)
 
 
