@@ -143,6 +143,30 @@ function isStringOrNumber(value: unknown): boolean {
   return typeof value === "string" || typeof value === "number";
 }
 
+/** Validate one identity member under the accepted-type convention: a
+ * string or a number (anything else — symbol, object, boolean, bigint — is
+ * refused before any `String(...)` coercion, so a hostile value can never
+ * raise); a number must be a safe integer BEFORE pattern/coercion (an
+ * unsafe integer coerces to a "different" value — 9007199254740993 ->
+ * "9007199254740992" — which would split one identity across two values);
+ * and the value must match `pattern`. Returns the stored STRING form, or
+ * null when the value is invalid. */
+function validatedIdentityMember(raw: unknown, pattern: RegExp): string | null {
+  if (!isStringOrNumber(raw)) return null;
+  if (typeof raw === "number" && !Number.isSafeInteger(raw)) return null;
+  if (!pattern.test(String(raw))) return null;
+  return String(raw);
+}
+
+/** Validate one OPTIONAL identity member: only the empty string (or
+ * undefined/null) is ABSENT — it becomes "" and is not validated. A cast
+ * numeric 0 is PROVIDED and validates as "0". A provided-but-invalid value
+ * fails (null); it is never silently emptied into the identity. */
+function optionalIdentityMember(raw: unknown, pattern: RegExp): string | null {
+  if (raw === undefined || raw === null || raw === "") return "";
+  return validatedIdentityMember(raw, pattern);
+}
+
 /** A run id for the durable payload: trimmed; "" when empty after trim,
  * longer than 128 chars, or containing a control character. Mirrors
  * `sanitizeDisplay` (`src/events/normalize.js`) — kept module-local so
@@ -265,115 +289,35 @@ export function buildReviewJob(
 
   if (event.kind !== "follow_up" && NO_JOB_KINDS.has(event.kind)) return null;
 
-  let nonce = "";
-  if (
-    kind === "review" &&
-    options.nonce !== undefined &&
-    options.nonce !== null &&
-    options.nonce !== ""
-  ) {
-    // Only the empty string (or undefined/null) is ABSENT: a cast
-    // numeric 0 is PROVIDED and validates as "0".
-    // Accepted type: a string or a number — anything else is refused
-    // before the pattern test, so a hostile value can never raise.
-    if (!isStringOrNumber(options.nonce)) return null;
-    // A number must be a safe integer BEFORE coercion: the same rule the
-    // event boundary (src/events) applies. An unsafe integer coerces to a
-    // "different" value (9007199254740993 -> "9007199254740992"), which
-    // would split one identity across two values, so it is refused.
-    if (
-      typeof options.nonce === "number" &&
-      !Number.isSafeInteger(options.nonce)
-    ) {
-      return null;
-    }
-    if (!NONCE_PATTERN.test(options.nonce)) return null;
-    // Store the STRING form: a type-cast non-string can never land in
-    // the string field / persisted payload.
-    nonce = String(options.nonce);
-  }
+  // The nonce is IGNORED for follow_up jobs (a valid nonce is dropped, an
+  // invalid one does not fail) so Q&A can never bump a review generation.
+  const nonce = kind === "review" ? optionalIdentityMember(options.nonce, NONCE_PATTERN) : "";
+  if (nonce === null) return null;
 
   // Unlike the nonce (ignored for follow_up), the adoption epoch is an
   // identity field of every job kind.
-  let adoptionEpoch = "";
-  if (
-    options.adoptionEpoch !== undefined &&
-    options.adoptionEpoch !== null &&
-    options.adoptionEpoch !== ""
-  ) {
-    // Only the empty string (or undefined/null) is ABSENT: a cast
-    // numeric 0 is PROVIDED and validates as "0".
-    // Accepted type: a string or a number — anything else is refused
-    // before the pattern test, so a hostile value can never raise.
-    if (!isStringOrNumber(options.adoptionEpoch)) return null;
-    // A number must be a safe integer BEFORE coercion: the same rule the
-    // event boundary (src/events) applies. An unsafe integer coerces to a
-    // "different" value (9007199254740993 -> "9007199254740992"), which
-    // would split one identity across two values, so it is refused.
-    if (
-      typeof options.adoptionEpoch === "number" &&
-      !Number.isSafeInteger(options.adoptionEpoch)
-    ) {
-      return null;
-    }
-    if (!ADOPTION_EPOCH_PATTERN.test(options.adoptionEpoch)) return null;
-    // Store the STRING form: a type-cast non-string can never land in
-    // the string field / persisted payload.
-    adoptionEpoch = String(options.adoptionEpoch);
-  }
+  // Unlike the nonce (ignored for follow_up), the adoption epoch is an
+  // identity field of every job kind.
+  const adoptionEpoch = optionalIdentityMember(options.adoptionEpoch, ADOPTION_EPOCH_PATTERN);
+  if (adoptionEpoch === null) return null;
 
   // Like the adoption epoch, the forge-integration identity is an
   // identity field of every job kind (the stable coordinate the
   // execution envelope's endpoint is resolved by).
-  let forgeIntegration = "";
-  if (
-    options.forgeIntegration !== undefined &&
-    options.forgeIntegration !== null &&
-    options.forgeIntegration !== ""
-  ) {
-    // Only the empty string (or undefined/null) is ABSENT: a cast
-    // numeric 0 is PROVIDED and validates as "0".
-    // Accepted type: a string or a number — anything else is refused
-    // before the pattern test, so a hostile value can never raise.
-    if (!isStringOrNumber(options.forgeIntegration)) return null;
-    // A number must be a safe integer BEFORE coercion: the same rule the
-    // event boundary (src/events) applies. An unsafe integer coerces to a
-    // "different" value (9007199254740993 -> "9007199254740992"), which
-    // would split one identity across two values, so it is refused.
-    if (
-      typeof options.forgeIntegration === "number" &&
-      !Number.isSafeInteger(options.forgeIntegration)
-    ) {
-      return null;
-    }
-    if (!FORGE_INTEGRATION_PATTERN.test(options.forgeIntegration)) return null;
-    // Store the STRING form: a type-cast non-string can never land in
-    // the string field / persisted payload.
-    forgeIntegration = String(options.forgeIntegration);
-  }
+  // Like the adoption epoch, the forge-integration identity is an
+  // identity field of every job kind (the stable coordinate the
+  // execution envelope's endpoint is resolved by).
+  const forgeIntegration = optionalIdentityMember(options.forgeIntegration, FORGE_INTEGRATION_PATTERN);
+  if (forgeIntegration === null) return null;
 
   // A follow_up's identity IS the comment it answers: an unidentifiable
   // one cannot be deduped safely. A review job's identity never depends
   // on a comment id.
   let eventReference = "";
   if (kind === "follow_up") {
-    // Accepted type: a string or a number — anything else is refused
-    // before the pattern test, so a hostile value can never raise.
-    if (!isStringOrNumber(event.eventReference)) return null;
-    // A number must be a safe integer BEFORE coercion: the same rule the
-    // event boundary (src/events) applies to comment.id. An unsafe integer
-    // coerces to a "different" comment id (9007199254740993 ->
-    // "9007199254740992"), so it is refused, never stored.
-    if (
-      typeof event.eventReference === "number" &&
-      !Number.isSafeInteger(event.eventReference)
-    ) {
-      return null;
-    }
-    if (!COMMENT_ID_PATTERN.test(event.eventReference)) return null;
-    // Store the STRING form: a type-cast non-string can never land in
-    // the string field / persisted payload.
-    eventReference = String(event.eventReference);
+    const reference = validatedIdentityMember(event.eventReference, COMMENT_ID_PATTERN);
+    if (reference === null) return null;
+    eventReference = reference;
   }
 
   // Fail-closed SHA handling for hand-built (non-normalizer) events.
@@ -406,23 +350,8 @@ export function buildReviewJob(
   if (!Number.isSafeInteger(event.prId) || event.prId < 0) return null;
   if (typeof event.fork !== "boolean") return null;
 
-  let configFingerprint = options.configFingerprint ?? "";
-  // Accepted type: a string or a number — anything else is refused
-  // before the pattern test, so a hostile value can never raise.
-  if (!isStringOrNumber(configFingerprint)) return null;
-  // A lossy number coerces to a different fingerprint: refuse it.
-  if (
-    typeof configFingerprint === "number" &&
-    !Number.isSafeInteger(configFingerprint)
-  ) {
-    return null;
-  }
-  if (configFingerprint !== "" && !CONFIG_FINGERPRINT_PATTERN.test(configFingerprint)) {
-    return null;
-  }
-  // Store the STRING form: a type-cast number can never land in the
-  // string field / persisted payload.
-  configFingerprint = String(configFingerprint);
+  const configFingerprint = optionalIdentityMember(options.configFingerprint, CONFIG_FINGERPRINT_PATTERN);
+  if (configFingerprint === null) return null;
 
   const deadlineAtMs = options.deadlineAtMs ?? 0;
   if (
