@@ -1168,6 +1168,30 @@ class TestFinalDispositionArtifact:
         assert run.disposition_reason == reason
         assert run.disposition_unreadable is False
 
+    @pytest.mark.parametrize("code", [
+        "reviewer_declared_unknown",
+        "unverified_blocking_claim",
+    ])
+    def test_dual_role_code_is_carried_under_either_polarity(self, tmp_path, code):
+        """#1973: the codes holding both materiality roles stay gradeable in
+        either reading — a withheld approval discloses the material unknown, a
+        claim the reviewer's own approve settled rides the advisory record."""
+        self._write(tmp_path, json.dumps(_coherent_disposition(
+            kind="incomplete", reason="material_unknown",
+            materialUnknowns=[_material_entry(code=code)],
+        )))
+        withheld = self._populate(tmp_path)
+        assert withheld.disposition_kind == "incomplete"
+        assert withheld.disposition_unreadable is False
+
+        self._write(tmp_path, json.dumps(_coherent_disposition(
+            kind="approve", reason="approval_certified",
+            advisoryDiagnostics=[_advisory_entry(code=code)],
+        )))
+        certified = self._populate(tmp_path)
+        assert certified.disposition_kind == "approve"
+        assert certified.disposition_unreadable is False
+
     def test_absent_evidence_lists_read_as_empty(self, tmp_path):
         # parseFinalDisposition treats an absent list as [] (undefined), not
         # as a malformed record.
@@ -1422,6 +1446,15 @@ class TestDispositionVocabularyMirror:
 
     def test_advisory_codes_match(self):
         assert self._array("ADVISORY_DISPOSITION_CODES") == set(ADVISORY_DISPOSITION_CODES)
+
+    def test_only_the_documented_dual_role_codes_are_in_both_sets(self):
+        """#1973: exactly these codes carry both materiality roles. A third
+        intersection is either mirror drift or a scorer that starts refusing
+        artifacts the publish seam accepts."""
+        assert set(MATERIAL_DISPOSITION_CODES) & set(ADVISORY_DISPOSITION_CODES) == {
+            "reviewer_declared_unknown",
+            "unverified_blocking_claim",
+        }
 
     def test_native_events_match_the_union(self):
         union = re.search(

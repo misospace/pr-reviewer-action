@@ -125,6 +125,10 @@ ADVISORY_DISPOSITION_CODES = (
     # abstention entry, the fail-closed sentinel, and historical artifacts)
     # stays in MATERIAL_DISPOSITION_CODES above.
     "reviewer_declared_unknown",
+    # #1973 round 4, the second dual role: a blocker/major the verification
+    # boundary discarded under the reviewer's own completed approve is
+    # advisory; every other reading keeps the material veto above.
+    "unverified_blocking_claim",
 )
 DISPOSITION_SUBJECT_MAX_CHARS = 200
 
