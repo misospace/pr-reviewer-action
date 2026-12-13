@@ -417,18 +417,42 @@ export const DEFAULT_PROTECTED_NEWEST_RESULTS = 2;
  * authoritative stop conditions. */
 export const APPROX_BYTES_PER_TOKEN = 4;
 
-/** Closing user turn for the collapsed verdict request: the prior history is
- * folded into the system note, but both APIs still need a non-empty messages
- * array (Anthropic 400s without a leading user message). #1678 hardening: the
- * requirement-decision sentence is the shared contract constant — this
- * instruction and the corpus instruction can no longer carry different
- * vocabularies. */
+/**
+ * The verdict's structured-field output contract: the arrays the system
+ * prompt names but does not shape. #1678 hardening: the requirement-decision
+ * sentence is the shared contract constant, so the corpus instruction and
+ * this one cannot carry different vocabularies. The three shared rules
+ * (`REQUIREMENT_DECISION_ROW_RULE`, `MATERIAL_UNKNOWN_BAR`,
+ * `VERDICT_CHOICES_RULE`) are deliberately absent: the reviewer system
+ * prompt already carries the last two and the required-decisions block
+ * carries the first, so the native loop delivers only this half and never
+ * states a rule twice.
+ */
+const DISPOSITIONS_CONTRACT =
+  "Emit 'required_check_dispositions' as null unless required checks appear in the context; then one disposition entry per required check, echoing the check text exactly, with status satisfied, not_applicable, unresolved, or unmet. Use not_applicable only when you can ground it in the actual change (a concise rationale is required); unmet means you performed the check and confirmed the requirement is NOT satisfied (a grounded rationale is required there too); do not request changes merely because a checklist names a test that is absent; never invent additional checks. When a 'Required Review Evidence' section is present in the provided review context, emit one disposition per listed obligation — must_check rows by echoing the exact check text, trusted_base_guidance rows by echoing 'obligation-<n>' (or the exact text) as check — with status satisfied, not_applicable, unresolved, or unmet and a grounded rationale. When a derived architectural obligation row is present (id 'derived-<n>'), emit one disposition per such row by echoing the row id, and a satisfied derived row's rationale must name one of that row's listed locations. When a risk evidence obligation row is present (id 'risk-<n>'), emit one disposition per such row by echoing the row id; a satisfied risk row's rationale must name one of that row's listed locations and state the risk-specific counterexample considered with the source or test evidence that the property holds under it. ";
+const MATERIAL_UNKNOWNS_DECLARATION =
+  "Emit 'material_unknowns' as null when none; otherwise one object per merge-critical unresolved question — not every unavailable reference, unperformed comparison, or ordinary detail question — with subject (one concise sentence) and affects (the path or path:LINE citation naming the location whose finding the unresolved question undermines; null when it ties to no specific location). ";
+const UNKNOWN_SECTION_BRIDGE =
+  ". Declare an unresolved question you raise in the Unknowns or Needs Verification section there too only when it meets that bar, including a question required_check_dispositions also carries as unresolved. ";
+
+export const VERDICT_FIELD_CONTRACT =
+  DISPOSITIONS_CONTRACT +
+  MATERIAL_UNKNOWNS_DECLARATION +
+  UNKNOWN_SECTION_BRIDGE +
+  "; do not declare routine tool unavailability that bore on no conclusion.";
+
+/** The complete verdict instruction — the field contract with every shared
+ * rule in place — for a verdict request that rides no reviewer system
+ * prompt. One composition, so the two halves cannot drift. */
 export const VERDICT_USER_INSTRUCTION =
   "Produce the final review verdict now as a single JSON object. " +
   "Do not issue any tool calls. " +
   REQUIREMENT_DECISION_ROW_RULE + " " +
-  "Emit 'required_check_dispositions' as null unless required checks appear in the context; then one disposition entry per required check, echoing the check text exactly, with status satisfied, not_applicable, unresolved, or unmet. Use not_applicable only when you can ground it in the actual change (a concise rationale is required); unmet means you performed the check and confirmed the requirement is NOT satisfied (a grounded rationale is required there too); do not request changes merely because a checklist names a test that is absent; never invent additional checks. When a 'Required Review Evidence' section is present in the provided review context, emit one disposition per listed obligation — must_check rows by echoing the exact check text, trusted_base_guidance rows by echoing 'obligation-<n>' (or the exact text) as check — with status satisfied, not_applicable, unresolved, or unmet and a grounded rationale. When a derived architectural obligation row is present (id 'derived-<n>'), emit one disposition per such row by echoing the row id, and a satisfied derived row's rationale must name one of that row's listed locations. When a risk evidence obligation row is present (id 'risk-<n>'), emit one disposition per such row by echoing the row id; a satisfied risk row's rationale must name one of that row's listed locations and state the risk-specific counterexample considered with the source or test evidence that the property holds under it. " +
-  "Emit 'material_unknowns' as null when none; otherwise one object per merge-critical unresolved question — not every unavailable reference, unperformed comparison, or ordinary detail question — with subject (one concise sentence) and affects (the path or path:LINE citation naming the location whose finding the unresolved question undermines; null when it ties to no specific location). " + MATERIAL_UNKNOWN_BAR + ". Declare an unresolved question you raise in the Unknowns or Needs Verification section there too only when it meets that bar, including a question required_check_dispositions also carries as unresolved. " + VERDICT_CHOICES_RULE + "; do not declare routine tool unavailability that bore on no conclusion.";
+  DISPOSITIONS_CONTRACT +
+  MATERIAL_UNKNOWNS_DECLARATION +
+  MATERIAL_UNKNOWN_BAR +
+  UNKNOWN_SECTION_BRIDGE +
+  VERDICT_CHOICES_RULE + "; do not declare routine tool unavailability that bore on no conclusion.";
 
 /** Placeholder emitted for a corpus section dropped by dedupeVerdictCorpus.
  * Callers count occurrences of this literal to log how many sections were
