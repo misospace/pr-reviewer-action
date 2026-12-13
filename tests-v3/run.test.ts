@@ -16,6 +16,7 @@ import type { PlatformReadAdapter } from "../src/platform/types.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { publishReview } from "../src/publish/publish.js";
 import { FINDING_TRAILER } from "../src/context/review-threads.js";
+import { VERDICT_CLOSING_INSTRUCTION } from "../src/tools/harness.js";
 import type { NativeReviewRequest, NativeReviewSurface, PublishCommentRef, PublishPlatformApi, PublishReviewRef } from "../src/platform/publish-api.js";
 
 /** A minimal in-memory platform adapter: the reads a small PR needs, served
@@ -69,6 +70,18 @@ function verdictBody(verdict: Record<string, unknown>): string {
     model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(verdict) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
+  });
+}
+
+/** An OpenAI completion whose text is prose rather than a verdict: the loop's
+ * stop reply on the paths where the corpus review still owns the verdict. */
+function proseReply(content = "no tools needed"): string {
+  return JSON.stringify({
+    id: "c1",
+    object: "chat.completion",
+    model: "m",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
   });
 }
 
@@ -686,8 +699,11 @@ function assertDispositionAgreement(
  * clause "handoff/native event/marker agree" is observable. */
 async function publishRunHandoff(
   result: Awaited<ReturnType<typeof runReview>>,
+  { currentHead = "a".repeat(40), isForkPr = false, status = "published" }: {
+    currentHead?: string; isForkPr?: boolean; status?: "published" | "superseded";
+  } = {},
 ): Promise<MinimalPublishApi> {
-  const api = new MinimalPublishApi("a".repeat(40));
+  const api = new MinimalPublishApi(currentHead);
   const published = await publishReview({
     mode: "review_verdict",
     reviewMarkdown: result.outputs.reviewMarkdown,
@@ -709,7 +725,7 @@ async function publishRunHandoff(
     cleanupPreviousNativeReviews: "false",
     allowApprove: true,
     approveForks: false,
-    isForkPr: false,
+    isForkPr,
     upstreamLinkMode: "inert",
     conditionalPresence: {
       linkedIssue: false, evidenceProvider: false, standards: false,
@@ -725,7 +741,7 @@ async function publishRunHandoff(
     ...(result.partialCoverage ? { partialCoverage: result.partialCoverage } : {}),
     incompleteReason: result.outputs.incompleteReason,
   }, api, { diffText: "" });
-  assert.equal(published.status, "published");
+  assert.equal(published.status, status);
   return api;
 }
 
@@ -2193,6 +2209,8 @@ test("#969: native_loop + smart_review_requested escalates through a working sma
       }
       // A no-tools response that carries no choices cannot produce a reusable
       // native verdict — it drives the harness into the fall-through path.
+      // (With `tool-max-requests: 1` the loop stops on its budget, so the only
+      // no-tools turn here is the closing recovery turn — never a stop reply.)
       if (opts.breakVerdictTurn === true && !hasTools && calls === 2) {
         res.end(JSON.stringify({ choices: [] }));
         return;
@@ -2235,8 +2253,11 @@ test("#969: native_loop + smart_review_requested escalates through a working sma
         (smartHarness.tool_results ?? []).some((call) => (call.result?.content ?? "").includes("SMART-CORPUS-969 evidence marker")),
         "the smart harness must actually have read the changed file",
       );
-      // The investigation round, the model's own stop, and the closing verdict.
-      assert.equal(primaryServer.requests.length, 3, "the primary endpoint serves the investigation, the model's own stop, and the closing verdict");
+      // One conversation: the investigation round, then the stop that IS the
+      // verdict — no closing turn, and the separate review call is skipped.
+      assert.equal(primaryServer.requests.length, 2, "the primary endpoint serves the investigation and the model's verdict-bearing stop");
+      const primaryHarness = JSON.parse(readFileSync(join(runDir, "tool-harness.json"), "utf8")) as { native_loop_verdict_transport?: string };
+      assert.equal(primaryHarness.native_loop_verdict_transport, "natural", "the primary's accepted verdict must be the loop's own terminal reply");
       assert.ok(primaryServer.requests.every((request) => request.headers.authorization === "Bearer primary-key"));
       assert.ok(smartServer.requests.length >= 2);
       assert.ok(smartServer.requests.every((request) => request.headers.authorization === "Bearer smart-key"));
@@ -2701,9 +2722,14 @@ test("#978: primary no-evidence review does not qualify for the fallback gate by
   const server = await startMockServer((_req, body, res) => {
     const request = JSON.parse(body) as { tools?: unknown[] };
     res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody(Array.isArray(request.tools) && request.tools.length > 0
-      ? baseVerdict()
-      : baseVerdict({ verdict: "request_changes", review_markdown: "Primary corpus-only review.\n" })));
+    // The loop's stop reply is prose, not a verdict: this test is about the
+    // corpus review's own request_changes being enforced, so the verdict must
+    // come from that call and not from a verdict-bearing loop reply.
+    if (Array.isArray(request.tools) && request.tools.length > 0) {
+      res.end(proseReply());
+      return;
+    }
+    res.end(verdictBody(baseVerdict({ verdict: "request_changes", review_markdown: "Primary corpus-only review.\n" })));
   });
   const { runDir, cleanup } = withRunDir();
   try {
@@ -2895,7 +2921,10 @@ async function runFallbackFindingEscalation(
     const request = JSON.parse(body) as { tools?: unknown[] };
     res.setHeader("Content-Type", "application/json");
     if (Array.isArray(request.tools) && request.tools.length > 0) {
-      res.end(verdictBody(baseVerdict()));
+      // The loop's stop reply is prose, not a verdict: the escalation this test
+      // pins needs the FALLBACK lane's verdict, so the primary must not settle
+      // on its own loop reply.
+      res.end(proseReply());
       return;
     }
     res.statusCode = 500;
@@ -2998,6 +3027,7 @@ async function runZeroCallNativeReview(options: {
   corpusVerdict: Record<string, unknown>;
   loopReply?: string | null;
   platform?: PlatformReadAdapter;
+  isForkPr?: boolean;
   extraInputs?: Record<string, string>;
 }): Promise<Awaited<ReturnType<typeof runReview>>> {
   const server = await startMockServer((_req, body, res) => {
@@ -3020,7 +3050,7 @@ async function runZeroCallNativeReview(options: {
     writeFileSync(join(runDir, "README.md"), "hello\nworld\n");
     gitInit(runDir);
     return await runReview({
-      env: { IS_FORK_PR: "false" },
+      env: { IS_FORK_PR: String(options.isForkPr ?? false) },
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
@@ -3152,25 +3182,28 @@ test("#1837: parity — the same adequate corpus approves with tools disabled an
 });
 
 test("#1837: a deliberate zero-call completion with a supported major finding is REQUEST_CHANGES", async () => {
+  const verdict = baseVerdict({
+    verdict: "request_changes",
+    review_markdown: "The grant widens access without a constraint.\n",
+    findings: [{
+      severity: "major",
+      category: "bug",
+      title: "Unconstrained grant",
+      detail: "The grant widens access without a constraint.",
+      file: "README.md",
+      line: 2,
+    }],
+  });
   const result = await runZeroCallNativeReview({
-    corpusVerdict: baseVerdict({
-      verdict: "request_changes",
-      review_markdown: "The grant widens access without a constraint.\n",
-      findings: [{
-        severity: "major",
-        category: "bug",
-        title: "Unconstrained grant",
-        detail: "The grant widens access without a constraint.",
-        file: "README.md",
-        line: 2,
-      }],
-    }),
+    corpusVerdict: verdict,
+    loopReply: verdictBody(verdict),
     extraInputs: { "tool-mode": "native_loop" },
   });
   assert.equal(result.outputs.verdict, "request_changes");
   assert.equal(result.finalDisposition?.kind, "request_changes", "the grounded major blocks through the finding path — the zero-call completion never suppressed it");
   assert.equal(result.finalDisposition?.reason, "blocker_proven");
   assert.equal(result.finalDisposition?.nativeEvent, "REQUEST_CHANGES");
+  assert.equal(JSON.parse(result.artifacts.get("tool-harness.json")!.toString()).native_loop_verdict_transport, "natural");
   const api = await publishRunHandoff(result);
   assertDispositionAgreement(result, api);
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -3203,12 +3236,6 @@ test("#1837: a deliberate zero-call completion with an unresolved applicable req
   const platform = requirementTracePlatform();
   platform.getPrDiff = async () => `diff --git a/src/context.ts b/src/context.ts\n--- /dev/null\n+++ b/src/context.ts\n@@ -0 +1 @@\n+// resolution must compare the source SHA against the resolved pull\n`;
   const server = await startMockServer((_req, body, res) => {
-    const request = JSON.parse(body) as { tools?: unknown[] };
-    if (Array.isArray(request.tools) && request.tools.length > 0) {
-      res.setHeader("Content-Type", "application/json");
-      res.end(zeroCallLoopReply());
-      return;
-    }
     const reqId = ledgerRequirementId(body, REQUIREMENT_TRACE_MARKER);
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody(baseVerdict({
@@ -3241,10 +3268,14 @@ test("#1837: a deliberate zero-call completion with an unresolved applicable req
     assert.equal(result.outputs.verdict, "approve");
     assert.equal(result.finalDisposition?.kind, "incomplete");
     assert.equal(result.finalDisposition?.reason, "material_unknown");
+    assert.equal(JSON.parse(result.artifacts.get("tool-harness.json")!.toString()).native_loop_verdict_transport, "natural");
     // EXACTLY the trace's material unknown: the deliberate zero-call added
     // no investigation-unavailable entry of its own.
     assert.deepEqual(result.finalDisposition?.materialUnknowns.map((entry) => entry.code), ["mandatory_requirement_unresolved"]);
     assert.match(result.finalDisposition?.materialUnknowns[0]!.subject ?? "", /requirement-trace/);
+    const api = await publishRunHandoff(result);
+    assertDispositionAgreement(result, api);
+    assert.equal(api.submitted[0]!.event, "COMMENT");
   } finally {
     await server.close();
     cleanup();
@@ -3568,6 +3599,21 @@ test("fork PR without overrides writes the gated skip artifacts and still review
     await server.close();
     cleanup();
   }
+});
+
+test("a fork allowed to investigate still cannot publish a natural approval without approval permission", async () => {
+  const verdict = baseVerdict();
+  const result = await runZeroCallNativeReview({
+    corpusVerdict: verdict,
+    loopReply: verdictBody(verdict),
+    isForkPr: true,
+    extraInputs: { "tool-mode": "native_loop", "tool-enable-for-forks": "true", "approve-forks": "false" },
+  });
+  assert.equal(JSON.parse(result.artifacts.get("tool-harness.json")!.toString()).native_loop_verdict_transport, "natural");
+  assert.equal(result.outputs.verdict, "approve");
+  assert.equal(result.finalDisposition?.nativeEvent, "COMMENT");
+  const api = await publishRunHandoff(result, { isForkPr: true });
+  assertDispositionAgreement(result, api);
 });
 
 test("forkGate joins in-process workloads fail-soft and marks failures", async () => {
@@ -7162,8 +7208,7 @@ test("#1688: covered app-code investigation reaches a native approval", async ()
     calls++;
     res.setHeader("Content-Type", "application/json");
     const parsed = JSON.parse(String(body)) as { tools?: unknown[] };
-    // One investigation turn answers with the read; the model's own stop and the closing
-    // verdict both get the no-tool-calls verdict body.
+    // The model requests one read, then delivers the verdict.
     if (calls === 1 && Array.isArray(parsed.tools) && parsed.tools.length > 0) {
       res.end(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [{ id: "c", type: "function", function: { name: "find_files", arguments: '{"pattern":"*.ts"}' } }] } }] }));
     } else res.end(verdictBody(baseVerdict()));
@@ -7185,9 +7230,17 @@ test("#1688: covered app-code investigation reaches a native approval", async ()
     assert.equal(harness.executed_request_count, 1);
     assert.equal(harness.native_loop_verdict_produced, true);
     assert.equal(harness.partial_coverage, undefined);
-    assert.equal(calls, 3, "investigation, the model's own stop, and the warm verdict — no separate review call");
+    assert.equal(calls, 2, "the investigation turn, then the stop that IS the verdict — no closing turn, no separate review call");
+    assert.equal(harness.native_loop_verdict_transport, "natural", "the loop's own terminal reply is the accepted verdict");
+    assert.ok(
+      server.requests.every((request) => !request.body.includes(VERDICT_CLOSING_INSTRUCTION)),
+      "a verdict-bearing stop must never trigger the closing recovery turn",
+    );
     const api = await publishRunHandoff(result);
     assert.equal(api.submitted[0]!.event, "APPROVE", JSON.stringify({ disposition: result.finalDisposition, body: api.submitted[0]!.body }));
+    assert.equal(api.submitted[0]!.commit_id, "a".repeat(40));
+    const stale = await publishRunHandoff(result, { currentHead: "c".repeat(40), status: "superseded" });
+    assert.equal(stale.submitted.length, 0, "a natural verdict cannot publish on a different head");
   } finally { await server.close(); cleanup(); }
 });
 

@@ -204,6 +204,15 @@ attempts. Every attempt of the turn is added into them. Its timing fields
 (`ttft_sec`, `first_event_sec`, `decode_tokens_per_sec`) describe the
 accepted attempt only. A duration belongs to one attempt.
 
+A verdict can also arrive on an ordinary loop turn. When the model's reply
+holds a valid verdict and no tool calls, the loop ends on that turn and no
+closing turn runs. The artifact then carries
+`native_loop_verdict_transport: "natural"` and `native_loop_verdict_round`,
+the number of the round that returned the verdict. That round's record in
+`rounds` holds the usage and the latency. The `verdict` record stays empty
+(null counts), so `rounds`, `verdict` and `unrecorded_usage` still add up to
+the aggregate usage.
+
 When the initial NON-streamed closing verdict died on a proven transient
 transport failure and the harness retried it once (#1687), the harness
 artifact carries one extra field: `native_loop_verdict_transport_retry`. It

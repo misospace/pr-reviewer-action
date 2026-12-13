@@ -738,6 +738,7 @@ test("#1198 primary: a near-deadline verdict turn is clamped to the remaining bu
   assert.ok(timeouts[2]! < 60, "the verdict turn must be clamped below the per-turn timeout");
   assert.equal(result.native_loop_verdict_produced, true);
   assert.equal(result.native_loop_verdict_status, "accepted");
+  assert.equal(result.native_loop_verdict_transport, "non-streamed", "the closing turn produced the verdict; no natural terminal verdict");
 });
 
 test("#1198 primary: a verdict turn landing past the exchange deadline is fallback with reason deadline", async () => {
@@ -3128,14 +3129,17 @@ test("#1199: Anthropic rounds + verdict derive the aggregate usage (cache tokens
 test("#1199: the compaction digest's spend is persisted in unrecorded_usage, so the records derive the aggregate", async () => {
   const { root, deps } = workspace();
   // A conversation budget small enough that compaction fires mid-loop:
-  // context 9000 → conversation budget 4300 approx tokens (what's left after
+  // context 9800 → conversation budget 5100 approx tokens (what's left after
   // the completion, framing and tool-schema reserves), result envelope cap
   // 2000 bytes, corpus cap 7200 bytes (both pinned). The budget clears the
-  // 4000 floor with headroom for TOOL_USE_PREAMBLE's #1974 planning sentences,
-  // so the single compaction point is unchanged. The corpus (~1850 tokens)
-  // plus four read results (~512 tokens each) crosses the budget before
-  // round 5, so the single digest model call happens exactly there — between
-  // rounds, carrying NO round record of its own.
+  // 4000 floor with headroom for what the first turn now carries beyond the
+  // planning view (the corpus sections the closing turn used to re-send plus
+  // the verdict instruction that moved into it), so the single compaction
+  // point stays where it was: the corpus (~1850 tokens) plus four read results
+  // (~548 tokens each) crosses 5100 before round 5, so the single digest model
+  // call happens exactly there — between rounds, carrying NO round record of
+  // its own. The loop's stop reply stays PROSE ("evidence gathered"), so this
+  // run still exercises the closing recovery turn the digest spend folds into.
   fs.writeFileSync(path.join(root, "review-corpus.truncated.md"), "# PR Diff\n" + "d".repeat(7400) + "\n");
   for (let i = 1; i <= 6; i++) fs.writeFileSync(path.join(root, `big${i}.txt`), "e".repeat(6000));
   const readCall = (id: string, file: string, prompt: number, completion: number) => ({
@@ -3160,10 +3164,11 @@ test("#1199: the compaction digest's spend is persisted in unrecorded_usage, so 
   ];
   let n = 0;
   const { result } = await runToolHarness(deps({
-    env: { ...withPrompt.env, MODEL_CONTEXT_TOKENS: "9000", TOOL_CORPUS_MAX_BYTES: "7200", TOOL_MAX_RESPONSE_BYTES: "2000", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_ROUNDS: "6" },
+    env: { ...withPrompt.env, MODEL_CONTEXT_TOKENS: "9800", TOOL_CORPUS_MAX_BYTES: "7200", TOOL_MAX_RESPONSE_BYTES: "2000", TOOL_LOOP_SUMMARIZE: "true", TOOL_MAX_ROUNDS: "6" },
     transport: async () => scripted[n++],
   }));
   assert.equal(result.native_loop_verdict_produced, true);
+  assert.equal(result.native_loop_verdict_transport, "non-streamed", "the prose stop reply is not a verdict: the closing turn still owns it");
   assert.equal(n, 8);
 
   const artifact = JSON.parse(fs.readFileSync(path.join(root, "tool-harness.json"), "utf8"));
@@ -6021,12 +6026,15 @@ test("#1688: certified seven-file coverage completes optional investigation befo
   }));
   assert.equal(result.stop_reason, "investigation-complete");
   assert.equal((result.tool_calls as unknown[]).length, 1);
-  // Investigation turn, the model's own stop, then the closing verdict: coverage adds no note.
-  assert.equal(turns, 3);
+  // Investigation turn, then the model's own verdict reply: no closing turn, so
+  // the coverage-certifying stop IS the verdict and coverage adds no note.
+  assert.equal(turns, 2);
   assert.doesNotMatch(JSON.stringify(requests[1]), /\[loop coverage\]/);
   assert.equal(result.native_loop_verdict_produced, true);
+  assert.equal(result.native_loop_verdict_transport, "natural", "the model's own terminal reply carried the verdict");
+  assert.doesNotMatch(JSON.stringify(requests), /investigation stopped before you delivered/);
   assert.equal(result.partial_coverage, undefined);
-  assert.match(JSON.stringify(requests[2]), /Suite pending/);
+  assert.match(JSON.stringify(requests[1]), /Suite pending/);
   assert.deepEqual(result.corpus_diff_covered_files, files);
   assert.match(fs.readFileSync(path.join(root, "specialist-correctness.json"), "utf8"), /Suite pending/);
 });

@@ -767,6 +767,9 @@ export interface LoopOutcome {
   toolCallsDeduplicated: number;
   stopReason: string;
   finalText: string;
+  /** The raw response of the text-only turn that ended the loop (null on
+   * every other exit). The harness validates it as a terminal verdict. */
+  finalResponse: unknown;
   /** True when the model never issued a single tool call: the caller degrades
    * to a corpus-only review. */
   degraded: boolean;
@@ -1145,6 +1148,7 @@ export async function driveToolLoop(
     toolCallsDeduplicated: 0,
     stopReason: STOP_NO_TOOL_CALLS,
     finalText: "",
+    finalResponse: null,
     degraded: false,
     error: "",
     requestsRemaining: 0,
@@ -1748,6 +1752,7 @@ export async function driveToolLoop(
 
     if (calls.length === 0) {
       outcome.finalText = text;
+      outcome.finalResponse = response;
       outcome.stopReason = lastRoundCovered
         ? STOP_INVESTIGATION_COMPLETE
         : outcome.toolCallsIssued > 0 ? STOP_MODEL_DONE : STOP_NO_TOOL_CALLS;

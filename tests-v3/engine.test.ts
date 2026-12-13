@@ -144,7 +144,12 @@ test("engine runs a full review without Action-only environment", async () => {
     assert.equal(result.outputs.verdict, "approve");
     assert.equal(result.outputs.reviewRoute, "legacy");
     assert.match(result.marker, new RegExp("a".repeat(40)));
-    for (const name of ["ai-output.json", "ai-request.primary.json", "ai-response.primary.json", "classification.json", "pr.json", "pr.diff", "pr-files.json", "review-corpus.md", "review-body.md", "verdict.txt"]) assert.ok(existsSync(join(f.runDir, name)), name);
+    // One conversation: the loop's own stop carried the verdict, so the reuse
+    // seam skips the standard review request and never writes
+    // ai-request.primary.json — the response artifact in this list is the
+    // provenance the reuse re-parses.
+    for (const name of ["ai-output.json", "ai-response.primary.json", "classification.json", "pr.json", "pr.diff", "pr-files.json", "review-corpus.md", "review-body.md", "verdict.txt"]) assert.ok(existsSync(join(f.runDir, name)), name);
+    assert.ok(!existsSync(join(f.runDir, "ai-request.primary.json")), "the reuse seam must skip the standard review request");
     const provenance = readFileSync(join(f.runDir, "review-request.json"), "utf8");
     assert.match(provenance, /"trigger_reason": "manual"/);
     assert.match(provenance, /"force_rereview": false/);
@@ -691,7 +696,15 @@ test("the env adapter and engine produce identical structured results", async ()
     assert.equal(adapterResult.outputs.verdict, "approve");
     assert.equal(engineResult.outputs.reviewResult, "clean");
     assert.equal(adapterResult.outputs.reviewResult, "clean");
-    assert.deepEqual(engineResult.outputs, adapterResult.outputs, "the engine and adapter outputs are identical");
+    // One conversation: the engine path's verdict came from the native loop,
+    // so its harness usage publishes a cache-hit ratio. The adapter path is
+    // fork-gated in this fixture and skips the loop, so it reports "-" (no
+    // harness usage). Every other structured output stays identical.
+    const { cacheHitRatio: engineRatio, ...engineRest } = engineResult.outputs;
+    const { cacheHitRatio: adapterRatio, ...adapterRest } = adapterResult.outputs;
+    assert.deepEqual(engineRest, adapterRest, "the engine and adapter outputs are identical");
+    assert.equal(engineRatio, "0", "the engine path reports the loop's own cache-hit ratio");
+    assert.equal(adapterRatio, "-", "the loop-skipping adapter path reports no harness usage");
     // #1381: the candidates artifact is HARNESS-authored, and the two paths
     // legitimately differ on it — the adapter path derives fork-ness
     // fail-closed from the PR object (no head-repo identity in this mock), so
@@ -705,8 +718,12 @@ test("the env adapter and engine produce identical structured results", async ()
     // symmetric.
     const harnessAuthored = (name: string): boolean =>
       name === "review-obligations-candidates.json" || name === "requirement-trace-plan-candidates.json";
-    const engineNames = [...engineResult.artifacts.keys()].filter((name) => !harnessAuthored(name)).sort();
-    const adapterNames = [...adapterResult.artifacts.keys()].filter((name) => !harnessAuthored(name)).sort();
+    const standardRequest = "ai-request.primary.json";
+    assert.equal(engineResult.artifacts.has(standardRequest), false, "the engine reused the loop verdict");
+    assert.equal(adapterResult.artifacts.has(standardRequest), true, "the fork-gated adapter used the corpus reviewer");
+    const sharedArtifact = (name: string): boolean => !harnessAuthored(name) && name !== standardRequest;
+    const engineNames = [...engineResult.artifacts.keys()].filter(sharedArtifact).sort();
+    const adapterNames = [...adapterResult.artifacts.keys()].filter(sharedArtifact).sort();
     assert.deepEqual(engineNames, adapterNames);
     const obligationsCount = (names: string[]): number => names.filter((name) => name === "review-obligations.json").length;
     assert.equal(obligationsCount([...engineResult.artifacts.keys()]), obligationsCount([...adapterResult.artifacts.keys()]));

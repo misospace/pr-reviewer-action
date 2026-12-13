@@ -899,10 +899,19 @@ test("#1598: the fallback loop rides the fallback lane's stream setting and reas
     res.statusCode = 429;
     res.end(MINIMAX_429_BODY);
   });
-  const fallback = await startMockServer((req, _body, res) => {
+  const fallback = await startMockServer((req, body, res) => {
+    const payload = JSON.parse(String(body)) as { tools?: unknown[] };
+    if (Array.isArray(payload.tools) && payload.tools.length > 0) {
+      // The loop's stop reply stays prose, NOT a verdict: this test is about the
+      // lane's stream/effort reaching both the loop and the corpus review, so
+      // the review call must still run (a verdict here would end the loop and
+      // skip it).
+      sseResponse(openAiStreamChunks("evidence gathered"))(req, body, res);
+      return;
+    }
     // The streamed body must still carry the verdict JSON contract, so the
     // fallback review (loop degraded → corpus review) parses.
-    sseResponse(openAiStreamChunks(JSON.stringify(baseVerdict({ review_markdown: "FALLBACK-STREAM-1598.\n" }))))(req, _body, res);
+    sseResponse(openAiStreamChunks(JSON.stringify(baseVerdict({ review_markdown: "FALLBACK-STREAM-1598.\n" }))))(req, body, res);
   });
   const { runDir, cleanup } = withRunDir();
   try {

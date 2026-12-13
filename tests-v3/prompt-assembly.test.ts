@@ -708,27 +708,35 @@ test("#1800: the default prompt reconciles discovered counterexamples against th
   });
 });
 
-test("#1974: native-loop planning settles prior findings, then falsifies acceptance criteria, with no call quota", () => {
-  // Same reviewer, same budget: the preamble reorders priorities inside the
-  // existing loop (#1974, on top of #1800). Required evidence still comes
-  // first (#1379/#1381); prior-review findings are then settled against the
-  // current head BEFORE acceptance-criteria falsification; and the stopping
-  // rule must not turn into a minimum tool-call count.
-  assert.match(TOOL_USE_PREAMBLE, /Once any required evidence is gathered, spend calls in this order/);
-  assert.match(TOOL_USE_PREAMBLE, /first settle the material or potentially material prior-review findings the context carries/);
+test("#1974: the reviewer settles prior findings, then falsifies acceptance criteria, with no call quota", () => {
+  // Same reviewer, same budget: the tool preamble orders priorities inside
+  // the existing loop (#1974, on top of #1800). Required upstream evidence
+  // still comes first (#1379/#1381); prior-review findings are settled
+  // against the current head BEFORE acceptance-criteria falsification; the
+  // stopping rule never turns into a minimum tool-call count, and the
+  // reviewer owns its verdict instead of handing evidence to a later turn.
+  assert.match(TOOL_USE_PREAMBLE, /Then spend calls in this order: first settle the material or potentially material prior-review findings/);
   assert.match(TOOL_USE_PREAMBLE, /an unresolved review thread, a resolved prior-finding lead, or an outstanding human change request/);
   assert.match(TOOL_USE_PREAMBLE, /re-evaluating their severity from the code you can show instead of inheriting the earlier verdict/);
   assert.match(TOOL_USE_PREAMBLE, /never letting an unrelated clean delta erase a defect that is still reachable/);
-  assert.match(TOOL_USE_PREAMBLE, /falsify the change against the linked acceptance criteria and the merge-critical assumptions/);
+  assert.match(TOOL_USE_PREAMBLE, /next try to falsify the change against the linked acceptance criteria and the merge-critical assumptions/);
   assert.match(TOOL_USE_PREAMBLE, /before more happy-path confirmation/);
-  assert.match(TOOL_USE_PREAMBLE, /then investigate other material risks/);
-  assert.match(TOOL_USE_PREAMBLE, /no supported blocker or material unknown remains; there is no minimum call count/);
-  // The investigation order is prior findings -> acceptance falsification -> other risks.
+  assert.match(TOOL_USE_PREAMBLE, /then investigate other material risks\./);
+  assert.match(TOOL_USE_PREAMBLE, /there is no minimum call count/);
+  const evidence = TOOL_USE_PREAMBLE.indexOf("upstream verification");
   const prior = TOOL_USE_PREAMBLE.indexOf("settle the material or potentially material prior-review findings");
   const falsify = TOOL_USE_PREAMBLE.indexOf("falsify the change against the linked acceptance criteria");
   const other = TOOL_USE_PREAMBLE.indexOf("investigate other material risks");
-  assert.ok(prior >= 0 && prior < falsify && falsify < other);
-  assert.ok(TOOL_USE_PREAMBLE.indexOf("merge-critical") < TOOL_USE_PREAMBLE.indexOf("you will then be asked to produce the final review verdict"));
+  const stop = TOOL_USE_PREAMBLE.indexOf("Stop investigating when further evidence is unlikely to change your recommendation");
+  assert.ok(evidence >= 0 && evidence < prior && prior < falsify && falsify < other && other < stop);
+  // The verdict is the reviewer's own terminal reply — never something a
+  // later turn asks for, and never a plain-text evidence summary.
+  assert.match(TOOL_USE_PREAMBLE, /issue it as soon as the evidence supports it, on any turn/);
+  assert.match(TOOL_USE_PREAMBLE, /A reply that also requests tool calls is not a verdict/);
+  assert.doesNotMatch(TOOL_USE_PREAMBLE, /you will then be asked|short plain-text summary|evidence gatherer/i);
+  // The verdict-choice policy is stated once, by the shared rule in the
+  // system prompt; the preamble adds only how to investigate.
+  assert.equal(TOOL_USE_PREAMBLE.includes("request_changes"), false);
 });
 
 test("#1800: author residual claims need verification and unverified allegations stay unresolved questions", () => {

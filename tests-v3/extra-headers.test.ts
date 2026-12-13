@@ -747,13 +747,17 @@ test("#1094 REPRO: the NATIVE-LOOP success path persists a PROJECTION — a gate
     }
   }
 
-  // The run still reviewed, through the reuse fast path: the harness verdict
-  // was accepted and the separate review call was skipped (3 model requests —
-  // loop turn, the model's own stop, closing verdict turn).
-  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string };
+  // The run still reviewed, through the reuse fast path: the harness accepted
+  // the loop's own verdict-bearing stop, so no closing turn ran and the
+  // separate review call was skipped (2 model requests — the loop turn, then
+  // the stop that IS the verdict).
+  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string; native_loop_verdict_transport?: string };
   assert.equal(harness.native_loop_verdict_produced, true);
   assert.equal(harness.native_loop_verdict_status, "accepted");
-  assert.equal(requests, 3, "the separate review call must be skipped by the reuse path");
+  // One conversation: the loop's own text-only reply carried the verdict, so the
+  // harness accepted it without a closing turn.
+  assert.equal(harness.native_loop_verdict_transport, "natural", "the accepted verdict must be the loop's own terminal reply");
+  assert.equal(requests, 2, "the separate review call must be skipped by the reuse path");
   assert.equal(run.output.verdict, "approve");
   // The persisted artifact is the projection: the gateway metadata is GONE.
   const persisted = JSON.parse(run.response) as Record<string, unknown>;
@@ -808,12 +812,14 @@ test("#1094: a canary in IGNORED content-part metadata of an OpenAI-style conten
   }, { IS_FORK_PR: "false" });
 
   // The verdict still reused/parsed: the harness accepted it and the reuse
-  // fast path skipped the separate review call (3 model requests).
-  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string };
+  // fast path skipped the separate review call (2 model requests).
+  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string; native_loop_verdict_transport?: string };
   assert.equal(harness.native_loop_verdict_produced, true);
   assert.equal(harness.native_loop_verdict_status, "accepted");
-  // Loop turn, the model's own stop, closing verdict; the separate review call is skipped by the reuse path.
-  assert.equal(requests, 3, "the separate review call must be skipped by the reuse path");
+  // One conversation: the loop's own text-only reply carried the verdict, so the
+  // harness accepted it without a closing turn; the separate review call is skipped.
+  assert.equal(harness.native_loop_verdict_transport, "natural", "the accepted verdict must be the loop's own terminal reply");
+  assert.equal(requests, 2, "the separate review call must be skipped by the reuse path");
   assert.equal(run.output.verdict, "approve");
 
   // The canary appears in NO persisted artifact, the summary, or the logs.
@@ -870,11 +876,13 @@ test("#1094: a canary in IGNORED content-part metadata of an Anthropic top-level
     "tool-mode": "native_loop",
   }, { IS_FORK_PR: "false" });
 
-  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string };
+  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string; native_loop_verdict_transport?: string };
   assert.equal(harness.native_loop_verdict_produced, true);
   assert.equal(harness.native_loop_verdict_status, "accepted");
-  // Loop turn, the model's own stop, closing verdict; the separate review call is skipped by the reuse path.
-  assert.equal(requests, 3, "the separate review call must be skipped by the reuse path");
+  // One conversation: the loop's own text-only reply carried the verdict, so the
+  // harness accepted it without a closing turn; the separate review call is skipped.
+  assert.equal(harness.native_loop_verdict_transport, "natural", "the accepted verdict must be the loop's own terminal reply");
+  assert.equal(requests, 2, "the separate review call must be skipped by the reuse path");
   assert.equal(run.output.verdict, "approve");
 
   for (const [label, surface] of [["artifacts", run.artifacts], ["summary", run.summary], ["errorLog", run.errorLog.join("\n")], ["response", run.response]] as const) {
@@ -923,11 +931,13 @@ test("#1094: a canary echoed as a USAGE KEY reaches no artifact (the envelope dr
     "tool-mode": "native_loop",
   }, { IS_FORK_PR: "false" });
 
-  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string };
+  const harness = JSON.parse(run.files["tool-harness.json"] ?? "{}") as { native_loop_verdict_produced?: boolean; native_loop_verdict_status?: string; native_loop_verdict_transport?: string };
   assert.equal(harness.native_loop_verdict_produced, true);
   assert.equal(harness.native_loop_verdict_status, "accepted");
-  // Loop turn, the model's own stop, closing verdict; the separate review call is skipped by the reuse path.
-  assert.equal(requests, 3, "the separate review call must be skipped by the reuse path");
+  // One conversation: the loop's own text-only reply carried the verdict, so the
+  // harness accepted it without a closing turn; the separate review call is skipped.
+  assert.equal(harness.native_loop_verdict_transport, "natural", "the accepted verdict must be the loop's own terminal reply");
+  assert.equal(requests, 2, "the separate review call must be skipped by the reuse path");
   assert.equal(run.output.verdict, "approve");
 
   for (const [label, surface] of [["artifacts", run.artifacts], ["summary", run.summary], ["errorLog", run.errorLog.join("\n")], ["response", run.response]] as const) {

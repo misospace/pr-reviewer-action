@@ -23,6 +23,7 @@ function outcome(overrides: Partial<LoopOutcome> = {}): LoopOutcome {
     toolCallsDeduplicated: 0,
     stopReason: STOP_BUDGET,
     finalText: "",
+    finalResponse: null,
     degraded: false,
     error: "",
     requestsRemaining: 0,
