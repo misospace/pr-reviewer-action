@@ -39,10 +39,11 @@ require_text() { # <description> <needle> <file>
 # A required heading that must sit OUTSIDE any HTML comment: strip `<!-- -->`
 # spans (inline and block) before matching, so commenting the contract out can
 # never fake the element. Same "comments never pass" rule as every check below.
+# Consume all awk output so a match cannot cause SIGPIPE under pipefail.
 require_heading() { # <description> <heading-regex> <file>
   if [ -f "$3" ] \
     && awk '{ b=$0; o=""; while(1){ if(c){ p=index(b,"-->"); if(!p){b="";break} b=substr(b,p+3); c=0 } else { p=index(b,"<!--"); if(!p){o=o b;break} o=o substr(b,1,p-1); b=substr(b,p+4); c=1 } } print o }' "$3" \
-    | grep -Eq "$2"; then ok "$1"; else fail "$1"; fi
+    | grep -E "$2" >/dev/null; then ok "$1"; else fail "$1"; fi
 }
 
 # (a) Source provenance, landed in #1910, is a hard requirement.

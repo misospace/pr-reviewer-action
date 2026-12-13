@@ -64,9 +64,20 @@ function makeFixture(): string {
 }
 
 test("the verify-agpl gate passes on the current repository tree", () => {
-  const { status, stdout } = runGate(ROOT);
-  assert.equal(status, 0, `gate must pass on the tree:\n${stdout}`);
+  const { status, stdout, output } = runGate(ROOT);
+  assert.equal(status, 0, `gate must pass on the tree:\n${output}`);
   assert.match(stdout, /AGPL compliance check passed/);
+});
+
+test("the provenance check drains a long document after an early heading match", () => {
+  const dir = makeFixture();
+  try {
+    writeFileSync(join(dir, "docs", "licensing.md"), "## Release provenance\n" + "Provenance detail.\n".repeat(65_536));
+    const { status, output } = runGate(dir);
+    assert.equal(status, 0, output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the gate fails closed when a hard-required notice file is removed", () => {
