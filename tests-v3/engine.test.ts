@@ -1805,9 +1805,8 @@ function lodashSnapshotCommits(dir: string): { base: string; head: string } {
 /** Scripted native-loop model endpoint: loop turn 1 executes a read (the
  * scoped dependency plan's lead-claim window admits the lockfile-targeted
  * read and refuses further untargeted reads — one executed call is the
- * surface this fixture needs), loop turn 2 stops, then the verdict turn
- * carries the dispositions. */
-function citationLoopHandler(dispositions: unknown[]) {
+ * surface this fixture needs). Turn 2 returns the verdict or forces closing recovery. */
+function citationLoopHandler(dispositions: unknown[], natural: boolean) {
   let loopTurns = 0;
   return (_req: unknown, body: string, res: { setHeader: (k: string, v: string) => void; end: (b: string) => void }) => {
     res.setHeader("Content-Type", "application/json");
@@ -1819,8 +1818,10 @@ function citationLoopHandler(dispositions: unknown[]) {
         res.end(JSON.stringify({ id: "c0", object: "chat.completion", model: "x", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "read_file", arguments: '{"path":"package-lock.json"}' } }] } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
         return;
       }
-      res.end(JSON.stringify({ id: "c2", object: "chat.completion", model: "x", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "evidence gathered" } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
-      return;
+      if (!natural) {
+        res.end(JSON.stringify({ id: "c2", object: "chat.completion", model: "x", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "evidence gathered" } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+        return;
+      }
     }
     res.end(JSON.stringify({ id: "c3", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
       verdict: "approve", review_markdown: "Recommendation: Approve\n5/5 verified with evidence — all checks pass.\n", smart_review_requested: false, smart_review_reason: null, findings: [], requirement_coverage: null,
@@ -1828,14 +1829,14 @@ function citationLoopHandler(dispositions: unknown[]) {
     }) }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 } }));
   };
 }
-async function citationRun(dispositions: unknown[]): Promise<{
+async function citationRun(dispositions: unknown[], natural = false): Promise<{
   result: Awaited<ReturnType<typeof runReview>>;
   runDir: string;
   serverRequests: Array<{ body?: string }>;
   cleanup: () => void;
   close: () => Promise<void>;
 }> {
-  const server = await startMockServer(citationLoopHandler(dispositions));
+  const server = await startMockServer(citationLoopHandler(dispositions, natural));
   const root = mkdtempSync(join(tmpdir(), "v3-engine-citation-"));
   writeFileSync(join(root, "package-lock.json"), '{\n  "lodash": "4.5.6"\n}\n');
   gitInit(root);
@@ -1881,12 +1882,17 @@ test("#1657: the engine validates must_check satisfactions against the run's own
     // (d) satisfied citing another NONEXISTENT call id.
     { check: CITATION_CHECKS[3], status: "satisfied", rationale: "the release delta was inspected as call-99" },
     // (e) no disposition for the fifth check.
-  ]);
+  ], true);
   try {
     // The loop executed exactly the one scripted read — the trace the gate
     // folds from (the scoped dependency plan's enforced window refused the
     // untargeted follow-up reads, which is exactly why no call-2 exists).
-    const harness = JSON.parse(readFileSync(join(run.runDir, "tool-harness.json"), "utf8")) as { tool_calls?: Array<{ status?: string }> };
+    const harness = JSON.parse(readFileSync(join(run.runDir, "tool-harness.json"), "utf8")) as {
+      tool_calls?: Array<{ status?: string }>;
+      native_loop_verdict_transport?: string;
+    };
+    assert.equal(harness.native_loop_verdict_transport, "natural");
+    assert.equal(run.serverRequests.length, 2);
     assert.deepEqual((harness.tool_calls ?? []).map((call) => call.status), ["ok"]);
     // (a) the review prompt folds ok; (b)-(d) the objective rows fail
     // closed with their reason codes (receipt-absent — no acquisition the
@@ -2153,8 +2159,6 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
           ] } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
           return;
         }
-        res.end(JSON.stringify({ id: "c2", object: "chat.completion", model: "x", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "evidence gathered" } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
-        return;
       }
       res.end(JSON.stringify({ id: "c3", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
         verdict: scenario === "defect" ? "request_changes" : "approve", review_markdown: "Reviewed dependency compatibility.\n", smart_review_requested: false, smart_review_reason: null, findings: scenario === "defect" ? [{ severity: "major", category: "bug", path: "package-lock.json", line: null, message: "The updated dependency breaks a required compatibility contract." }] : [], requirement_coverage: null,
@@ -2186,6 +2190,8 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
         "tool-allowed-gh-api-repos": "*",
         "allowed-source-hosts": "registry.npmjs.org",
         "search-url": `${server.url}/search`,
+        // Give the complete fixture corpus room on the first turn.
+        "primary-model-context-tokens": "1000000",
         "ci-status-check": "true", "approve-forks": "true", "publish-mode": "review_verdict",
       },
       // #1748 TEST SEAM: serve the registry document to web_fetch and pass
@@ -2238,7 +2244,11 @@ test("#1726: the fully evidenced positive case reaches native APPROVE end to end
   const run = await fullyEvidencedRun(fixtureName, slug, oldVersion, newVersion, lateCi);
   try {
     // One round, three attributed upstream acquisitions.
-    const harness = JSON.parse(readFileSync(join(run.runDir, "tool-harness.json"), "utf8")) as { tool_calls?: Array<{ tool?: string; status?: string }> };
+    const harness = JSON.parse(readFileSync(join(run.runDir, "tool-harness.json"), "utf8")) as {
+      tool_calls?: Array<{ tool?: string; status?: string }>;
+      native_loop_verdict_transport?: string;
+    };
+    assert.equal(harness.native_loop_verdict_transport, "natural");
     assert.deepEqual((harness.tool_calls ?? []).map((call) => `${call.tool}:${call.status}`), [
       "web_fetch:ok", "gh_api:ok", "web_search:ok",
     ]);
