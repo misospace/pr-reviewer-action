@@ -1,10 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 import { buildDiagnostics, DIAGNOSTICS_SCHEMA, OTHER, PublicPaths } from "../scripts/export-review-diagnostics.js";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const TRACKED = ["src/tools/loop.ts", "src/model/conversation.ts", "docs/guide.md", "README.md"];
+
+// Derived from the contract's review-route description: the exporter's route vocabulary must not silently diverge from it.
+const CONTRACT_ROUTES: string[] = (() => {
+  const contract = parse(readFileSync("contracts/action-v3.yml", "utf8")) as {
+    outputs: { id: string; description: string }[];
+  };
+  const reviewRoute = contract.outputs.find((output) => output.id === "review-route");
+  assert.ok(reviewRoute !== undefined, "the contract must declare the review-route output");
+  return [...reviewRoute.description.matchAll(/'([a-z_]+)'/g)]
+    .map((match) => match[1])
+    .filter((value): value is string => value !== undefined);
+})();
 
 // Synthetic values assembled at run time. The OPAQUE ones have no prefix or
 // shape a pattern-based redactor could recognize; the SLUG ones are valid
@@ -160,7 +174,8 @@ test("the trace carries the ordered investigation: calls, verified read paths an
 });
 
 test("the review-route output accepts every contract route value, escalated included", () => {
-  for (const route of ["legacy", "primary", "smart", "escalated"]) {
+  assert.ok(CONTRACT_ROUTES.includes("escalated"), "the contract must carry the escalated route");
+  for (const route of CONTRACT_ROUTES) {
     const trace = buildDiagnostics(runDir(), {
       ...CONTEXT, outputs: { ...CONTEXT.outputs, review_route: route },
     }) as any;
