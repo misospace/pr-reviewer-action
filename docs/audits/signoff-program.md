@@ -284,3 +284,12 @@ CI evidence root causes it found: the ENOENT was a fixture bug (nested directory
 Decision overriding its fix: waiting up to `CI_TIMEOUT_SEC` whenever any check is pending breaks the contract that ordinary CI is optional evidence. With a declared leg unsettled, wait to the CI deadline. With nothing declared, take one extra observation of at most one poll interval after the loop, so a check already turning red is seen, then certify; record the settled final in every case and never record a clean state for pending or unknown.
 
 Lesson for delegation: a package sent to a running session joins that run and the session may misattribute it. Name the owner explicitly in every follow-up.
+
+### 14:50 adversarial review
+
+The QFN review of the new trust seams verified the main chains correct (no transport-level retry for the in-band kind, cancellation never falls back, recovery is one-shot under the shared budget and deadline, no provider error body enters the conversation, the publish gate refuses missing, malformed, foreign-head and policy-conflicting records). It found eight issues; decisions:
+
+- Accepted and assigned: terminal classification by model phrases only for `http_status` (a gateway can echo PR text inside a 2xx error envelope and latch a lane); falsy `error` keys are not errors in the stream attempt classifier; tool call id, name and arguments are masked on replay through the loop's `sanitizeReplayText` instead of on the response, with lane secrets shorter than 8 characters skipped so a short key cannot destroy every tool call; a review clears `final-disposition.json`, `pr.diff`, `pr-files.json` and the outcomes ledger at start so a reused run directory cannot publish the previous run's approval at the same head; the disposition and diff reads in `src/run/entrypoints.ts` use the bounded no-follow reader; the unused `finalDispositionRefused` field is dropped.
+- Declined as out of scope: the tier-layer retry in `src/model/call.ts` and the diagnostic branch in `src/gates/specialist-transport.ts`. Both sit in legacy code scheduled for deletion.
+
+Slots at 14:50: Qwen4-35B two of two (deletion plus CI wait correction; review fixes), QFN free.
