@@ -205,6 +205,26 @@ test("token-shaped fields accept only their closed vocabulary", () => {
   assert.deepEqual(trace.obligations[1], { id: OTHER, source: OTHER, status: OTHER });
 });
 
+test("every published verdict and verdict_source value round-trips unchanged", () => {
+  // The full published output contract (contracts/action-v3.yml): a real
+  // abstention, finding override or carry-forward must never collapse to "other".
+  const verdicts = ["approve", "request_changes", "incomplete"];
+  const verdictSources = ["model", "findings", "enforcement", "carry_forward"];
+  for (const verdict of verdicts) {
+    for (const verdict_source of verdictSources) {
+      const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { ...CONTEXT.outputs, verdict, verdict_source } }) as any;
+      assert.equal(trace.outputs.verdict, verdict);
+      assert.equal(trace.outputs.verdict_source, verdict_source);
+    }
+  }
+  // Values the runtime never emits stay collapsed.
+  for (const value of ["issues", "policy", "carried", "notice", SLUG_A]) {
+    const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { ...CONTEXT.outputs, verdict: value, verdict_source: value } }) as any;
+    assert.equal(trace.outputs.verdict, OTHER, value);
+    assert.equal(trace.outputs.verdict_source, OTHER, value);
+  }
+});
+
 test("identity is built from exact shapes and configured values, never echoed", () => {
   const trace = buildDiagnostics(runDir({
     "pr-object.json": JSON.stringify({ head: { sha: `${HEAD}\n${OPAQUE_KEY}` }, base: { sha: "main" } }),

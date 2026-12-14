@@ -101,9 +101,21 @@ const CONTRACT_REASONS = vocabulary("not-discharged");
 const API_FORMATS = vocabulary("openai", "anthropic");
 const COMMANDS = vocabulary("git_status_short", "git_diff_stat", "git_diff_name_only");
 
+// The step-output `verdict` is the runtime `VerdictValue` (empty when the run produced none).
+const VERDICT_OUTPUT_VALUES = ["approve", "request_changes", "incomplete"] as const;
+// Drift guard: the tuple must equal `VerdictValue` exactly, in both directions.
+const _verdictOutputMatchesRuntime: [import("../src/model/types.js").VerdictValue] extends [(typeof VERDICT_OUTPUT_VALUES)[number]]
+  ? [(typeof VERDICT_OUTPUT_VALUES)[number]] extends [import("../src/model/types.js").VerdictValue] ? true : never
+  : never = true;
+
+// Every provenance the runtime writes to `verdict_source`: the verdict-policy
+// pass ("model" | "findings" | "enforcement") and the unchanged-diff skip
+// ("carry_forward"). Matches the published output contract.
+const VERDICT_SOURCE_OUTPUT_VALUES = ["model", "findings", "enforcement", "carry_forward"] as const;
+
 const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
-  verdict: vocabulary("approve", "request_changes"),
-  verdict_source: vocabulary("model", "policy", "carried", "notice"),
+  verdict: vocabulary(VERDICT_OUTPUT_VALUES),
+  verdict_source: vocabulary(VERDICT_SOURCE_OUTPUT_VALUES),
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),
