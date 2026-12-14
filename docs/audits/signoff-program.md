@@ -258,3 +258,11 @@ Engine suite run with a per-test timeout (compile 12:25) stopped by the coordina
 These go to the evidence session on the first free Qwen4-35B slot. The deletion package (the knob map, steps 1 to 6) launched on the transport session, which now owns legacy deletion. A fresh QFN session triages the 94 failing publication test names from a plain list, verdicts from names only.
 
 Slots at 13:30: Qwen4-35B two of two (publication test type and "detaches" fixes; legacy deletion), QFN one of one (publication triage).
+
+### 13:50
+
+The publication migration session finished its fixes. Its three type errors in `tests-v3/publish.test.ts` were fixture typing: the helper's verdict parameter now follows the production input type, and the hostile-verdict fixture arrays are literal unions. The still-failing engine test "a completed run detaches from the caller's signal" was a real production leak, now fixed in `src/runtime/subprocess.ts`: each git subprocess left an abort listener attached to the caller's signal after a clean exit; `settle()` now detaches it. Uncompiled until the next coordinator run.
+
+The three CI evidence failures and the engine suite hang went to the session that owns the engine evidence path. That session is the one already running legacy deletion, so the two packages run in one session: dead-helper deletion in the lower half of `src/engine/review.ts`, CI evidence fixes in the active path and `tests-v3/signoff-engine.test.ts`. Open question it must answer: whether the trusted CI test-job config is read from the base commit or from an unverified working-tree path.
+
+Slots at 13:50: Qwen4-35B one of two in use (deletion plus CI evidence fixes), QFN one of one (publication triage).
