@@ -1,0 +1,242 @@
+# Signoff architecture replacement
+
+The goal is one authoritative reviewer with a bounded tool loop and one deterministic publication boundary. Replace machinery that does not protect a necessary behavior. This file tracks the work across sessions. The program uses issues #1563 and #1636 as the existing reliability trackers. Read both for their organic evidence requirements. Keep both open.
+
+## Baseline and worktrees
+
+- Runtime baseline: `main` at `e4fc0784`. Preliminary comparison: `single-agent-review` at `8cc1193a`, PR #1985. The branch adds 905 lines and removes 452 across production and `tests-v3` combined. Do not treat it as the implementation base.
+- Main has 399 tracked runtime source files and 170,865 physical lines under `src/`, excluding generated TypeScript and fixtures. The preliminary comparison retains 399 files and adds 58 net lines (319 added, 261 removed). Main has 283 measured source files under `tests-v3/` and 217,213 lines, excluding fixtures. The comparison adds one file and 395 net lines. These file counts are not test case counts.
+- The action contract starts with 182 inputs and 28 outputs. Its `removed` section contains 15 historical keys.
+- Historical runs `49005302644`, `48906181706`, and `49175324790` each retain a small diagnostics artifact. The diagnostics alone do not establish complete serialized prompt contents or wire parity.
+- Coordinator checkout: `/Users/joryirving/git/pr-reviewer-action`. Preserve existing untracked `.test-build-me/`, `docs/audits/configuration-and-simplification-audit.md`, and `docs/audits/v3-security-trust-boundaries.md`.
+- Worktrees are under `/Users/joryirving/orca/workspaces/pr-reviewer-action/`. The isolated integration worktree is `signoff-runtime` on `signoff/runtime`, based on `e4fc0784`.
+- Shared engines: `litellm/qwen4-35b` routes to Strata, configured for four concurrent requests. `litellm/qwen3.8-flash-next` is Gufo. Gufo reported processing plus deferred requests. Do not reserve or preempt either engine. Check occupancy before each new dispatch.
+- Orca created worktrees but rejected explicit model selection for `opencode2`. Native OpenCode subagents provide completion events with explicit models. Paseo Progress reports an unavailable plugin or service, and `paseo` is absent from PATH. Use this file for durable status. No changes to infrastructure.
+- PR #1985 is open and its author is `joryirving`. Do not submit a native review on it or on any PR by that author. Read existing reviews and diagnostics only.
+
+## Ownership and status
+
+| Audit | Worktree and branch suffix after `signoff/` | Report | Native session | Status |
+|---|---|---|---|---|
+| A/B semantics and enforcement | `signoff-semantics`, `audit-semantics` | `signoff-semantics.md` | `ses_d8dc5ae34ffeIjNiFv0zjwia7Z` | Report received; dispositions subject to cutover decisions |
+| C/D context and loop | `signoff-context`, `audit-context` | `signoff-context-loop.md` | `ses_d8dc57ec5ffeER1IvTAKNi9RCh` | Report and offline measurement fixture received |
+| Natural review loop | `signoff-runtime`, `runtime` | `src/tools/review-loop.ts` and focused tests | `ses_d8d6e86c1ffeHUKeuom8qe6pIq` | 41 focused tests passed. The loop shares one repair allowance across parsing and boundary rejection. |
+| Shared engine cutover | `signoff-runtime`, `runtime` | `src/engine/review.ts`, `src/run/stages.ts`, and engine tests | `ses_d8d6e86c1ffeHUKeuom8qe6pIq` | Initial production wiring compiled and passed all 10 engine tests. Strata is extending shared source binding and exact-head citations. |
+| Objective and prior evidence | `signoff-runtime`, `runtime` | `src/disposition/signoff-evidence.ts` and focused tests | `ses_d8d269c91ffefFmmE3SbrXjuRt` | Strata is tracing trusted inputs and implementing their projection. |
+| Action contract cleanup | `signoff-runtime`, `runtime` | contract, configuration, and documented consumers | `ses_d8d2066b2ffeyZJYguFZ4PXFp5` | Gufo is removing eligible routing configuration and mapping remaining callers. |
+| E providers and matched qualification | `signoff-provider`, `audit-provider` | `signoff-provider.md` | `ses_d8dc57ec4ffebZpZYSPxBKONaK` | Report received; offline capture pending |
+| Deterministic decision boundary | `signoff-runtime`, `runtime` | `src/disposition/review-boundary.ts` and targeted tests | `ses_d8d6da91fffe17XsIX5indTToF` | Typecheck and 29 focused tests passed; production wiring pending |
+| Concurrent CI observation | `signoff-runtime`, `runtime` | `src/gates/ci-observation.ts` and focused tests | `ses_d8d269c91ffefFmmE3SbrXjuRt` | Test compilation and 20 focused tests passed. Engine wiring pending. |
+| Immutable review snapshot | `signoff-runtime`, `runtime` | `src/acquisition/review-snapshot.ts` and focused tests | `ses_d8d2066b2ffeyZJYguFZ4PXFp5` | 13 snapshot tests and 40 worker tests passed. The worker now supplies the pinned commit identities. Privileged action reads still lack exact-head proof. |
+| F/H operations and configuration | `signoff-operations`, `audit-operations` | `signoff-operations-config.md` | `ses_d8d269c91ffefFmmE3SbrXjuRt` | Queue, checkpoint, reuse, and contract inventory incorporated. The report lists remaining evidence gaps. |
+| G historical regressions | `signoff-history`, `audit-history` | `signoff-history.md` | `ses_d8d894f62ffeKCpzYCnlbJACol` | Report received and copied to coordinator checkout |
+| Exact-head publication implementation | `signoff-publication`, `publication` | Publisher and targeted tests | `ses_d8d894f65ffeq6VBmFQn44fiBc` | 312 targeted tests passed; patch applied to `signoff-runtime` |
+
+Each audit owns its named report under `docs/audits/` in its worktree. Task files beside this document hold the full scope. Reports must cite production callers and evidence. The coordinator owns the integration contract and collects results before marking a disposition final.
+
+The coordinator checkout holds `signoff-semantics.md`, `signoff-context-loop.md`, `signoff-provider.md`, `signoff-operations-config.md`, and `signoff-history.md`. The originals remain in their isolated worktrees.
+
+The first F/H session (`ses_d8dc57ec3ffeZ1blOLlJXqSu7y`) timed out waiting for response headers and left no draft. At recovery, Strata reported six requests and two waiting. Gufo reported one admitted and none deferred. The recovery worker uses the same isolated worktree and writes its F findings as it goes. Dispatch H after F reports or another lane opens.
+
+The F report maps the CI waiter, publication and credential boundaries, fork workflow, and controller entry points. Configuration classification, queue supersession, checkpoint recovery, reuse, and deployment evidence remain open. Do not infer that the self-hosted path is unused from the lack of deployment evidence. Keep authorization and credential controls outside the semantic deletion boundary.
+
+The shared publisher and controller must change together. `src/controller/forge-capability.ts` currently interprets `native.fellBack` as proof that a write lost its binding. A body-only retry can retain the commit, so that interpretation must not survive the change. The publication worker owns this narrow controller integration and its tests. A reconciled write without verified binding cannot settle a new authoritative publication.
+
+The GitLab adapter currently drops `request.commit_id` and sends its native verdict as a separate request. The shared call alone cannot prove binding. Refuse authoritative events before native side effects if the adapter cannot establish exact-head binding. Preserve a separate advisory surface where supported. Verify what each adapter actually sends with offline tests.
+
+The first patch keeps the commit on a body-only retry for adapters that declare binding support. Two gaps block integration: an undeclared adapter can still retry without the commit, and reconciliation can still accept an unbound landing. The publication worker is removing both paths and updating the mocked regressions. Validate the revised patch in the single local test slot before integrating it.
+
+The revised publication patch built, compiled, and passed 312 targeted tests in `signoff-publication`: `publish`, `publish-gitlab`, `publish-body-bound`, `controller-forge-capability`, and `publication-envelope`. The patch applied to `signoff-runtime` and passed `git diff --check` there. GitLab cannot bind its native verdict through the existing adapter and now refuses authoritative native writes. Full Linux validation remains pending.
+
+In `signoff-runtime`, 313 publication tests and 40 worker tests passed after two more guards. An ambiguous write requires a usable publication identity before a retry. A recovered authoritative review must prove its forge event. The controller now also requires a recorded disposition for native publication. Test compilation and 68 focused controller publication tests passed after that change.
+
+The shared action publication entry point also refuses native verdicts without a recorded disposition. All 91 `entrypoints` tests passed. The low-level publisher still contains scalar reconstruction. Delete it after migrating its remaining callers and fixtures.
+
+The combined local run compiled tests and passed all 528 cases across 11 focused files. It covered publication, worker handoff, the review loop, the verdict boundary, local snapshots, and CI observations. It did not cover the production engine cutover or the full Linux suite.
+
+## Decisions and constraints
+
+1. The reviewer judges materiality and reviews the whole PR. Deterministic code validates identity, provenance, objective gates, and publication authority. Grounding checks establish what evidence existed. They do not prove that a conclusion follows from it.
+2. Keep a finding distinct from an unknown and from an infrastructure failure. Missing optional evidence and exhausted tools do not establish an unknown. An invalid reply has no review authority.
+3. Start CI evidence acquisition alongside investigation. Bind every result to the reviewed head. A fresh, authorized exact-head publication remains mandatory. Independent merge gates do not depend on the review result.
+4. Preserve read-only, bounded tools and fork privilege separation. Do not add shell execution to the reviewer. Judge future executable verification only against an isolated, credential-free evidence service with no publication authority. Do not develop or reproduce exploits.
+5. No live cloud qualification, publication of production reviews, merge, or writes to the tracking issues during the audit. Treat historical performance as observational until the wire settings match.
+
+## Integration decisions to test
+
+The baseline forks the CI waiter early, but `runReviewStages` joins it, refreshes PR metadata, and rebuilds the primary corpus before `runToolHarnessPhase`. The target starts the primary conversation from the initial exact-head snapshot. Ordinary CI status is optional review evidence. If a trusted policy explicitly requires a named check, settle that policy from exact-head facts at the boundary. Do not infer that policy from a job name or require all CI to finish before review. If a head or contract-bearing metadata revision changes during the run, the publisher must not certify the stale snapshot. When authoritative metadata is unavailable, do not reuse an earlier successful verdict.
+
+`submitNativeReview` currently retries a failed commit-bound submission with a plain request that omits `commit_id`. Attestation marks this recovery as unbound, but the platform can still receive the native `APPROVE`. A retry without inline comments must preserve the commit binding. If the platform cannot bind an authoritative event, withhold the event. Keep the ambiguous-write check before any second write. Test a commit-bound write failure, a head change between attempts, and a lost response to a write that landed. Check whether platform adapters also discard binding.
+
+Old findings enter as evidence to recheck, not as permission to publish a verdict for the old head. Current-head evidence that a material defect persists must survive unrelated clean changes. A grounded fix or a reasoned dispute can settle the concern. The review loop can inspect current code directly. The boundary must validate artifact identity and evidence provenance, not re-derive semantic conclusions from isolated citations. Disputed cases and the behavior for unavailable authoritative records remain subject to the history and enforcement reports.
+
+## Validation so far
+
+Run at most one local npm, build, typecheck, install, or test job at a time across all Signoff worktrees. The coordinator assigns the slot. Workers need that assignment before they start local validation. Prefer targeted tests and use Linux CI for the full suite.
+
+In `signoff-runtime` at unchanged `e4fc0784`, `npm ci --offline --ignore-scripts` and `npm run typecheck` passed on macOS. `npm run build && ./node_modules/.bin/tsc -p tsconfig.test.json && node --test .test-build/tests-v3/publish.test.js` passed all 197 publication tests. Some of those tests explicitly require the known unbound retry. A passing baseline therefore does not establish the desired invariant. No runtime changes or live qualification have been made. Linux CI remains the authority for the full suite.
+
+The existing final-disposition, CI wait, linked-issue fork boundary, and transport timing tests also passed in this baseline build. No full-suite run was started.
+
+The exact-head publication implementation brief is `signoff-publication-task.md`. Its worktree is `signoff-publication` on `signoff/publication`. It can run in parallel with review-engine design once a local lane is available. It owns publication files only, and the coordinator will integrate it with the final review contract. The current design draft is `signoff-review-contract.md`.
+
+The CI cutover brief is `signoff-ci-task.md`. Its engine ownership depends on the context and enforcement reports. Do not start it in parallel with another writer to `src/engine/review.ts`.
+
+The CI observation seam starts one poll loop per reviewed head. It rejects a response after the polling deadline. Its focused tests do not exercise `runReviewEngine`. The engine cutover must distinguish required check identities from observations and show that the first model request starts before CI completes. The existing required merge gates remain independent.
+
+The context audit traced planning, tool history, and standalone verdict requests. Main can resend the corpus in a separate conversation. PR #1985 permits a verdict in the tool loop and keeps separate recovery paths. The offline fixture measured four requests on main and three on PR #1985. Appendix A of `signoff-context-loop.md` records the serialized bytes. Signoff still needs the same measurement after integration.
+
+The provider audit recovered the historical #1982 OpenCode 2.5.1 session: `litellm-anthropic/MiniMax-M3.1-Flash` at medium, 141.4 seconds, and 34 recorded tool calls. This corrects the recalled count of about 30. Provider token counts are not directly comparable across these captures. The historical request bodies are unavailable. Use the proposed offline capture to compare effective request settings and verify thinking replay before changing transport behavior. Do not report throughput inferred from buffered delivery as model decode speed.
+
+The baseline Signoff transport counts thinking blocks but does not retain their contents in `NormalizedModelResponse`. Its conversation serializer therefore cannot replay them. This is a concrete wire difference, not evidence that replay explains the latency gap. Keep any replay state transient and scoped to its provider; do not add it to diagnostics or checkpoints.
+
+The engine integration package is `signoff-engine-task.md`. It starts when the loop and boundary yield stable interfaces. It owns the production cutover, including removal of the old call path. Neither new module is a substitute for integrating and deleting the old pipeline.
+
+The engine can consume a pinned file-list seed, but it can also fetch a live diff and list files separately. Verify revision binding on both paths. A fresh head lookup at publication cannot prove the identity of earlier source reads. The engine package must address this before the new path certifies approvals.
+
+All three production entry points share `runReviewEngine`. The engine has separate primary, fallback, and smart harness calls. Reuse the transport admission, request cancellation, and executor setup in `src/run/stages.ts` and `src/tools/executors.ts`. Remove the old harness calls together with the smart path. Migrate `tool-harness*.json` consumers in `src/run/entrypoints.ts` and `src/corpus/assemble.ts` before deleting those artifacts. The snapshot worker owns only the local acquisition helper and its tests. The fork path still needs revision-bound forge data; it must not use the trusted-base checkout as the reviewed head.
+
+The corrected boundary separates mandatory applicability from observations. Missing or stale observations leave applicable requirements unsettled. Prior settlement requires current evidence or trusted resolution. A grounded blocker survives contradictory approval or unrelated unknowns. A declaration-order error caught by the first typecheck was fixed. In `signoff-runtime`, `npm run typecheck && ./node_modules/.bin/tsc -p tsconfig.test.json && node --test .test-build/tests-v3/signoff-review-boundary.test.js` then passed all 29 focused tests on macOS. The local validation slot is free. The boundary still needs production integration.
+
+The first loop patch includes 27 provider-free cases. It needs one shared verdict shape with the decision boundary. The draft loop has no prior-finding answers, and it rejects an approve reply with a finding before grounding can preserve a supported defect. It also filters malformed calls before deciding whether the reply is terminal. Any reply containing calls is nonterminal, even when every call is malformed. Keep the formatter responsible for shape and the boundary responsible for disposition. Limit cumulative transcript size and per-turn dispatch. Reuse redaction before any tool error enters the model transcript. Do not serialize private reasoning in the review outcome or its diagnostics. No validation ran on this patch.
+
+When either Strata worker returns, resume the loop author with `signoff-loop-alignment-task.md`. Keep its two files in `signoff-context` until the boundary fields settle. Move the aligned files to `signoff-runtime` for engine wiring. Check the normal entry points before counting the loop or boundary as production code. Run their focused tests together once the files are integrated. The publication patch still has first use of the local validation slot when ready.
+
+The history worker completed the report on Strata using the cached evidence. The report distinguishes shipped fixes from planned ones: #1966's recovery for an empty fork association is not in `e4fc0784`. Keep the live authorization rule and do not claim that the replacement fixes that availability gap without its own evidence. The regression list is in `signoff-semantic-cutover.md`.
+
+## Semantic cutover decisions
+
+The A/B report maps the approval veto stack and 28 historical incidents. Use its failure evidence, not its suggested retention defaults. Collapsing duplicate enforcement branches would retain the wrong architecture. Keep the exact-head citation resolver, objective policy facts, live prior-finding provenance, and one authoritative disposition. Remove the obligation and receipt lifecycle when their consumers move to these facts. Missing evidence warrants abstention only when it matters to the decision. A missing receipt, optional read, or formatting row is not itself a material gap.
+
+Delete the separate claim-falsification, derived-obligation, specialist, smart-escalation, and confidence inference paths. None has shown a benefit that justifies a separate stage. The authoritative model investigates and challenges the change directly. Preserve provider fallback only for availability. Do not keep either set of paths behind a configuration flag. Remove the affected configuration, artifacts, entry points, and tests that only pin the deleted inference paths.
+
+The classifier currently produces `must_check` rows and risk flags for the harness, engine, publisher intake, and specialists. Replace this semantic role. Keep a mechanical predicate only when it enforces a current objective policy. Path and host authorization stay at the point of access. A code pattern that suggests an area to review does not establish a mandatory merge gate.
+
+`docs/architecture/final-disposition.md` promises byte compatibility for old run directories. Retire that compatibility explicitly in the contract migration. The new publisher must refuse old artifacts without an authoritative result and require a fresh review. It must not derive approval from legacy scalar outputs.
+
+## Resume
+
+The evidence integration and regression triage workers own separate files in `signoff-runtime`. The read-only source audit runs independently. The next free implementation slot takes the knob deletion map. Measure all three trees after the Signoff prompt and tool surface stabilize.
+
+The coordinator owns compilation. Reuse one compiled tree per stable checkpoint. The long-running `esbuild` process belongs to Dispatch in `home-ops`. No orphaned Signoff validation process was found. `paseo-progress show` reports that its plugin or service is unavailable. Record progress here.
+
+The shared publisher refuses native verdicts without a disposition. Migrate publication tests to explicit records. Preserve refusal, exact-head binding, fork policy, and ambiguous-write recovery as separate invariants.
+
+Run at most one Signoff subagent on Gufo and two on Strata. These are ceilings for this project, not reservations. Account for shared contention when scheduling, but keep work moving within these limits. Do not stop workers solely because another consumer is active. Preserve all worktree edits and reuse sessions where possible. Keep one local validation slot across the project.
+
+Verify each report in its worktree. Resolve open disputes about prior findings, objective gates, and CI freshness before the semantic cutover. Use `signoff-runtime` to integrate changes. Record measurements, test commands with results, ownership changes, deletion decisions, and open risks here.
+
+### Integration checkpoint 2026-12-14 (second)
+
+Measured in `signoff-runtime` with `tsc -p tsconfig.test.json` plus focused `node --test` runs:
+
+- Signoff suites pass: 150 of 150 after two test-authoring fixes in `signoff-evidence.test.ts` (order-independent requirement ids, and removal of a "spoof" case that used a legitimate caller field).
+- Provider recovery is now in-conversation: the loop takes `recoverModelTurn` once, keeps tool evidence and the spent format repair, and shares one budget and deadline. The engine no longer relaunches the review in a fresh conversation.
+- `signoffModelTurn` no longer masks response text. `sanitizeReplayText` masks assistant replay text with every configured lane credential before it re-enters the conversation.
+- The shared publisher requires a recorded disposition for native verdict modes and refuses a recorded APPROVE that conflicts with the mode or fork policy. Standalone `publishMain` requires the record to carry `reviewedHeadSha` equal to the requested head. Inline anchors read only the reviewed `pr.diff`; the live-diff fallback is removed.
+- The `gate-specialists` submode, branch builder, and its exports are removed. `gate-workloads.test.ts` now covers the CI gate only.
+
+Open and queued, in order:
+
+1. Publication test migration. About 95 legacy tests across `publish`, `entrypoints`, `action-publish-status`, and `publication-envelope` fail because they publish native verdicts from scalars without a disposition record. Replace each with an explicit disposition fixture, keep refusal, fork policy, exact-head binding, and ambiguous-write recovery as separate cases, and delete tests that only pin scalar reconstruction.
+2. Evidence wiring into the boundary (worker active), engine regression triage (worker active), source audit (worker active).
+3. Knob deletion map execution, then contract regeneration.
+4. Three-tree offline measurement, Linux CI, then the implementation PR.
+
+No orphaned validation process exists. The long-running `esbuild` process belongs to Dispatch in `home-ops`. `paseo-progress` is unavailable. Nothing is committed, pushed, or published.
+
+### Coordinator resume 2026-12-14 08:10
+
+Reconciled without repeating investigation. At 08:08 the inference servers were busy and `tests-v3/signoff-evidence.test.ts` changed at 08:05, so the three workers (evidence integration, engine regression triage, source audit) are alive and stay at the concurrency cap. No validation job was running. The worktree diff is 1789 added and 2542 deleted lines across 45 tracked files, plus the new Signoff files. No commits exist yet.
+
+Scrutiny of the four new contracts, by code reading only:
+
+- Fallback continuity: the failed turn stays charged to the shared budget, cancellation and deadline stop before recovery, and a second failure settles through the notice path. No defect found.
+- Credential masking: replay text is masked with every configured lane key before it re-enters the conversation, and published prose is masked again with the accepted lane's key. A key that collides with ordinary text breaks the verdict JSON, which fails closed to unavailable. Acceptable for real key lengths.
+- Recorded disposition: strict parse plus mode and fork policy check at the publisher. The controller envelope reads the same record and keeps its own head binding. No defect found.
+- Exact-head publication: one residual gap. `pr.diff` carries no head identity, so a reused run directory could hand publication a diff from an earlier head. The forge revalidates every inline position against the live diff, so the worst case is dropped comments, never a false anchor. Close it by writing a head sidecar beside `pr.diff` and refusing inline anchors when it disagrees with the reviewed head.
+
+Decisions for the next free worker, in order:
+
+1. Publication test migration, about 95 tests in `publish`, `entrypoints`, `action-publish-status`, `publication-envelope`. Give each a recorded disposition fixture. Keep refusal without a record, fork policy, blockers-only advisory, exact-head binding, ambiguous-write recovery, and the blockers-only contract as separate cases. Delete tests that only pin scalar reconstruction or derived-obligation and required-evidence gates, which Signoff retired.
+2. In-band provider errors (SSE `error` events and JSON `error` bodies) reach the loop as raw bodies, so `signoffProviderUnavailable` never classifies them and the fallback lane is not spent. Add a typed transport failure for them and count them as availability failures. This restores recovery without loosening the non-provider rule.
+3. `pr.diff` head sidecar, as described above.
+4. Then the knob deletion map, contract regeneration, three-tree offline measurement, and Linux CI.
+
+Commit plan at the first green focused checkpoint: one commit for the Signoff loop, boundary, snapshot and CI observation modules; one for publication enforcement; one for legacy deletion. Nothing is pushed.
+
+### Clarifications 2026-12-14 08:12
+
+The three workers were still active at 08:10 (inference busy, last worker edit 08:05), so nothing new was launched. The queue above stands with two amended designs:
+
+- Exact-head publication: the inline-anchor diff must come from the verified source snapshot, or be derived from the pinned base and head identities the snapshot read already proved. Do not rely on forge position validation for semantic correctness, and do not add an independent source of truth. A sidecar is acceptable only if it binds the identity to the actual diff content and no existing snapshot read can serve publication directly.
+- Provider fallback: route in-band provider errors through the existing typed availability classification and the existing retry and recovery path. No parallel error taxonomy, no new retry mechanism. Cancellation, shared budgets, credential protection and bounded recovery stay as they are.
+
+Scope guard for both: they are small corrections inside the publication and transport seams. They must not grow into new subsystems, and they rank behind legacy deletion, consolidated enforcement and configuration removal.
+
+### Source audit result and delegation 2026-12-14 08:20
+
+The read-only source audit completed and found fork isolation, exact identity binding and pinned citation grounding correct. It reported five findings:
+
+- F1 (medium-high): with an authoritative snapshot, the engine still writes `pr.diff` and `pr-files.json` from live forge reads, and downstream consumers read those bytes as the reviewed range.
+- F2 (medium): a failed or truncated pinned listing falls back to unfiltered working-tree tool reads, and `read_file` falls back to working-tree bytes when a path is absent at head.
+- F3 (low-medium): the fork fetch credential is resolved through the Forgejo resolver for the GitHub platform, so a Forgejo or Gitea token can be sent to github.com.
+- F4 (low): the fork mirror cache on Action hosts has no sweeper.
+- F5 (info): a `fetch-depth: 1` checkout refuses with `commit_not_found`; this needs a troubleshooting line.
+
+Decisions: F1, F2 and F3 go to the evidence integration worker as small corrections in its owned files. F2 now fails closed with no source tools for the run. F4 is deferred to the operator documentation pass and adds no code in this program. F5 joins the same documentation pass.
+
+Slots at 08:20: Qwen4-35B two of two (evidence integration, engine regression triage), QFN one of one. The QFN worker triages the failing publication tests from the existing compiled build and writes `signoff-publication-test-triage.md` with a KEEP-MIGRATE, OBSOLETE or PRODUCTION DEFECT verdict per test. The migration itself goes to the first free Qwen4-35B slot.
+
+### Engine regression triage and delegation 2026-12-14 08:40
+
+The engine regression triage completed. All 25 failures in `tests-v3/engine.test.ts` came from one mechanism: the snapshot authority gate refuses the legacy fixtures (plain temp directories, forged SHAs) and settles without a model call, and the live path writes none of the old obligation, harness or derived artifacts. The worker migrated 12 tests to real Git fixtures with terminal verdict bodies, and deleted 13 that only covered retired surfaces. `engine.test.ts` keeps 41 tests. The per-test table with the protected invariant is `docs/audits/signoff-engine-regressions.md` in the worktree. It found no functional production regression and flagged two residues: `unresolvedReviewObligations` on the review result is vestigial (retire it with its envelope passthrough), and the dead legacy producers (`producePrimaryReview`, `callTier`, `runSmartReview`, `runFallbackEvidenceHarness`, the obligation and claim pre-pass helpers) enter the deletion map.
+
+Slots at 08:40: Qwen4-35B two of two (evidence integration, publication test migration), QFN one of one (publication test triage, read-only). The migration worker owns only the six publication test files and reports production defects instead of fixing them.
+
+The coordinator started one validation job in the background: typecheck of the test project, then the engine and Signoff suites from the same compile. Its result is pending and decides whether the first local commit can be cut.
+
+Validation result 08:55 (one compile, engine plus six Signoff suites): every Signoff suite passed. The migrated `engine.test.ts` has one type error at line 382 (a helper gets the fixture root string instead of the fixture object) and two failing tests, "the env adapter and engine produce identical structured results" and "a completed run detaches from the caller's signal". All three went back to the worker that did the migration. The run's pass counts were lost to binary output in the filter; the next run writes the full reporter output to a file.
+
+Commit status: not yet cut. The new Signoff modules depend on edits in tracked files (`src/model/types.ts`, `src/transport/*`) and two workers are mid-edit, so no subset is both coherent and independently compilable right now. Cut the first commit at the next clean typecheck of the whole test project.
+
+### 09:55 reconciliation
+
+- QFN publication test triage timed out waiting for response headers at about 09:44. It wrote the raw failing-test output to `…/T/opencode/pub-triage.tap` (08:24) but no report. Gufo still showed two requests processing, so the underlying inference may continue. Do not relaunch while Gufo is busy; the migration worker classifies the same tests, so the triage is a cross-check and not on the critical path.
+- The evidence integration worker ended without a report with its slice partly landed: thread completeness plumbing in `src/run/stages.ts`, removal of stale `pr.diff` on withheld authority, GitHub token selection in the gate. Not landed: the post-settlement evidence call into the boundary, F2 (tools fail closed on a failed pinned listing), and the new engine tests. The session is confirmed complete, so it was relaunched on the same session with that list.
+- Coordinator compile at 09:50: four type errors, all in the partial `pr.diff` edit in `src/engine/review.ts` (missing `ReviewThread` import, two un-narrowed `SnapshotEvidence` accesses, one implicit any). Tests from that compile: 192 of 193 pass across engine and Signoff suites. The one failure is the migrated engine test "a completed run detaches from the caller's signal", already assigned to the migration worker.
+
+Slots at 09:55: Qwen4-35B two of two (evidence integration, publication and engine test migration), QFN zero of one, held empty until Gufo is idle.
+
+### 10:45 QFN triage
+
+The publication test triage on QFN timed out waiting for response headers a second time and again wrote no report. Gufo showed three requests processing and one deferred, so the endpoint is saturated and the two timed-out requests may still be running there. Not retried now. Queue for Courier or the next coordinator: write `docs/audits/signoff-publication-test-triage.md` from the captured output at `…/T/opencode/pub-triage.tap`, one verdict row per failing test (KEEP-MIGRATE with disposition kind and reason, OBSOLETE, PRODUCTION DEFECT). It is a cross-check on the migration worker, not a blocker. Before launching, confirm no earlier triage request is still processing on Gufo.
+
+Qwen4-35B slots stay at two of two: evidence integration and publication plus engine test migration.
+
+### 11:10
+
+Both Qwen4-35B workers are active and editing (evidence worker: `src/engine/review.ts` 10:38, `src/tools/executors.ts` and `src/run/stages.ts` 10:52, `tests-v3/signoff-engine.test.ts` 11:02, with `assembleSignoffEvidence` now called on the engine path; migration worker: `tests-v3/publish.test.ts` 11:04). No compile was started against a tree under edit. Next actions when each worker reports: one compile, the engine, Signoff and publication suites, then the first local commit. QFN slot open; the queued publication triage is the item for it once Gufo is not saturated.
+
+### Evidence slice complete, 11:40
+
+The evidence integration worker reported its slice complete: post-settlement CI evidence on the engine path, thread completeness (the GitHub adapter omits the flag on a proven-complete walk, so only an explicit `false` marks a listing partial), `pr.diff` and `pr-files.json` from the snapshot, stale `pr.diff` removed on withheld authority, tools fail closed on a failed pinned listing, `read_file` refuses working-tree bytes when a pinned revision cannot serve the path, GitHub-family token selection for the fork fetch, and 8 new engine tests (24 total). Nothing was compiled by the worker.
+
+Coordinator validation is running in the background (typecheck, then engine, Signoff and `tools-executors` suites). It exceeded five minutes in the foreground, so one test may hang; the result decides the first commit.
+
+Decision on the worker's flag 2 (#812): do not restore the post-CI metadata rebuild (PR refresh and thread re-read). Signoff publishes only against the reviewed head, so a head move is superseded at the publish boundary, and a thread state that changes during a run errs toward incomplete, never toward approval. The comment in `src/engine/review.ts` near line 1617 that still claims the rebuild is wrong and is queued for the deletion worker.
+
+Slots at 11:40: Qwen4-35B two of two (publication and engine test migration; in-band provider error recovery, reusing the typed availability classification), QFN one of one (publication test triage, third attempt). Legacy deletion per the knob map launches after the first commit so the checkpoint stays coherent.
+
+### 11:35 QFN triage, third timeout
+
+The publication test triage timed out waiting for response headers a third time, with no report. Gufo showed three requests processing and two deferred at 11:31. Likely second cause: the session's first attempt read the 185 KB captured output into its context, so every later turn on that session carries it and is slow to first byte. Not retried on that session. If relaunched, use a fresh QFN session and feed only the 94 `not ok` lines (`rg -a '^not ok' …/T/opencode/pub-triage.tap`), never the whole file. The migration worker already classifies the same tests, so this remains a cross-check.
+
+### 12:40
+
+- Coordinator validation job ran one hour and stalled inside `signoff-engine.test.js`, so it was stopped (it was the coordinator's own job). Its typecheck was clean except three errors in `tests-v3/publish.test.ts` (lines 594, 723, 735: a string where the verdict union is required). From that compile: engine and Signoff suites had three failures before the stall: "CI overlap — failing CI withholds certification", "a settled exact-head CI pass settles the declared leg and the approval certifies", plus the still-failing migrated engine test "a completed run detaches from the caller's signal". A spec run of `signoff-engine.test.js` with a 45 s per-test timeout is in the background to locate the hang and the causes; it is in the new post-settlement CI evidence path.
+- The publication migration worker reported done: 93 tests handled (74 migrated to `computeFinalDisposition` fixtures, 19 deleted as retired scalar-gate behaviour, 6 replacements). Report: `docs/audits/signoff-publication-test-migration.md` in the worktree. Decision on its flag: coverage no longer withholds approval by design in Signoff; only unsettled mandatory requirements, unverified claims and CI failure are material. Its three type errors and the "detaches" engine test went back to it.
+- The transport worker reported done: in-band provider errors convert at `runChatRequestOnce` into one new `TransportFailure` kind, classified by the existing terminal grammar, availability-eligible in `signoffProviderUnavailable`, no new retry path. Follow-ups sent: map the kind in `src/tools/stream-attempt.ts`, and remove the now-unreachable loop throw if confirmed.
+- Deletion residues collected for the deletion package: stale #812 comment in `src/engine/review.ts` (~1617), vestigial `unresolvedReviewObligations`, dead `evaluateApprovalGuardrails` export and the stale claim in `src/enforcement/enforce.ts`, `action-rereview-comment.test.ts` three failures with the empty-tempdir cause.
+
+Slots at 12:40: Qwen4-35B two of two (both on the short follow-ups above), QFN open. Legacy deletion launches on the first freed Qwen4-35B slot; the CI evidence failures go to the evidence session after that.
