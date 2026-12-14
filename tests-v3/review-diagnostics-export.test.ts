@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildDiagnostics, DIAGNOSTICS_SCHEMA, OTHER, PublicPaths } from "../scripts/export-review-diagnostics.js";
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+import { buildDiagnostics, DIAGNOSTICS_SCHEMA, OTHER, PublicPaths, REVIEW_ROUTE_OUTPUT_VALUES } from "../scripts/export-review-diagnostics.js";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -223,6 +225,57 @@ test("every published verdict and verdict_source value round-trips unchanged", (
     assert.equal(trace.outputs.verdict, OTHER, value);
     assert.equal(trace.outputs.verdict_source, OTHER, value);
   }
+});
+
+// The contract is the authority for the published review-route output, and it
+// quotes every value it publishes. The guard reads them from there, so a
+// contract that gains a route value fails this file until the exporter's
+// vocabulary carries it — the drift that #1989 reported.
+const CONTRACT_ROUTE_VALUES: string[] = (() => {
+  const contract = parse(readFileSync("contracts/action-v3.yml", "utf8")) as {
+    outputs: { id: string; description: string }[];
+  };
+  const reviewRoute = contract.outputs.find((output) => output.id === "review-route");
+  assert.ok(reviewRoute !== undefined, "the contract must declare the review-route output");
+  const values = [...reviewRoute.description.matchAll(/'([a-z_]+)'/g)]
+    .map((match) => match[1])
+    .filter((value): value is string => value !== undefined);
+  assert.ok(values.length > 0, "the contract must quote the review-route values it publishes");
+  return values;
+})();
+
+test("the published review-route vocabulary is exactly the contract's", () => {
+  assert.deepEqual([...REVIEW_ROUTE_OUTPUT_VALUES].sort(), [...CONTRACT_ROUTE_VALUES].sort());
+});
+
+test("every published review route round-trips unchanged, the escalated lane included", () => {
+  for (const route of CONTRACT_ROUTE_VALUES) {
+    const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { ...CONTEXT.outputs, review_route: route } }) as any;
+    assert.equal(trace.outputs.review_route, route);
+  }
+  // A value the contract does not publish stays collapsed.
+  for (const value of ["fallback", SLUG_A]) {
+    const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { ...CONTEXT.outputs, review_route: value } }) as any;
+    assert.equal(trace.outputs.review_route, OTHER, value);
+  }
+});
+
+test("the escalated lane's route and tier survive the export", () => {
+  // The escalated lane publishes the "escalated" route and runs on the
+  // "escalated" budget tier; neither may export as "other".
+  const base = harness();
+  const trace = buildDiagnostics(runDir({
+    "tool-harness.json": JSON.stringify({
+      ...base,
+      tool_budget_tier: "escalated",
+      tool_loop_telemetry: { ...(base.tool_loop_telemetry as Record<string, unknown>), route: "escalated" },
+    }),
+    "review-coverage.json": JSON.stringify({ tool_loop_ran: true, route: "escalated", required_checks: "complete" }),
+  }), { ...CONTEXT, outputs: { ...CONTEXT.outputs, review_route: "escalated" } }) as any;
+  assert.equal(trace.outputs.review_route, "escalated");
+  assert.equal(trace.coverage.route, "escalated");
+  assert.equal(trace.harness.primary.tier, "escalated");
+  assert.equal(trace.harness.primary.loop.route, "escalated");
 });
 
 test("identity is built from exact shapes and configured values, never echoed", () => {

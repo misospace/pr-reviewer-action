@@ -68,8 +68,17 @@ const STOP_REASONS = vocabulary(
 );
 const CALL_STATUSES = vocabulary("ok", "error");
 const MODES = vocabulary("native_loop", "off");
-const TIERS = vocabulary("primary", "smart", "fallback");
-const ROUTES = vocabulary("primary", "smart", "fallback", "legacy");
+// The harness budget tier is "primary", "smart" or "escalated" (#1598); the
+// artifact's own lane field adds "fallback".
+const TIERS = vocabulary("primary", "smart", "fallback", "escalated");
+// The published review-route output's closed value set — exactly the
+// contract's (contracts/action-v3.yml): "legacy", "primary", "smart",
+// "escalated". The escalated lane (#721's reviewer-requested smart re-review)
+// publishes "escalated"; a set without it exported the real route as "other".
+export const REVIEW_ROUTE_OUTPUT_VALUES = ["legacy", "primary", "smart", "escalated"] as const;
+// The route a harness artifact records: the published lanes plus the
+// fallback lane, which no artifact publishes today.
+const ROUTES = vocabulary(REVIEW_ROUTE_OUTPUT_VALUES, "fallback");
 const PHASES = vocabulary("loop", "pre-loop");
 const BUDGET_SOURCES = vocabulary("derived", "explicit", "size-scaled", "tier-default", "low-risk-cap");
 const FINISH_REASONS = vocabulary(
@@ -119,7 +128,7 @@ const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),
-  review_route: ROUTES,
+  review_route: vocabulary(REVIEW_ROUTE_OUTPUT_VALUES),
 };
 
 /** Per-tool argument policy. An argument not named here is never emitted. */
