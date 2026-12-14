@@ -31,7 +31,7 @@ import {
   renderSkillCatalog,
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
-import { envIntBounded, loopContextLimits, resolveLoopLimits } from "../tools/harness.js";
+import { envIntBounded, loopContextLimits, resolveLoopLimits } from "../tools/loop-limits.js";
 import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import { endpointUrlCredentialOrEmpty, redactEndpointUrlCredential } from "../transport/http.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
@@ -2263,13 +2263,12 @@ export function partialCoverageOf(harness: Record<string, unknown> | null): Part
 }
 
 /**
- * #847: the harness's own #810/#702 budget-resolution telemetry
- * (`tool_request_budget` / `tool_budget_source` / `executed_request_count`,
- * written by `runToolHarness` — src/tools/harness.ts), lifted for the run
- * marker. Every field is independently optional: a harness that aborted
- * before the budget was resolved (or never ran) contributes nothing, and
- * the marker then omits `tool_budget`/`tool_budget_source`/`tool_calls`
- * exactly as it did before #847.
+ * #847: the tool loop's #810/#702 budget-resolution telemetry
+ * (`tool_request_budget` / `tool_budget_source` / `executed_request_count`),
+ * lifted for the run marker. Every field is independently optional: a loop
+ * that aborted before the budget was resolved (or never ran) contributes
+ * nothing, and the marker then omits `tool_budget`/`tool_budget_source`/
+ * `tool_calls` exactly as it did before #847.
  *
  * #1597: `calls` is the loop's EXECUTED count — every call the loop
  * attempted on the executor, executor status irrelevant (the population of

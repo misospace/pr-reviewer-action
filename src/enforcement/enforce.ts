@@ -9,7 +9,6 @@
  * verdict policy and are themselves deterministic policy, not model input.
  */
 import { markRelaxationNotesSuperseded, type ReviewArtifact } from "./artifact.js";
-import { applyReviewObligationEnforcement, isForcingObligation, type ReviewObligation } from "./review-obligations.js";
 import { applyReviewThreadEnforcement, type EnforcementThread, type ThreadReconciliationInput } from "./threads.js";
 import { applyHumanReviewEnforcement, type EnforcementHumanReview } from "./human-reviews.js";
 import { type EvidenceGrounding } from "./citations.js";
@@ -291,9 +290,6 @@ export interface EnforcementInputs {
   threads: readonly EnforcementThread[] | null;
   humanReviews: readonly EnforcementHumanReview[] | null;
   verdictPolicy: string;
-  /** #1381: the folded review-owned obligation rows; null when none were
-   * tracked (no must_check items and no injected trusted-base guidance). */
-  reviewObligations?: readonly ReviewObligation[] | null;
   /** #1645: the authoritative live thread listing re-read at settlement
    * time. Absent when the caller could not serve one (unit callers,
    * replay) — the enforcement view is then trusted as today. */
@@ -307,9 +303,8 @@ export interface EnforcementInputs {
 
 /**
  * True when a fail-closed verdict-forcing rule fired for these inputs —
- * an evidence-provider blocker (an evidenced blocker) or an `unmet`
- * (confirmed-negative) review-owned obligation. Both are proven results,
- * like a grounded blocker/major finding (#1656: they stay forcing).
+ * an evidence-provider blocker (an evidenced blocker). That is a proven
+ * result, like a grounded blocker/major finding (#1656: it stays forcing).
  *
  * #1656: a TOOL-HARNESS failure and an unmet min-successful floor are NO
  * LONGER forcing conditions — a capability failure is a materially
@@ -325,34 +320,9 @@ export interface EnforcementInputs {
  */
 export function failClosedEnforcementFired(inputs: Pick<
   EnforcementInputs,
-  "evidenceBlockerEnabled" | "evidence" | "reviewObligations"
+  "evidenceBlockerEnabled" | "evidence"
 >): boolean {
   if (inputs.evidenceBlockerEnabled && inputs.evidence?.has_blocker) return true;
-  // #1381/#1505: an `unmet` (confirmed-negative) review-owned obligation —
-  // from EITHER forcing source (`must_check`, `trusted_base_guidance`) — is
-  // a required check the reviewer performed and confirmed NOT satisfied,
-  // a real blocking result like a blocker/major finding: a fail-closed
-  // forcing condition like the layers above. No per-source exemption
-  // between those two: an unmet review-owned row must never be able to
-  // certify a native APPROVE through a weaker second class.
-  //
-  // An `unresolved` review-owned row is NOT forcing: the evidence was never
-  // gathered, so it is incomplete coverage, never a defect claim (#1447).
-  // It withholds the trusted approve at the publish boundary and marks the
-  // review partial (a publish COMMENT), and must not manufacture a
-  // blocking request out of an incomplete review.
-  //
-  // #1449: the `derived` source is NOT a forcing row. An undischarged
-  // derived obligation is missing COVERAGE (the review never established a
-  // cross-path relationship), never a defect claim (#1447), so it must not
-  // manufacture a blocking request out of a coverage gap. It still withholds
-  // the trusted approval — through the publish boundary
-  // (`evaluateApprovalGuardrails`), which refuses a native approval while
-  // the derived state is not `complete` — so the #1381 anti-relax guarantee
-  // holds without turning an abstention into a block.
-  if ((inputs.reviewObligations ?? []).some((obligation) => obligation.status !== "satisfied" && isForcingObligation(obligation))) {
-    return true;
-  }
   return false;
 }
 
@@ -396,15 +366,6 @@ export function applyAllEnforcement(artifact: ReviewArtifact, inputs: Enforcemen
         applied += 1;
       }
     }
-  }
-
-  // #1381: the review-obligation gate runs with the other forcing rules and
-  // before the banner normalization, so its reason contributes to the same
-  // enforced banner instead of leaving a verdict the body contradicts.
-  const obligationGate = applyReviewObligationEnforcement(artifact, inputs.reviewObligations ?? []);
-  if (obligationGate.applied) {
-    applied += 1;
-    forcingReasons.push(obligationGate.reason);
   }
 
   const verdictBeforeThreads = artifact.verdict;

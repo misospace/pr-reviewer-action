@@ -26,7 +26,6 @@ import { buildReviewHandoff, handoffMatchesHead, parseReviewHandoffBlock, render
 import { probePublishedNativeReview } from "./native-write-probe.js";
 import { normalizePublishedRecommendation } from "./disposition.js";
 import { MATERIAL_CODE_CLAUSES, parseFinalDisposition, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
-import { buildReviewObligations, renderReviewObligationsBlock, REVIEW_OBLIGATIONS_MAX_BYTES, type ReviewObligationsInput } from "./obligations.js";
 import { stripRevealedCapNoteTails } from "../confidence/result.js";
 import type { ConfidenceTelemetry } from "../confidence/telemetry.js";
 import { buildRunMetadataMarker, emitReviewMarkers, isManagedBody, parseMetadata, stripPublishedContainerAnchors, type MarkerPreamble, type RunMarkerContext } from "../metadata/markers.js";
@@ -37,7 +36,6 @@ import { aggregateOutcomeEvents } from "../outcomes/report.js";
 import { resolveSupersededThreads, cleanupManagedReviews, resolveCleanupFlag, retireManagedInlineComments, resolvePublishTrustedOwner, selectManagedReviews, hideSupersededManagedReviews, type CleanupLog } from "./cleanup.js";
 import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
 import { strictReviewResult } from "../enforcement/verdict-policy.js";
-import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
 import { isUnusableExecutionStopReason, renderCoverageGapLines, type PartialCoverage } from "../tools/coverage.js";
 import { isIncompleteReason, renderFindingsSummary, severityCountsLabel, MAX_REVIEW_TRIAGE_REASON_CHARS, publishedConfidenceReason, type IncompleteReason } from "./outputs.js";
@@ -104,12 +102,6 @@ export interface PublishInput {
   /** #1518: the required-check ids the deterministic enforcement pass could
    * not resolve. They ride the published handoff. */
   unresolvedRequiredChecks?: readonly string[];
-  /** #1521: the review-obligation rows that BLOCKED the review. They ride
-   * the published handoff so a controller sees WHAT blocked the review (the
-   * id, the source, the status, the cause and the obligation's own text),
-   * not only an opaque id. Only the forcing sources ride — a `derived` row
-   * is coverage, never a block. */
-  unresolvedReviewObligations?: readonly ReviewObligation[];
   /** #1541: the number of DISTINCT requirement ids the enforcement pass
    * produced BEFORE the shared id cap shortened the list. The published
    * handoff carries it, so a consumer can tell that the cap dropped ids
@@ -407,12 +399,10 @@ export function resolveIncompleteReason(input: {
  * character ceiling can still exceed it in bytes, and a publication that
  * fails past the ceiling publishes nothing at all. The machine documents are
  * individually bounded (`REVIEW_HANDOFF_MAX_BYTES`,
- * `REVIEW_OBLIGATIONS_MAX_BYTES`, `FINDINGS_SUMMARY_MAX_BYTES`) and are
- * RESERVED ahead of the review prose (#1521) — the model-authored review
- * prose was the one unbounded surface, so the aggregate guard at the
- * publish boundary trims only that prose and discloses the trim in the
- * body. A verbose review can therefore never starve the complete
- * action-owned obligations document out of the published body.
+ * `FINDINGS_SUMMARY_MAX_BYTES`) and are RESERVED ahead of the review prose
+ * — the model-authored review prose was the one unbounded surface, so the
+ * aggregate guard at the publish boundary trims only that prose and
+ * discloses the trim in the body.
  *
  * The bound is derived from the single shared ceiling declaration
  * (`FORGE_COMMENT_MAX_BYTES` in `src/platform/comment-ceiling.ts`, #1569)
@@ -661,39 +651,6 @@ const PROSE_TRUNCATED_NOTE_PREFIX = "_Review prose truncated to fit the forge's 
 const PROSE_TRUNCATED_NOTE_SUFFIX = " character(s) dropped. The verdict, coverage notices, and machine documents above are complete._";
 const PROSE_OMITTED_NOTE = "_The review prose did not fit the forge's comment ceiling and was omitted. The verdict, coverage notices, and machine documents above are complete._";
 
-/**
- * #1521: render the review-obligations container at its own byte budget,
- * RESERVED ahead of the model-authored review prose.
- *
- * The container's own bytes (the anchor, the fence and the payload's own
- * backtick runs) are measured on the rendered block, not estimated, because
- * the fence delimiter grows with the payload's own backtick runs. When the
- * rendered block exceeds the document's own budget, the document's byte
- * budget is lowered by the overflow and the document is built again.
- *
- * The room squeezes the rows' TEXT, never the row LIST: the document carries
- * the COMPLETE set of blocking rows and discloses the effective text cap it
- * had to use, so a controller can still name every row that blocked the
- * review.
- *
- * An empty result means no container at all: the run had no qualifying row.
- * The container is never dropped and never squeezed to make room for review
- * prose — the aggregate publish-boundary guard (#1554) trims only the prose.
- */
-function renderObligationsReserved(input: ReviewObligationsInput | undefined): string {
-  if (input === undefined) return "";
-  let budget = REVIEW_OBLIGATIONS_MAX_BYTES;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const json = buildReviewObligations({ ...input, maxBytes: budget });
-    if (json === "") return "";
-    const block = renderReviewObligationsBlock(json);
-    const blockBytes = Buffer.byteLength(block, "utf8");
-    if (blockBytes <= REVIEW_OBLIGATIONS_MAX_BYTES) return block;
-    budget = Math.max(0, budget - (blockBytes - REVIEW_OBLIGATIONS_MAX_BYTES));
-  }
-  return "";
-}
-
 /** Build the published body: marker preamble + engine line + the optional
  * action-owned #810 coverage notice + the strict state block (#811, when
  * present) + the optional #1003 human-review triage section + sanitized
@@ -706,12 +663,6 @@ function renderObligationsReserved(input: ReviewObligationsInput | undefined): s
  * preamble is action-owned and precedes every model-authored surface, so a
  * consumer that reads the FIRST anchored block always reads this action's
  * container and never a model-authored copy of it.
- * #1521: the optional review-obligations container rides IMMEDIATELY AFTER
- * the handoff container — both machine documents sit in the action-owned
- * marker preamble, before every model-authored surface, and the handoff
- * block stays first. The container is RESERVED ahead of the review prose:
- * it renders at its own byte budget and the aggregate ceiling below trims
- * only the prose, never the container.
  *
  * #1554: `tailBlock` is appended VERBATIM after the review prose — raw
  * concatenation semantics (`returned body + tailBlock`), never trimmed or
@@ -724,7 +675,7 @@ function renderObligationsReserved(input: ReviewObligationsInput | undefined): s
  * block and the tail block, cutting UTF-8-safe and never ending inside an
  * open fence (`fitReviewProseToBytes`), and discloses the trim in a final
  * action-owned note. The machine documents (the marker preamble, the handoff
- * container, the review-obligations container) and every action-owned block
+ * container) and every action-owned block
  * are never trimmed: their inputs are individually bounded, so the prose is
  * the one surface whose trim can always absorb the overflow. #1557: if
  * action-owned blocks alone already exceed the ceiling and no prose remains
@@ -736,11 +687,6 @@ export function buildPublishedBody(options: {
   /** #1518: the rendered `review-handoff/v1` container (anchor + fenced
    * JSON). Inserted right after the marker preamble. */
   handoffBlock?: string;
-  /** #1521: the input of the `review-obligations/v1` container (anchor +
-   * fenced JSON). The container is rendered here at its own byte budget,
-   * RESERVED immediately after the handoff container and ahead of the
-   * review prose; the aggregate ceiling trims only the prose. */
-  obligations?: ReviewObligationsInput | undefined;
   header?: string;
   /** #1596: the action-owned recommendation line (the disposition's
    * wording). Rendered immediately AFTER the header and BEFORE the note, so
@@ -772,17 +718,10 @@ export function buildPublishedBody(options: {
   actionVersion?: string;
 }): string {
   // The body is assembled as one prefix of action-owned and model-authored
-  // blocks, then the review prose, then the raw tail block. #1521: the
-  // review-obligations container rides IMMEDIATELY after the handoff
-  // container, rendered at its own byte budget — RESERVED ahead of the
-  // prose, never squeezed by it (#1554 integration).
+  // blocks, then the review prose, then the raw tail block.
   const lines: string[] = [options.markers];
   if (options.handoffBlock) {
     lines.push(options.handoffBlock, "");
-  }
-  const obligationsBlock = renderObligationsReserved(options.obligations);
-  if (obligationsBlock) {
-    lines.push(obligationsBlock, "");
   }
   if (options.header) {
     lines.push(options.header, "");

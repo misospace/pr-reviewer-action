@@ -604,11 +604,6 @@ async function runActionPipeline(
     // consumer can tell that the cap dropped ids.
     ...(review.unresolvedRequirementIdsSourceTotal !== undefined ? { unresolvedRequirementIdsSourceTotal: review.unresolvedRequirementIdsSourceTotal } : {}),
     ...(review.unresolvedRequiredChecksSourceTotal !== undefined ? { unresolvedRequiredChecksSourceTotal: review.unresolvedRequiredChecksSourceTotal } : {}),
-    // #1521: the obligation ROWS that blocked the review, plus the run's
-    // derived-obligation state — the local bundle names what blocked the
-    // review exactly like the published handoff does.
-    ...(review.unresolvedReviewObligations !== undefined ? { unresolvedReviewObligations: review.unresolvedReviewObligations } : {}),
-    ...(review.derivedObligationState !== undefined ? { derivedObligationState: review.derivedObligationState } : {}),
   }, attestationSignals);
 
   // ── Re-review label ───────────────────────────────────────────────────

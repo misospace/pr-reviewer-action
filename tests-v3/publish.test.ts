@@ -1437,7 +1437,7 @@ for (const state of INCOMPLETE_STATES) {
 // never publishes as a trusted APPROVE — the coverage gap rides the
 // disposition's material evidence, and the published wording names the cause.
 for (const [cause, code, clause] of [
-  ["required-checks coverage incomplete", "unread_affected_path", "changed behavior could not fully inspected"],
+  ["required-checks coverage incomplete", "unread_affected_path", "changed behavior could not be fully inspected"],
   ["#810 tool-loop partial coverage", "investigation_unavailable", "the investigation did not finish"],
 ] as const) {
   test(`review_verdict: ${cause} recorded as a material unknown publishes a COMMENT, never an APPROVE (#1447)`, async () => {

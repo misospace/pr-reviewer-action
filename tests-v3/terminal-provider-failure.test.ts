@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +19,7 @@ import { specialistRequestFn } from "../src/gates/specialist-transport.js";
 import { runSpecialists, type SpecialistRunInput, type SpecialistRoleEntry } from "../src/specialists/runner.js";
 import type { SpecialistPayload } from "../src/specialists/payload.js";
 import { runReview } from "../src/run/review.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import type { PlatformReadAdapter } from "../src/platform/types.js";
 import { startMockServer } from "./helpers.js";
 
@@ -411,7 +413,7 @@ const VERDICT_BODY = json({
   id: "c1",
   object: "chat.completion",
   model: "m",
-  choices: [{ message: { role: "assistant", content: json({ verdict: "approve", review_markdown: "ok", findings: [] }) }, finish_reason: "stop" }],
+  choices: [{ message: { role: "assistant", content: json({ decision: "approve", summary: "Contained handler change; no defect found.", findings: [], unknowns: [], priorFindingChecks: [] }) }, finish_reason: "stop" }],
   usage: { prompt_tokens: 10, completion_tokens: 5 },
 });
 
@@ -625,9 +627,54 @@ test("#1080: the transport emits ONE bounded terminal line and returns the failu
   }
 });
 
-// ── Review seam (runReview): fallback line, on-model-failure, no smart tier ──
+// ── Review seam (runReview): fallback lane, on-model-failure, terminal lanes ──
 
-function mockPlatform(): PlatformReadAdapter {
+// The Signoff engine composes its review snapshot from a real object
+// database: a run without a trusted base identity refuses before any model
+// call. These tests therefore drive the engine over a real local git
+// fixture (base + head commits) with an adapter that vouches for both.
+
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...gitEnv(), ...FIXTURE_IDENTITY },
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as string;
+}
+
+interface TerminalFixture {
+  root: string;
+  baseSha: string;
+  headSha: string;
+  cleanup(): void;
+}
+
+function terminalFixture(): TerminalFixture {
+  // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
+  // /var symlink, and the snapshot's fail-closed chain check refuses
+  // symlinked path components.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "v3-terminal-fixture-")));
+  gitIn(root, ["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return eval(req)\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "head"]);
+  const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  return { root, baseSha, headSha, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+function fixtureAdapter(f: TerminalFixture): PlatformReadAdapter {
   return {
     platform: "github",
     getPr: () => Promise.resolve({
@@ -636,16 +683,16 @@ function mockPlatform(): PlatformReadAdapter {
       body: "",
       state: "open",
       draft: false,
-      head: { sha: "a".repeat(40), ref: "feature" },
-      base: { ref: "main" },
+      head: { sha: f.headSha, ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: f.baseSha, ref: "main", repo: { full_name: "o/r" } },
       user: { login: "someone" },
       changed_files: 1,
-      additions: 4,
+      additions: 1,
       deletions: 1,
       html_url: "https://github.com/o/r/pull/7",
     }),
-    getPrDiff: () => Promise.resolve("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n"),
-    listPrFiles: () => Promise.resolve({ ok: true, data: [{ filename: "README.md", status: "modified", additions: 4, deletions: 1, changes: 5 }] }),
+    getPrDiff: () => Promise.resolve("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -4,1 +4,1 @@\n-    return req\n+    return eval(req)\n"),
+    listPrFiles: () => Promise.resolve({ ok: true, data: [{ filename: "app.py", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
     getIssue: () => Promise.resolve({ ok: false, error: "not served" }),
     listPrConversationComments: () => Promise.resolve({ ok: true, data: [] }),
     listReviewThreads: () => Promise.resolve({ ok: true, data: [] }),
@@ -665,6 +712,7 @@ function withRunDir(): { runDir: string; cleanup: () => void } {
 }
 
 test("#1080: the pre-fallback line is truthful after a terminal primary failure", async () => {
+  const fixture = terminalFixture();
   const primaryServer = await startMockServer((_req, _res, res) => {
     res.statusCode = 429;
     res.end(MINIMAX_BODY);
@@ -675,8 +723,10 @@ test("#1080: the pre-fallback line is truthful after a terminal primary failure"
   });
   const { runDir, cleanup } = withRunDir();
   const errors: string[] = [];
-  const annotations: string[] = [];
   const sleeps: number[] = [];
+  const stderrLines: string[] = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: unknown): boolean => { stderrLines.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
     const result = await runReview({
       env: {},
@@ -694,36 +744,39 @@ test("#1080: the pre-fallback line is truthful after a terminal primary failure"
         "ai-fallback-base-url": fallbackServer.url,
       },
       runDir,
-      workspace: runDir,
-      platformAdapter: mockPlatform(),
+      workspace: fixture.root,
+      platformAdapter: fixtureAdapter(fixture),
       sleep: async (seconds) => { sleeps.push(seconds); },
       error: (line) => { errors.push(line); },
-      annotate: (line) => { annotations.push(line); },
       quiet: true,
     });
     assert.equal(result.outputs.verdict, "approve");
     assert.match(result.outputs.analysisEngine, /fallback/);
     assert.equal(primaryServer.requests.length, 1, "one primary HTTP attempt");
+    assert.equal(fallbackServer.requests.length, 1, "the fallback lane runs once and settles the review");
     assert.equal(sleeps.length, 0, "no backoff sleep anywhere on the primary lane");
-    const fallbackLine = errors.find((line) => line.includes("trying fallback"));
+    // The relaunch line precedes the fallback call and states the condition
+    // truthfully: the primary lane is unavailable, the review continues on
+    // the fallback lane.
+    const fallbackLine = errors.find((line) => line.includes("continuing the same review on the fallback lane"));
     assert.ok(fallbackLine, `expected a pre-fallback line, got:\n${errors.join("\n")}`);
-    assert.match(fallbackLine!, /terminal=quota_exhausted; bypassing retries; trying fallback: fb @/);
-    const exhausted = errors.find((line) => line.includes("transport failures exhausted"));
-    assert.ok(exhausted, "the terminal lane emits the transport-exhausted line");
-    assert.match(exhausted!, /\[terminal quota_exhausted \(litellm_minimax_token_plan\) HTTP 429; bypassing retries\]/);
-    // ONE annotation, extended with the reason — not a second one.
-    const errorAnnotations = annotations.filter((line) => line.startsWith("::error::") && line.includes("non-retryable"));
-    assert.equal(errorAnnotations.length, 1);
-    assert.match(errorAnnotations[0]!, /\[terminal=quota_exhausted\]/);
+    // The terminal evidence itself rides the transport's one bounded line.
+    assert.deepEqual(
+      stderrLines.filter((line) => line.includes("terminal provider failure")),
+      ["terminal provider failure: quota_exhausted (litellm_minimax_token_plan) HTTP 429; bypassing same-request retries\n"],
+    );
   } finally {
+    process.stderr.write = originalWrite;
     await primaryServer.close();
     await fallbackServer.close();
     cleanup();
+    fixture.cleanup();
   }
 });
 
 test("#1080: no fallback configured — on-model-failure behavior is unchanged (notice, and fail)", async () => {
   for (const onModelFailure of ["notice", "fail"] as const) {
+    const fixture = terminalFixture();
     const primaryServer = await startMockServer((_req, _res, res) => {
       res.statusCode = 429;
       res.end(MINIMAX_BODY);
@@ -745,15 +798,14 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
           "on-model-failure": onModelFailure,
         },
         runDir,
-        workspace: runDir,
-        platformAdapter: mockPlatform(),
+        workspace: fixture.root,
+        platformAdapter: fixtureAdapter(fixture),
         sleep: async () => {},
         quiet: true,
       };
       if (onModelFailure === "notice") {
         const result = await runReview(options);
         assert.equal(result.outputs.verdict, "request_changes");
-        assert.equal(result.outputs.degradedGateBypass, true);
         const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as { review_markdown: string };
         assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
       } else {
@@ -763,11 +815,13 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
     } finally {
       await primaryServer.close();
       cleanup();
+      fixture.cleanup();
     }
   }
 });
 
-test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is substituted", async () => {
+test("#1080: a terminal FALLBACK failure ends the run — one attempt per lane, no escalation", async () => {
+  const fixture = terminalFixture();
   const primaryServer = await startMockServer((_req, _res, res) => {
     res.statusCode = 429;
     res.end(MINIMAX_BODY);
@@ -778,6 +832,9 @@ test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is subs
   });
   const { runDir, cleanup } = withRunDir();
   const errors: string[] = [];
+  const stderrLines: string[] = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: unknown): boolean => { stderrLines.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
     await assert.rejects(() => runReview({
       env: {},
@@ -796,21 +853,31 @@ test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is subs
         "on-model-failure": "fail",
       },
       runDir,
-      workspace: runDir,
-      platformAdapter: mockPlatform(),
+      workspace: fixture.root,
+      platformAdapter: fixtureAdapter(fixture),
       sleep: async () => {},
       error: (line) => { errors.push(line); },
       quiet: true,
     }));
     assert.equal(primaryServer.requests.length, 1);
     assert.equal(fallbackServer.requests.length, 1, "the failing fallback is not retried either");
-    assert.ok(errors.some((line) => /\[terminal model_unavailable \(provider_model_retired\) HTTP 429; bypassing retries\]/.test(line)), errors.join("\n"));
-    // No smart-tier substitution: the failure is reported, never escalated.
-    assert.ok(!errors.some((line) => line.includes("Smart")));
+    // Both lanes' terminal evidence rides the transport's bounded lines, in
+    // lane order; the run names the dual failure instead of escalating to
+    // any further lane.
+    assert.deepEqual(
+      stderrLines.filter((line) => line.includes("terminal provider failure")),
+      [
+        "terminal provider failure: quota_exhausted (litellm_minimax_token_plan) HTTP 429; bypassing same-request retries\n",
+        "terminal provider failure: model_unavailable (provider_model_retired) HTTP 429; bypassing same-request retries\n",
+      ],
+    );
+    assert.ok(errors.some((line) => line.includes("the model lane and its fallback relaunch both failed")), errors.join("\n"));
   } finally {
+    process.stderr.write = originalWrite;
     await primaryServer.close();
     await fallbackServer.close();
     cleanup();
+    fixture.cleanup();
   }
 });
 

@@ -648,6 +648,7 @@ test("#873/#1447: the CLI publish path (publishInputFromEnv + publishReview) wit
     writeDispositionArtifact(dir, withheldDisposition([
       dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
     ]), head);
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(env, "github");
     assert.ok(input.partialCoverage);
     assert.ok(input.finalDisposition);
@@ -660,7 +661,7 @@ test("#873/#1447: the CLI publish path (publishInputFromEnv + publishReview) wit
     // publishes as a non-approve COMMENT whose recommendation line names the
     // material unknown that withheld it.
     assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not fully inspected\)/);
+    assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/);
   });
 });
 
@@ -687,6 +688,7 @@ test("#1161: the CLI publish path publishes the verdict natively, whatever the d
     // A clean run's recorded disposition: the native event is the record's,
     // and `allow-approve` is inert either way.
     writeDispositionArtifact(dir, approvedDisposition(), "a".repeat(40));
+    writeEngineRecord(dir);
     const events: string[] = [];
     for (const allowApprove of [null, "false", "true"]) {
       const env = publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir });
@@ -972,13 +974,14 @@ test("#873/#838 regression: a partial primary harness is never hidden by an omit
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
       ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...toolModeOverride }), "github");
       assert.ok(input.partialCoverage, JSON.stringify(toolModeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(toolModeOverride));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(toolModeOverride));
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not fully inspected\)/, JSON.stringify(toolModeOverride));
+      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/, JSON.stringify(toolModeOverride));
     });
   }
 });
@@ -1001,13 +1004,14 @@ test("#873/#838 regression: a complete primary harness never hides a partial sma
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
       ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...routeOverride }), "github");
       assert.ok(input.partialCoverage, JSON.stringify(routeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(routeOverride));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(routeOverride));
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not fully inspected\)/, JSON.stringify(routeOverride));
+      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/, JSON.stringify(routeOverride));
     });
   }
 });
@@ -1026,6 +1030,7 @@ test("#873/#838 regression: an incomplete required_checks is never hidden by an 
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("mandatory_requirement_unresolved", "deterministic", "material", "required-checks"),
       ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...requiredChecksOverride }), "github");
       assert.equal(input.requiredChecks, "incomplete", JSON.stringify(requiredChecksOverride));
       const api = new MinimalPublishApi("a".repeat(40));
@@ -1044,6 +1049,7 @@ test("#873/#838 regression: tool_loop_ran:true with an unrecognized enforcement_
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
       ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
       assert.equal(input.partialCoverage, undefined, JSON.stringify(enforcementHarness));
       assert.equal(input.coverageUnknown, true, JSON.stringify(enforcementHarness));
@@ -1065,6 +1071,7 @@ test("#873/#838 regression: tool_loop_ran:true naming a missing enforcement_harn
     writeDispositionArtifact(dir, withheldDisposition([
       dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
     ]), "a".repeat(40));
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, true);
@@ -1095,6 +1102,7 @@ test("#873/#838 regression: an absent or invalid persisted required_checks is co
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
       ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
       assert.equal(input.coverageUnknown, true, JSON.stringify(artifact));
       assert.equal(input.requiredChecks, "incomplete", JSON.stringify(artifact));
@@ -1131,6 +1139,7 @@ test("#873/#838 regression: a traversal-looking enforcement_harness value is nev
     writeDispositionArtifact(runDir, withheldDisposition([
       dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
     ]), "a".repeat(40));
+    writeEngineRecord(runDir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: runDir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, true);
@@ -1148,6 +1157,7 @@ test("#873/#838 regression: a tools-off run (artifact says tool_loop_ran:false) 
   await withRunDirAsync(async (dir) => {
     writeCoverageArtifact(dir, { tool_loop_ran: false });
     writeDispositionArtifact(dir, approvedDisposition(), "a".repeat(40));
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, undefined);
@@ -1163,6 +1173,7 @@ test("#873/#838 regression: a missing review-coverage.json resolves fail-closed 
     writeDispositionArtifact(dir, withheldDisposition([
       dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
     ]), "a".repeat(40));
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, true);
@@ -1201,6 +1212,7 @@ test("#873/#838 cross-process regression: publish reads the real state from an e
       writeDispositionArtifact(runDir, withheldDisposition([
         dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
       ]), "a".repeat(40));
+      writeEngineRecord(runDir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: runDir }), "github");
       assert.ok(input.partialCoverage);
       assert.equal(input.coverageUnknown, undefined);
@@ -1208,7 +1220,7 @@ test("#873/#838 cross-process regression: publish reads the real state from an e
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published");
       assert.equal(api.submitted[0]!.event, "COMMENT");
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not fully inspected\)/);
+      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/);
     }
 
     // 2. No explicit PR_REVIEWER_RUN_DIR (absent, and the empty-string

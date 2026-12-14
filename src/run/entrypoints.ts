@@ -1375,13 +1375,6 @@ export function reviewDerivedPublishFields(review: RunReviewResult): Partial<Pub
     // withholding notices instead of re-deriving any of them. Absent on the
     // admission-skip path (nothing ran to disposition).
     ...(review.finalDisposition !== undefined ? { finalDisposition: review.finalDisposition } : {}),
-    // #1449: a GATE as well as disclosure — the publish boundary refuses a
-    // native approval while the state is not `complete`. Absent when off.
-    ...(review.derivedObligationState !== undefined ? { derivedObligationState: review.derivedObligationState } : {}),
-    // #1505: a GATE as well as disclosure — the publish boundary refuses a
-    // native approval while required review evidence stayed unresolved.
-    // Absent when the contract was inactive.
-    ...(review.requiredEvidenceState !== undefined ? { requiredEvidenceState: review.requiredEvidenceState } : {}),
     // #1455: advisory verifier telemetry (never touches the verdict).
     ...(review.confidenceTelemetry !== undefined ? { confidenceTelemetry: review.confidenceTelemetry } : {}),
     // #847: the #810/#702 tool-budget provenance.
@@ -1411,11 +1404,6 @@ export function reviewDerivedPublishFields(review: RunReviewResult): Partial<Pub
     // shape.
     ...(review.unresolvedRequirementIdsSourceTotal !== undefined ? { unresolvedRequirementIdsSourceTotal: review.unresolvedRequirementIdsSourceTotal } : {}),
     ...(review.unresolvedRequiredChecksSourceTotal !== undefined ? { unresolvedRequiredChecksSourceTotal: review.unresolvedRequiredChecksSourceTotal } : {}),
-    // #1521: the obligation ROWS that blocked the review, so the published
-    // handoff names WHAT blocked it and not only an opaque id. Absent when
-    // the run never reviewed (the admission skip path), on the same presence
-    // rule as the two id lists above.
-    ...(review.unresolvedReviewObligations !== undefined ? { unresolvedReviewObligations: review.unresolvedReviewObligations } : {}),
     // #1003: the human-review triage answer reaches the published body only
     // when triage ran ("" when off), so a disabled run's review is
     // byte-identical to pre-#1003. Triage grants no capability.

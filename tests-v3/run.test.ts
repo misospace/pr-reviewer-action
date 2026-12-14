@@ -699,7 +699,6 @@ async function publishRunHandoff(
     prNumber: "7",
     commentMarker: "<!-- ai-pr-review -->",
     requiredChecks: result.outputs.requiredChecks,
-    ...(result.requiredEvidenceState !== undefined ? { requiredEvidenceState: result.requiredEvidenceState } : {}),
     reviewRoute: result.outputs.reviewRoute,
     escalationReason: result.outputs.escalationReason,
     cacheHitRatio: result.outputs.cacheHitRatio,
@@ -3846,91 +3845,6 @@ class MinimalPublishApi implements PublishPlatformApi {
   }
 }
 
-test("#873: required-check coverage incomplete + a model approve never publishes APPROVE (PR #854 regression)", async () => {
-  // A dependency lockfile bump deterministically classifies as a
-  // dependency_upgrade (#750/#680 classification), whose must_check rows
-  // are OBJECTIVE (#1657: mapped to concrete deterministic gates — the
-  // head-bound CI suite ask and the upstream-evidence acquisition asks);
-  // the model — exactly like PR #854's published marker (review_result:
-  // partial, required_checks: incomplete) — emits no
-  // required_check_dispositions at all, so the objective rows stay
-  // conservatively unresolved and coverage stays incomplete. (#1657 audit
-  // delta: the original auth fixture's rows were generic review prompts,
-  // which no longer gate merge-affecting completeness — the invariant is
-  // re-pinned where it is mechanically grounded.)
-  const platform = mockPlatform({
-    title: "chore(deps): bump lodash from 1.2.3 to 4.5.6",
-    body: "Only one file changed. No CRDs changed and the CRD schema is unchanged.",
-    files: [{ filename: "package-lock.json", status: "modified", additions: 2, deletions: 2, changes: 4 }],
-    diff: "diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,4 +1,4 @@\n-  \"version\": \"1.2.3\",\n-  \"lodash\": \"1.2.3\",\n+  \"version\": \"4.5.6\",\n+  \"lodash\": \"4.5.6\",\n",
-  });
-  const result = await runWithVerdictOn(platform, { verdict: "approve", findings: [] });
-
-  // PR #854's shape — model approve, no required_check_dispositions at all
-  // (conservatively unresolved, #750 key-absence semantics). #1381's
-  // invariant survives #1505's status-based semantics: the unresolved
-  // review-owned rows never certify a native APPROVE — but they are a
-  // coverage state, not a defect, so the verdict stays the model's own
-  // approve while warn-mode completeness keeps recording the incomplete
-  // coverage and the run's required-evidence state reads unresolved.
-  assert.equal(result.outputs.verdict, "approve");
-  assert.equal(result.outputs.requiredChecks, "incomplete");
-  assert.match(result.marker, /"review_result":"partial"/);
-  assert.match(result.marker, /"required_checks":"incomplete"/);
-
-  // The invariant (#1145 strengthened by #1381, withheld by #1505's
-  // status-based contract): piping that exact shape through publish
-  // (review_verdict mode, allow_approve on) withholds the native approval —
-  // the event is a COMMENT naming the required-evidence state, the run
-  // never reads as clean, and no blocking request is manufactured.
-  const api = new MinimalPublishApi("a".repeat(40));
-  const publishResult = await publishReview({
-    mode: "review_verdict",
-    reviewMarkdown: result.outputs.reviewMarkdown,
-    verdict: result.outputs.verdict,
-    verdictPolicy: result.verdictPolicy,
-    analysisEngine: result.outputs.analysisEngine,
-    baseSha: "b".repeat(40),
-    headSha: "a".repeat(40),
-    prNumber: "7",
-    commentMarker: "<!-- ai-pr-review -->",
-    requiredChecks: result.outputs.requiredChecks,
-    // #1505: the composite wiring passes the run's own required-evidence
-    // state (entrypoints reads it from the run dir the same way).
-    ...(result.requiredEvidenceState !== undefined ? { requiredEvidenceState: result.requiredEvidenceState } : {}),
-    reviewRoute: result.outputs.reviewRoute,
-    escalationReason: result.outputs.escalationReason,
-    cacheHitRatio: result.outputs.cacheHitRatio,
-    inlineFindings: false,
-    inlineFindingsMax: 5,
-    findings: JSON.parse(result.outputs.findings),
-    cleanupPreviousNativeReviews: "false",
-    allowApprove: true,
-    approveForks: false,
-    isForkPr: false,
-    upstreamLinkMode: "inert",
-    conditionalPresence: {
-      linkedIssue: false, evidenceProvider: false, standards: false,
-      toolHarnessFindings: false, toolHarnessResults: false,
-    },
-    forgejoPositions: false,
-  }, api, { diffText: "" });
-
-  assert.equal(publishResult.status, "published");
-  assert.equal(api.submitted.length, 1);
-  // #1505: unresolved required evidence is a coverage state, not a defect —
-  // the verdict stays the model's own approve, the review reads partial,
-  // and the native event is a COMMENT (never APPROVE — the #1381 invariant
-  // at the publish boundary; never a manufactured REQUEST_CHANGES either).
-  assert.equal(result.outputs.verdict, "approve");
-  assert.equal(api.submitted[0]!.event, "COMMENT");
-  assert.match(api.submitted[0]!.body, /Unresolved Required Review Evidence/);
-  assert.match(api.submitted[0]!.body, /Unaddressed required checks/);
-  assert.match(api.submitted[0]!.body, /Approval withheld by required-evidence state/);
-  assert.match(api.submitted[0]!.body, /"review_result":"partial"/);
-  assert.match(api.submitted[0]!.body, /"required_checks":"incomplete"/);
-  assert.ok(!api.submitted.some((review) => review.event === "REQUEST_CHANGES"));
-});
 
 /** The native loop only reads tracked files: make the run dir a checkout. */
 function gitInit(dir: string): void {

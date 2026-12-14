@@ -46,11 +46,21 @@
  *   unknown; an out-of-scope claim → disclosure only, never a veto).
  */
 import { isUnverifiedBlockingGrounding, underminedBlockingFindingIndexes } from "../enforcement/verdict-policy.js";
-import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { foldOwnershipForDependencyQuestions, type FinalSettlementRow } from "../enforcement/settlement.js";
 import { dispositionEvidence, type DispositionEvidence } from "./final.js";
 import { MATERIAL_UNKNOWNS_UNUSABLE, type DeclaredMaterialUnknown } from "../model/types.js";
 import { isUnusableExecutionStopReason } from "../tools/coverage.js";
+
+/** The obligation fold's row shape this assembler reads. Structural: the
+ * producer's own row type satisfies it without an import (#1656:
+ * materiality is never inferred from the row's source name). */
+export interface ObligationFoldRow {
+  id: string;
+  source: string;
+  status: string;
+  text: string;
+  anchors?: string[];
+}
 
 export interface DispositionEvidenceParts {
   /** The completeness fold's rows: `{check, status, reason}` plus the
@@ -59,7 +69,7 @@ export interface DispositionEvidenceParts {
    * which decide materiality here. Untagged rows are `legacy`. */
   completenessChecks: ReadonlyArray<{ check?: unknown; status?: unknown; reason?: unknown; row_class?: unknown; evidence?: unknown }>;
   /** The obligation fold's rows. */
-  obligations: ReadonlyArray<ReviewObligation>;
+  obligations: ReadonlyArray<ObligationFoldRow>;
   /** The final verified findings (for the unverified-blocking-claim floor). */
   findings: ReadonlyArray<unknown>;
   /** #1835/#1973: the reviewer's declared unresolved questions (the parser's

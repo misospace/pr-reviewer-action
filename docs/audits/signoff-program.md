@@ -333,3 +333,11 @@ Deletion step 2 done by the engine session: `src/claims/*`, `src/enforcement/ris
 Coordinator decision: delete the old review harness wholesale. `src/tools/harness.ts` keeps only the loop limit helpers the Signoff loop uses, moved to a small module. What the harness alone kept alive goes with it: `src/derived/*`, derived obligations, review obligations, `src/risk/*`, the partition and engine-evidence modules where the boundary replaced them, and the receipt module except the one dependency-scope type classification needs. The derived-lane tests go too. Rule for the worker: never keep a module alive only because a test imports it.
 
 Compile at 15:18: 30 errors, all attributable to work in flight (run-lane carries of removed fields: 14; tests of the derived lane and deleted helpers: 16). A checkpoint commit was taken so the sessions need not wait for green.
+
+### Test fixes accepted and a validation rule enforced
+
+The run-lane and test session fixed the 16 assigned failures and the run-lane compile errors without substitutes. Root causes: twelve entrypoints tests built a run directory without `analysis_engine.txt`, so the kept engine-record gate (#1537) correctly refused to load the disposition; two tests pinned old clause wording; three #1080 terminal-failure tests needed the Signoff engine shape (real Git fixture, adapter-vouched SHAs, terminal verdict body).
+
+Rule incident: that session started three overlapping full-suite `node --test` runs in the background against the stale 14:33 compile, two writing one output file. The coordinator terminated all three (confirmed duplicates of a program job, all against one stale build). Workers may run only single-file, name-filtered probes of an existing compile; full-suite runs belong to the coordinator, one at a time. It also reported that the contract removal had not started; it was told again, with ownership named, to proceed.
+
+The stale-compile sweep it mentioned showed a family of `ensureMirror` acquisition test failures. Not yet triaged; the next coordinator compile decides whether they are deletion fallout (fork acquisition now uses `MirrorCache`) or environmental.
