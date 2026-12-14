@@ -240,3 +240,7 @@ The publication test triage timed out waiting for response headers a third time,
 - Deletion residues collected for the deletion package: stale #812 comment in `src/engine/review.ts` (~1617), vestigial `unresolvedReviewObligations`, dead `evaluateApprovalGuardrails` export and the stale claim in `src/enforcement/enforce.ts`, `action-rereview-comment.test.ts` three failures with the empty-tempdir cause.
 
 Slots at 12:40: Qwen4-35B two of two (both on the short follow-ups above), QFN open. Legacy deletion launches on the first freed Qwen4-35B slot; the CI evidence failures go to the evidence session after that.
+
+### Checkpoint commits 2026-12-14 13:10
+
+Local commits now protect the work; nothing is pushed. `signoff/runtime`: `f2490a55` holds the whole runtime integration (code and tests, validation not yet green) and `af867444` holds every Signoff audit report and task brief. Each audit worktree has one checkpoint commit on its own branch. The copy of this file in `signoff-runtime/docs/audits` is the live one from now on; the untracked copy in the main checkout is stale and can be deleted.
