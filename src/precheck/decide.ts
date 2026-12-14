@@ -1,4 +1,5 @@
 import type { PlatformReadAdapter } from "../platform/types.js";
+import type { VerdictSource } from "../model/types.js";
 import { ciGatingChecks, type ExternalCheck } from "../platform/normalize.js";
 import { ownerMatchesIdentity, type IdentityResolution, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
 import { deriveDraftState, deriveIsFork, derivePrState, normalizePrIdentity } from "../platform/pr.js";
@@ -190,7 +191,7 @@ export interface PrecheckOutput {
   resolved_platform: string;
   effective_forgejo_api_url: string;
   verdict?: string;
-  verdict_source?: string;
+  verdict_source?: VerdictSource;
   /** #873: the carried marker's `review_result` state, for the additive
    * `review-result` action output. Undefined when nothing was carried. */
   review_result?: string;
@@ -329,7 +330,7 @@ async function selectAuthenticatedManagedBody(
  * unparseable marker → verdict stays empty. #811's strict-policy marker
  * values (`findings` / `partial`) are non-blocking states and carry an
  * approve, exactly like `clean`. */
-export function carriedVerdict(lastCommentBody: string): { verdict: string; verdictSource: string; reviewResult: string; degradedGateBypass: boolean; incompleteReason?: string } | null {
+export function carriedVerdict(lastCommentBody: string): { verdict: string; verdictSource: VerdictSource; reviewResult: string; degradedGateBypass: boolean; incompleteReason?: string } | null {
   const data = parseMetadata(lastCommentBody);
   if (!data) return null;
   const result = String(data.review_result ?? "").toLowerCase();

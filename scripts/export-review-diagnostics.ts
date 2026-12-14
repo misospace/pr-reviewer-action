@@ -21,6 +21,7 @@ import {
   MATERIAL_DISPOSITION_CODES,
 } from "../src/disposition/final.js";
 import { STOP_HARNESS_UNREADABLE } from "../src/tools/coverage.js";
+import { VERDICT_SOURCES, VERDICT_VALUES } from "../src/model/types.js";
 import {
   STOP_BUDGET,
   STOP_INVESTIGATION_COMPLETE,
@@ -110,17 +111,12 @@ const CONTRACT_REASONS = vocabulary("not-discharged");
 const API_FORMATS = vocabulary("openai", "anthropic");
 const COMMANDS = vocabulary("git_status_short", "git_diff_stat", "git_diff_name_only");
 
-// The step-output `verdict` is the runtime `VerdictValue` (empty when the run produced none).
-const VERDICT_OUTPUT_VALUES = ["approve", "request_changes", "incomplete"] as const;
-// Drift guard: the tuple must equal `VerdictValue` exactly, in both directions.
-const _verdictOutputMatchesRuntime: [import("../src/model/types.js").VerdictValue] extends [(typeof VERDICT_OUTPUT_VALUES)[number]]
-  ? [(typeof VERDICT_OUTPUT_VALUES)[number]] extends [import("../src/model/types.js").VerdictValue] ? true : never
-  : never = true;
-
-// Every provenance the runtime writes to `verdict_source`: the verdict-policy
-// pass ("model" | "findings" | "enforcement") and the unchanged-diff skip
-// ("carry_forward"). Matches the published output contract.
-const VERDICT_SOURCE_OUTPUT_VALUES = ["model", "findings", "enforcement", "carry_forward"] as const;
+// The step-output `verdict` is the runtime `VerdictValue` (empty when the run produced none)
+// and the step-output `verdict_source` is the runtime `VerdictSource`. Both come from the
+// runtime's own vocabulary, so a provenance the runtime gains reaches this exporter instead
+// of collapsing to "other" until a hand-maintained copy here is updated.
+export const VERDICT_OUTPUT_VALUES = VERDICT_VALUES;
+export const VERDICT_SOURCE_OUTPUT_VALUES = VERDICT_SOURCES;
 
 const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   verdict: vocabulary(VERDICT_OUTPUT_VALUES),

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { buildDiagnostics, DIAGNOSTICS_SCHEMA, OTHER, PublicPaths, REVIEW_ROUTE_OUTPUT_VALUES } from "../scripts/export-review-diagnostics.js";
+import { buildDiagnostics, DIAGNOSTICS_SCHEMA, OTHER, PublicPaths, REVIEW_ROUTE_OUTPUT_VALUES, VERDICT_OUTPUT_VALUES, VERDICT_SOURCE_OUTPUT_VALUES } from "../scripts/export-review-diagnostics.js";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -207,13 +207,39 @@ test("token-shaped fields accept only their closed vocabulary", () => {
   assert.deepEqual(trace.obligations[1], { id: OTHER, source: OTHER, status: OTHER });
 });
 
+// The contract is the authority for every published output vocabulary, and it
+// enumerates the values it publishes: quoted ('legacy', 'primary', …) for the
+// review route and the verdict provenance, and as the list after its lead-in
+// for the verdict ("AI verdict: approve, request_changes, or incomplete"). The
+// guards below read them from there, so a contract that gains a value fails
+// this file until the runtime vocabulary carries it — the drift that #1989
+// reported.
+const CONTRACT_OUTPUTS = (parse(readFileSync("contracts/action-v3.yml", "utf8")) as {
+  outputs: { id: string; description: string }[];
+}).outputs;
+
+function contractValues(id: string): string[] {
+  const output = CONTRACT_OUTPUTS.find((entry) => entry.id === id);
+  assert.ok(output !== undefined, `the contract must declare the ${id} output`);
+  const quoted = [...output.description.matchAll(/'([a-z_]+)'/g)].map((match) => match[1] ?? "");
+  if (quoted.length > 0) return quoted;
+  const list = output.description.slice(output.description.indexOf(":") + 1);
+  return list.split(/,|\bor\b/).map((value) => value.trim()).filter((value) => /^[a-z_]+$/.test(value));
+}
+
+const CONTRACT_VERDICT_VALUES = contractValues("verdict");
+const CONTRACT_VERDICT_SOURCE_VALUES = contractValues("verdict-source");
+const CONTRACT_ROUTE_VALUES = contractValues("review-route");
+
+test("the published verdict and verdict-source vocabularies are exactly the contract's", () => {
+  assert.deepEqual([...VERDICT_OUTPUT_VALUES].sort(), [...CONTRACT_VERDICT_VALUES].sort());
+  assert.deepEqual([...VERDICT_SOURCE_OUTPUT_VALUES].sort(), [...CONTRACT_VERDICT_SOURCE_VALUES].sort());
+});
+
 test("every published verdict and verdict_source value round-trips unchanged", () => {
-  // The full published output contract (contracts/action-v3.yml): a real
-  // abstention, finding override or carry-forward must never collapse to "other".
-  const verdicts = ["approve", "request_changes", "incomplete"];
-  const verdictSources = ["model", "findings", "enforcement", "carry_forward"];
-  for (const verdict of verdicts) {
-    for (const verdict_source of verdictSources) {
+  // A real abstention, finding override or carry-forward must never collapse to "other".
+  for (const verdict of CONTRACT_VERDICT_VALUES) {
+    for (const verdict_source of CONTRACT_VERDICT_SOURCE_VALUES) {
       const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { ...CONTEXT.outputs, verdict, verdict_source } }) as any;
       assert.equal(trace.outputs.verdict, verdict);
       assert.equal(trace.outputs.verdict_source, verdict_source);
@@ -226,23 +252,6 @@ test("every published verdict and verdict_source value round-trips unchanged", (
     assert.equal(trace.outputs.verdict_source, OTHER, value);
   }
 });
-
-// The contract is the authority for the published review-route output, and it
-// quotes every value it publishes. The guard reads them from there, so a
-// contract that gains a route value fails this file until the exporter's
-// vocabulary carries it — the drift that #1989 reported.
-const CONTRACT_ROUTE_VALUES: string[] = (() => {
-  const contract = parse(readFileSync("contracts/action-v3.yml", "utf8")) as {
-    outputs: { id: string; description: string }[];
-  };
-  const reviewRoute = contract.outputs.find((output) => output.id === "review-route");
-  assert.ok(reviewRoute !== undefined, "the contract must declare the review-route output");
-  const values = [...reviewRoute.description.matchAll(/'([a-z_]+)'/g)]
-    .map((match) => match[1])
-    .filter((value): value is string => value !== undefined);
-  assert.ok(values.length > 0, "the contract must quote the review-route values it publishes");
-  return values;
-})();
 
 test("the published review-route vocabulary is exactly the contract's", () => {
   assert.deepEqual([...REVIEW_ROUTE_OUTPUT_VALUES].sort(), [...CONTRACT_ROUTE_VALUES].sort());

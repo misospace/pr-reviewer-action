@@ -2,9 +2,17 @@ export type ApiFormat = "openai" | "anthropic";
 export type RequestShape = "default" | "trailing_task";
 export type ResponseFormatMode = "off" | "json_object" | "json_schema";
 export type TokensParam = "max_tokens" | "max_completion_tokens";
+/** Every verdict the runtime publishes. The `verdict` step output names exactly these. */
+export const VERDICT_VALUES = ["approve", "request_changes", "incomplete"] as const;
 /** #1973: the reviewer's one explicit semantic choice. Historical binary verdicts still parse;
  * a model verdict is never by itself a native approval — the final disposition owns publication. */
-export type VerdictValue = "approve" | "request_changes" | "incomplete";
+export type VerdictValue = (typeof VERDICT_VALUES)[number];
+
+/** Every provenance the runtime writes to `verdict_source`: the verdict-policy
+ * pass, a fail-closed enforcement layer, or the unchanged-diff skip that
+ * carried the prior verdict. The `verdict-source` step output names exactly these. */
+export const VERDICT_SOURCES = ["model", "findings", "enforcement", "carry_forward"] as const;
+export type VerdictSource = (typeof VERDICT_SOURCES)[number];
 
 /**
  * Contract 1: model request config. Everything the request builder needs,

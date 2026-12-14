@@ -3,6 +3,7 @@ import type {
   NormalizedFinding,
   ParsedReviewVerdict,
   ReviewTriageDecision,
+  VerdictSource,
   VerdictValue,
 } from "../model/types.js";
 import { aspectStatusLookup, rollupDependencyCoverage } from "../model/dependency-coverage.js";
@@ -133,8 +134,9 @@ export interface ReviewArtifact {
   verdict: VerdictValue;
   review_markdown: string;
   findings: ArtifactFinding[];
-  /** "model" | "findings" | "enforcement" — written by the verdict-policy pass. */
-  verdict_source?: string;
+  /** The verdict's provenance: the verdict-policy pass ("model" | "findings" |
+   * "enforcement") or the unchanged-diff skip ("carry_forward"). */
+  verdict_source?: VerdictSource;
   /** "complete" | "incomplete" | "none" — written by the completeness pass. */
   required_checks?: string;
   /** #954: true when the requirement-trace pass found an in-scope requirement that is unverifiable/unmet. Distinct from `required_checks` so a traceability gap is not conflated with review-execution incompleteness. */
