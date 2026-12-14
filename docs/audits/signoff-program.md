@@ -305,3 +305,9 @@ Question: does run-directory ownership prevent a concurrent review or publicatio
 Decision: no new ownership mechanism. Exclusivity is by construction on the Action path and by execution identity on the controller path.
 
 Priority note for all workers: do not repair code that the deletion plan removes. After the safety fixes in flight, removal of the superseded harness, specialist inference, confidence machinery and their configuration surfaces is the critical path.
+
+### Correction 14:35 (actual clock)
+
+The headings "13:30", "13:50", "14:05", "14:25", "14:50" and "15:10" above were estimated, not read from the clock, and are wrong: the last real reading before them was 13:20 and the real time is now about 14:35. Order and content are correct; treat those headings as roughly 13:20 to 14:30.
+
+Liveness check at 14:30: Strata reported two requests running and one waiting; the two Qwen4-35B sessions were editing within the last seven minutes (`tests-v3/entrypoints.test.ts` 14:23 for the review fixes, `src/engine/review.ts` 14:25 for the CI wait correction and deletion). Deletion has not yet removed `src/specialists` or `src/confidence`, and `signoff-legacy-deletion.md` does not exist yet, so the deletion session is still on the CI wait correction.
