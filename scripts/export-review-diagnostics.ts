@@ -70,6 +70,8 @@ const CALL_STATUSES = vocabulary("ok", "error");
 const MODES = vocabulary("native_loop", "off");
 const TIERS = vocabulary("primary", "smart", "fallback");
 const ROUTES = vocabulary("primary", "smart", "fallback", "legacy");
+// #1989: the review-route output contract's values — not the telemetry ROUTES set, which lacks "escalated".
+const REVIEW_ROUTES = vocabulary("legacy", "primary", "smart", "escalated");
 const PHASES = vocabulary("loop", "pre-loop");
 const BUDGET_SOURCES = vocabulary("derived", "explicit", "size-scaled", "tier-default", "low-risk-cap");
 const FINISH_REASONS = vocabulary(
@@ -107,7 +109,7 @@ const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),
-  review_route: ROUTES,
+  review_route: REVIEW_ROUTES,
 };
 
 /** Per-tool argument policy. An argument not named here is never emitted. */

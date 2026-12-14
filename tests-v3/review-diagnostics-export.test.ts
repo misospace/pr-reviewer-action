@@ -159,6 +159,15 @@ test("the trace carries the ordered investigation: calls, verified read paths an
   });
 });
 
+test("the review-route output accepts every contract route value, escalated included", () => {
+  for (const route of ["legacy", "primary", "smart", "escalated"]) {
+    const trace = buildDiagnostics(runDir(), {
+      ...CONTEXT, outputs: { ...CONTEXT.outputs, review_route: route },
+    }) as any;
+    assert.equal(trace.outputs.review_route, route);
+  }
+});
+
 test("no opaque credential, confidential text, private reference, prompt, response or result content reaches the trace", () => {
   const serialized = JSON.stringify(buildDiagnostics(runDir(), CONTEXT));
   for (const sentinel of SENTINELS) assert.ok(!serialized.includes(sentinel), `leaked ${sentinel}`);
