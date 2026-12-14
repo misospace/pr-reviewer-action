@@ -293,3 +293,15 @@ The QFN review of the new trust seams verified the main chains correct (no trans
 - Declined as out of scope: the tier-layer retry in `src/model/call.ts` and the diagnostic branch in `src/gates/specialist-transport.ts`. Both sit in legacy code scheduled for deletion.
 
 Slots at 14:50: Qwen4-35B two of two (deletion plus CI wait correction; review fixes), QFN free.
+
+### 15:10 run-directory ownership
+
+Question: does run-directory ownership prevent a concurrent review or publication from consuming another run's disposition, so that clearing at start is only defence in depth?
+
+- Action: `createRunDir` is `mkdtempSync` under the job's runner temp directory, so every action run gets a fresh, uniquely named directory and two runs cannot share one. Publication runs in the same process and uses the in-memory disposition. The run directory is exported as the `run-dir` output for later steps of the same job. It is not an action input, and no workflow in the repository sets `PR_REVIEWER_RUN_DIR`.
+- Standalone `publish` command: reads `PR_REVIEWER_RUN_DIR` from the environment. Sharing across runs is possible only if an operator points it at a kept directory by hand. The at-start clearing assigned earlier covers exactly this case. No lock or ownership artifact is added.
+- Controller: the run directory comes from the execution request and is created by the executor backend after containment validation under the executor root. Publication reads it through the contained reader bound to that execution's result. Not traced to the controller's naming of the directory per execution; treat per-execution uniqueness as probable, not verified.
+
+Decision: no new ownership mechanism. Exclusivity is by construction on the Action path and by execution identity on the controller path.
+
+Priority note for all workers: do not repair code that the deletion plan removes. After the safety fixes in flight, removal of the superseded harness, specialist inference, confidence machinery and their configuration surfaces is the critical path.

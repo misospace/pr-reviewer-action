@@ -827,6 +827,41 @@ function confidenceTelemetryFromRunDir(env: NodeJS.ProcessEnv): ConfidenceTeleme
   return telemetry;
 }
 
+/** One bounded, no-follow read of a run-directory artifact — the shared
+ * reader the publish boundary's two run-dir reads (`reviewedDiffFromRunDir`
+ * and the `final-disposition.json` authority read in
+ * `runDirPublicationFields`) both go through. The opened descriptor must be a
+ * REGULAR file within `maxBytes`; a symlink — including one swapped in after a
+ * check — is refused by the open itself, never followed, and a run dir
+ * containing a NUL byte fails closed — both read as ABSENT (null).
+ * `O_NONBLOCK` keeps a planted FIFO from blocking the open (the regular-file
+ * check then refuses it). Where `O_NOFOLLOW` is undefined (Windows: Node
+ * exposes the constant only under `#ifdef O_NOFOLLOW` and the Windows CRT has
+ * no such flag) the no-follow guarantee degrades to the platform default —
+ * intentional and unreachable on a supported deployment: the v3 runner
+ * contract is POSIX-only (#679, `src/runtime/platform.ts`), Windows was never
+ * demonstrated, and the review's tree-owning children fail closed there, so
+ * no shipped run ever produces a run dir whose artifact could be followed.
+ * The sibling no-follow reads (`mirror.ts`, `executor/paths.ts`) state the
+ * same accepted degradation. */
+function readRunDirArtifactNoFollow(path: string, maxBytes: number): string | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    return readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** #1520: the reviewed diff the publish step anchors inline findings against,
  * read from the run dir's own `pr.diff` artifact — the exact bytes the engine
  * reviewed (redacted, complete; `review.ts` writes it before any finding
@@ -841,40 +876,10 @@ function confidenceTelemetryFromRunDir(env: NodeJS.ProcessEnv): ConfidenceTeleme
  * `undefined` means "no reviewed diff available" (no run dir, or a missing/
  * unreadable artifact) and the caller falls back to its historical
  * per-platform source. A present-but-empty file IS the reviewed diff (an
- * empty anchor map — nothing can anchor) and is returned as "".
- *
- * The artifact is opened once with no-follow semantics (the same regular-file
- * guarantee as the other security-sensitive reads in `change-anchors.ts` /
- * `mirror.ts`): a symlinked `pr.diff` is refused, never followed, and a run
- * dir containing a NUL byte fails closed — both are "no reviewed diff
- * available" (fallback), never a read through the link. `O_NONBLOCK` keeps a
- * planted FIFO from blocking the open (the regular-file check then refuses
- * it). Where `O_NOFOLLOW` is undefined (Windows: Node exposes the constant
- * only under `#ifdef O_NOFOLLOW` and the Windows CRT has no such flag) the
- * no-follow guarantee degrades to the platform default — intentional and
- * unreachable on a supported deployment: the v3 runner contract is
- * POSIX-only (#679, `src/runtime/platform.ts`), Windows was never
- * demonstrated, and the review's tree-owning children fail closed there, so
- * no shipped run ever produces a run dir whose `pr.diff` could be followed.
- * The sibling no-follow reads (`mirror.ts`, `executor/paths.ts`) state the
- * same accepted degradation. */
+ * empty anchor map — nothing can anchor) and is returned as "". */
 function reviewedDiffFromRunDir(runDir: string | undefined): string | undefined {
   if (runDir === undefined) return undefined;
-  let fd: number;
-  try {
-    fd = openSync(join(runDir, "pr.diff"), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
-  } catch {
-    return undefined;
-  }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_SNAPSHOT_DIFF_BYTES) return undefined;
-    return readFileSync(fd, "utf8");
-  } catch {
-    return undefined;
-  } finally {
-    closeSync(fd);
-  }
+  return readRunDirArtifactNoFollow(join(runDir, "pr.diff"), MAX_SNAPSHOT_DIFF_BYTES) ?? undefined;
 }
 
 /** The platform publish seam (GitHub REST/GraphQL, Forgejo /api/v1, or the

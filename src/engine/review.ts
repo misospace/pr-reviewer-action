@@ -1281,6 +1281,17 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // js/http-to-file-access); the trust boundaries are the publication
   // sanitizer, the corpus fences, and the never-execute rule.
   const ws = new RunWorkspace(runDir, dependencies.persistArtifacts ?? true);
+  // A reused run dir must not carry the PREVIOUS run's authority into this
+  // one: the disposition record, the diff/file projections the snapshot and
+  // corpus consume, and the finding ledger are all cleared before admission
+  // and any model call, so a run that fails partway can never leave the
+  // previous run's verdict readable at the publish boundary. (The cross-run
+  // `pr.diff` reuse this retires was itself a stale-authority path: a shared
+  // run dir could otherwise review one head's diff under another's identity.)
+  ws.remove("final-disposition.json");
+  ws.remove("pr.diff");
+  ws.remove("pr-files.json");
+  ws.remove("finding-outcomes.json");
   // The provenance artifact records the FOLDED values the pipeline actually
   // used (the folded head/base/fork/platform of #726, and admission's
   // effective Forgejo URL) — on the Action path the raw request fields for
@@ -1907,6 +1918,10 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let toolBudgetInfo: ReturnType<typeof resolveToolMaxRequests> | null = null;
   let ciObservation: CiObservation | null = null;
   let ciConclusion: CiObservationFinal | null = null;
+  // The wait window ended without a settled answer (CI deadline or the
+  // one-interval window): recorded as "pending or unknown" — never as a
+  // clean CI state.
+  let ciWindowUnresolved = false;
   // Signoff evidence gaps disclosed in the review body (closed vocabulary,
   // bounded detail — the assembler mints them; nothing here widens them).
   let signoffEvidenceGaps: readonly SignoffEvidenceGap[] = [];
@@ -2131,7 +2146,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         user: userMessage,
         budget,
         modelTurn: signoffModelTurn(env, primaryProfile, "authoritative", cancellation.scope.signal),
-        sanitizeReplayText: (text) => maskKnownSecrets(text, configuredKnownSecrets(env, profiles)),
+        // ≥8-char floor: a short configured key can legitimately collide
+        // with a tool-call id or name, and splicing the mask into it would
+        // corrupt a call the loop must replay verbatim. Long keys still
+        // mask whole (configuredKnownSecrets sorts longest-first).
+        sanitizeReplayText: (text) => maskKnownSecrets(text, configuredKnownSecrets(env, profiles).filter((secret) => secret.length >= 8)),
         recoverModelTurn: (cause) => {
           if (fallbackProfile === null || !signoffProviderUnavailable(cause)) return undefined;
           laneLabel = "fallback";
@@ -2207,12 +2226,18 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     }
 
     // ── CI wait gate ──────────────────────────────────────────────────────
-    // Optional CI never stalls a review: the bounded wait (within the
-    // observation's own CI deadline) runs ONLY while a declared mandatory
-    // leg could still settle — no terminal observation for it in the
-    // current snapshot. Every leg already terminal (or nothing declared)
-    // stops the observation without waiting. The unavailable path stops
-    // the observation without waiting.
+    // Ordinary CI is optional evidence and never stalls a valid review.
+    // A declared mandatory leg that could still settle gets the
+    // observation's full bounded wait — its own CI deadline, never past it.
+    // With nothing declared (or every leg settled) the run takes exactly
+    // ONE extra bounded observation — at most one poll interval
+    // (CI_INTERVAL_SEC) — so a check that is turning red is still seen:
+    // red inside that window withholds certification through
+    // required_ci_failing; still-pending or unknown does not (#1930).
+    // Whatever the outcome, a settled final (failure/success/none) rides
+    // the result; a window that ends unresolved records "pending or
+    // unknown", never a clean state. The unavailable path stops the
+    // observation without waiting.
     let ciSettlement: CiObservationSettlement | null = null;
     if (accepted !== null && ciObservation !== null) {
       const declaredIdentities: string[] = [...ciTestJobs.jobs.keys()];
@@ -2220,31 +2245,47 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         if (!ciTestJobs.jobs.has(identity)) declaredIdentities.push(identity);
       }
       const currentChecks = ciObservation.current()?.checks ?? null;
-      const stillSettleable = declaredIdentities.some((identity) => !(
+      const declaredLegSettleable = declaredIdentities.some((identity) => !(
         currentChecks !== null
         && currentChecks.some((check) => typeof check.name === "string"
           && check.name.trim() === identity
           && (check.state === "success" || check.state === "failure"))
       ));
-      if (stillSettleable) {
+      if (declaredLegSettleable) {
         const settlement = await ciObservation.settled();
-        if (settlement.outcome === "settled") ciConclusion = settlement.final;
         ciSettlement = settlement;
+        if (settlement.outcome === "settled") ciConclusion = settlement.final;
+        else ciWindowUnresolved = true;
       } else {
+        // One extra observation, bounded by one poll interval — worth taking
+        // only while a red can still arrive: no read has landed yet, or a
+        // gating check is pending. A terminal or empty list has nothing to
+        // turn red, so the run never waits on it.
+        const gateSnapshot = ciObservation.current();
+        const couldTurnRed = gateSnapshot === null
+          || (gateSnapshot.checks ?? []).some((check) => check.state === "pending");
+        if (couldTurnRed) {
+          const intervalRaw = (env.CI_INTERVAL_SEC ?? "").trim();
+          const intervalSec = /^-?[0-9]+$/.test(intervalRaw) ? Math.max(0, Number(intervalRaw)) : 15;
+          const settlement = await ciObservation.settled({ budgetMs: intervalSec * 1000 });
+          ciSettlement = settlement;
+          if (settlement.outcome === "settled") ciConclusion = settlement.final;
+          else ciWindowUnresolved = true;
+        }
+        // The observation serves no one after the gate decision: stop it so
+        // no poll outlives the review (idempotent once settled).
         ciObservation.stop();
+        // An observation that settled before the gate still carries the
+        // aggregate answer even when no wait ran (the old gate's
+        // `ci_status_final` trace parity).
+        if (ciConclusion === null && gateSnapshot !== null
+          && gateSnapshot.outcome === "settled" && gateSnapshot.final !== null) {
+          ciConclusion = gateSnapshot.final;
+        }
       }
       checkpoint();
     } else if (ciObservation !== null) {
       ciObservation.stop();
-    }
-    // The aggregate CI conclusion also covers red NON-declared checks: the
-    // observation settles "failure" the instant any gating check is red, so
-    // a settled failure is still recorded even when no wait ran.
-    if (accepted !== null && ciObservation !== null && ciConclusion === null) {
-      const settledSnap = ciObservation.current();
-      if (settledSnap !== null && settledSnap.outcome === "settled" && settledSnap.final === "failure") {
-        ciConclusion = "failure";
-      }
     }
 
     // ── Signoff evidence: ONE assembler folds the trusted producers ──────
@@ -2523,7 +2564,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // #812: the external-CI conclusion this review was reached against — the
   // observation's settled answer, never a fresh forge read and never a
   // pending guess.
-  const ciState = ciConclusion !== null ? ciConclusion : undefined;
+  const ciState = ciConclusion !== null ? ciConclusion : (ciWindowUnresolved ? "pending or unknown" : undefined);
   // The run's last awaited stage: a cancellation that landed anywhere since
   // the review stage must still cost the run its verdict.
   checkpoint();

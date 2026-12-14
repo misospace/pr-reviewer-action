@@ -99,21 +99,25 @@ coordinator's post-migration validation round, plus two contract residues:
 
 0. **Abort-listener leak in `src/runtime/subprocess.ts:391-397`** (found via
    the migrated "a completed run detaches from the caller's signal" test,
-   which fails post-migration for a real reason). The spawn path attaches an
-   anonymous `abort` listener to the caller's external signal with
-   `{ once: true }` but never removes it on normal completion — `once` only
-   self-removes after the signal actually fires. Every subprocess the engine
-   launches (git plumbing: head-blobs, fork-acquisition, …) leaks one
-   permanent listener onto the caller's signal; a clean fixture run leaves 6.
-   Invariant violated: a completed run is fully detached from the caller's
-   signal. Failure mode: a long-lived signal reused across runs/retries
-   accumulates one listener per spawned subprocess (Node's 10-listener
-   MaxListeners warning territory), and any later abort fires `terminateTree`
-   against every dead handle from every prior run. Proposed fix: hold the
-   listener as a named function and `removeEventListener` it in the settle
-   path (wherever `settled` flips / the child exits normally), keeping the
-   `once: true` attachment for the mid-flight case. The test is correct as
-   migrated and stays failing until this is fixed — do not weaken it.
+   which fails post-migration for a real reason). **FIXED** (post-audit
+   round): the spawn path attached an anonymous `abort` listener to the
+   caller's external signal with `{ once: true }` but never removed it on
+   normal completion — `once` only self-removes after the signal actually
+   fires. Every subprocess the engine launches (git plumbing: head-blobs,
+   fork-acquisition, …) leaked one permanent listener onto the caller's
+   signal; a clean fixture run left 6. Invariant violated: a completed run is
+   fully detached from the caller's signal. Failure mode: a long-lived signal
+   reused across runs/retries accumulates one listener per spawned subprocess
+   (Node's 10-listener MaxListeners warning territory), and any later abort
+   fires `terminateTree` against every dead handle from every prior run.
+   Fix applied as proposed: the listener is a named function, a
+   `detachExternalAbort` hook is assigned right after attachment, and
+   `settle()` (the single convergence point, where `settled` flips) detaches
+   it. The `once: true` attachment stays for the mid-flight case. Every
+   `settle` path is async relative to the attachment, so the hook is always
+   assigned before any settle can run; the pre-listener refusal paths
+   (`refusedHandle`, already-aborted) never attach. The test is correct as
+   migrated and passes once this fix is compiled.
 
 1. **`RunReviewResult.unresolvedReviewObligations` is vestigial.** Declared
    optional (`src/engine/review.ts:341`), set to `[]` only on the

@@ -170,6 +170,21 @@ test("#1628: each transport failure kind maps to its closed reason token", () =>
   assert.equal(tooLarge.status, 200);
 });
 
+test("#1628: a thrown in-band provider error keeps the provider_error_object record class", () => {
+  // The transport seam converts a 2xx-with-error body into a thrown
+  // `provider_in_band_error` failure; the record must say what the condition
+  // IS — the same class the body-side classifier gives an error envelope —
+  // not fall through to "unknown".
+  const classification = classifyThrownStreamedAttempt(
+    new TransportFailure("provider_in_band_error", "model endpoint answered with an in-band provider error", {
+      body: JSON.stringify({ error: { message: "The model is overloaded", type: "server_error" } }),
+    }),
+  );
+  assert.equal(classification.reason, "provider_error_object");
+  // The wire succeeded: no HTTP status is claimed.
+  assert.equal(classification.status, null);
+});
+
 test("#1628: untyped thrown values classify unknown, never a guessed shape", () => {
   assert.deepEqual(classifyThrownStreamedAttempt(new Error("boom")), { reason: "unknown", status: null, first_byte_sec: null, first_sse_event_sec: null, first_content_sec: null });
   assert.deepEqual(classifyThrownStreamedAttempt("boom"), { reason: "unknown", status: null, first_byte_sec: null, first_sse_event_sec: null, first_content_sec: null });

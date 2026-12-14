@@ -135,6 +135,10 @@ export function classifyThrownStreamedAttempt(error: unknown): StreamedAttemptCl
     switch (error.kind) {
       case "http_status":
         return { reason: "http_status", status: error.status ?? null, ...wire };
+      case "provider_in_band_error":
+        // The wire answered (2xx) and the body declared the error — the SAME
+        // record class the body-side classifier gives an error envelope.
+        return { reason: "provider_error_object", status: null, ...wire };
       case "connect_timeout":
       case "request_timeout":
         return { reason: "transport_timeout", status: null, ...wire };
@@ -156,7 +160,8 @@ export function classifyThrownStreamedAttempt(error: unknown): StreamedAttemptCl
  * when the response is usable and the turn keeps it.
  *
  * "Unusable" is exactly the loop's own consumption view (#1628): a body with
- * a provider error object, or a streamed body that produced neither a tool
+ * a TRUTHY provider error object (the transport's own `response.error`
+ * check), or a streamed body that produced neither a tool
  * call nor any text (`extractToolCalls` is the SAME reader the loop uses to
  * decide the turn's content, so the seam can never discard a response the
  * loop would have consumed, nor keep one it could not).
@@ -171,7 +176,10 @@ export function classifyThrownStreamedAttempt(error: unknown): StreamedAttemptCl
 export function classifyUnusableStreamedBody(body: unknown, apiFormat: string): StreamedAttemptClassification | null {
   const wire = wireInstants(readTransportTiming(body));
   const record = body !== null && typeof body === "object" ? body as Record<string, unknown> : null;
-  if (record !== null && record.error !== undefined && record.error !== null) {
+  // Truthiness, not mere presence: the transport's own consumption check is
+  // `if (response.error)` (transport.ts), so a falsy `error` key (`false`,
+  // `""`, `0`, `null`) beside a valid verdict stays a body the loop consumes.
+  if (record !== null && record.error) {
     return { reason: "provider_error_object", status: null, ...wire };
   }
   const { calls, text } = extractToolCalls(body, apiFormat);

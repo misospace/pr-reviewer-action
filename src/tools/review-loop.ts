@@ -601,8 +601,27 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       // enters the conversation.
       const idCounts = new Map<string, number>();
       for (const call of calls) idCounts.set(call.id, (idCounts.get(call.id) ?? 0) + 1);
-      const unique = calls.filter((call) => idCounts.get(call.id) === 1);
+      let unique = calls.filter((call) => idCounts.get(call.id) === 1);
       counters.toolCallsRefused += calls.length - unique.length;
+
+      // Replay hygiene: every turn's conversation is re-sent to the
+      // (possibly different) provider, so each call entering it carries the
+      // caller's replay sanitizer over id/name/arguments — a configured
+      // secret echoed into a call is masked before it can travel. Dispatch
+      // and the tool results use the SAME sanitized objects, so the
+      // transcript stays wire-consistent and the call still executes.
+      if (input.sanitizeReplayText !== undefined) {
+        const sanitize = input.sanitizeReplayText;
+        unique = unique.map((call) => ({
+          ...call,
+          id: sanitize(call.id),
+          function: {
+            ...call.function,
+            name: sanitize(call.function.name),
+            arguments: sanitize(call.function.arguments),
+          },
+        }));
+      }
 
       conversation.addAssistantToolCalls(unique);
 

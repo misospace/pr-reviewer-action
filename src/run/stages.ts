@@ -67,7 +67,6 @@ import { attachTransportTiming, type TransportTiming } from "../transport/timing
 import type { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
 import type { TierProfile } from "../model/call.js";
 import type { ReviewLoopTurnRequest } from "../tools/review-loop.js";
-import { maskKnownSecrets } from "../context/redact.js";
 import type { TierBudgets } from "../corpus/budgets.js";
 import type { StageEnv } from "./env.js";
 import type { RunWorkspace } from "./workspace.js";
@@ -1029,19 +1028,13 @@ export function signoffModelTurn(
       if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);
       throw failure;
     }
-    const response = outcome.response;
-    // The conversation can move to another provider, so mask before replay.
-    return {
-      ...response,
-      toolCalls: response.toolCalls.map((call) => ({
-        ...call,
-        id: maskKnownSecrets(call.id, secrets),
-        function: {
-          name: maskKnownSecrets(call.function.name, secrets),
-          arguments: maskKnownSecrets(call.function.arguments, secrets),
-        },
-      })),
-    };
+    // Tool-call id/name/arguments are NOT masked here: a short configured
+    // key can collide with a legitimate call id, and masking at the seam
+    // would corrupt the id before the loop ever sees it. The review loop
+    // applies its `sanitizeReplayText` hook to every call it adds to the
+    // conversation instead — the ≥8-char filter lives in that hook's secret
+    // list, not here.
+    return outcome.response;
   };
 }
 

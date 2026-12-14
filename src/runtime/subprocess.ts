@@ -119,6 +119,9 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
   let terminationReport: TerminationReport | null = null;
   let timeoutTimer: NodeJS.Timeout | null = null;
   let aborting: Promise<void> | null = null;
+  // Set once the external-abort listener is attached; `settle` detaches it so
+  // a completed process never retains a listener on the caller's signal.
+  let detachExternalAbort: (() => void) | null = null;
 
   let resolveResult!: (result: ProcessResult) => void;
   const resultPromise = new Promise<ProcessResult>((resolve) => {
@@ -145,6 +148,8 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       clearTimeout(timeoutTimer);
       timeoutTimer = null;
     }
+    detachExternalAbort?.();
+    detachExternalAbort = null;
     resolveResult(build());
   };
 
@@ -388,13 +393,13 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
     abort: () => terminateTree("cancelled"),
   };
 
-  externalSignal?.addEventListener(
-    "abort",
-    () => {
-      void terminateTree("cancelled");
-    },
-    { once: true },
-  );
+  const onExternalAbort = (): void => {
+    void terminateTree("cancelled");
+  };
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+  detachExternalAbort = () => {
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  };
 
   return handle;
 }

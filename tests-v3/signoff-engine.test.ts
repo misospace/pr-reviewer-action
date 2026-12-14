@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { runReviewEngine, RunReviewError } from "../src/engine/review.js";
 import { acquireForkHeadStore } from "../src/engine/fork-acquisition.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
@@ -66,8 +66,9 @@ function gitFixture(baseFiles: Record<string, string> = {}): GitFixture {
   writeFileSync(join(root, "README.md"), "# fixture\n");
   // Trusted-config files ride the BASE commit (the resolver reads them from
   // the base ref): CI test-jobs declarations for the mandatory-requirement
-  // evidence cases.
+  // evidence cases. Parent dirs may not exist yet (`.github/…`).
   for (const [name, content] of Object.entries(baseFiles)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
   }
   // A committed symlink, identical in base and head (so it never rides the
@@ -348,6 +349,42 @@ test("signoff engine: CI overlap — observation starts before the first model t
     );
     assert.notEqual(result.outputs.reviewResult, "clean", "CI failure blocks a clean review result");
   } finally { await server.close(); f.cleanup(); }
+});
+
+test("signoff engine: with nothing declared, still-pending optional CI certifies within about one interval", async () => {
+  const f = gitFixture();
+  try {
+    const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+    try {
+      // Nothing is declared and the one check stays pending forever.
+      // Optional CI must not stall the review on the CI timeout: the wait
+      // policy takes one extra bounded observation (one poll interval —
+      // signoffInputs sets ci-interval-sec: 1) and settles the run with the
+      // approval certified; the unresolved window records "pending or
+      // unknown", never a clean state (#1930).
+      const startedAtMs = Date.now();
+      const result = await runSignoff(f, server.url, {
+        snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+        checks: [[{ name: "ci", state: "pending" }]],
+        // The long CI timeout proves the wait is bounded by the interval,
+        // not the timeout: the run ends in about one interval, far inside 60s.
+        extraInputs: { "ci-timeout-sec": "60" },
+      });
+      const elapsedMs = Date.now() - startedAtMs;
+      if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+      assert.equal(result.outputs.verdict, "approve");
+      assert.equal(result.finalDisposition?.kind, "approve");
+      assert.equal(result.finalDisposition?.reason, "approval_certified");
+      assert.equal(result.ciState, "pending or unknown");
+      // One-interval window plus loop overhead — never the 60s timeout,
+      // with generous headroom for loaded runners.
+      assert.ok(elapsedMs < 20_000, `certified within about one interval (elapsed ${elapsedMs}ms)`);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test("signoff engine: grounded blocker under a contradictory approve becomes request_changes", async () => {
@@ -953,6 +990,43 @@ test("signoff engine: an unsettled declared mandatory requirement makes a clean 
     );
     assert.notEqual(result.outputs.reviewResult, "clean");
   } finally { await server.close(); f.cleanup(); }
+});
+
+test("signoff engine: a pending declared leg ends the wait at the CI deadline with the requirement unsettled", async () => {
+  const f = gitFixture({
+    ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
+    ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
+  });
+  try {
+    const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+    try {
+      // The declared leg stays pending on every poll: only the observation's
+      // own CI deadline can end the wait. The run must finish at that
+      // deadline with the requirement unsettled — never an unbounded wait.
+      const startedAtMs = Date.now();
+      const result = await runSignoff(f, server.url, {
+        snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+        checks: [[{ name: "ci", state: "pending" }]],
+        extraInputs: { "ci-timeout-sec": "3" },
+      });
+      const elapsedMs = Date.now() - startedAtMs;
+      if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+      assert.equal(result.outputs.verdict, "incomplete");
+      assert.ok(
+        result.finalDisposition?.materialUnknowns.some(
+          (entry) => entry.code === "mandatory_requirement_unresolved" && entry.subject === "ci-test-job:ci",
+        ),
+        "the pending declared leg is still unsettled when the deadline ends the wait",
+      );
+      // Generous headroom for loaded runners, far below an unbounded wait
+      // (the pre-fix hang ran past 16 minutes on a 3s deadline).
+      assert.ok(elapsedMs < 90_000, `the wait ended bounded by the CI deadline (elapsed ${elapsedMs}ms)`);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test("signoff engine: a settled exact-head CI pass settles the declared leg and the approval certifies", async () => {

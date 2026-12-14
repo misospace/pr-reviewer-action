@@ -25,7 +25,7 @@ import type { ReviewArtifact } from "../src/enforcement/artifact.js";
 import type { TrustedOwnerIdentity } from "../src/platform/owner-identity.js";
 import type { ConditionalSectionPresence } from "../src/publish/sanitize.js";
 import { ForgejoPublishApi, forgejoReviewEvent } from "../src/platform/publish-api.js";
-import { computeFinalDisposition, type FinalDisposition } from "../src/disposition/final.js";
+import { computeFinalDisposition, type FinalDisposition, type FinalDispositionInput } from "../src/disposition/final.js";
 import type { FetchLike } from "../src/platform/http.js";
 import type {
   CollaboratorPermissionReading,
@@ -203,9 +203,11 @@ const FINDINGS = [{ file: "a.ts", line: 2, severity: "major", message: "A findin
  * verdict-bearing run; overrides model the state a test needs. A
  * `request_changes` verdict is grounded by default (a raw blocking verdict
  * with no evidence behind it is an unverified claim, i.e. INCOMPLETE — the
- * decision table's own rule). */
+ * decision table's own rule). `verdict` mirrors the production input type:
+ * the #1161/#1145 fixtures deliberately feed hostile or invalid verdict
+ * values, and the decision table rules on them exactly as the engine does. */
 function recordedDisposition(overrides: {
-  verdict?: "approve" | "request_changes" | "incomplete" | "";
+  verdict?: FinalDispositionInput["verdict"];
   reviewProduced?: boolean;
   validVerdict?: boolean;
   degraded?: boolean;
@@ -573,7 +575,8 @@ test("#1161/#1145: a hostile verdict is never published as an approval, even und
   // from the scalar verdict — so a hostile verdict with no record is refused
   // outright, and the blockers-only surface publishes only what its record
   // says.
-  for (const verdict of ["toString", "constructor", "hasOwnProperty", "APPROVE", ""]) {
+  const HOSTILE_VERDICTS = ["toString", "constructor", "hasOwnProperty", "APPROVE", ""] as const;
+  for (const verdict of HOSTILE_VERDICTS) {
     // #1145: in `review_verdict` a run without a recorded disposition fails
     // closed — nothing is published, so a hostile verdict can never reach
     // the forge at all.
@@ -706,7 +709,8 @@ test("#1161/#1145: a missing or invalid verdict is never published as an approva
   // `unavailable` disposition (reason `no_verdict`), which certifies nothing.
   // A review_verdict run with no record at all is refused outright — the
   // strongest form of "never published as an approval".
-  for (const verdict of ["", "maybe", "APPROVE", "toString"]) {
+  const INVALID_VERDICTS = ["", "maybe", "APPROVE", "toString"] as const;
+  for (const verdict of INVALID_VERDICTS) {
     // #1145: no recorded disposition — the run fails closed and nothing is
     // published, so no verdict shape can ever reach the forge.
     const api = new MockPublishApi();
