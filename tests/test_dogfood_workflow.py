@@ -197,22 +197,14 @@ DOGFOOD_OVERRIDES = {
     "ai-api-key",
     "ai-response-format",
     "ai-anthropic-effort-support",
-    "ai-specialist-anthropic-effort-support",
     "ai-reasoning-effort",
     "ai-primary-reasoning-effort",
-    "ai-smart-reasoning-effort",
     "ai-fallback-base-url",
     "ai-fallback-api-format",
     "ai-fallback-model",
     "ai-fallback-api-key",
     "primary-model-context-tokens",
     "fallback-model-context-tokens",
-    "smart-model-context-tokens",
-    "review-routing-mode",
-    "ai-smart-base-url",
-    "ai-smart-api-format",
-    "ai-smart-model",
-    "ai-smart-api-key",
     "ci-timeout-sec",
     "publish-mode",
 }
@@ -255,17 +247,14 @@ def test_dogfood_overrides_only_what_is_ours() -> None:
     assert "allow-approve" not in values
 
 
-def test_dogfood_does_not_run_the_optional_confidence_verifier() -> None:
+def test_dogfood_trusted_approval_contract() -> None:
     """Trusted approval must not require a second model call.
 
     #1447 makes native APPROVE depend on deterministic completion state around
-    the authoritative review. Confidence remains a public opt-in feature, but
-    PRA's own dogfood workflow must not spend another model call or make
-    trusted approval depend on verifier availability.
+    the authoritative review; PRA's own dogfood workflow exercises the live
+    contract inputs that support it.
     """
     values = _review_step_with(WORKFLOW.read_text(encoding="utf-8"))
-    confidence_inputs = sorted(key for key in values if key.startswith("ai-confidence"))
-    assert confidence_inputs == [], f"dogfood unexpectedly enables confidence inputs: {confidence_inputs}"
     assert values["publish-mode"] == "review_verdict"
     # #1447: PRA intentionally exercises requirement trace as part of the
     # trusted-approval contract even though the public action keeps it opt-in.

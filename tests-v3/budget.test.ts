@@ -11,11 +11,9 @@ import {
   TOOL_REQUEST_TIER_DEFAULTS,
 } from "../src/tools/budget.js";
 
-test("primary override wins on the primary route only and reports its source", () => {
+test("the primary override wins and reports its source", () => {
   const primary = resolveToolMaxRequests("primary", { PRIMARY_TOOL_MAX_REQUESTS: "12", TOOL_MAX_REQUESTS: "3" });
   assert.deepEqual(primary, { route: "primary", budget: 12, source: "primary-override", configured: 12 });
-  const smart = resolveToolMaxRequests("smart", { PRIMARY_TOOL_MAX_REQUESTS: "12" });
-  assert.deepEqual(smart, { route: "smart", budget: 45, source: "tier-default", configured: null });
   const invalid = resolveToolMaxRequests("primary", { PRIMARY_TOOL_MAX_REQUESTS: "abc", TOOL_MAX_REQUESTS: "7" });
   assert.equal(invalid.source, "explicit");
   assert.equal(invalid.budget, 7);
@@ -37,10 +35,10 @@ test("without a size signal the resolver keeps the pre-#810 tier defaults", () =
 });
 
 test("#810: a large PR scales the budget above the smart tier default but under the ceiling", () => {
-  // The #806 shape from the issue: 54 files, +4346/-181, several leads.
-  const size = { changedFiles: 54, changedLines: 4346 + 181, specialistLeads: 10 };
+  // A PR whose scaled derivation (ceil(files/4) + ceil(lines/400)) clears the smart floor.
+  const size = { changedFiles: 180, changedLines: 400 };
   const smart = resolveToolMaxRequests("smart", {}, size);
-  assert.equal(smart.budget, 14 + 12 + 20); // ceil(54/4) + ceil(4527/400) + 10*2
+  assert.equal(smart.budget, 45 + 1); // ceil(180/4) + ceil(400/400)
   assert.equal(smart.source, "size-scaled");
   assert.equal(smart.configured, null);
   assert.ok(smart.budget > 45, "scaled budget must exceed the smart tier default");
@@ -54,32 +52,31 @@ test("#810: a large PR scales the budget above the smart tier default but under 
 });
 
 test("#810: a huge PR clamps at the hard ceiling", () => {
-  const size = { changedFiles: 400, changedLines: 40000, specialistLeads: 50 };
+  const size = { changedFiles: 400, changedLines: 40000 };
   assert.equal(sizeScaledToolBudget(size, "escalated"), TOOL_REQUEST_HARD_MAX);
   assert.equal(resolveToolMaxRequests("primary", {}, size).budget, TOOL_REQUEST_HARD_MAX);
   assert.equal(resolveToolMaxRequests("primary", {}, size).source, "size-scaled");
 });
 
 test("#810: a small PR's budget matches today's tier default via the floor", () => {
-  const small = { changedFiles: 3, changedLines: 120, specialistLeads: 0 };
+  const small = { changedFiles: 3, changedLines: 120 };
   assert.equal(resolveToolMaxRequests("primary", {}, small).budget, TOOL_REQUEST_TIER_DEFAULTS.primary);
   assert.equal(resolveToolMaxRequests("primary", {}, small).source, "tier-default");
   assert.equal(resolveToolMaxRequests("smart", {}, small).budget, TOOL_REQUEST_TIER_DEFAULTS.smart);
   // Exactly at a tier default: the floor binds, the source stays tier-default.
-  const exact = { changedFiles: 0, changedLines: 0, specialistLeads: 20 };
+  const exact = { changedFiles: 0, changedLines: 0 };
   assert.equal(resolveToolMaxRequests("primary", {}, exact).budget, 40);
   assert.equal(resolveToolMaxRequests("primary", {}, exact).source, "tier-default");
 });
 
 test("#810: explicit overrides and tier overrides still beat the scaled default", () => {
-  const size = { changedFiles: 54, changedLines: 4527, specialistLeads: 6 };
+  const size = { changedFiles: 54, changedLines: 4527 };
   assert.deepEqual(resolveToolMaxRequests("smart", { TOOL_MAX_REQUESTS: "5" }, size), { route: "smart", budget: 5, source: "explicit", configured: 5 });
-  assert.deepEqual(resolveToolMaxRequests("smart", { SMART_TOOL_MAX_REQUESTS: "10", TOOL_MAX_REQUESTS: "3" }, size), { route: "smart", budget: 10, source: "smart-override", configured: 10 });
   assert.deepEqual(resolveToolMaxRequests("primary", { PRIMARY_TOOL_MAX_REQUESTS: "12" }, size), { route: "primary", budget: 12, source: "primary-override", configured: 12 });
 });
 
 test("#810: junk size components degrade to zero, never widen the budget", () => {
-  const junk = { changedFiles: Number.NaN, changedLines: -5, specialistLeads: 1.9 };
+  const junk = { changedFiles: Number.NaN, changedLines: -5 };
   assert.equal(resolveToolMaxRequests("primary", {}, junk).budget, TOOL_REQUEST_TIER_DEFAULTS.primary);
   assert.equal(resolveToolMaxRequests("primary", {}, junk).source, "tier-default");
 });
@@ -87,12 +84,9 @@ test("#810: junk size components degrade to zero, never widen the budget", () =>
 test("#810: the size signal loads from the artifacts the harness can see", () => {
   const artifacts: Record<string, string> = {
     "pr.json": JSON.stringify({ number: 806, changedFiles: 54, additions: 4346, deletions: 181 }),
-    "specialist-correctness.json": JSON.stringify({ version: 1, leads: [{ file: "a.ts" }], errors: [] }),
-    "specialist-security.json": JSON.stringify({ version: 1, leads: [{ file: "b.ts" }, { file: null }], errors: [] }),
-    // tests role artifact absent → contributes zero
   };
   const size = toolBudgetSizeFromArtifacts((name) => artifacts[name] ?? null);
-  assert.deepEqual(size, { changedFiles: 54, changedLines: 4527, specialistLeads: 3 });
+  assert.deepEqual(size, { changedFiles: 54, changedLines: 4527 });
 
   // pr.json absent: the manifest carries count and lines.
   const manifestOnly = toolBudgetSizeFromArtifacts((name) =>
@@ -103,13 +97,13 @@ test("#810: the size signal loads from the artifacts the harness can see", () =>
         { note: "file list truncated" },
       ])
       : null);
-  assert.deepEqual(manifestOnly, { changedFiles: 2, changedLines: 17, specialistLeads: 0 });
+  assert.deepEqual(manifestOnly, { changedFiles: 2, changedLines: 17 });
 
   // Nothing readable: zeros → the resolver floors at the tier default.
   const empty = toolBudgetSizeFromArtifacts(() => null);
-  assert.deepEqual(empty, { changedFiles: 0, changedLines: 0, specialistLeads: 0 });
+  assert.deepEqual(empty, { changedFiles: 0, changedLines: 0 });
   const broken = toolBudgetSizeFromArtifacts(() => "{not json");
-  assert.deepEqual(broken, { changedFiles: 0, changedLines: 0, specialistLeads: 0 });
+  assert.deepEqual(broken, { changedFiles: 0, changedLines: 0 });
 });
 
 // ── #1629: the deterministic low-risk evidence envelope ──────────────────

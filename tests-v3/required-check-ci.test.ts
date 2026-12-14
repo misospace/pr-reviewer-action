@@ -7,13 +7,11 @@ import {
   isTestExecutionObligation,
   parseHeadBoundCiEvidence,
   parseHeadBoundCiEvidenceValue,
-  reconcileObligationsWithCiEvidence,
   reconcileRequiredCheckRows,
   type CiEvidenceCheck,
   type HeadBoundCiEvidence,
 } from "../src/enforcement/required-check-ci.js";
 import { evaluateRequiredCheckCoverage, type RequiredCheckRow } from "../src/enforcement/required-checks.js";
-import { reviewObligationsFromArtifact, reviewObligationsToArtifact, type ReviewObligation } from "../src/enforcement/review-obligations.js";
 import type { NormalizedRequiredCheckDisposition } from "../src/model/types.js";
 import { CI_TEST_SCOPES } from "../src/config/ci-test-jobs.js";
 import type { TrustedCiJobs, TrustedCiTestScope } from "../src/config/ci-test-jobs.js";
@@ -254,64 +252,6 @@ test("#1594 discharge: the check must prove the requested test scope", () => {
 // `Tests` / combined `Typecheck, lint, test, build` job on the exact head
 // discharges the test-run row through trusted CI provenance ONLY — the row
 // flips via reconcile, never via model prose.
-test("#1702 replay: conventional suite shapes discharge through CI provenance", () => {
-  const ask = "run full test suite after upgrade";
-  for (const name of [
-    "Tests",
-    "tests",
-    "test",
-    "test (24)",
-    "test [node-20]",
-    "test (18.x, ubuntu-latest)", // commas inside the matrix suffix are not an enumeration
-    "Typecheck, lint, test, build",
-  ]) {
-    const green = evidence("success", [
-      { name: "build", state: "success", conclusion: "success" },
-      { name, state: "success", conclusion: "success" },
-    ]);
-    const discharge = ciDischargeForCheckText(ask, green, HEAD);
-    assert.equal(discharge.outcome, "satisfied", name);
-    assert.equal(discharge.reason, "test-check-succeeded", name);
-    assert.equal(discharge.check?.name, name, name);
-
-    const coverage = evaluateRequiredCheckCoverage([ask], null);
-    const reconciled = reconcileRequiredCheckRows(coverage.checks, green, HEAD);
-    assert.equal(reconciled.discharged, 1, name);
-    assert.equal(reconciled.rows[0]!.status, "satisfied", name);
-    assert.equal(reconciled.rows[0]!.reason, "ci-evidence", name);
-    assert.equal(reconciled.rows[0]!.rationale, `trusted CI check "${name}" succeeded on head ${HEAD}`, name);
-
-    const obligations = reconcileObligationsWithCiEvidence(
-      [{ id: "obligation-1", source: "must_check", text: ask, status: "unresolved", cause: "budget-exhausted" }],
-      green, HEAD);
-    assert.equal(obligations[0]!.status, "satisfied", name);
-    assert.deepEqual(obligations[0]!.resolvedBy, { kind: "ci-evidence", check: name, headSha: HEAD }, name);
-    assert.deepEqual(obligations[0]!.evidence?.receipts, [`ci:${name}`], name);
-
-    // the widened matcher keeps its fences around the same shapes:
-    assert.equal(ciDischargeForCheckText(ask, green, STALE).reason, "head-mismatch", name);
-    const redSibling = evidence("success", [
-      { name, state: "success", conclusion: "success" },
-      { name: `${name} (node-20)`, state: "failure", conclusion: "failure" },
-    ]);
-    assert.equal(ciDischargeForCheckText(ask, redSibling, HEAD).outcome, "contradicted", name);
-    const pendingSibling = evidence("failure", [
-      { name, state: "success", conclusion: "success" },
-      { name: `${name} (node-22)`, state: "pending" },
-    ]);
-    assert.equal(ciDischargeForCheckText(ask, pendingSibling, HEAD).reason, "test-check-not-success", name);
-    const skippedSelf = evidence("success", [{ name, state: "success", conclusion: "skipped" }]);
-    assert.equal(ciDischargeForCheckText(ask, skippedSelf, HEAD).reason, "test-check-not-success", name);
-    // #1702/#1703: a neutral *sibling* must not be hidden behind a green
-    // conventional full-suite leg; GitHub may expose neutral as state success.
-    const neutralSibling = evidence("success", [
-      { name, state: "success", conclusion: "success" },
-      { name: `${name} (node-neutral)`, state: "success", conclusion: "neutral" },
-    ]);
-    assert.equal(ciDischargeForCheckText(ask, neutralSibling, HEAD).reason, "test-check-not-success", name);
-  }
-});
-
 test("#1594 discharge: exact-head green test check discharges; stale head does not", () => {
   const ask = "run full test suite after upgrade";
   const green = evidence("success", [
@@ -475,145 +415,6 @@ test("#1594 reconcile rows: discharge, reason refinement, contradiction downgrad
   assert.equal(dischargedOnce.rows.every((row) => (row.status === "satisfied" || row.status === "not_applicable") && (row.reason === "ok" || row.reason === "ci-evidence")), true);
 });
 
-test("#1594 reconcile obligations: discharge with provenance, contradiction downgrade, derived untouched", () => {
-  const obligations: ReviewObligation[] = [
-    { id: "obligation-1", source: "must_check", text: "run full test suite after upgrade", status: "unresolved", cause: "budget-exhausted" },
-    { id: "prereq-1", source: "trusted_base_guidance", text: "confirm the tests passed on the head commit", status: "unresolved", cause: "tool-capability" },
-    { id: "derived-1", source: "derived", text: "the test runner must load the updated matrix", status: "unresolved", cause: "derivation-incomplete", anchors: ["src/a.ts:run"] },
-    { id: "obligation-2", source: "must_check", text: "review docs updated", status: "satisfied", cause: null },
-  ];
-  const green = evidence("success", [{ name: "test suite", state: "success", conclusion: "success" }]);
-  const discharged = reconcileObligationsWithCiEvidence(obligations, green, HEAD);
-  assert.notEqual(discharged, obligations);
-  assert.equal(discharged[0]!.status, "satisfied");
-  assert.equal(discharged[0]!.cause, null);
-  assert.deepEqual(discharged[0]!.resolvedBy, { kind: "ci-evidence", check: "test suite", headSha: HEAD });
-  assert.equal(discharged[1]!.status, "satisfied");
-  assert.deepEqual(discharged[1]!.resolvedBy, { kind: "ci-evidence", check: "test suite", headSha: HEAD });
-  assert.equal(discharged[2]!.status, "unresolved", "derived rows never reconcile");
-  assert.equal(discharged[2]!.cause, "derivation-incomplete");
-  assert.equal(discharged[3], obligations[3], "unchanged rows keep identity");
-
-  // contradiction: model-satisfied required row downgraded; provenance dropped
-  const satisfiedRow: ReviewObligation = { id: "obligation-1", source: "must_check", text: "run full test suite after upgrade", status: "satisfied", cause: null, resolvedBy: { kind: "ci-evidence", check: "old", headSha: HEAD } };
-  const failing = evidence("failure", [{ name: "test suite", state: "failure", conclusion: "failure" }]);
-  const downgraded = reconcileObligationsWithCiEvidence([satisfiedRow], failing, HEAD);
-  assert.equal(downgraded[0]!.status, "unresolved");
-  assert.equal(downgraded[0]!.cause, null);
-  assert.equal(downgraded[0]!.resolvedBy, undefined);
-
-  // no validated contradiction: a satisfied model row stays satisfied
-  const kept = reconcileObligationsWithCiEvidence([satisfiedRow], green, HEAD);
-  assert.equal(kept[0]!.status, "satisfied");
-  assert.equal(kept[0], satisfiedRow, "no-change rows keep identity");
-
-  // unmet forcing rows are never touched by either outcome
-  const unmet: ReviewObligation = { id: "obligation-3", source: "must_check", text: "run full test suite after upgrade", status: "unmet", cause: null };
-  assert.equal(reconcileObligationsWithCiEvidence([unmet], green, HEAD)[0], unmet);
-  assert.equal(reconcileObligationsWithCiEvidence([unmet], failing, HEAD)[0], unmet);
-
-  // evidence null changes nothing for obligations
-  const same = reconcileObligationsWithCiEvidence(obligations, null, HEAD);
-  assert.deepEqual(same, obligations);
-});
-
-test("CI-reconciled obligation cites the selected check when receipt prefixes collide", () => {
-  const prefix = "x".repeat(100);
-  const names = [`${prefix}-other`, `${prefix}-tests`];
-  const ci = actionsEvidence("success", names.map((name) => ({ name, state: "success", conclusion: "success" })));
-  const jobs = configuredJobs([[names[1]!, "full-suite"]]);
-  const row: ReviewObligation = { id: "obligation-1", source: "must_check", text: "run full test suite after upgrade", status: "unresolved", cause: null };
-  const reconciled = reconcileObligationsWithCiEvidence([row], ci, HEAD, jobs)[0]!;
-  const ledger = buildEvidenceLedger({ ciEvidence: ci, reviewedHeadSha: HEAD });
-  assert.equal(reconciled.status, "satisfied");
-  assert.equal(reconciled.resolvedBy?.check, names[1]);
-  const receipt = ledger.receipts.find((item) => item.id === reconciled.evidence?.receipts[0]);
-  assert.equal(receipt?.subject.checkName, names[1]);
-  assert.notEqual(receipt?.id, ledger.receipts[0]?.id);
-});
-
-test("#1594 artifact round-trip: resolved_by survives serialization; malformed resolved_by refuses the whole artifact", () => {
-  const obligations: ReviewObligation[] = [
-    { id: "obligation-1", source: "must_check", text: "run full test suite after upgrade", status: "satisfied", cause: null, resolvedBy: { kind: "ci-evidence", check: "test (24)", headSha: HEAD } },
-    { id: "obligation-2", source: "must_check", text: "review docs updated", status: "satisfied", cause: null },
-  ];
-  const artifact = reviewObligationsToArtifact(obligations);
-  const rows = (artifact.obligations as Record<string, unknown>[]);
-  assert.deepEqual(rows[0]!.resolved_by, { kind: "ci-evidence", check: "test (24)", head_sha: HEAD });
-  assert.equal("resolved_by" in rows[1]!, false, "absent provenance stays absent (byte-identical shape)");
-  const back = reviewObligationsFromArtifact(artifact);
-  assert.notEqual(back, null);
-  assert.deepEqual(back, obligations);
-
-  for (const bad of [
-    { kind: "ci-evidence", check: "", head_sha: HEAD },
-    { kind: "model", check: "test", head_sha: HEAD },
-    { kind: "ci-evidence", check: "test", head_sha: "nope" },
-    { kind: "ci-evidence", check: "test", head_sha: HEAD, smuggled: 1 },
-    "resolved by prose",
-    null,
-  ]) {
-    const polluted = reviewObligationsToArtifact(obligations);
-    (polluted.obligations as Record<string, unknown>[])[0]!.resolved_by = bad;
-    assert.equal(reviewObligationsFromArtifact(polluted), null, JSON.stringify(bad));
-  }
-});
-
-test("#1820 trusted configured CI identities define full-suite proof and required legs", () => {
-  const ask = "run full test suite after upgrade";
-  const integrationAsk = "run integration tests after upgrade";
-  const configured = configuredJobs([["validate-typescript", "full-suite"], ["validate-runtime-floor", "full-suite"]]);
-  const green = actionsEvidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-    { name: "validate-runtime-floor", state: "success", conclusion: "success" },
-    { name: "validate-static", state: "success", conclusion: "success" },
-  ], "8f819a82486df059e75d4c17b3e50f74d9c017d9");
-  const head = green.headSha;
-  assert.equal(ciDischargeForCheckText(ask, green, head, configured).outcome, "satisfied");
-  const coverage = evaluateRequiredCheckCoverage([ask], null);
-  const rows = reconcileRequiredCheckRows(coverage.checks, green, head, configured);
-  assert.equal(rows.rows[0]!.status, "satisfied");
-  assert.equal(rows.rows[0]!.reason, "ci-evidence");
-  const obligations = reconcileObligationsWithCiEvidence([
-    { id: "obligation-1", source: "must_check", text: ask, status: "unresolved", cause: null },
-  ], green, head, configured);
-  assert.equal(obligations[0]!.status, "satisfied");
-  assert.deepEqual(obligations[0]!.resolvedBy, { kind: "ci-evidence", check: "validate-typescript", headSha: head });
-
-  assert.equal(ciDischargeForCheckText(ask, green, head).reason, "no-matching-test-check");
-  assert.equal(ciDischargeForCheckText(ask, green, head, configuredJobs([])).reason, "no-matching-test-check");
-  const unrelated = evidence("success", [{ name: "validate-static", state: "success", conclusion: "success" }], head);
-  assert.equal(ciDischargeForCheckText(ask, unrelated, head, configured).reason, "configured-test-job-missing");
-  assert.equal(ciDischargeForCheckText(ask, green, STALE, configured).reason, "head-mismatch");
-  const failed = actionsEvidence("failure", [
-    { name: "validate-typescript", state: "failure", conclusion: "failure" },
-    { name: "validate-runtime-floor", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, failed, head, configured).reason, "test-check-contradicted");
-  for (const check of [
-    { name: "validate-typescript", state: "pending" },
-    { name: "validate-typescript", state: "success", conclusion: "skipped" },
-  ]) {
-    const pending = actionsEvidence("success", [check, { name: "validate-runtime-floor", state: "success", conclusion: "success" }], head);
-    assert.equal(ciDischargeForCheckText(ask, pending, head, configured).reason, "test-check-not-success");
-  }
-  const oneLeg = actionsEvidence("success", [{ name: "validate-typescript", state: "success", conclusion: "success" }], head);
-  assert.equal(ciDischargeForCheckText(ask, oneLeg, head, configured).reason, "configured-test-job-missing");
-  const heuristicAndMissing = evidence("success", [
-    { name: "Tests", state: "success", conclusion: "success" },
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, heuristicAndMissing, head, configured).reason, "configured-test-job-missing");
-  assert.equal(ciDischargeForCheckText(integrationAsk, green, head, configured).reason, "no-matching-test-check");
-  assert.equal(ciDischargeForCheckText("run the tests", green, head, configured).outcome, "satisfied");
-  assert.equal(ciDischargeForCheckText(ask, evidence("success", [
-    { name: "Validate-Typescript", state: "success", conclusion: "success" },
-    { name: "validate-runtime-floor", state: "success", conclusion: "success" },
-  ], head), head, configured).reason, "configured-test-job-missing");
-  assert.equal(reconcileRequiredCheckRows(coverage.checks, null, head, configured).discharged, 0);
-  assert.deepEqual(reconcileObligationsWithCiEvidence(obligations, null, head, configured), obligations);
-});
-
 test("#1820 provenance chain: configured identities require one exact Actions run row", () => {
   const head = HEAD;
   const configured = configuredJobs([["validate-typescript", "full-suite"], ["Unit Tests", "unit"], ["x".repeat(200), "full-suite"]]);
@@ -700,73 +501,6 @@ test("#1820 a refused matrix identity keeps its declaration required instead of 
   assert.equal(ciDischargeForCheckText("run full test suite after upgrade", bareSuite, head, refusedMatrix).reason, "configured-test-job-missing");
 });
 
-test("#1820 a refused declared identity stays required and cannot be outvoted by a surviving green leg", () => {
-  const head = "8f819a82486df059e75d4c17b3e50f74d9c017d9";
-  const ask = "run full test suite after upgrade";
-  // The resolver honored validate-typescript and refused the matrix-origin
-  // validate-runtime-floor. The refused declaration is still part of the
-  // declared set, so it can never be satisfied by a same-named green row.
-  const mixed = configuredJobs(
-    [["validate-typescript", "full-suite"]],
-    true,
-    false,
-    [["validate-runtime-floor", "full-suite"]],
-  );
-  const oneGreen = actionsEvidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, oneGreen, head, mixed).reason, "configured-test-job-missing");
-  const bothGreen = actionsEvidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-    { name: "validate-runtime-floor", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, bothGreen, head, mixed).reason, "configured-test-job-missing");
-  assert.equal(ciDischargeForCheckText("run the tests", bothGreen, head, mixed).reason, "configured-test-job-missing");
-  // A heuristic bare-suite row cannot route around the refused declaration
-  // either: the missing declared leg is checked before matching/discharge.
-  const heuristic = actionsEvidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-    { name: "Tests", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, heuristic, head, mixed).reason, "configured-test-job-missing");
-  assert.equal(reconcileRequiredCheckRows(evaluateRequiredCheckCoverage([ask], null).checks, bothGreen, head, mixed).rows[0]?.reason, "ci-evidence-configured-test-job-missing");
-  assert.equal(reconcileObligationsWithCiEvidence([
-    { id: "obligation-1", source: "must_check", text: ask, status: "unresolved", cause: null, reason: "no-disposition" },
-  ], bothGreen, head, mixed)[0]?.reason, "ci-evidence-configured-test-job-missing");
-
-  // Scope precision: a refused unit leg does not block an unrelated
-  // full-suite ask, but it does block a unit ask even when a surviving unit
-  // identity is green.
-  const mixedScopes = configuredJobs(
-    [["unit-one", "unit"], ["validate-typescript", "full-suite"]],
-    true,
-    false,
-    [["unit-two", "unit"]],
-  );
-  const unitGreen = actionsEvidence("success", [
-    { name: "unit-one", state: "success", conclusion: "success" },
-    { name: "unit-two", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText("run unit tests after upgrade", unitGreen, head, mixedScopes).reason, "configured-test-job-missing");
-  const fullGreen = actionsEvidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-  ], head);
-  assert.equal(ciDischargeForCheckText(ask, fullGreen, head, mixedScopes).outcome, "satisfied");
-
-  // No honored identity at all: refusing every declaration must not silently
-  // reopen the heuristic channel, so the refused declaration still keeps the
-  // ask unresolved rather than letting a green heuristic `Tests` row settle it.
-  const allRefused = configuredJobs([], true, true, [["validate-typescript", "full-suite"]]);
-  const bareSuite = actionsEvidence("success", [{ name: "Tests", state: "success", conclusion: "success" }], head);
-  assert.equal(ciDischargeForCheckText(ask, bareSuite, head, allRefused).reason, "configured-test-job-missing");
-  assert.equal(ciDischargeForCheckText("run the tests", bareSuite, head, allRefused).reason, "configured-test-job-missing");
-  // The heuristic residual survives only where no declaration covers the ask:
-  // a repo state with no declared leg at all (no config file, or every entry
-  // dropped for a bad scope) keeps pre-#1820 behavior byte-for-byte.
-  const nothingDeclared = configuredJobs([], true, true);
-  assert.equal(ciDischargeForCheckText(ask, bareSuite, head, nothingDeclared).outcome, "satisfied");
-});
-
 test("#1820 evidence parser validates provenance while retaining old heuristic artifacts", () => {
   const base = { version: 1, head_sha: HEAD, final_state: "success", checks: [{ name: "Tests", state: "success" }] };
   assert.equal(parseHeadBoundCiEvidenceValue({ ...base, checks: [{ ...base.checks[0], origin: "unknown" }] }), null);
@@ -777,45 +511,6 @@ test("#1820 evidence parser validates provenance while retaining old heuristic a
   const oldShape = parseHeadBoundCiEvidenceValue(base);
   assert.equal(ciDischargeForCheckText("run full test suite", oldShape, HEAD).outcome, "satisfied");
   assert.equal(ciDischargeForCheckText("run full test suite", oldShape, HEAD, configuredJobs([["Tests", "full-suite"]])).reason, "configured-test-job-missing");
-});
-
-test("#1820 a closed workflow fence refuses every CI-evidence settlement of a test-run ask", () => {
-  const head = "8f819a82486df059e75d4c17b3e50f74d9c017d9";
-  const ask = "run full test suite after upgrade";
-  const configured = configuredJobs([["validate-typescript", "full-suite"]], false);
-  const sameName = evidence("success", [{ name: "validate-typescript", state: "success", conclusion: "success" }], head);
-  const fenced = ciDischargeForCheckText(ask, sameName, head, configured);
-  assert.equal(fenced.outcome, "unresolved");
-  assert.equal(fenced.reason, "ci-workflow-surface-untrusted");
-  const withLegacySuite = evidence("success", [
-    { name: "validate-typescript", state: "success", conclusion: "success" },
-    { name: "Tests", state: "success", conclusion: "success" },
-  ], head);
-  const heuristic = ciDischargeForCheckText(ask, withLegacySuite, head, configured);
-  assert.equal(heuristic.outcome, "unresolved");
-  assert.equal(heuristic.reason, "ci-workflow-surface-untrusted");
-
-  const red = actionsEvidence("failure", [{ name: "validate-typescript", state: "failure", conclusion: "failure" }], head);
-  assert.equal(ciDischargeForCheckText(ask, red, head, configured).reason, "test-check-contradicted");
-  const emptyConfigured = ciDischargeForCheckText(ask, evidence("success", [
-    { name: "Tests", state: "success", conclusion: "success" },
-  ], head), head, configuredJobs([], false));
-  assert.equal(emptyConfigured.outcome, "satisfied");
-  const refused = ciDischargeForCheckText(ask, evidence("success", [
-    { name: "Tests", state: "success", conclusion: "success" },
-  ], head), head, configuredJobs([], false, true));
-  assert.equal(refused.reason, "ci-workflow-surface-untrusted");
-  assert.equal(ciDischargeForCheckText(ask, evidence("success", [
-    { name: "Tests", state: "success", conclusion: "success" },
-  ], head), head).outcome, "satisfied");
-
-  const coverage = evaluateRequiredCheckCoverage([ask], null);
-  const fencedCoverage = reconcileRequiredCheckRows(coverage.checks, sameName, head, configured);
-  assert.equal(fencedCoverage.rows[0]!.reason, "ci-evidence-ci-workflow-surface-untrusted");
-  const fencedObligation = reconcileObligationsWithCiEvidence([
-    { id: "obligation-1", source: "must_check", text: ask, status: "unresolved", cause: null, reason: "no-disposition" },
-  ], sameName, head, configured);
-  assert.equal(fencedObligation[0]!.reason, "ci-evidence-ci-workflow-surface-untrusted");
 });
 
 test("#1820 every declared leg is required for generic and narrow asks, with failure-first precedence", () => {
@@ -862,22 +557,6 @@ test("#1820 a narrow-declared scope proves exactly its own ask, never a generic 
   // still discharges a generic ask.
   const heuristicUnit = evidence("success", [{ name: "Unit Tests", state: "success", conclusion: "success" }], head);
   assert.equal(ciDischargeForCheckText("run the tests", heuristicUnit, head, narrow).outcome, "satisfied");
-});
-
-test("#1820 the missing-leg reason refines unresolved obligation rows on both folds", () => {
-  const head = "8f819a82486df059e75d4c17b3e50f74d9c017d9";
-  const configured = configuredJobs([["validate-typescript", "full-suite"]]);
-  const ask = "run full test suite after upgrade";
-  const unrelated = evidence("success", [{ name: "validate-static", state: "success", conclusion: "success" }], head);
-  const coverage = evaluateRequiredCheckCoverage([ask], null);
-  const rows = reconcileRequiredCheckRows(coverage.checks, unrelated, head, configured);
-  assert.equal(rows.rows[0]!.status, "unresolved");
-  assert.equal(rows.rows[0]!.reason, "ci-evidence-configured-test-job-missing");
-  const obligations = reconcileObligationsWithCiEvidence([
-    { id: "obligation-1", source: "must_check", text: ask, status: "unresolved", cause: null, reason: "no-disposition" },
-  ], unrelated, head, configured);
-  assert.equal(obligations[0]!.status, "unresolved");
-  assert.equal(obligations[0]!.reason, "ci-evidence-configured-test-job-missing");
 });
 
 test("#1820 the configured scope vocabulary stays in sync with the name-derived scopes", () => {

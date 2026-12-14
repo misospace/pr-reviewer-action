@@ -34,11 +34,9 @@ import type { RunReviewResult } from "./review.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import { formatOutputAssignment, isIncompleteReason, type IncompleteReason } from "../publish/outputs.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
-import { confidenceTelemetryFromArtifact, type ConfidenceTelemetry } from "../confidence/telemetry.js";
 import { isHumanReviewRoutingStatus, type HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
-import { blockingReviewObligations, reviewObligationsFromArtifact, rowEvidenceStateFromArtifact } from "../enforcement/review-obligations.js";
 import { structuredCoverage } from "../enforcement/completeness.js";
-import { checkEvidenceTagsFromArtifact, evidenceLedgerFromArtifact, type EvidenceLedger, type RequiredEvidenceRowClass } from "../enforcement/evidence-receipts.js";
+import { checkEvidenceTagsFromArtifact, evidenceLedgerFromArtifact, rowEvidenceStateFromArtifact, type EvidenceLedger, type RequiredEvidenceRowClass } from "../enforcement/evidence-receipts.js";
 import { isMergeAffectingRowClass } from "../enforcement/required-checks.js";
 import { unresolvedTraceRequirementIds } from "../enforcement/requirement-trace.js";
 import { boundedIdList } from "../context/id-lists.js";
@@ -518,13 +516,13 @@ function readReconciledRequiredCheckCoverage(
     if (row.row_class !== undefined
       && !(typeof row.row_class === "string" && REQUIRED_CHECK_ROW_CLASSES.has(row.row_class))) return null;
     // #1657: the additive per-row evidence projection validates through THE
-    // canonical strict reader (`rowEvidenceStateFromArtifact` — the same
-    // validator the obligations artifact uses), so the shape the engine
-    // writes (`rowEvidenceStateToArtifact`, nested, `uncovered_cells`
-    // included) and the shape this reader accepts cannot drift apart
-    // (#1822 round 2 — the flat #1657 keys the engine used to write here
-    // were refused by the unknown-key checks on BOTH sides of the row and
-    // silently sent every ledger-active run back to the raw re-fold).
+    // canonical strict reader (`rowEvidenceStateFromArtifact`), so the shape
+    // the engine writes (`rowEvidenceStateToArtifact`, nested,
+    // `uncovered_cells` included) and the shape this reader accepts cannot
+    // drift apart (#1822 round 2 — the flat #1657 keys the engine used to
+    // write here were refused by the unknown-key checks on BOTH sides of
+    // the row and silently sent every ledger-active run back to the raw
+    // re-fold).
     if (row.evidence !== undefined
       && rowEvidenceStateFromArtifact(row.evidence, (row.row_class as RequiredEvidenceRowClass) ?? "legacy") === null) return null;
     // #1657 (publish parity): the validated row class is PRESERVED — the
@@ -539,11 +537,10 @@ function readReconciledRequiredCheckCoverage(
 const REQUIRED_CHECK_ROW_CLASSES: ReadonlySet<string> = new Set(["attention", "objective", "review-prompt", "legacy"]);
 
 /**
- * #1537: the three merge-gating members the Action path holds in memory
+ * #1537: the merge-gating members the Action path holds in memory
  * (`reviewDerivedPublishFields`) read back from the run directory's OWN
- * artifacts — the obligation rows that blocked the review (#1381/#1521), the
- * open requirement ids (#874), and the unresolved required-check ids (#750/
- * #1518). Without them a review the obligation gate blocked with
+ * artifacts — the open requirement ids (#874) and the unresolved
+ * required-check ids (#750/#1518). Without them a review blocked with
  * `request_changes` published a handoff whose empty lists read as "nothing
  * blocked the review". Same doctrine as every other run-dir read here:
  * the run dir, never cwd; an unreadable member stays ABSENT, never a guess
@@ -551,13 +548,6 @@ const REQUIRED_CHECK_ROW_CLASSES: ReadonlySet<string> = new Set(["attention", "o
  * policy branch reads these lists — they are disclosure).
  *
  * Per-member sources and their fail-closed rules:
- * - `review-obligations.json` — the folded rows, parsed strictly by
- *   `reviewObligationsFromArtifact`; a structurally unrecognizable artifact
- *   publishes nothing. `blockingReviewObligations` keeps only the FORCING
- *   rows — a review-owned row with status `unmet`, a confirmed negative. An
- *   `unresolved` row is non-satisfied but never forcing (it is coverage, not
- *   a defect), so it is left out on purpose. Exactly what the engine's #1521
- *   in-memory pass names.
  * - `requirement-trace.json` — the trace artifact, always created at the
  *   review tail and left zero-byte when the trace did not apply
  *   (`src/engine/review.ts`); the strict object reader refuses a file it
@@ -594,14 +584,12 @@ const REQUIRED_CHECK_ROW_CLASSES: ReadonlySet<string> = new Set(["attention", "o
  *   recompute fails closed (nothing is recomputed) instead of falling back
  *   to an inference the artifact does not actually support.
  *
- * The model-unavailable notice path runs NONE of these folds (#1521): its
- * `request_changes` is the notice's own, and the engine still persisted its
- * FALLBACK `must_check` rows to `review-obligations.json`. Reading them back
- * would name checks a review that never reached the model never performed,
- * so the whole set stays absent for a notice run. `analysis_engine.txt` is
- * the run's own record of that path, written by every run that reached the
- * review tail; a run dir without a readable one has no merge-gating state to
- * read back (the admission-skip path writes none of these artifacts).
+ * The model-unavailable notice path runs NONE of these folds: its
+ * `request_changes` is the notice's own, so the whole set stays absent for
+ * a notice run. `analysis_engine.txt` is the run's own record of that path,
+ * written by every run that reached the review tail; a run dir without a
+ * readable one has no merge-gating state to read back (the admission-skip
+ * path writes none of these artifacts).
  */
 function mergeGatingFieldsFromRunDir(
   env: NodeJS.ProcessEnv,
@@ -613,9 +601,6 @@ function mergeGatingFieldsFromRunDir(
   if (engine === null) return {};
   if (engine.trim() === MODEL_UNAVAILABLE_ENGINE) return {};
   const fields: Partial<PublishInput> = {};
-
-  const obligations = reviewObligationsFromArtifact(reader.readJson(join(runDir, "review-obligations.json")));
-  if (obligations !== null) fields.unresolvedReviewObligations = blockingReviewObligations(obligations);
 
   const trace = reader.readJson(join(runDir, "requirement-trace.json"));
   if (trace !== null && Array.isArray(trace.rows)
@@ -817,29 +802,6 @@ function reviewRoutingFromRunDir(env: NodeJS.ProcessEnv): HumanReviewRoutingPlan
   };
 }
 
-/** #1455: read the verifier's telemetry from the run dir's own
- * `confidence-score.json` artifact (never cwd, never ambient env).
- *
- * This is the ONE seam the publish step reads the telemetry through, so the
- * composite action and the standalone `publish` CLI publish the SAME values
- * from the SAME record — neither path re-derives them, and neither can
- * publish a value the other would not.
- *
- * A missing, unreadable, or structurally unrecognized artifact yields
- * `undefined` (no telemetry), so an uncertain record never publishes a
- * half-validated value. */
-function confidenceTelemetryFromRunDir(env: NodeJS.ProcessEnv): ConfidenceTelemetry | undefined {
-  const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
-  if (runDir === undefined) return undefined;
-  const record = readJsonObject(join(runDir, "confidence-score.json"));
-  if (record === null) return undefined;
-  const telemetry = confidenceTelemetryFromArtifact(record);
-  // A record the verifier never ran for publishes nothing: the marker keeps
-  // its pre-#1455 bytes exactly.
-  if (telemetry.status === "") return undefined;
-  return telemetry;
-}
-
 /** The disposition record's read bound — the same ceiling the standalone
  * `publish` CLI's async no-follow read uses, so both paths refuse the same
  * oversized artifact. */
@@ -884,7 +846,7 @@ function readRunDirArtifactNoFollow(path: string, maxBytes: number): string | nu
  * read from the run dir's own `pr.diff` artifact — the exact bytes the engine
  * reviewed (redacted, complete; `review.ts` writes it before any finding
  * exists). The publish boundary takes its other run-dir artifacts
- * (`review-coverage.json`, `confidence-score.json`) from the same source and
+ * (`review-coverage.json`) from the same source and
  * for the same reason: a FRESH forge read of the CURRENT head races a push,
  * and the #451 publication-boundary head re-check runs inside
  * `publishReview` — so the anchor map must be built from the revision the
@@ -1029,7 +991,6 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
   // or stale for the run actually being published.
   const runFields = runDirPublicationFields(env);
   const reviewRouting = reviewRoutingFromRunDir(env);
-  const confidenceTelemetry = confidenceTelemetryFromRunDir(env);
   return {
     mode: publishMode(env.PUBLISH_MODE),
     reviewMarkdown: env.REVIEW_MARKDOWN ?? "",
@@ -1120,11 +1081,6 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
       }
       : {}),
     degradedGateBypass: env.DEGRADED_GATE_BYPASS === "true",
-    // #1455: the verifier's telemetry (the unscored cause, the measured
-    // latency, the provider's token counts), read back from the run dir's own
-    // artifact so the standalone `publish` CLI publishes the SAME values the
-    // composite action does. Absent when the run measured none of them.
-    ...(confidenceTelemetry !== undefined ? { confidenceTelemetry } : {}),
     // #1005: the deterministic reviewer-routing plan the review step persisted
     // (read from the run dir, never cwd). Absent when routing did not run.
     ...(reviewRouting ? { reviewRouting } : {}),
@@ -1342,12 +1298,6 @@ export function publishEnvFromReview(
     CACHE_HIT_RATIO: review.outputs.cacheHitRatio,
     DEGRADED_GATE_BYPASS: review.outputs.degradedGateBypass ? "true" : "false",
     VERDICT_POLICY: review.verdictPolicy,
-    // #1073: the confidence scorer's results, all empty when disabled.
-    CONFIDENCE_STATUS: review.outputs.confidenceStatus ?? "",
-    CONFIDENCE_SCORE: review.outputs.confidenceScore ?? "",
-    CONFIDENCE_RISK: review.outputs.confidenceRisk ?? "",
-    CONFIDENCE_REASON: review.outputs.confidenceReason ?? "",
-    CONFIDENCE_MODEL: review.outputs.confidenceModel ?? "",
     ...(review.confidenceConcerns !== undefined
       ? { CONFIDENCE_CONCERNS: JSON.stringify(review.confidenceConcerns) }
       : {}),
@@ -1357,7 +1307,7 @@ export function publishEnvFromReview(
 /**
  * #590: the per-run evidence the PUBLISHED marker carries that does NOT ride
  * the SCREAMING_SNAKE publish environment (partial coverage, the #812 CI
- * conclusion, the #1449 derived-obligation gate, the #1455 verifier telemetry,
+ * conclusion, the #1449 derived-obligation gate,
  * the #847 tool/context budget provenance, and the #1003 human-review triage
  * section). Shared with the Action entry so both hosts publish one identical
  * record for the same review, in the same field order. Absent values are
@@ -1375,8 +1325,6 @@ export function reviewDerivedPublishFields(review: RunReviewResult): Partial<Pub
     // withholding notices instead of re-deriving any of them. Absent on the
     // admission-skip path (nothing ran to disposition).
     ...(review.finalDisposition !== undefined ? { finalDisposition: review.finalDisposition } : {}),
-    // #1455: advisory verifier telemetry (never touches the verdict).
-    ...(review.confidenceTelemetry !== undefined ? { confidenceTelemetry: review.confidenceTelemetry } : {}),
     // #847: the #810/#702 tool-budget provenance.
     ...(review.toolBudget !== undefined ? { toolBudget: review.toolBudget } : {}),
     ...(review.toolBudgetSource !== undefined ? { toolBudgetSource: review.toolBudgetSource } : {}),

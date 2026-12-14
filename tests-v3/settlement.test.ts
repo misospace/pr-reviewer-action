@@ -23,7 +23,6 @@ import {
 import { persistedLoopSettlements } from "../src/engine/review.js";
 import { buildDispositionEvidence } from "../src/disposition/engine-evidence.js";
 import { computeFinalDisposition, parseFinalDisposition, reviewResultFromDisposition } from "../src/disposition/final.js";
-import { buildToolLoopTelemetry } from "../src/tools/harness.js";
 
 // ---------------------------------------------------------------------------
 // #1659 — ONE canonical per-question record shared by the native loop's
@@ -187,28 +186,6 @@ test("#1659: one receipt may support several questions — the record never allo
     [["obligation-1", ["call-1"]], ["obligation-2", ["call-1"]]],
   );
 });
-
-test("#1659: the persisted record rides the telemetry budget block and reads back", () => {
-  // The raw `tool_loop_meta` is consumed at write time; the artifact's
-  // telemetry budget block is the persisted surface the engine reads.
-  const rows = [settlement(), settlement({ id: "security_advisory", kind: "dependency", source: undefined, evidenceState: "cap-released", successfulAttempt: false, admittedBy: [], successfulBy: [], acquisition: "unavailable" })];
-  const telemetry = buildToolLoopTelemetry({
-    tool_loop_meta: { required_evidence_settlements: settlementsToArtifact(rows) },
-  } as unknown as Parameters<typeof buildToolLoopTelemetry>[0]) as { budget: Record<string, unknown> } | null;
-  assert.ok(telemetry !== null);
-  const persisted = telemetry.budget.required_evidence_settlements;
-  assert.deepEqual(persisted, settlementsToArtifact(rows));
-  assert.deepEqual(parseLoopSettlements(persisted), rows);
-  // Absent record ⇒ absent key (byte-identical pre-#1659 artifact).
-  const legacy = buildToolLoopTelemetry({
-    tool_loop_meta: {},
-  } as unknown as Parameters<typeof buildToolLoopTelemetry>[0]) as { budget: Record<string, unknown> } | null;
-  assert.equal(Object.prototype.hasOwnProperty.call(legacy!.budget, "required_evidence_settlements"), false);
-});
-
-// ---------------------------------------------------------------------------
-// the reconciliation: evidence state joined with the fold's semantic outcome.
-// ---------------------------------------------------------------------------
 
 test("#1659: reconciliation derives the semantic state from the fold, never from admission", () => {
   const rows = [
@@ -1089,39 +1066,6 @@ test("#1659: a corrupted persisted record is a material unknown, never 'no gaps'
   // A clean record (0 / absent) discloses nothing.
   assert.deepEqual(buildDispositionEvidence(dispositionParts({ settlementRecordDroppedRows: 0 })).evidence, []);
 });
-
-test("#1659: the harness telemetry → engine reader → reconciliation join keeps rows and counts drops", () => {
-  // The join the unit tests used to miss: the harness artifact's telemetry
-  // budget block is the surface `persistedLoopSettlements` reads.
-  const rows = [
-    settlement({ id: "obligation-1", evidenceState: "cap-released", successfulAttempt: false, admittedBy: [], successfulBy: [], acquisition: "unavailable" }),
-  ];
-  const telemetry = buildToolLoopTelemetry({
-    tool_loop_meta: {
-      required_evidence_settlements: [
-        ...settlementsToArtifact(rows),
-        { ...settlementsToArtifact([settlement()])[0]!, kind: "invented-kind" },
-      ],
-    },
-  } as unknown as Parameters<typeof buildToolLoopTelemetry>[0]);
-  const read = persistedLoopSettlements({ tool_loop_telemetry: telemetry });
-  assert.deepEqual(read.settlements, rows);
-  assert.equal(read.dropped, 1);
-  // Absent telemetry/budget is the legacy shape: nothing, and no false drop.
-  assert.deepEqual(persistedLoopSettlements(null), { settlements: [], dropped: 0 });
-  assert.deepEqual(persistedLoopSettlements({}), { settlements: [], dropped: 0 });
-});
-
-// ---------------------------------------------------------------------------
-// end-to-end: loop record -> post-verdict record -> disposition/native event.
-//
-// The acceptance shape: a successful admitted call acquires the evidence, but
-// the verdict leaves the question unanswered. The loop record must say
-// `acquired` (evidence ready, never a clean settlement), the reconciled
-// record must say `unknown`, and the final disposition + shared review result
-// (the handoff/marker/native-event projection) must withhold. The control
-// pair resolves the same question and approves.
-// ---------------------------------------------------------------------------
 
 test("#1659 end-to-end: successful admission + a missing semantic disposition withholds; the resolved control approves", async () => {
   const question = "verify the dependency bump against package-lock.json";

@@ -632,7 +632,7 @@ test("#1003: enabling triage changes no tool, fork, evidence or routing capabili
   });
   const baseInputs = {
     "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-model": "m", "ai-api-key": "k",
-    "ai-stream": "false", "tool-mode": "native_loop", "review-routing-mode": "auto",
+    "ai-stream": "false", "tool-mode": "native_loop",
   };
   const compare = async (inputs: Record<string, string>) => {
     const server = await scripted();

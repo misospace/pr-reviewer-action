@@ -193,8 +193,6 @@ test("#847: an empty nested stop_reason is treated as absent", () => {
 // #1073 — the confidence scorer's marker keys are strictly additive. A
 // disabled (or skipped) run must serialize byte-identically to the pre-#1073
 // marker: neither `confidence_status` nor `confidence_score` may appear.
-// Direct unit coverage — `tests-v3/run-confidence.test.ts` pins the same
-// invariant end-to-end through a real run.
 // ---------------------------------------------------------------------------
 const CONF_BASE = {
   headSha: "h",

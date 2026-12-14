@@ -33,15 +33,11 @@ import { FORGE_COMMENT_MAX_BYTES } from "../platform/comment-ceiling.js";
 import { findingIdentityFromRecord } from "../outcomes/identity.js";
 import { boundedIdListWithTotal, sourceIdCount } from "../context/id-lists.js";
 import {
-  boundedObligationRows,
   countersAgreeWithList,
   DERIVED_OBLIGATION_STATES,
-  parseObligationRow,
   publishedDerivedObligationState,
   type PublishedDerivedObligationState,
-  type ReviewObligationRow,
 } from "./handoff.js";
-import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { parseReviewAttestation, type ReviewAttestation } from "./attestation.js";
 
 /** The schema identifier. A consumer must refuse a document whose `schema`
@@ -81,13 +77,6 @@ export const REVIEW_BUNDLE_MAX_BYTES = FORGE_COMMENT_MAX_BYTES;
 
 /** Findings admitted before the `findings_truncated` disclosure fires. */
 export const REVIEW_BUNDLE_MAX_FINDINGS = 100;
-
-/** The blocking obligation rows may claim at most this many bytes of the
- * bundle's budget. The rows are merge-gating disclosure, but they must never
- * starve the findings list: the findings are the review's own content, and
- * they have no other machine surface. Half the budget leaves the other half
- * for the findings in every case. */
-export const REVIEW_BUNDLE_MAX_OBLIGATION_BYTES = 32_768;
 
 /** Per-field codepoint caps applied AFTER redaction. */
 export const REVIEW_BUNDLE_MAX_MESSAGE_CHARS = 1_000;
@@ -186,11 +175,6 @@ export interface ReviewBundleInput {
   /** #1518: the required-check ids the deterministic enforcement pass could
    * not resolve. Serialized only for the review-producing states. */
   unresolvedRequiredChecks?: readonly string[];
-  /** #1521: the review-obligation rows that BLOCKED the review. The same
-   * shared projection (and the same caps) as the published handoff, so the
-   * two documents never disagree about the rows. Serialized only for the
-   * review-producing states. */
-  unresolvedReviewObligations?: readonly ReviewObligation[];
   /** #1521: the run's derived-obligation state ("complete" | "unresolved" |
    * "unavailable"); anything else is published as null (unknown). */
   derivedObligationState?: string;
@@ -365,52 +349,15 @@ export function buildReviewBundle(input: ReviewBundleInput): string {
       "utf8",
     )
     : 0;
-  // #1521 (review): the blocking obligation rows and the derived-obligation
-  // state ride the envelope's tail, on the same presence rule as the id
-  // lists. The row projection is the SHARED one (`boundedObligationRows` in
-  // `src/publish/handoff.ts`), so both documents project the SAME rows in
-  // the SAME order with the SAME honest total — the handoff's list is always
-  // a prefix of the bundle's. But the bundle is the CONTROLLER's complete
-  // machine-readable set: it does NOT apply the handoff's 10-row listing
-  // bound. Its own bound is the 64 KiB byte budget: rows are admitted one at
-  // a time (charged exactly, like the findings), ahead of the findings
-  // because they name WHAT blocked the review. A byte-shed row is disclosed
-  // by the same total/truncated pair, so a shortened list is never passed
-  // off as the whole set.
-  const projectedObligations = reviewsProduced
-    ? boundedObligationRows(input.unresolvedReviewObligations, Number.POSITIVE_INFINITY)
-    : { rows: [], total: 0 };
   const derivedState = reviewsProduced ? publishedDerivedObligationState(input.derivedObligationState) : null;
-  // Reserve the segment with the EMPTY row list (the truncation flag reserved
-  // as `false`, one byte longer than `true`, so the reservation never
-  // under-counts), then charge one row plus one comma per admitted row — the
-  // exact serialized string can only land at or below the reservation.
+  // Reserve the derived-obligation state's own serialized bytes.
   const obligationSegmentBytes = reviewsProduced
-    ? Buffer.byteLength(
-      `,"unresolved_review_obligations":[]`
-      + `,"unresolved_review_obligations_total":${projectedObligations.total}`
-      + `,"unresolved_review_obligations_truncated":false`
-      + `,"derived_obligation_state":${JSON.stringify(derivedState)}`,
-      "utf8",
-    )
+    ? Buffer.byteLength(`,"derived_obligation_state":${JSON.stringify(derivedState)}`, "utf8")
     : 0;
   let bytes = Buffer.byteLength(JSON.stringify(envelope), "utf8")
     + (reviewsProduced ? Buffer.byteLength(disclosure, "utf8") + 1 : 0)
     + idSegmentBytes
     + obligationSegmentBytes;
-  const includedObligations: ReviewObligationRow[] = [];
-  let obligationBytes = 0;
-  for (const row of projectedObligations.rows) {
-    const rowBytes = Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
-    if (bytes + rowBytes > REVIEW_BUNDLE_MAX_BYTES) break;
-    // #1521: the rows may claim only their own share of the budget, so a
-    // large row set never starves the findings list. The findings are the
-    // review's own content, and no other machine surface carries them.
-    if (obligationBytes + rowBytes > REVIEW_BUNDLE_MAX_OBLIGATION_BYTES) break;
-    bytes += rowBytes;
-    obligationBytes += rowBytes;
-    includedObligations.push(row);
-  }
   const included: ReviewBundleFinding[] = [];
   for (const candidate of candidates.slice(0, REVIEW_BUNDLE_MAX_FINDINGS)) {
     const finding = bundleFinding(candidate.record);
@@ -432,13 +379,7 @@ export function buildReviewBundle(input: ReviewBundleInput): string {
     if (requirementSourceTotal !== null) envelope.unresolved_requirement_ids_source_total = requirementSourceTotal;
     envelope.unresolved_required_checks = checkIds;
     if (checkSourceTotal !== null) envelope.unresolved_required_checks_source_total = checkSourceTotal;
-    // #1521: the blocking obligation rows and the derived-obligation state,
-    // after the id lists — the controller's document names EVERY blocking
-    // row the byte budget can carry, and the published handoff's list stays
-    // a disclosed prefix of it.
-    envelope.unresolved_review_obligations = includedObligations;
-    envelope.unresolved_review_obligations_total = projectedObligations.total;
-    envelope.unresolved_review_obligations_truncated = includedObligations.length < projectedObligations.total;
+    // #1521: the derived-obligation state, after the id lists.
     envelope.derived_obligation_state = derivedState;
   }
   return JSON.stringify(envelope);
@@ -468,16 +409,6 @@ export interface ReviewBundle {
   /** #1518: the required-check ids the deterministic enforcement pass could
    * not resolve. Present only on a review-producing state. */
   unresolved_required_checks?: string[];
-  /** #1521: the review-obligation rows that blocked the review. Present
-   * only on a review-producing state, with the same shape and caps as the
-   * published handoff's rows. */
-  unresolved_review_obligations?: ReviewObligationRow[];
-  /** #1521: the count of the blocking rows, before the listing bound.
-   * Present only on a review-producing state. */
-  unresolved_review_obligations_total?: number;
-  /** #1521: whether the row listing was shortened. Present only on a
-   * review-producing state. */
-  unresolved_review_obligations_truncated?: boolean;
   /** #1521: the run's derived-obligation state, null when unknown. Present
    * only on a review-producing state. */
   derived_obligation_state?: PublishedDerivedObligationState | null;
@@ -574,45 +505,6 @@ export function parseReviewBundle(text: string): ReviewBundle | null {
     if (!reviewProducing) return null;
     if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) return null;
   }
-  // #1521: the blocking obligation rows, their counters and the
-  // derived-obligation state follow the SAME presence rule as the id lists
-  // (a state that proves no review may not claim what blocked a review it
-  // never produced). When present they are shape-checked fail-closed, and
-  // the counters are cross-checked against the list they carry.
-  const obligationRows: ReviewObligationRow[] = [];
-  if (record.unresolved_review_obligations !== undefined) {
-    if (!reviewProducing) return null;
-    if (!Array.isArray(record.unresolved_review_obligations)) return null;
-    for (const raw of record.unresolved_review_obligations) {
-      const row = parseObligationRow(raw);
-      if (row === null) return null;
-      obligationRows.push(row);
-    }
-  }
-  // The counters are OPTIONAL on parse (a bundle written before #1521
-  // carries none of them, and it stays parseable), but a counter that IS
-  // present is cross-checked against the list it carries. An absent counter
-  // defaults to the list's own length (the total) or to `false` (the
-  // truncation flag) — the same defaults the published handoff's parser
-  // uses, so the two documents read one contract.
-  if (record.unresolved_review_obligations_total !== undefined && !reviewProducing) return null;
-  const obligationTotal = record.unresolved_review_obligations_total === undefined
-    ? obligationRows.length
-    : record.unresolved_review_obligations_total;
-  if (typeof obligationTotal !== "number" || !Number.isInteger(obligationTotal)) return null;
-  if (record.unresolved_review_obligations_truncated !== undefined && !reviewProducing) return null;
-  const obligationTruncated = record.unresolved_review_obligations_truncated === undefined
-    ? false
-    : record.unresolved_review_obligations_truncated;
-  if (typeof obligationTruncated !== "boolean") return null;
-// The counters must agree with the list: a document that lists more
-// blocking rows than it counts, that claims no truncation while its
-// total disagrees with the list it carries, or that claims a truncation
-// while its total matches the list exactly, contradicts itself and is
-// refused. #1521: the SAME shared rule the published handoff and the
-// published `review-obligations/v1` document read — one implementation of
-// "the counters must agree with the list they describe".
-if (!countersAgreeWithList(obligationRows.length, obligationTotal, obligationTruncated)) return null;
   if (record.derived_obligation_state !== undefined) {
     if (!reviewProducing) return null;
     const state = record.derived_obligation_state;
@@ -691,17 +583,8 @@ if (!countersAgreeWithList(obligationRows.length, obligationTotal, obligationTru
   // #1541: the shared-cap counts are unknown when the document carries none.
   bundle.unresolved_requirement_ids_source_total = requirementSourceTotal;
   bundle.unresolved_required_checks_source_total = checkSourceTotal;
-  // #1521: the blocking rows, their counters and the derived-obligation
-  // state, present only on a review-producing state.
-  if (obligationRows.length > 0 || record.unresolved_review_obligations !== undefined) {
-    bundle.unresolved_review_obligations = obligationRows;
-  }
-  if (typeof record.unresolved_review_obligations_total === "number") {
-    bundle.unresolved_review_obligations_total = record.unresolved_review_obligations_total;
-  }
-  if (typeof record.unresolved_review_obligations_truncated === "boolean") {
-    bundle.unresolved_review_obligations_truncated = record.unresolved_review_obligations_truncated;
-  }
+  // #1521: the derived-obligation state, present only on a review-producing
+  // state.
   if (record.derived_obligation_state !== undefined) {
     bundle.derived_obligation_state = record.derived_obligation_state as PublishedDerivedObligationState | null;
   }

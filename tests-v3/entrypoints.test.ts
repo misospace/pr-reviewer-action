@@ -1428,67 +1428,6 @@ function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
   writeFileSync(join(dir, "analysis_engine.txt"), `${engine}\n`);
 }
 
-test("#1537: publishInputFromEnv names the blocking obligation rows from the run dir", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [
-        { id: "mc-1", source: "must_check", text: "Verify the auth path", status: "unmet", cause: null },
-        { id: "tb-2", source: "must_check", text: "Unfinished availability gap", status: "unresolved", cause: "tool-capability" },
-        { id: "tb-1", source: "trusted_base_guidance", text: "Confirm the migration plan", status: "satisfied", cause: null },
-        { id: "dv-1", source: "derived", text: "Cross-path relationship", status: "unresolved", cause: null, anchors: ["src/a.ts:1"] },
-      ],
-    }));
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    // #1505: only the forcing `unmet` row blocks. The `unresolved` row is an
-    // availability failure (coverage, never a defect); the satisfied row and
-    // the derived coverage row (#1447/#1521) never reach the handoff either.
-    assert.deepEqual(input.unresolvedReviewObligations, [
-      { id: "mc-1", source: "must_check", text: "Verify the auth path", status: "unmet", cause: null },
-    ]);
-  });
-});
-
-test("#1537: an all-satisfied or absent obligations artifact publishes no blocking rows", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "mc-1", source: "must_check", text: "Verify the auth path", status: "satisfied", cause: null }],
-    }));
-    const clean = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.deepEqual(clean.unresolvedReviewObligations, []);
-  });
-});
-
-test("#1537: a malformed obligations artifact is never half-trusted", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    // A row outside the closed source vocabulary refuses the WHOLE artifact —
-    // the #1521 parser rule: a half-trusted row must not reach the handoff.
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [
-        { id: "mc-1", source: "must_check", text: "fine", status: "unresolved", cause: null },
-        { id: "x-1", source: "model_claim", text: "forged", status: "unmet", cause: null },
-      ],
-    }));
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedReviewObligations, undefined);
-    // A non-object row, an empty file, and a foreign version likewise.
-    for (const body of [
-      JSON.stringify({ version: 1, obligations: [null] }),
-      "",
-      JSON.stringify({ version: 2, obligations: [] }),
-    ]) {
-      writeFileSync(join(dir, "review-obligations.json"), body);
-      assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedReviewObligations, undefined);
-    }
-  });
-});
-
 test("#1537: publishInputFromEnv reads the open requirement ids back from the trace artifact", () => {
   withRunDir((dir) => {
     writeEngineRecord(dir);
@@ -1950,20 +1889,12 @@ test("#1657 (round 12): legacy recompute path filters row classes too — pre-#1
 
 test("#1537: a model-unavailable notice run names no merge-gating members", () => {
   withRunDir((dir) => {
-    // The notice path runs none of the folds but still persists its FALLBACK
-    // must_check rows (#1521). Reading them back would name checks a review
-    // that never reached the model never performed.
     writeEngineRecord(dir, "(model unavailable)");
     writeCoverageArtifact(dir, { required_checks: "incomplete" });
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "obligation-1", source: "must_check", text: "Check the auth path", status: "unresolved", cause: null }],
-    }));
     writeFileSync(join(dir, "classification.json"), JSON.stringify({ must_check: ["Check the auth path"] }));
     writeFileSync(join(dir, "ai-output.json"), JSON.stringify({ verdict: "request_changes" }));
     writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [{ requirement_id: "req-a", disposition: "unmet" }], incomplete: true, errors: [] }));
     const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
     assert.equal(input.unresolvedRequirementIds, undefined);
     assert.equal(input.unresolvedRequiredChecks, undefined);
   });
@@ -1971,22 +1902,16 @@ test("#1537: a model-unavailable notice run names no merge-gating members", () =
 
 test("#1537: no run dir (or no engine record) means no merge-gating state", () => {
   const noRunDir = publishInputFromEnv({ PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-  assert.equal(noRunDir.unresolvedReviewObligations, undefined);
   assert.equal(noRunDir.unresolvedRequirementIds, undefined);
   assert.equal(noRunDir.unresolvedRequiredChecks, undefined);
   withRunDir((dir) => {
     // Every artifact is present and readable, but a run dir without the
     // engine's own tail record cannot prove which path produced them.
     writeCoverageArtifact(dir, { required_checks: "incomplete" });
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "mc-1", source: "must_check", text: "x", status: "unresolved", cause: null }],
-    }));
     writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [{ requirement_id: "req-a", disposition: "unmet" }], incomplete: true, errors: [] }));
     writeFileSync(join(dir, "classification.json"), JSON.stringify({ must_check: ["x"] }));
     writeFileSync(join(dir, "ai-output.json"), JSON.stringify({ verdict: "request_changes" }));
     const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
     assert.equal(input.unresolvedRequirementIds, undefined);
     assert.equal(input.unresolvedRequiredChecks, undefined);
   });

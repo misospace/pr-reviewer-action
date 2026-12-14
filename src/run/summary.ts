@@ -23,7 +23,9 @@ export interface SummaryInput {
   ws: Pick<RunWorkspace, "read" | "isFile">;
   reviewRecord: Record<string, unknown>;
   primaryHarness: Record<string, unknown> | null;
-  smartHarness: Record<string, unknown> | null;
+  /** Vestigial: the engine still passes the (always-null) smart-harness
+   * record; the smart summary row is gone with the smart lane. */
+  smartHarness?: Record<string, unknown> | null;
   /** #1598: the fallback tier's evidence-failover harness record — supplied
    * only when `tool-harness.fallback.json` exists, so an untriggered
    * fallback gains no summary row. */
@@ -42,29 +44,25 @@ export interface SummaryInput {
  * observability, so a write failure never fails the review. */
 export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): void {
   if (stepSummaryPath === "") return;
-  const { env, ws, reviewRecord, primaryHarness, smartHarness } = input;
+  const { env, ws, reviewRecord, primaryHarness } = input;
   const fallbackHarness = input.fallbackHarness ?? null;
   const toolMode = (env.TOOL_MODE ?? "off").toLowerCase();
   const findings = Array.isArray(reviewRecord.findings) ? reviewRecord.findings as unknown[] : [];
   // #1606: one shared reader for the execution counters, so the summary row
   // and the enforcement overlay can never read the same artifact differently.
   const primaryCounts = harnessExecutionCounts(primaryHarness);
-  const smartCounts = harnessExecutionCounts(smartHarness);
   const coverageSummary = (input.coverage?.summary ?? {}) as Record<string, unknown>;
   const total = typeof coverageSummary.total === "number" ? coverageSummary.total : 0;
   const unknown = typeof coverageSummary.unknown === "number" ? coverageSummary.unknown : 0;
 
-  const profileKey = input.route === "escalated" ? "smart" : "primary";
-  const budget = input.budgets[profileKey];
-  const corpusName = input.route === "escalated" ? "review-corpus.smart.truncated.md" : "review-corpus.truncated.md";
+  const budget = input.budgets.primary;
+  const corpusName = "review-corpus.truncated.md";
   const corpusBytes = byteLength(ws.read(corpusName));
   const diffBytes = byteLength(ws.read("pr.diff"));
 
-  const usageFile = input.route === "escalated" && ws.isFile("ai-response.smart.json")
-    ? "ai-response.smart.json"
-    : input.fallbackUsed && ws.isFile("ai-response.fallback.json")
-      ? "ai-response.fallback.json"
-      : "ai-response.primary.json";
+  const usageFile = input.fallbackUsed && ws.isFile("ai-response.fallback.json")
+    ? "ai-response.fallback.json"
+    : "ai-response.primary.json";
   const usage = (safeJson(ws.read(usageFile))?.usage ?? {}) as Record<string, unknown>;
 
   const nativeStatus = String(primaryHarness?.native_loop_verdict_status ?? "");
@@ -96,19 +94,6 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
         },
       }
       : {}),
-    // #1073: present only when the confidence scorer ran (all five outputs
-    // are "" when it is disabled), so a disabled run's summary gains no row.
-    ...(input.outputs.confidenceStatus !== undefined && input.outputs.confidenceStatus !== ""
-      ? {
-        confidence: {
-          status: input.outputs.confidenceStatus,
-          score: input.outputs.confidenceScore ?? "",
-          risk: input.outputs.confidenceRisk ?? "",
-          reason: input.outputs.confidenceReason ?? "",
-          model: input.outputs.confidenceModel ?? "",
-        },
-      }
-      : {}),
     ...(total > 0 ? { requirementCoverage: { total, unknown } } : {}),
     // #1337: present only when the model emitted a `dependency_coverage`
     // answer (the output is "" otherwise), so a run without an answer
@@ -135,26 +120,9 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
       rounds: typeof primaryHarness?.rounds === "number" ? primaryHarness.rounds : 0,
       stopReason: String(primaryHarness?.stop_reason ?? primaryHarness?.skip_reason ?? (toolMode === "native_loop" ? "unknown" : "disabled")),
     },
-    ...(smartHarness !== null && toolMode === "native_loop"
-      ? {
-        smartTools: {
-          // #1597: the same distinct counts the primary row (and the marker)
-          // carries: executed = attempted executions, successful = the ok
-          // subset, issued = everything the model asked for.
-          executedRequestCount: smartCounts.attempted ?? 0,
-          // #1606: the same shared reader as the primary row.
-          successfulToolCalls: smartCounts.succeeded ?? 0,
-          issuedToolCalls: typeof smartHarness.planned_request_count === "number" ? smartHarness.planned_request_count : 0,
-          rounds: typeof smartHarness.rounds === "number" ? smartHarness.rounds : 0,
-          requests: numberAt(smartHarness.usage, "requests") ?? numberAt(smartHarness.native_loop_usage, "requests") ?? 0,
-          stopReason: String(smartHarness.stop_reason ?? smartHarness.native_loop_degraded ?? smartHarness.skip_reason ?? smartHarness.error ?? "unknown"),
-          verdictStatus: String(smartHarness.native_loop_verdict_status ?? "corpus"),
-        },
-      }
-      : {}),
     // #1598: present only when the fallback evidence harness wrote its
     // artifact (the evidence failover ran); an untriggered fallback gains no
-    // row. Same shape and discipline as the smart row.
+    // row.
     ...(fallbackHarness !== null && toolMode === "native_loop"
       ? {
         fallbackTools: {
@@ -217,7 +185,7 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
       }
       : {}),
     budget: /^\d+$/.test(env.MODEL_CONTEXT_TOKENS ?? "") ? `model_context_tokens=${env.MODEL_CONTEXT_TOKENS}` : `context_limit_mode=${env.CONTEXT_LIMIT_MODE ?? "normal"}`,
-    finalContext: `tier=${profileKey}; model_context_tokens=${contextCapacity(env, profileKey)}; corpus_budget=${budget.maxCorpus}B; corpus_actual=${corpusBytes}B; diff_budget=${budget.maxDiff}B; diff_actual=${diffBytes}B; request_shape=${profileKey === "smart" ? env.SMART_REQUEST_SHAPE ?? "default" : env.PRIMARY_REQUEST_SHAPE ?? "default"}`,
+    finalContext: `tier=primary; model_context_tokens=${contextCapacity(env)}; corpus_budget=${budget.maxCorpus}B; corpus_actual=${corpusBytes}B; diff_budget=${budget.maxDiff}B; diff_actual=${diffBytes}B; request_shape=${env.PRIMARY_REQUEST_SHAPE ?? "default"}`,
     diffBytes: { actual: `${diffBytes}B`, truncated: diffBytes > budget.maxDiff ? `yes (cap ${budget.maxDiff})` : "no" },
     corpusBytes: { actual: `${corpusBytes}B`, truncated: corpusBytes > budget.maxCorpus ? `yes (cap ${budget.maxCorpus})` : "no" },
     promptTokens: stringAt(usage, "prompt_tokens"),
@@ -258,7 +226,6 @@ function stringAt(record: Record<string, unknown>, key: string): string {
   return value === undefined || value === null ? "-" : String(value);
 }
 
-function contextCapacity(env: StageEnv, profileKey: "primary" | "smart"): string {
-  const tier = profileKey === "smart" ? env.SMART_MODEL_CONTEXT_TOKENS : env.PRIMARY_MODEL_CONTEXT_TOKENS;
-  return tier || env.MODEL_CONTEXT_TOKENS || "unset";
+function contextCapacity(env: StageEnv): string {
+  return env.PRIMARY_MODEL_CONTEXT_TOKENS || env.MODEL_CONTEXT_TOKENS || "unset";
 }

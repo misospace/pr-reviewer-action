@@ -118,7 +118,7 @@ jobs:
 
       - name: Require pinned fork model configuration
         # The fork reviewer must never silently inherit the org-level
-        # PRIMARY_*/SMART_*/FALLBACK_* dogfood configuration (which is not
+        # PRIMARY_*/FALLBACK_* dogfood configuration (which is not
         # local-model-pinned). Missing pins fail loudly; there is no
         # fallback path. The check includes FORK_LITELLM_API_KEY: without
         # the model-scoped secret a review would silently issue unauthenticated
@@ -127,21 +127,19 @@ jobs:
         env:
           FORK_PRIMARY_MODEL: ${{ vars.FORK_PRIMARY_MODEL }}
           FORK_PRIMARY_FORMAT: ${{ vars.FORK_PRIMARY_FORMAT }}
-          FORK_SMART_MODEL: ${{ vars.FORK_SMART_MODEL }}
-          FORK_SMART_FORMAT: ${{ vars.FORK_SMART_FORMAT }}
           LITELLM_URL: ${{ vars.LITELLM_URL }}
           FORK_LITELLM_API_KEY: ${{ secrets.FORK_LITELLM_API_KEY }}
         run: |
           set -euo pipefail
           missing=0
-          for name in FORK_PRIMARY_MODEL FORK_PRIMARY_FORMAT FORK_SMART_MODEL FORK_SMART_FORMAT LITELLM_URL FORK_LITELLM_API_KEY; do
+          for name in FORK_PRIMARY_MODEL FORK_PRIMARY_FORMAT LITELLM_URL FORK_LITELLM_API_KEY; do
             if [ -z "${!name:-}" ]; then
               echo "::error::Fork AI review is not configured: ${name} is unset."
               missing=1
             fi
           done
           if [ "$missing" -ne 0 ]; then
-            echo "::error::Set the missing repo variable(s)/secret (FORK_PRIMARY_MODEL, FORK_PRIMARY_FORMAT, FORK_SMART_MODEL, FORK_SMART_FORMAT, LITELLM_URL, FORK_LITELLM_API_KEY — see docs/fork-review.md). The fork reviewer deliberately does not read the org-level PRIMARY_*/SMART_*/FALLBACK_* variables, so a missing pin must fail loudly instead of inheriting the dogfood model policy."
+            echo "::error::Set the missing repo variable(s)/secret (FORK_PRIMARY_MODEL, FORK_PRIMARY_FORMAT, LITELLM_URL, FORK_LITELLM_API_KEY — see docs/fork-review.md). The fork reviewer deliberately does not read the org-level PRIMARY_*/FALLBACK_* variables, so a missing pin must fail loudly instead of inheriting the dogfood model policy."
             exit 1
           fi
 
@@ -199,12 +197,12 @@ jobs:
           pr-number: ${{ needs.gate.outputs.pr_number }}
 
           # ── Local-model-only policy (pinned) ──────────────────────────
-          # Primary and smart models come exclusively from the FORK_* repo
-          # variables. The org-level PRIMARY_MODEL/SMART_MODEL/
-          # FALLBACK_MODEL variables are deliberately NOT referenced: the
-          # dogfood config is not local-only and drifts over time.
-          # FORK_LITELLM_API_KEY is a LiteLLM virtual key scoped to exactly
-          # the two fork models — a credential-level backstop so even a
+          # The primary model comes exclusively from the FORK_* repo
+          # variables. The org-level PRIMARY_MODEL/FALLBACK_MODEL variables
+          # are deliberately NOT referenced: the dogfood config is not
+          # local-only and drifts over time. FORK_LITELLM_API_KEY is a
+          # LiteLLM virtual key scoped to the fork model — a credential-level
+          # backstop so even a
           # routing mistake cannot reach another model.
           ai-base-url: ${{ vars.LITELLM_URL }}
           ai-extra-headers: |
@@ -230,16 +228,6 @@ jobs:
           ai-max-tokens: "16384"
           context-limit-mode: low
 
-          # Smart escalation: the reviewer-requested post-primary path
-          # (#721) is the only way the smart model is reached; heuristic
-          # escalation is telemetry-only. One smart call at most — no
-          # repeated or recursive escalation exists in the pipeline.
-          review-routing-mode: auto
-          ai-smart-base-url: ${{ vars.LITELLM_URL }}
-          ai-smart-api-format: ${{ vars.FORK_SMART_FORMAT }}
-          ai-smart-model: ${{ vars.FORK_SMART_MODEL }}
-          ai-smart-api-key: ${{ secrets.FORK_LITELLM_API_KEY }}
-          smart-model-context-tokens: ${{ vars.FORK_SMART_CONTEXT_TOKENS }}
 
           # ── Fork feature policy (explicitly pinned) ───────────────────
           # Native tool calling is OFF: the tool surface executes repository

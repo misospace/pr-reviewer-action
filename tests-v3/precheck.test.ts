@@ -22,10 +22,8 @@ import {
   EMPTY_DIFF_FINGERPRINT,
   EXACT_CONFIG_KEYS,
   parseMarkerFingerprints,
-  scorerSemanticActionVersion,
   fingerprintsMatch,
 } from "../src/precheck/fingerprint.js";
-import { CONFIDENCE_RUBRIC_VERSION, CONFIDENCE_VERIFIER_REVISION } from "../src/confidence/result.js";
 import { buildMetadataMarker, parseMetadata, pythonJsonStringify } from "../src/precheck/metadata.js";
 import { extractLinkedIssueRefs, labelsOf, MAX_LINKED_ISSUE_CANDIDATES, prContractIssueRefIdentities } from "../src/precheck/linked-issues.js";
 import { extractIssueIdentifiers, parsePrefixes } from "../src/precheck/linear.js";
@@ -73,13 +71,6 @@ test("config hashing sorts lines, drops comments, and honors the verbosity dial"
   // The dial only invalidates on a genuine switch to concise.
   const normal = collectConfigLines({ AI_MODEL: "m", REVIEW_VERBOSITY: "normal" });
   assert.ok(!normal.some((line) => line.startsWith("REVIEW_VERBOSITY")));
-  // Specialist models affect requests and therefore enter the fingerprint;
-  // specialist API keys never enter it as raw text (they contribute only as
-  // one-way digests, #1152 — pinned by that test below).
-  const specialistLines = collectConfigLines({ AI_SPECIALIST_MODEL: "specialist", AI_SPECIALIST_CORRECTNESS_MODEL: "correctness" });
-  assert.ok(specialistLines.includes("AI_SPECIALIST_MODEL=specialist"));
-  assert.ok(specialistLines.includes("AI_SPECIALIST_CORRECTNESS_MODEL=correctness"));
-  assert.ok(!collectConfigLines({ AI_MODEL: "m", AI_API_KEY: "sk-secret", AI_SPECIALIST_API_KEY: "specialist-secret" }).some((line) => line.includes("secret")));
 });
 
 test("#998: an unset reasoning effort leaves the config hash untouched; a changed effective effort changes it", () => {
@@ -93,13 +84,9 @@ test("#998: an unset reasoning effort leaves the config hash untouched; a change
     AI_BASE_URL: "https://primary",
     AI_REASONING_EFFORT: "",
     AI_PRIMARY_REASONING_EFFORT: "",
-    AI_SMART_REASONING_EFFORT: "",
     AI_FALLBACK_REASONING_EFFORT: "",
-    AI_SPECIALIST_REASONING_EFFORT: "",
     AI_ANTHROPIC_EFFORT_SUPPORT: "false",
-    AI_SMART_ANTHROPIC_EFFORT_SUPPORT: "false",
     AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT: "false",
-    AI_SPECIALIST_ANTHROPIC_EFFORT_SUPPORT: "false",
   });
   assert.deepEqual(after, before);
   assert.equal(computeConfigHash(after), computeConfigHash(before));
@@ -128,20 +115,12 @@ test("#998: an unset reasoning effort leaves the config hash untouched; a change
   const lanesUnset = collectConfigLines({
     AI_MODEL: "m",
     AI_FALLBACK_REASONING_EFFORT: "",
-    AI_SMART_ANTHROPIC_EFFORT_SUPPORT: "",
     AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT: "",
-    AI_SPECIALIST_ANTHROPIC_EFFORT_SUPPORT: "false",
   });
   assert.deepEqual(lanesUnset, collectConfigLines({ AI_MODEL: "m" }));
-  const smartOptedIn = collectConfigLines({ AI_MODEL: "m", AI_SMART_ANTHROPIC_EFFORT_SUPPORT: "true" });
-  assert.ok(smartOptedIn.includes("AI_SMART_ANTHROPIC_EFFORT_SUPPORT=true"));
-  assert.notEqual(computeConfigHash(notOptedIn), computeConfigHash(smartOptedIn));
   const fallbackOptedIn = collectConfigLines({ AI_MODEL: "m", AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT: "true" });
   assert.ok(fallbackOptedIn.includes("AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT=true"));
   assert.notEqual(computeConfigHash(notOptedIn), computeConfigHash(fallbackOptedIn));
-  const specialistOptedIn = collectConfigLines({ AI_MODEL: "m", AI_SPECIALIST_ANTHROPIC_EFFORT_SUPPORT: "true" });
-  assert.ok(specialistOptedIn.includes("AI_SPECIALIST_ANTHROPIC_EFFORT_SUPPORT=true"));
-  assert.notEqual(computeConfigHash(smartOptedIn), computeConfigHash(specialistOptedIn));
   assert.equal(collectConfigLines({ AI_MODEL: "m" })[0] !== undefined, true);
 
   // #1053: an effective fallback override IS model-affecting config: it
@@ -181,7 +160,7 @@ test("#998: an unset reasoning effort leaves the config hash untouched; a change
 
 test("#1152: configured lane credentials contribute one-way digests; unset config stays byte-identical", () => {
   const base = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
-  const credentialKeys = ["AI_API_KEY", "AI_PRIMARY_API_KEY", "AI_SMART_API_KEY", "AI_FALLBACK_API_KEY", "AI_SPECIALIST_API_KEY"] as const;
+  const credentialKeys = ["AI_API_KEY", "AI_PRIMARY_API_KEY", "AI_FALLBACK_API_KEY"] as const;
 
   // Upgrade safety: every lane key unset or empty (exactly what
   // stageEnvFromConfig projects for an operator who configured none) leaves
@@ -192,9 +171,7 @@ test("#1152: configured lane credentials contribute one-way digests; unset confi
     ...base,
     AI_API_KEY: "",
     AI_PRIMARY_API_KEY: "",
-    AI_SMART_API_KEY: "",
     AI_FALLBACK_API_KEY: "",
-    AI_SPECIALIST_API_KEY: "",
   });
   assert.deepEqual(allEmpty, collectConfigLines(base));
   assert.equal(computeConfigHash(allEmpty), computeConfigHash(collectConfigLines(base)));
@@ -214,8 +191,8 @@ test("#1152: configured lane credentials contribute one-way digests; unset confi
   // Domain separation: the same secret configured on two lanes digests
   // differently, so moving one key between lanes is itself a change.
   const onPrimary = collectConfigLines({ ...base, AI_PRIMARY_API_KEY: "shared" }).find((line) => line.startsWith("AI_PRIMARY_API_KEY="))!;
-  const onSmart = collectConfigLines({ ...base, AI_SMART_API_KEY: "shared" }).find((line) => line.startsWith("AI_SMART_API_KEY="))!;
-  assert.notEqual(onPrimary.split("=")[1], onSmart.split("=")[1]);
+  const onFallback = collectConfigLines({ ...base, AI_FALLBACK_API_KEY: "shared" }).find((line) => line.startsWith("AI_FALLBACK_API_KEY="))!;
+  assert.notEqual(onPrimary.split("=")[1], onFallback.split("=")[1]);
 
   // Rotation invalidates per lane: changing only a lane credential changes
   // the config hash, so the unchanged-diff skip must not fire.
@@ -231,7 +208,7 @@ test("#1152: configured lane credentials contribute one-way digests; unset confi
   // lane key emits no line of its own (the lane resolves AI_API_KEY at call
   // time), so rotating AI_API_KEY covers every lane that inherits it.
   const inherits = collectConfigLines({ ...base, AI_API_KEY: "shared-key" });
-  for (const laneKey of ["AI_PRIMARY_API_KEY", "AI_SMART_API_KEY", "AI_FALLBACK_API_KEY", "AI_SPECIALIST_API_KEY"]) {
+  for (const laneKey of ["AI_PRIMARY_API_KEY", "AI_FALLBACK_API_KEY"]) {
     assert.equal(inherits.some((line) => line.startsWith(`${laneKey}=`)), false, `${laneKey} unset contributes nothing`);
   }
   assert.notEqual(computeConfigHash(inherits), computeConfigHash(collectConfigLines({ ...base, AI_API_KEY: "rotated-key" })));
@@ -243,9 +220,9 @@ test("#1152: configured lane credentials contribute one-way digests; unset confi
   // counts as configured and contributes. Trimmed and untrimmed variants
   // digest differently — over-invalidation only (the accepted direction); a
   // trim could only ever LOSE an invalidation.
-  const padded = collectConfigLines({ ...base, AI_SMART_API_KEY: " padded-key " });
-  assert.ok(padded.includes(`AI_SMART_API_KEY=${createHash("sha256").update("AI_SMART_API_KEY\0 padded-key ", "utf8").digest("hex").slice(0, 12)}`));
-  assert.notEqual(computeConfigHash(padded), computeConfigHash(collectConfigLines({ ...base, AI_SMART_API_KEY: "padded-key" })));
+  const padded = collectConfigLines({ ...base, AI_PRIMARY_API_KEY: " padded-key " });
+  assert.ok(padded.includes(`AI_PRIMARY_API_KEY=${createHash("sha256").update("AI_PRIMARY_API_KEY\0 padded-key ", "utf8").digest("hex").slice(0, 12)}`));
+  assert.notEqual(computeConfigHash(padded), computeConfigHash(collectConfigLines({ ...base, AI_PRIMARY_API_KEY: "padded-key" })));
   assert.notEqual(computeConfigHash(collectConfigLines({ ...base, AI_API_KEY: "   " })), computeConfigHash(collectConfigLines(base)));
 
   // Non-lane secrets keep their existing treatment: LINEAR_API_KEY stays out
@@ -272,7 +249,7 @@ test("#1152: a credential rotation on an unchanged PR re-reviews instead of skip
   const defaultsHash = computeConfigHash(collectConfigLines(stageEnvFromConfig(loadConfig(V3_CONTRACT, raw))));
   assert.equal(collectConfigLines(stageEnvFromConfig(loadConfig(V3_CONTRACT, raw))).some((line) => [...CREDENTIAL_AI_KEYS].some((key) => line.startsWith(`${key}=`))), false, "credential-free contract defaults contribute no credential line");
 
-  for (const inputId of ["ai-api-key", "ai-primary-api-key", "ai-smart-api-key", "ai-fallback-api-key", "ai-specialist-api-key"]) {
+  for (const inputId of ["ai-api-key", "ai-primary-api-key", "ai-fallback-api-key"]) {
     const beforeHash = computeConfigHash(collectConfigLines(stageEnvFromConfig(loadConfig(V3_CONTRACT, { ...raw, [inputId]: "key-before" }))));
     const afterHash = computeConfigHash(collectConfigLines(stageEnvFromConfig(loadConfig(V3_CONTRACT, { ...raw, [inputId]: "key-after" }))));
     assert.notEqual(beforeHash, afterHash, `${inputId} rotation must change the config hash`);
@@ -292,16 +269,12 @@ test("#1152: every api-key contract input is registered in the credential digest
   // be staged under a name the fingerprint covers, and the set must carry no
   // stale entries the contract no longer defines. `linear-api-key` is
   // deliberately excluded (not a model lane; it contributes through the
-  // LINEAR_API_KEY_CONFIGURED boolean). `ai-confidence-api-key` is likewise
-  // excluded: it is covered by the conditional #1073 scorer family, which
-  // emits its digest only while the scorer is enabled (`AI_CONFIDENCE_MODEL`
-  // non-empty) — the same rotation coverage, scoped to when the credential is
-  // actually sent.
+  // LINEAR_API_KEY_CONFIGURED boolean).
   const contractCredentialEnvNames = V3_CONTRACT.inputs
     .map((input) => input.id)
-    .filter((id) => id.endsWith("-api-key") && id !== "linear-api-key" && id !== "ai-confidence-api-key")
+    .filter((id) => id.endsWith("-api-key") && id !== "linear-api-key")
     .map((id) => id.toUpperCase().replaceAll("-", "_"));
-  assert.ok(contractCredentialEnvNames.length >= 5, "the contract is expected to define the five lane credentials");
+  assert.ok(contractCredentialEnvNames.length >= 3, "the contract is expected to define the three lane credentials");
   for (const name of contractCredentialEnvNames) {
     assert.ok(CREDENTIAL_AI_KEYS.has(name), `${name} must contribute to the fingerprint digest set`);
   }
@@ -2299,506 +2272,6 @@ test("#1037: ai-extra-headers hashes ephemeral correlation headers by NAME and e
   assert.ok(malformed.includes("AI_EXTRA_HEADERS=malformed"));
   const blank = collectConfigLines({ AI_MODEL: "m", AI_EXTRA_HEADERS: "  \n " });
   assert.ok(!blank.some((line) => line.startsWith("AI_EXTRA_HEADERS")));
-});
-
-test("#1073: the confidence-scorer family is fingerprint-conditional — disabled contributes nothing", () => {
-  const baseline = collectConfigLines({ AI_MODEL: "m", AI_BASE_URL: "https://primary" });
-  // Upgrade safety: the contract's DEFAULT resolved config (empty model,
-  // empty strings, and a NON-empty AI_CONFIDENCE_TIMEOUT_SEC=120 default
-  // projected by stageEnvFromConfig) must leave the config hash byte-identical
-  // to a build without the feature.
-  const withDefaults = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "",
-    AI_CONFIDENCE_BASE_URL: "",
-    AI_CONFIDENCE_API_FORMAT: "",
-    AI_CONFIDENCE_REASONING_EFFORT: "",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_API_KEY: "",
-  });
-  assert.deepEqual(withDefaults, baseline);
-  assert.equal(computeConfigHash(withDefaults), computeConfigHash(baseline));
-
-  // Enabling the scorer changes the hash.
-  const enabled = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-  });
-  assert.ok(enabled.includes("AI_CONFIDENCE_MODEL=scorer-model"));
-  assert.ok(enabled.includes("AI_CONFIDENCE_TIMEOUT_SEC=120"));
-  assert.notEqual(computeConfigHash(enabled), computeConfigHash(baseline));
-
-  // While the scorer is enabled, the config lines carry the action version
-  // that the scorer's prompt/code ride on: a new action release must
-  // invalidate the cached review so the score is recomputed.
-  assert.ok(enabled.some((line) => line.startsWith("SCORER_ACTION_VERSION=")), "the enabled config omits SCORER_ACTION_VERSION");
-  // Disabled (the default) emits no version line — baseline fingerprints
-  // stay byte-identical across action releases.
-  assert.ok(!withDefaults.some((line) => line.startsWith("SCORER_ACTION_VERSION=")));
-  assert.ok(!baseline.some((line) => line.startsWith("SCORER_ACTION_VERSION=")));
-
-  // A version change (different SCORER_ACTION_VERSION value over otherwise
-  // identical lines) yields a different hash — version-change invalidation
-  // positively established without varying the constant itself.
-  const versionA = enabled.map((line) => (line.startsWith("SCORER_ACTION_VERSION=") ? "SCORER_ACTION_VERSION=v1.2.3" : line));
-  const versionB = enabled.map((line) => (line.startsWith("SCORER_ACTION_VERSION=") ? "SCORER_ACTION_VERSION=v1.2.4" : line));
-  assert.notEqual(computeConfigHash(versionA), computeConfigHash(versionB));
-  // #1369: the scoring-semantics rubric version rides the same enabled
-  // gate — a rubric change re-verifies even within one action release —
-  // and the disabled default emits no rubric line either, keeping the
-  // baseline hash byte-identical.
-  assert.ok(enabled.some((line) => line.startsWith("SCORER_RUBRIC_VERSION=")), "the enabled config omits SCORER_RUBRIC_VERSION");
-  assert.ok(!withDefaults.some((line) => line.startsWith("SCORER_RUBRIC_VERSION=")));
-  assert.ok(!baseline.some((line) => line.startsWith("SCORER_RUBRIC_VERSION=")));
-  // A rubric-version change over otherwise identical lines yields a new
-  // hash — rubric-change invalidation positively established.
-  const rubricA = enabled.map((line) => (line.startsWith("SCORER_RUBRIC_VERSION=") ? "SCORER_RUBRIC_VERSION=merge-readiness-verifier-v1" : line));
-  const rubricB = enabled.map((line) => (line.startsWith("SCORER_RUBRIC_VERSION=") ? "SCORER_RUBRIC_VERSION=merge-readiness-verifier-v2" : line));
-  assert.notEqual(computeConfigHash(rubricA), computeConfigHash(rubricB));
-
-  // Changing the scorer's model changes the hash again.
-  const otherModel = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "other-scorer",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-  });
-  assert.notEqual(computeConfigHash(otherModel), computeConfigHash(enabled));
-
-  // The scorer's API key influences the answer but is secret, so it
-  // contributes as a one-way digest: the raw key never reaches a config line
-  // (those bytes end up in the public marker comment), and rotating it
-  // invalidates the cached score it produced.
-  const withKey = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_API_KEY: "sk-confidence-secret",
-  });
-  assert.ok(!withKey.some((line) => line.includes("sk-confidence-secret")));
-  const keyLines = withKey.filter((line) => line.startsWith("AI_CONFIDENCE_API_KEY="));
-  assert.equal(keyLines.length, 1);
-  assert.match(keyLines[0]!, /^AI_CONFIDENCE_API_KEY=[0-9a-f]{12}$/);
-  assert.notEqual(computeConfigHash(withKey), computeConfigHash(enabled));
-
-  // Rotating the credential re-scores; re-running the same credential does not.
-  const rotated = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_API_KEY: "sk-confidence-other",
-  });
-  assert.notEqual(computeConfigHash(rotated), computeConfigHash(withKey));
-  const sameKey = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_API_KEY: " sk-confidence-secret ",
-  });
-  assert.equal(computeConfigHash(sameKey), computeConfigHash(withKey));
-
-  // A disabled scorer contributes nothing even when a credential is present:
-  // the digest must not become a new line for existing installations.
-  const disabledWithKey = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_API_KEY: "sk-confidence-secret",
-  });
-  assert.deepEqual(disabledWithKey, baseline);
-
-  // A scorer-enabled config with default-shaped empties still differs from
-  // the baseline (the model line alone carries the change), and a timeout
-  // change matters too.
-  const timeoutChanged = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "45",
-  });
-  assert.notEqual(computeConfigHash(timeoutChanged), computeConfigHash(enabled));
-});
-
-test("#1463: the dogfood head sha is build provenance, never scorer-semantic configuration", () => {
-  const scorerActiveEnv = {
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-  };
-
-  // The strip matrix: the release stamp passes through untouched; the dev
-  // stamp loses ONLY its build-metadata suffix; an unset stamp stays empty.
-  assert.equal(scorerSemanticActionVersion("v3.8.0"), "v3.8.0");
-  assert.equal(scorerSemanticActionVersion("v3.8.0-dev+abc1234"), "v3.8.0-dev");
-  assert.equal(scorerSemanticActionVersion("v1.2.3-dev+deadbeef"), "v1.2.3-dev");
-  assert.equal(scorerSemanticActionVersion("v3.8.0-rc.1+20261112"), "v3.8.0-rc.1");
-  assert.equal(scorerSemanticActionVersion(""), "");
-
-  // The #1463 shape, at the fingerprint level: a pure base-sync (merging
-  // main into an already-reviewed PR branch) changes the PR head sha while
-  // the effective PR patch stays byte-identical. The two production-style
-  // dogfood stamps below (`vX.Y.Z-dev+<sha>`, the first the #1453 reviewed
-  // head) differ ONLY in that head sha and flow through the real emission
-  // path — the config lines must be byte-identical, so the config hash and
-  // the stored marker cannot see the churn. A release-to-release bump and
-  // the release-vs-dogfood boundary still invalidate: #1073's rule holds on
-  // the release line, and nowhere else.
-  const baseSyncA = collectConfigLines(scorerActiveEnv, "v3.8.0-dev+d7303b8");
-  const baseSyncB = collectConfigLines(scorerActiveEnv, "v3.8.0-dev+e12f4a9");
-  assert.deepEqual(baseSyncB, baseSyncA);
-  assert.equal(computeConfigHash(baseSyncB), computeConfigHash(baseSyncA));
-  assert.notEqual(
-    computeConfigHash(collectConfigLines(scorerActiveEnv, "v3.9.0-dev+d7303b8")),
-    computeConfigHash(baseSyncA),
-  );
-  assert.notEqual(
-    computeConfigHash(collectConfigLines(scorerActiveEnv, "v3.8.0")),
-    computeConfigHash(baseSyncA),
-  );
-
-  // Implementation identity is a SEPARATE input from build provenance: the
-  // emitted SCORER_VERIFIER_REVISION line carries
-  // `CONFIDENCE_VERIFIER_REVISION`, and bumping it — the maintainer contract
-  // for a real scorer/verifier implementation change within one release
-  // line — changes the config hash and the stored marker fingerprint, so
-  // `fingerprintsMatch` fails and the precheck forces a fresh review. The
-  // base-sync pair above still matches, so pure provenance churn keeps the
-  // skip.
-  const revisionLine = baseSyncA.find((line) => line.startsWith("SCORER_VERIFIER_REVISION="));
-  assert.ok(revisionLine, "the enabled config must carry the verifier implementation revision");
-  assert.equal(revisionLine, `SCORER_VERIFIER_REVISION=${CONFIDENCE_VERIFIER_REVISION}`);
-  assert.ok(baseSyncA.some((line) => line === `SCORER_RUBRIC_VERSION=${CONFIDENCE_RUBRIC_VERSION}`));
-  const bumped = baseSyncA.map((line) => (line === revisionLine ? "SCORER_VERIFIER_REVISION=verifier-impl-v2" : line));
-  assert.notEqual(computeConfigHash(bumped), computeConfigHash(baseSyncA));
-  const diffFp = computeDiffFingerprint("unchanged effective PR patch");
-  const markerA = buildMarkerFingerprint(diffFp, computeConfigHash(baseSyncA));
-  assert.ok(
-    !fingerprintsMatch(buildMarkerFingerprint(diffFp, computeConfigHash(bumped)), [markerA]),
-    "a bumped verifier revision must force a fresh review of an unchanged diff",
-  );
-  assert.ok(
-    fingerprintsMatch(buildMarkerFingerprint(diffFp, computeConfigHash(baseSyncB)), [markerA]),
-    "a pure base-sync head-sha change must keep the unchanged-diff skip",
-  );
-
-  // End-to-end on the emitted lines: whatever the built-in stamp is, the
-  // SCORER_ACTION_VERSION line never carries a build-metadata suffix (a `+`
-  // would re-introduce the head sha on dogfood builds), and the enabled
-  // gate still emits it.
-  const enabled = collectConfigLines(scorerActiveEnv);
-  const versionLine = enabled.find((line) => line.startsWith("SCORER_ACTION_VERSION="));
-  assert.ok(versionLine, "the enabled config must still carry the scorer action version");
-  assert.ok(!versionLine.slice("SCORER_ACTION_VERSION=".length).includes("+"), "the emitted scorer version must never carry build metadata");
-});
-
-test("#1368: the scorer's budget/capability controls are fingerprint-conditional", () => {
-  const baseline = collectConfigLines({ AI_MODEL: "m", AI_BASE_URL: "https://primary" });
-  // Disabled (the default): the new controls contribute NOTHING — upgrade
-  // safety identical to the #1073 family's own rule.
-  const disabledWithBudgets = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MAX_TOKENS: "4096",
-    AI_CONFIDENCE_PROMPT_TOKENS: "98304",
-    AI_CONFIDENCE_MODEL_CONTEXT_TOKENS: "200000",
-    AI_CONFIDENCE_ANTHROPIC_EFFORT_SUPPORT: "true",
-    AI_CONFIDENCE_STRUCTURED_OUTPUT_SUPPORT: "true",
-  });
-  assert.deepEqual(disabledWithBudgets, baseline);
-
-  // Enabled: each non-empty control is carried on a config line, so a
-  // budget or capability change re-scores instead of serving a stale cache.
-  const enabled = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_MAX_TOKENS: "4096",
-  });
-  assert.ok(enabled.includes("AI_CONFIDENCE_MAX_TOKENS=4096"));
-  assert.notEqual(computeConfigHash(enabled), computeConfigHash(baseline));
-
-  // Changing the completion budget changes the hash again.
-  const budgetChanged = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_MAX_TOKENS: "8192",
-  });
-  assert.ok(budgetChanged.includes("AI_CONFIDENCE_MAX_TOKENS=8192"));
-  assert.notEqual(computeConfigHash(budgetChanged), computeConfigHash(enabled));
-
-  // The capability assertions ride the same conditional family.
-  const capabilityChanged = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_MAX_TOKENS: "4096",
-    AI_CONFIDENCE_ANTHROPIC_EFFORT_SUPPORT: "true",
-    AI_CONFIDENCE_STRUCTURED_OUTPUT_SUPPORT: "true",
-  });
-  assert.ok(capabilityChanged.includes("AI_CONFIDENCE_ANTHROPIC_EFFORT_SUPPORT=true"));
-  assert.ok(capabilityChanged.includes("AI_CONFIDENCE_STRUCTURED_OUTPUT_SUPPORT=true"));
-  assert.notEqual(computeConfigHash(capabilityChanged), computeConfigHash(enabled));
-
-  // An UNSET control contributes nothing even while the scorer is enabled
-  // (only non-empty values join the family): an operator who never names a
-  // budget keeps the enabled-without-controls bytes.
-  const enabledWithoutBudget = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-  });
-  assert.ok(!enabledWithoutBudget.some((line) => line.startsWith("AI_CONFIDENCE_MAX_TOKENS")));
-  assert.equal(computeConfigHash(enabledWithoutBudget), computeConfigHash(collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-  })));
-});
-
-test("#1073: the fork override contributes to the fingerprint only while the scorer is enabled", () => {
-  const baseline = collectConfigLines({ AI_MODEL: "m", AI_BASE_URL: "https://primary" });
-
-  // Disabled (the default): the fork override contributes NOTHING, so an
-  // installation that never configures the scorer keeps pre-#1073 bytes.
-  const disabledWithForkFlag = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_ENABLE_FOR_FORKS: "false",
-  });
-  assert.deepEqual(disabledWithForkFlag, baseline);
-  assert.equal(computeConfigHash(disabledWithForkFlag), computeConfigHash(baseline));
-
-  // Enabled: the contract default ("false") is emitted, and flipping it
-  // changes what is published on a fork PR — so it must invalidate the cache.
-  const gated = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_ENABLE_FOR_FORKS: "false",
-  });
-  assert.ok(gated.includes("AI_CONFIDENCE_ENABLE_FOR_FORKS=false"));
-
-  const overrideOn = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_ENABLE_FOR_FORKS: "true",
-  });
-  assert.ok(overrideOn.includes("AI_CONFIDENCE_ENABLE_FOR_FORKS=true"));
-  assert.notEqual(computeConfigHash(overrideOn), computeConfigHash(gated));
-
-  // Re-stating the same override does not re-review.
-  const sameOverride = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TIMEOUT_SEC: "120",
-    AI_CONFIDENCE_ENABLE_FOR_FORKS: " true ",
-  });
-  assert.equal(computeConfigHash(sameOverride), computeConfigHash(overrideOn));
-});
-
-test("#1478: the isolation mode contributes to the fingerprint only while the confidence family is active", () => {
-  const baseline = collectConfigLines({ AI_MODEL: "m", AI_BASE_URL: "https://primary" });
-
-  // Disabled (the default): the isolation mode contributes NOTHING even
-  // though the contract default ("inherit-primary") is non-empty — the family
-  // gate keeps a scorer-less installation byte-identical to pre-#1478.
-  const disabledWithIsolation = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_ISOLATION: "inherit-primary",
-  });
-  assert.deepEqual(disabledWithIsolation, baseline);
-
-  // Enabled: the resolved mode is model-affecting config (require-dedicated
-  // turns a missing endpoint from silent inheritance into a visible refusal),
-  // so it must participate.
-  const inherit = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_ISOLATION: "inherit-primary",
-  });
-  assert.ok(inherit.includes("AI_CONFIDENCE_ISOLATION=inherit-primary"));
-
-  const requireDedicated = collectConfigLines({
-    AI_MODEL: "m",
-    AI_BASE_URL: "https://primary",
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_ISOLATION: "require-dedicated",
-  });
-  assert.ok(requireDedicated.includes("AI_CONFIDENCE_ISOLATION=require-dedicated"));
-  assert.notEqual(computeConfigHash(requireDedicated), computeConfigHash(inherit));
-});
-
-test("#1481: a missing model under require-dedicated keeps the confidence family in the config hash", () => {
-  const baselineEnv = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
-  const baseline = collectConfigLines(baselineEnv);
-  const baselineHash = computeConfigHash(baseline);
-
-  // 1. Baseline: no confidence config at all contributes no family lines,
-  // so the hash stays byte-identical to a build without the feature.
-  assert.ok(baseline.every((line) => !line.startsWith("AI_CONFIDENCE_") && !line.startsWith("SCORER_")));
-  assert.equal(computeConfigHash(collectConfigLines({ ...baselineEnv, UNRELATED: "x" })), baselineHash);
-
-  // 2. No model + inherit-primary (the default) remains fingerprint-NEUTRAL:
-  // the resolver disables the lane (no model, no dedicated refusal), so the
-  // hash must equal the baseline and the default value must not churn it.
-  const disabledInherit = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_ISOLATION: "inherit-primary",
-  });
-  assert.deepEqual(disabledInherit, baseline);
-  assert.equal(computeConfigHash(disabledInherit), baselineHash);
-
-  // 3. No model + require-dedicated: the resolver keeps the lane logically
-  // active and publishes `unscored(dedicated_model_missing)`, so the family
-  // is behavior-relevant WITHOUT a model. The isolation line contributes and
-  // the hash moves off the baseline. The refused configuration makes no
-  // provider call, so the release/rubric version lines stay off too — their
-  // only consumer is the request body, and a refused run never builds one;
-  // reusing a cached review across an action upgrade is correct for this
-  // configuration because its published outcome is version-independent.
-  const refused = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_ISOLATION: "require-dedicated",
-  });
-  assert.ok(refused.includes("AI_CONFIDENCE_ISOLATION=require-dedicated"));
-  assert.ok(!refused.some((line) => line.startsWith("AI_CONFIDENCE_MODEL")));
-  assert.ok(!refused.some((line) => line.startsWith("SCORER_")));
-  assert.notEqual(computeConfigHash(refused), baselineHash);
-
-  // 4. Model + require-dedicated keeps the established enabled shape: model
-  // line, isolation line, and the release/rubric version lines all
-  // contribute, and the hash differs from both the inherit-primary and the
-  // refused variants.
-  const enabledDedicated = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_ISOLATION: "require-dedicated",
-  });
-  assert.ok(enabledDedicated.includes("AI_CONFIDENCE_MODEL=scorer-model"));
-  assert.ok(enabledDedicated.includes("AI_CONFIDENCE_ISOLATION=require-dedicated"));
-  assert.ok(enabledDedicated.some((line) => line.startsWith("SCORER_ACTION_VERSION=")));
-  assert.ok(enabledDedicated.some((line) => line.startsWith("SCORER_RUBRIC_VERSION=")));
-  const enabledInherit = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_ISOLATION: "inherit-primary",
-  });
-  assert.notEqual(computeConfigHash(enabledDedicated), computeConfigHash(enabledInherit));
-  assert.notEqual(computeConfigHash(enabledDedicated), computeConfigHash(refused));
-
-  // 5. Canonicalization matches the RESOLVED semantics, not a broader fold.
-  // The resolver consumes the trimmed, case-sensitive token
-  // (`trimmed(env, ...) === "require-dedicated"`, src/routing/tiers.ts), and
-  // config-load validation is case-sensitive over the two-token vocabulary
-  // (ENUM_INPUTS throws on anything else), so:
-  //   - surrounding whitespace activates the family and emits the canonical
-  //     trimmed line — identical bytes, identical hash;
-  //   - a case variant does NOT activate the family: the resolver treats any
-  //     non-vocabulary value as inherit-primary (and config load rejects it
-  //     outright), so fingerprinting it would model behavior that never
-  //     resolves.
-  const whitespaceIsolation = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_ISOLATION: "  require-dedicated  ",
-  });
-  assert.ok(whitespaceIsolation.includes("AI_CONFIDENCE_ISOLATION=require-dedicated"));
-  assert.equal(computeConfigHash(whitespaceIsolation), computeConfigHash(refused));
-
-  const wrongCase = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_ISOLATION: "Require-Dedicated",
-  });
-  assert.deepEqual(wrongCase, baseline);
-  assert.equal(computeConfigHash(wrongCase), baselineHash);
-
-  const whitespaceOnlyIsolation = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_ISOLATION: "   ",
-  });
-  assert.deepEqual(whitespaceOnlyIsolation, baseline);
-
-  // The same trim rule governs the model side: a whitespace-only model is
-  // unset for the resolver, but under require-dedicated the isolation value
-  // alone keeps the family active (the refused configuration).
-  const blankModelDedicated = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "   ",
-    AI_CONFIDENCE_ISOLATION: "require-dedicated",
-  });
-  assert.ok(blankModelDedicated.includes("AI_CONFIDENCE_ISOLATION=require-dedicated"));
-  assert.ok(!blankModelDedicated.some((line) => line.startsWith("AI_CONFIDENCE_MODEL")));
-  assert.equal(computeConfigHash(blankModelDedicated), computeConfigHash(refused));
-});
-
-test("#1481: the confidence token-limit field contributes only while the confidence family is active", () => {
-  const baselineEnv = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
-  const baseline = collectConfigLines(baselineEnv);
-
-  // Disabled family (the default): the scorer never runs, so the verifier's
-  // token field cannot change anything — even an explicit value contributes
-  // NOTHING, and the contract default (empty) never touches existing cached
-  // reviews on upgrade.
-  const disabled = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_TOKENS_PARAM: "max_completion_tokens",
-  });
-  assert.deepEqual(disabled, baseline);
-
-  // Enabled family: the resolved token field names the request's token-limit
-  // key, so it is model-affecting config and must invalidate a cached score
-  // computed against the other field.
-  const unset = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-  });
-  const explicit = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TOKENS_PARAM: "max_completion_tokens",
-  });
-  assert.ok(explicit.includes("AI_CONFIDENCE_TOKENS_PARAM=max_completion_tokens"));
-  assert.ok(!unset.some((line) => line.startsWith("AI_CONFIDENCE_TOKENS_PARAM")));
-  assert.notEqual(computeConfigHash(explicit), computeConfigHash(unset));
-
-  // Whitespace canonicalization matches the resolver's trim, and a
-  // whitespace-only value is unset for both — no line, unchanged hash.
-  const trimmedValue = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TOKENS_PARAM: "  max_completion_tokens  ",
-  });
-  assert.equal(computeConfigHash(trimmedValue), computeConfigHash(explicit));
-  const whitespaceOnly = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_TOKENS_PARAM: "   ",
-  });
-  assert.equal(computeConfigHash(whitespaceOnly), computeConfigHash(unset));
-
-  // require-dedicated with the field UNSET is behavior-relevant through the
-  // isolation line it already emits (the resolver answers verifier-owned
-  // max_tokens); the primary lane's own AI_TOKENS_PARAM still contributes
-  // through the unconditional sweep because it changes the REVIEW request —
-  // it just no longer decides the dedicated verifier's field.
-  const dedicated = collectConfigLines({
-    ...baselineEnv,
-    AI_CONFIDENCE_MODEL: "scorer-model",
-    AI_CONFIDENCE_ISOLATION: "require-dedicated",
-  });
-  assert.ok(!dedicated.some((line) => line.startsWith("AI_CONFIDENCE_TOKENS_PARAM")));
 });
 
 // #1929: the effective source-host allowlist is fingerprinted conditionally

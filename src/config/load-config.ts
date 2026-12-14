@@ -18,7 +18,6 @@ export const INTEGER_BOUNDS: Readonly<Record<string, readonly [number, number]>>
   // harness clamps to — an out-of-range explicit value can never widen it.
   "tool-max-requests": [1, 50],
   "primary-tool-max-requests": [1, 50],
-  "smart-tool-max-requests": [1, 50],
 });
 
 export type RawInputs = Readonly<Record<string, string | undefined>>;
@@ -50,11 +49,7 @@ export const EMPTY_DISABLING_INPUTS: ReadonlySet<string> = new Set([
 // lane override must be registered here or its value would skip the boundary
 // check; the drift guard in tests-v3/config.test.ts catches that omission.
 export const REASONING_EFFORT_INPUTS: ReadonlySet<string> = new Set([
-  "ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-smart-reasoning-effort", "ai-fallback-reasoning-effort", "ai-specialist-reasoning-effort",
-  // #1073: the confidence scorer's effort — same free-form shape check; the
-  // lane itself resolves inheritance (empty omits the field, unlike the
-  // review lanes), so it is deliberately absent from resolveInherited.
-  "ai-confidence-reasoning-effort",
+  "ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-fallback-reasoning-effort",
 ]);
 
 /** #998: the bounded, free-form shape every reasoning-effort value must have
@@ -208,15 +203,12 @@ function resolveInherited(config: MutableConfig): void {
   // back to the base setting so the existing `ai-response-format` stays the
   // behavioral baseline for workflows that only set one input.
   inherit(config, "aiPrimaryResponseFormat", "aiResponseFormat");
-  inherit(config, "aiSmartResponseFormat", "aiResponseFormat");
   inherit(config, "aiFallbackResponseFormat", "aiResponseFormat");
   // #998: per-lane reasoning-effort inheritance. Empty lane overrides fall
-  // back to the base `ai-reasoning-effort`, and the specialist input inherits
-  // the primary lane's already-resolved value, exactly like the
+  // back to the base `ai-reasoning-effort`, exactly like the
   // response_format family above. A rejected value was dropped to "" above,
   // so it inherits here rather than crashing the load.
   inherit(config, "aiPrimaryReasoningEffort", "aiReasoningEffort");
-  inherit(config, "aiSmartReasoningEffort", "aiReasoningEffort");
   // #1053: the fallback effort deliberately does NOT inherit here. The
   // resolved config is projected verbatim into the stage env
   // (`stageEnvFromConfig`), and `AI_FALLBACK_REASONING_EFFORT` is a
@@ -227,16 +219,11 @@ function resolveInherited(config: MutableConfig): void {
   // one, so the fallback lane resolves the base itself in
   // `tierReasoningEffort` (which already inherits when its key is empty);
   // request bytes are identical either way.
-  inherit(config, "aiSpecialistReasoningEffort", "aiPrimaryReasoningEffort");
   inherit(config, "aiPrimaryModel", "aiModel");
   inherit(config, "aiPrimaryBaseUrl", "aiBaseUrl");
   inherit(config, "aiPrimaryApiFormat", "aiApiFormat");
   inheritSecret(config, "aiPrimaryApiKey", "aiApiKey");
-  inherit(config, "aiSmartBaseUrl", "aiBaseUrl");
-  inherit(config, "aiSmartApiFormat", "aiApiFormat");
-  inheritSecret(config, "aiSmartApiKey", "aiApiKey");
   inherit(config, "primaryModelContextTokens", "modelContextTokens");
-  inherit(config, "smartModelContextTokens", "modelContextTokens");
   inherit(config, "fallbackModelContextTokens", "modelContextTokens");
 }
 

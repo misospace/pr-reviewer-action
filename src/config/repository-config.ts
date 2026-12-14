@@ -202,9 +202,9 @@ function isOperatorExplicit(input: ContractInput, operatorRaw: RawInputs, explic
  * explicit value if set, else the contract default. The operator's
  * workflow-level value (explicit or default) is always the ceiling —
  * repository config narrows below it, never above it. A handful of inputs
- * (`primary-tool-max-requests`, `smart-tool-max-requests`) default to an
+ * (`primary-tool-max-requests`) defaults to an
  * empty string on purpose — "resolve a tier-aware budget at harness time"
- * rather than a fixed number — and are deliberately NOT marked
+ * rather than a fixed number — and is deliberately NOT marked
  * repo-configurable in the contract, because their real ceiling cannot be
  * resolved at config time; falling back to the type's hard range here would
  * let a repository RAISE a budget the operator never actually granted. If a

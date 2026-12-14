@@ -36,16 +36,15 @@ export interface ModelRequestConfig {
   reasoningEffort: string;
   /** #998: the lane's own opt-in that its Anthropic-format endpoint accepts
    * `output_config.effort` (`ai-anthropic-effort-support` for the base/primary
-   * route, `ai-smart-anthropic-effort-support`, `ai-fallback-anthropic-effort-support`,
-   * `ai-specialist-anthropic-effort-support` — never inherited across lanes,
-   * #1049 review). False means the Anthropic body carries no
+   * route, `ai-fallback-anthropic-effort-support` — never inherited across
+   * lanes, #1049 review). False means the Anthropic body carries no
    * effort field even when `reasoningEffort` is set. Ignored by OpenAI. */
   anthropicEffortSupported: boolean;
   /** #1047: the lane's own opt-in that its Anthropic-format endpoint accepts
    * Anthropic-native structured output (`output_config.format` with the
    * verdict JSON schema) — `ai-anthropic-structured-output-support` for the
-   * base/primary route, `ai-smart-anthropic-structured-output-support`,
-   * `ai-fallback-anthropic-structured-output-support`; never inherited across
+   * base/primary route, `ai-fallback-anthropic-structured-output-support`;
+   * never inherited across
    * lanes. False (the default) keeps the request bytes unchanged: a resolved
    * `json_schema` is NOT sent and the configuration is reported as
    * prompt-only. `json_object` is never sent on this wire family regardless
@@ -257,13 +256,6 @@ export interface NormalizedRequiredCheckDisposition {
 /**
  * Contract 4: parsed review verdict. `extra` carries every additional key the
  * model produced (v2 passes them through to ai-output.json untouched).
- *
- * `smartReviewRequested` / `smartReviewReason` (#721) are the reviewer's
- * structured request for a smart-tier second pass, normalized by the parser:
- * requested is true only for the JSON boolean `true`, and the reason is a
- * bounded single-line string (or null). PR-controlled prose cannot forge the
- * request — the fields are read from the parsed verdict object, never from
- * review markdown.
  */
 /** #766: one per unresolved review thread the corpus listed. `invalid`
  * marks an attributable entry whose disposition word was not recognized;
@@ -341,9 +333,6 @@ export interface ParsedReviewVerdict {
   /** Same tri-state as the thread dispositions. */
   humanReviewDispositions: NormalizedHumanReviewDisposition[] | null;
   humanReviewDispositionsEmitted: boolean;
-  smartReviewRequested: boolean;
-  /** Bounded single-line reason; null when no request (or no usable reason). */
-  smartReviewReason: string | null;
   /**
    * #1003: the tri-state human-review triage answer, fail-closed to
    * `unknown`, and its bounded single-line reason ("" when the model gave

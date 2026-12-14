@@ -280,7 +280,6 @@ jobs:
         uses: ./
         with:
           ai-anthropic-effort-support: 'true'
-          ai-specialist-anthropic-effort-support: 'true'
           ai-api-format: ${{ vars.PRIMARY_FORMAT }}
           ai-api-key: ${{ secrets.LITELLM_API_KEY }}
           ai-base-url: ${{ vars.LITELLM_URL }}
@@ -291,18 +290,9 @@ jobs:
           ai-fallback-base-url: ${{ vars.LITELLM_URL }}
           ai-fallback-model: ${{ vars.FALLBACK_MODEL }}
           ai-model: ${{ vars.PRIMARY_MODEL }}
-          # #1447: PRA dogfood does not run the optional confidence verifier.
-          # Trusted native approval is decided by deterministic completion
-          # state around the authoritative review itself; no second model call
-          # is required to certify an APPROVE.
           ai-primary-reasoning-effort: ${{ vars.PRIMARY_REASONING_EFFORT }}
           ai-reasoning-effort: ${{ vars.REASONING_EFFORT }}
           ai-response-format: json_object
-          ai-smart-api-format: ${{ vars.SMART_FORMAT }}
-          ai-smart-api-key: ${{ secrets.LITELLM_API_KEY }}
-          ai-smart-base-url: ${{ vars.LITELLM_URL }}
-          ai-smart-model: ${{ vars.SMART_MODEL }}
-          ai-smart-reasoning-effort: ${{ vars.SMART_REASONING_EFFORT }}
           ci-timeout-sec: "600"
           equivalent-paths: "true"
           fallback-model-context-tokens: ${{ vars.FALLBACK_CONTEXT_TOKENS }}
@@ -310,10 +300,8 @@ jobs:
           primary-model-context-tokens: ${{ vars.PRIMARY_CONTEXT_TOKENS }}
           publish-mode: review_verdict
           requirement-trace: "true"
-          review-routing-mode: auto
           repository-skills: "true"
           review-verbosity: concise
-          smart-model-context-tokens: ${{ vars.SMART_CONTEXT_TOKENS }}
           tool-allowed-gh-api-repos: "*"
 
       - name: Export review diagnostics

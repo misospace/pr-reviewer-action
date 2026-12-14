@@ -140,29 +140,23 @@ test("global override floors at 2000 usable tokens; tier overrides refuse", () =
   );
 });
 
-test("tier overrides are capped at TIER_USABLE_TOKENS_CAP usable tokens and keep their own profile", () => {
+test("tier overrides are capped at TIER_USABLE_TOKENS_CAP usable tokens", () => {
   const budgets = resolveTierBudgets({
     modelContextTokens: "400000",
-    primaryModelContextTokens: "9000",
-    smartModelContextTokens: "900000",
+    primaryModelContextTokens: "900000",
     aiMaxTokens: "1000",
   });
-  assert.equal(budgets.primary.maxCorpus, (9000 - 3000) * 3);
-  assert.equal(budgets.smart.maxCorpus, TIER_USABLE_TOKENS_CAP * 3);
+  assert.equal(budgets.primary.maxCorpus, TIER_USABLE_TOKENS_CAP * 3);
   assert.equal(TIER_USABLE_TOKENS_CAP, 400000);
-  // runtime budgets track the primary profile
-  assert.deepEqual(budgets.smart, resolveTierBudgets({ smartModelContextTokens: "900000", aiMaxTokens: "1000" }).smart);
 });
 
 test("zero tier overrides are rejected as not-positive, like v2", () => {
-  for (const key of ["primaryModelContextTokens", "smartModelContextTokens"] as const) {
-    assert.throws(
-      () => resolveTierBudgets({ [key]: "0", aiMaxTokens: "8192" }),
-      (error: unknown) =>
-        error instanceof BudgetError &&
-        error.message === `Invalid ${key === "primaryModelContextTokens" ? "PRIMARY" : "SMART"}_MODEL_CONTEXT_TOKENS: expected a positive integer`,
-    );
-  }
+  assert.throws(
+    () => resolveTierBudgets({ primaryModelContextTokens: "0", aiMaxTokens: "8192" }),
+    (error: unknown) =>
+      error instanceof BudgetError &&
+      error.message === "Invalid PRIMARY_MODEL_CONTEXT_TOKENS: expected a positive integer",
+  );
   // The legacy GLOBAL override stays lenient: zero falls back to the named
   // modes exactly like any other non-usable value.
   assert.deepEqual(resolveTierBudgets({ modelContextTokens: "0" }).primary, {
@@ -176,12 +170,6 @@ test("invalid tier tokens carry the v2 per-variable message", () => {
     (error: unknown) =>
       error instanceof BudgetError &&
       error.message === "Invalid PRIMARY_MODEL_CONTEXT_TOKENS: expected a positive integer",
-  );
-  assert.throws(
-    () => resolveTierBudgets({ smartModelContextTokens: "1.5" }),
-    (error: unknown) =>
-      error instanceof BudgetError &&
-      error.message === "Invalid SMART_MODEL_CONTEXT_TOKENS: expected a positive integer",
   );
 });
 
@@ -577,16 +565,14 @@ test("replaceHarnessFindingsSection matches the header regardless of trailing wh
   assert.ok(replaceHarnessFindingsSection(corpus, "new").startsWith("# Tool Harness Findings   \nnew\n# Next"));
 });
 
-test("#922: a declared fallback window caps the shared primary corpus; the smart tier keeps its own", () => {
+test("#922: a declared fallback window caps the shared primary corpus", () => {
   const budgets = resolveTierBudgets({
     primaryModelContextTokens: "1000000",
-    smartModelContextTokens: "1000000",
     fallbackModelContextTokens: "262144",
     aiMaxTokens: "16384",
   });
   const fallbackOnly = resolveTierBudgets({ primaryModelContextTokens: "262144", aiMaxTokens: "16384" }).primary;
   assert.deepEqual(budgets.primary, fallbackOnly);
-  assert.equal(budgets.smart.maxCorpus, TIER_USABLE_TOKENS_CAP * 3);
 });
 
 test("#922: no declared windows keeps the named-mode budgets exactly", () => {

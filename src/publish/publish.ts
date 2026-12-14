@@ -26,8 +26,7 @@ import { buildReviewHandoff, handoffMatchesHead, parseReviewHandoffBlock, render
 import { probePublishedNativeReview } from "./native-write-probe.js";
 import { normalizePublishedRecommendation } from "./disposition.js";
 import { MATERIAL_CODE_CLAUSES, parseFinalDisposition, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
-import { stripRevealedCapNoteTails } from "../confidence/result.js";
-import type { ConfidenceTelemetry } from "../confidence/telemetry.js";
+import { stripRevealedCapNoteTails } from "../context/cap-notes.js";
 import { buildRunMetadataMarker, emitReviewMarkers, isManagedBody, parseMetadata, stripPublishedContainerAnchors, type MarkerPreamble, type RunMarkerContext } from "../metadata/markers.js";
 import { FINDING_OUTCOMES_SCHEMA, isProvenHeadSha, MAX_LEDGER_EVENTS, normalizeOutcomeEvent, serializeOutcomeLedger, type OutcomeEvent, type OutcomeLedger } from "../outcomes/schema.js";
 import { parseFindingIdentityMarker } from "../outcomes/identity.js";
@@ -49,9 +48,8 @@ export type PublishMode = "comment" | "review_comment" | "review_verdict" | "rev
 
 /**
  * Whether the action entry's publish step runs for this mode: the single
- * decision shared by the entry's publish gate and the confidence scorer's
- * eligibility gate, so a privileged scorer call can only happen when the
- * review body will actually be published. #1158: the publish mode ALONE
+ * decision behind the entry's publish gate — the review body is published
+ * exactly in these modes. #1158: the publish mode ALONE
  * decides — `comment` publishes the sticky PR comment without any legacy
  * flag, exactly like the publish seam does (the legacy `publish-review-comment`
  * input is deprecated and inert).
@@ -222,11 +220,6 @@ export interface PublishInput {
      * standalone publish CLI's env round-trip predates them. */
     concerns?: Array<{ file: string; line: number | null; evidence: string; type?: string; severity?: string }>;
   };
-  /** #1455: the verifier's own telemetry — the unscored cause, the measured
-   * latency and the provider's token counts. Advisory telemetry: it rides
-   * the metadata marker and changes nothing else. Absent when the run
-   * measured none of it. */
-  confidenceTelemetry?: ConfidenceTelemetry;
 }
 
 export interface PublishResult {
@@ -760,18 +753,14 @@ export function buildPublishedBody(options: {
   const untrimmed = `${prefix}\n${prose}\n${tailBlock}`;
   const untrimmedBytes = Buffer.byteLength(untrimmed, "utf8");
   if (untrimmedBytes <= MAX_PUBLISHED_BODY_BYTES) return untrimmed;
-  // #1554 (integrated with #1521): overflow — trim ONLY the model-authored
-  // prose. The byte cost of everything else is fixed: the prefix (marker
-  // preamble, handoff container, the RESERVED review-obligations container,
+  // #1554: overflow — trim ONLY the model-authored prose. The byte cost of
+  // everything else is fixed: the prefix (marker preamble, handoff container,
   // header, note, engine line, coverage notice, state/triage/routing/
   // confidence blocks), the two newlines that wrap the prose, the tail
   // block, and the disclosure note itself (reserved at its worst-case size,
   // so the note can never push the body back past the ceiling it just
-  // enforced). The +1 covers the final newline after the note. The
-  // obligations container is never trimmed and never squeezed by the prose:
-  // it rendered at its own budget above, and the prose is the one surface
-  // that absorbs the overflow — a verbose review can no longer starve the
-  // complete action-owned obligations document out of the body.
+  // enforced). The +1 covers the final newline after the note. The prose is
+  // the one surface that absorbs the overflow.
   const tailSeparator = tailBlock !== "" && !tailBlock.endsWith("\n") ? "\n" : "";
   const noteReserve = Buffer.byteLength(PROSE_TRUNCATED_NOTE_PREFIX, "utf8")
     + Buffer.byteLength(PROSE_TRUNCATED_NOTE_SUFFIX, "utf8")
@@ -1585,13 +1574,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * renders as one bullet in a shared section rather than a standalone
  * comment.
  *
- * #1518/#1521: the message is model-authored text on a published surface, and
+ * #1518: the message is model-authored text on a published surface, and
  * this section is appended AFTER the review markdown was sanitized, so it
- * never passes through the reserved-marker strip. The published containers'
- * anchors (the handoff's and the review-obligations document's) are stripped
- * here for the same reason the inline finding body strips them: no
- * model-authored surface may carry an anchor that names the action's own
- * container. */
+ * never passes through the reserved-marker strip. The published
+ * container's anchor (the handoff's) is stripped here for the same reason
+ * the inline finding body strips them: no model-authored surface may carry
+ * an anchor that names the action's own container. */
 function renderOutsideDiffLine(finding: Record<string, unknown>, linkMode: UpstreamLinkMode): string {
   const severity = typeof finding.severity === "string" ? finding.severity : "info";
   const label = Object.hasOwn(SEVERITY_LABELS, severity) ? SEVERITY_LABELS[severity]! : severity;
@@ -2232,18 +2220,6 @@ export async function publishReview(
     ...(input.contextBudget !== undefined ? { contextBudget: input.contextBudget } : {}),
     ...(input.contextPeak !== undefined ? { contextPeak: input.contextPeak } : {}),
     ...(input.toolStopReason !== undefined && input.toolStopReason !== "" ? { toolStopReason: input.toolStopReason } : {}),
-    // #1073: the scorer's marker keys, only when the scorer ran — disabled
-    // and skipped runs keep the pre-#1073 marker bytes exactly.
-    ...(input.confidence && input.confidence.status !== ""
-      ? { confidenceStatus: input.confidence.status === "scored" || input.confidence.status === "unscored" ? input.confidence.status : "" }
-      : {}),
-    ...(input.confidence && input.confidence.status === "scored" && /^[0-5]$/.test(input.confidence.score)
-      ? { confidenceScore: Number(input.confidence.score) }
-      : {}),
-    // #1455: the verifier's telemetry, only when the run measured it — the
-    // marker keeps its pre-#1455 bytes when the verifier was disabled, or
-    // when a call reported no usage.
-    ...(input.confidenceTelemetry !== undefined ? { confidenceTelemetry: input.confidenceTelemetry } : {}),
     // #1449: the run's derived-obligation state, only when the run has one
     // (the feature is enabled) — the marker keeps its pre-#1449 bytes when
     // the run has no state. The marker builder validates the value against
@@ -2444,27 +2420,9 @@ export async function publishReview(
     // can tell that the cap dropped ids.
     unresolvedRequirementIdsSourceTotal: input.unresolvedRequirementIdsSourceTotal,
     unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
-    // #1521: the blocking obligation rows and the derived-obligation state
-    // ride the published handoff, so a controller sees what blocked the
-    // review and how complete the derived coverage was.
-    unresolvedReviewObligations: input.unresolvedReviewObligations ?? [],
     derivedObligationState: input.derivedObligationState,
     publishedPrescriptions,
   }));
-  // #1521: the published review-obligations document — the COMPLETE set of
-  // review obligations that blocked this review, from the SAME rows the
-  // handoff projects. The handoff's own list is a compact, disclosed prefix
-  // of them; this document names every one, so a controller never has to
-  // guess what an opaque id refers to. The container is rendered and sized
-  // by `buildPublishedBody`, against the room the rest of the body leaves.
-  // It is published only when the run has at least one qualifying blocking
-  // row: no row means nothing to name, so no document is published and the
-  // body stays byte-identical.
-  const obligationsInput: ReviewObligationsInput = {
-    reviewId: input.reviewId ?? "",
-    headSha: input.headSha,
-    unresolvedReviewObligations: input.unresolvedReviewObligations ?? [],
-  };
   // #1518: a suggestion may ride the handoff ONLY after the inline review
   // submission that would publish it SUCCEEDS. The submission happens after
   // (or with) the body's own publication, so every path that publishes a
@@ -2491,10 +2449,6 @@ export async function publishReview(
       // #1541: the same counts as the suggestion-carrying variant above.
       unresolvedRequirementIdsSourceTotal: input.unresolvedRequirementIdsSourceTotal,
       unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
-      // #1521: the same rows and state as the suggestion-carrying variant
-      // above — the two documents must never disagree about what blocked
-      // the review.
-      unresolvedReviewObligations: input.unresolvedReviewObligations ?? [],
       derivedObligationState: input.derivedObligationState,
       publishedPrescriptions: new Map(),
     }));
@@ -2535,7 +2489,6 @@ export async function publishReview(
       const body = buildPublishedBody({
         markers,
         handoffBlock,
-        obligations: obligationsInput,
         header: prefix,
         analysisEngine: input.analysisEngine,
         sanitizedMarkdown: sanitized,
@@ -2561,7 +2514,6 @@ export async function publishReview(
       const body = buildPublishedBody({
         markers,
         handoffBlock,
-        obligations: obligationsInput,
         header: "# AI Automated Review",
         // #1596: the native modes have no recommendation in their header, so
         // the action-owned recommendation line rides here — above every
@@ -2644,7 +2596,6 @@ export async function publishReview(
             const recoveryBody = buildPublishedBody({
               markers,
               handoffBlock: handoffBlockSansSuggestions,
-              obligations: obligationsInput,
               header: "# AI Automated Review",
               // #1596: the recovery body carries the same action-owned
               // recommendation line as the primary body — a recovered
@@ -2711,7 +2662,6 @@ export async function publishReview(
       const body = buildPublishedBody({
         markers,
         handoffBlock,
-        obligations: obligationsInput,
         header: "# AI Automated Review",
         // #1596: the action-owned recommendation line — the disposition's
         // own wording, above every model-authored surface.
@@ -2781,7 +2731,6 @@ export async function publishReview(
         const fallbackBody = buildPublishedBody({
           markers,
           handoffBlock: handoffBlockSansSuggestions,
-          obligations: obligationsInput,
           header: "# AI Automated Review",
           // #1596: the fallback body carries the same action-owned
           // recommendation line as the primary body.

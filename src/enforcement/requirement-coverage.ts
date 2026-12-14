@@ -5,9 +5,7 @@
  * Pairs the version-1 requirement ledger with the final reviewer's claims —
  * the `requirement_coverage` key of the parsed model JSON — and decides
  * whether each claim is credited. This is a SIGNAL, not a verdict: unknown
- * or incomplete coverage never alters a verdict, and since #721 it must not
- * independently spend a smart call; the reviewer may request the second pass
- * itself via `smart_review_requested`.
+ * or incomplete coverage never alters a verdict.
  *
  * Invariants ported verbatim: evidence-gated credit (a satisfied/violated
  * claim with no concrete evidence downgrades to unknown); `not_applicable`

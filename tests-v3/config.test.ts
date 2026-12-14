@@ -82,7 +82,6 @@ test("#1009: per-lane response_format inputs default empty and inherit ai-respon
   });
   assert.equal(baseline.aiResponseFormat, "off");
   assert.equal(baseline.aiPrimaryResponseFormat, "off");
-  assert.equal(baseline.aiSmartResponseFormat, "off");
   assert.equal(baseline.aiFallbackResponseFormat, "off");
 
   // Base value changes: each lane override (empty) inherits the base.
@@ -94,7 +93,6 @@ test("#1009: per-lane response_format inputs default empty and inherit ai-respon
   });
   assert.equal(jsonObject.aiResponseFormat, "json_object");
   assert.equal(jsonObject.aiPrimaryResponseFormat, "json_object");
-  assert.equal(jsonObject.aiSmartResponseFormat, "json_object");
   assert.equal(jsonObject.aiFallbackResponseFormat, "json_object");
 
   // Explicit lane overrides are preserved (and never coalesced back to the
@@ -104,16 +102,14 @@ test("#1009: per-lane response_format inputs default empty and inherit ai-respon
     "ai-model": "main",
     "ai-response-format": "json_object",
     "ai-primary-response-format": "off",
-    "ai-smart-response-format": "json_schema",
     "ai-fallback-response-format": "json_object",
   });
   assert.equal(overrides.aiPrimaryResponseFormat, "off");
-  assert.equal(overrides.aiSmartResponseFormat, "json_schema");
   assert.equal(overrides.aiFallbackResponseFormat, "json_object");
 
   // Invalid values: rejected by the existing enum validator.
   const required = Object.fromEntries(contract.inputs.filter((input) => input.required).map((input) => [input.id, `required-${input.id}`]));
-  for (const id of ["ai-primary-response-format", "ai-smart-response-format", "ai-fallback-response-format"]) {
+  for (const id of ["ai-primary-response-format", "ai-fallback-response-format"]) {
     assert.throws(
       () => loadConfig(contract, { ...required, "ai-response-format": "json_object", [id]: "bogus" }),
       new RegExp(`must be one of: off, json_object, json_schema`),
@@ -128,11 +124,9 @@ test("#1009: per-lane response_format inputs default empty and inherit ai-respon
     "ai-model": "main",
     "ai-response-format": "json_schema",
     "ai-primary-response-format": "",
-    "ai-smart-response-format": "json_object",
     "ai-fallback-response-format": "json_schema",
   });
   assert.equal(onlyPrimary.aiPrimaryResponseFormat, "json_schema");
-  assert.equal(onlyPrimary.aiSmartResponseFormat, "json_object");
   assert.equal(onlyPrimary.aiFallbackResponseFormat, "json_schema");
 });
 
@@ -259,13 +253,11 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
   const baseline = loadConfig(contract, { "ai-base-url": "https://primary", "ai-model": "main" });
   assert.equal(baseline.aiReasoningEffort, "");
   assert.equal(baseline.aiPrimaryReasoningEffort, "");
-  assert.equal(baseline.aiSmartReasoningEffort, "");
   assert.equal(baseline.aiFallbackReasoningEffort, "");
-  assert.equal(baseline.aiSpecialistReasoningEffort, "");
   // The Anthropic opt-in is a boolean input defaulting to false — the
   // endpoint assertion is never implied by configuring an effort.
   assert.equal(baseline.aiAnthropicEffortSupport, false);
-  for (const id of ["ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-smart-reasoning-effort", "ai-fallback-reasoning-effort", "ai-specialist-reasoning-effort"]) {
+  for (const id of ["ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-fallback-reasoning-effort"]) {
     const input = contract.inputs.find((entry) => entry.id === id);
     assert.ok(input, id);
     assert.equal(input.required, false, id);
@@ -274,8 +266,7 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
   }
   assert.equal(ENUM_INPUTS["ai-reasoning-effort"], undefined, "free-form, not an enum");
 
-  // Base value: each lane override (empty) inherits it, and the specialist
-  // input inherits the primary lane's resolved value.
+  // Base value: each lane override (empty) inherits it.
   const inherited = loadConfig(contract, {
     "ai-base-url": "https://primary",
     "ai-model": "main",
@@ -283,14 +274,12 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
   });
   assert.equal(inherited.aiReasoningEffort, "high");
   assert.equal(inherited.aiPrimaryReasoningEffort, "high");
-  assert.equal(inherited.aiSmartReasoningEffort, "high");
   // #1053: the fallback override stays "" in the RESOLVED config when unset
   // — the lane inherits the base at request time in `tierReasoningEffort`
   // instead, so an installation that never configured the new input keeps
   // the unset value distinguishable from a configured one at the
   // fingerprint boundary.
   assert.equal(inherited.aiFallbackReasoningEffort, "");
-  assert.equal(inherited.aiSpecialistReasoningEffort, "high");
 
   // Explicit lane overrides win, and normalization is trim + lowercase (no
   // vocabulary is imposed: `xhigh-ultra` is as valid as `high`).
@@ -299,21 +288,16 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
     "ai-model": "main",
     "ai-reasoning-effort": "low",
     "ai-primary-reasoning-effort": "HIGH",
-    "ai-smart-reasoning-effort": "  xhigh-ultra  ",
-    "ai-specialist-reasoning-effort": "minimal_1",
     "ai-anthropic-effort-support": "true",
   });
   assert.equal(overrides.aiReasoningEffort, "low");
   assert.equal(overrides.aiPrimaryReasoningEffort, "high");
-  assert.equal(overrides.aiSmartReasoningEffort, "xhigh-ultra");
-  assert.equal(overrides.aiSpecialistReasoningEffort, "minimal_1");
   assert.equal(overrides.aiAnthropicEffortSupport, true);
 
   // #1053: the fallback lane now has its own override, independent of the
   // base. With the base set to "low" and the fallback lane to "high", the
-  // primary and smart lanes still inherit the base while the fallback lane
-  // uses its own value — confirming the per-lane override and that
-  // specialists still inherit the primary lane's resolved effort.
+  // primary lane still inherits the base while the fallback lane uses its
+  // own value — confirming the per-lane override.
   const fallbackOverride = loadConfig(contract, {
     "ai-base-url": "https://primary",
     "ai-model": "main",
@@ -322,9 +306,7 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
   });
   assert.equal(fallbackOverride.aiReasoningEffort, "low");
   assert.equal(fallbackOverride.aiPrimaryReasoningEffort, "low");
-  assert.equal(fallbackOverride.aiSmartReasoningEffort, "low");
   assert.equal(fallbackOverride.aiFallbackReasoningEffort, "high");
-  assert.equal(fallbackOverride.aiSpecialistReasoningEffort, "low");
 
   // #252: a dropped fallback value is announced by key and the lane then
   // falls back to the base (no crash, no silent clamp).
@@ -377,9 +359,7 @@ test("#998: reasoning-effort inputs default empty, inherit per lane, pass values
     const badValues = [
       ["ai-reasoning-effort", 'high"'],
       ["ai-primary-reasoning-effort", "high\nreasoning_effort"],
-      ["ai-smart-reasoning-effort", "-high"],
       ["ai-fallback-reasoning-effort", "-bad"],
-      ["ai-specialist-reasoning-effort", "a".repeat(33)],
     ] as const;
     const droppedConfigs = badValues.map(([id, bad]) => [
       id,
@@ -458,28 +438,20 @@ test("contract defaults and typed parsing agree for every input", () => {
     // explicitly empty; config inheritance is the single source of truth
     // for which effective value each lane's request body uses.
     "ai-primary-response-format": "aiResponseFormat",
-    "ai-smart-response-format": "aiResponseFormat",
     "ai-fallback-response-format": "aiResponseFormat",
-    // #998: per-lane reasoning effort inherits the base when empty, and the
-    // specialist input inherits the primary lane's already-resolved value.
+    // #998: per-lane reasoning effort inherits the base when empty.
     "ai-primary-reasoning-effort": "aiReasoningEffort",
-    "ai-smart-reasoning-effort": "aiReasoningEffort",
     // #1053: NOT inherited at load on purpose. The resolved value is
     // projected verbatim into the stage env and `AI_FALLBACK_REASONING_EFFORT`
     // feeds the config fingerprint, so copying the base into an unset
     // override would change existing fingerprints on upgrade. The fallback
     // lane inherits the base in `tierReasoningEffort` instead, keeping the
     // unset configuration request-byte compatible with #998.
-    "ai-specialist-reasoning-effort": "aiPrimaryReasoningEffort",
     "ai-primary-model": "aiModel",
     "ai-primary-base-url": "aiBaseUrl",
     "ai-primary-api-format": "aiApiFormat",
     "ai-primary-api-key": "aiApiKey",
-    "ai-smart-base-url": "aiBaseUrl",
-    "ai-smart-api-format": "aiApiFormat",
-    "ai-smart-api-key": "aiApiKey",
     "primary-model-context-tokens": "modelContextTokens",
-    "smart-model-context-tokens": "modelContextTokens",
   };
   for (const input of contract.inputs) {
     const key = toCamelCase(input.id) as keyof typeof config;
@@ -589,13 +561,6 @@ test("defaults are contract sourced and parsing is explicit", () => {
   // #701: the tool request budget is bounded to the same 1..50 ceiling on both sides.
   assert.throws(() => loadConfig(contract, { ...raw, "tool-max-requests": "51" }), /between 1 and 50/);
   assert.throws(() => loadConfig(contract, { ...raw, "tool-max-requests": "0" }), /between 1 and 50/);
-  // #1020: the smart-tier loop limits default empty (inherit the primary
-  // pair at runtime) and parse like the primary pair: positive integers.
-  for (const id of ["smart-tool-max-rounds", "smart-tool-loop-wall-clock-sec"] as const) {
-    assert.equal((config as Record<string, unknown>)[toCamelCase(id)], "", id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "0" }), /must be at least 1/, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "abc" }), /must be an integer/, id);
-  }
   assert.throws(() => loadConfig(contract, { ...raw, "ai-api-format": "provider" }), /must be one of/);
   assert.throws(() => loadConfig(contract, { ...raw, "ai-stream": "yes" }), /must be 'true' or 'false'/);
   // github-token defaults to the runner's `${{ github.token }}`; the loader
@@ -707,99 +672,5 @@ test("#1037: malformed or transport-colliding ai-extra-headers fails at config l
         && !error.message.includes("sk-evil"),
       bad,
     );
-  }
-});
-
-test("#1073: ai-confidence-* inputs default to a disabled scorer with empty values", () => {
-  const config = loadConfig(contract, { "ai-base-url": "https://primary", "ai-model": "main" });
-  assert.equal(config.aiConfidenceModel, "");
-  assert.equal(config.aiConfidenceBaseUrl, "");
-  assert.equal(config.aiConfidenceApiFormat, "");
-  assert.ok(isSecretValue(config.aiConfidenceApiKey) && !config.aiConfidenceApiKey.present);
-  assert.equal(config.aiConfidenceReasoningEffort, "");
-  assert.equal(config.aiConfidenceTimeoutSec, 120);
-  // Deliberate non-inheritance (like ai-fallback-reasoning-effort): the
-  // resolved config must keep the scorer's unset fields distinguishable from
-  // configured ones, so the fingerprint stays conditional and the routing
-  // resolver decides the inheritance itself.
-  assert.notEqual(config.aiConfidenceBaseUrl, config.aiBaseUrl);
-  assert.notEqual(config.aiConfidenceApiFormat, config.aiApiFormat);
-});
-
-test("#1073: ai-confidence-* typed validation (enum, positive integer, secret)", () => {
-  const base = { "ai-base-url": "https://primary", "ai-model": "main" };
-  assert.throws(
-    () => loadConfig(contract, { ...base, "ai-confidence-api-format": "provider" }),
-    /ai-confidence-api-format.*must be one of: openai, anthropic/,
-  );
-  assert.equal(loadConfig(contract, { ...base, "ai-confidence-api-format": "anthropic" }).aiConfidenceApiFormat, "anthropic");
-  // An explicit empty string is preserved (empty = inherit), like the other
-  // per-lane format overrides.
-  assert.equal(loadConfig(contract, { ...base, "ai-confidence-api-format": "" }).aiConfidenceApiFormat, "");
-
-  for (const bad of ["0", "-1", "1.5", "abc"]) {
-    assert.throws(
-      () => loadConfig(contract, { ...base, "ai-confidence-timeout-sec": bad }),
-      (error: unknown) => error instanceof Error && /ai-confidence-timeout-sec/.test(error.message),
-      bad,
-    );
-  }
-  assert.equal(loadConfig(contract, { ...base, "ai-confidence-timeout-sec": "30" }).aiConfidenceTimeoutSec, 30);
-
-  const withKey = loadConfig(contract, { ...base, "ai-confidence-api-key": "sk-confidence-probe" });
-  assert.ok(isSecretValue(withKey.aiConfidenceApiKey) && withKey.aiConfidenceApiKey.present);
-  assert.equal(JSON.stringify(redactConfig(withKey)).includes("sk-confidence-probe"), false);
-  assert.equal(JSON.parse(JSON.stringify(redactConfig(withKey))).aiConfidenceApiKey, "[REDACTED]");
-});
-
-test("#1073: ai-confidence-reasoning-effort is registered for the free-form shape check", () => {
-  // The drift guard in the #1057 test pins the whole -reasoning-effort
-  // family both ways; this pins the scorer lane's runtime behavior directly.
-  const base = { "ai-base-url": "https://primary", "ai-model": "main" };
-  const warnings: string[] = [];
-  const originalEmit = process.emitWarning;
-  process.emitWarning = (warning: string) => { warnings.push(warning); };
-  try {
-    assert.equal(loadConfig(contract, { ...base, "ai-confidence-reasoning-effort": " High " }).aiConfidenceReasoningEffort, "high");
-    assert.equal(loadConfig(contract, { ...base, "ai-confidence-reasoning-effort": "-bad" }).aiConfidenceReasoningEffort, "");
-  } finally {
-    process.emitWarning = originalEmit;
-  }
-  assert.ok(warnings.some((message) => message.includes("ai-confidence-reasoning-effort")));
-});
-
-test("#1368: the confidence scorer's budgets validate as positive integers and its flags as booleans", () => {
-  const raw = Object.fromEntries(contract.inputs.map((input) => [input.id, input.default === undefined ? "present" : String(input.default)]));
-  // Defaults: 4096 / 98304 parse to numbers; the context window stays ""
-  // (unknown), and both capability flags parse to false.
-  const defaults = loadConfig(contract, raw);
-  assert.equal(defaults.aiConfidenceMaxTokens, 4096);
-  assert.equal(defaults.aiConfidencePromptTokens, 98304);
-  assert.equal(defaults.aiConfidenceModelContextTokens, "");
-  assert.equal(defaults.aiConfidenceAnthropicEffortSupport, false);
-  assert.equal(defaults.aiConfidenceStructuredOutputSupport, false);
-  // An empty budget value falls back to its contract default (the loader
-  // treats "" as unset for integers).
-  assert.equal(loadConfig(contract, { ...raw, "ai-confidence-max-tokens": "" }).aiConfidenceMaxTokens, 4096);
-  // Positive-integer validation.
-  for (const id of ["ai-confidence-max-tokens", "ai-confidence-prompt-tokens", "ai-confidence-model-context-tokens"] as const) {
-    assert.equal(loadConfig(contract, { ...raw, [id]: "1" })[toCamelCase(id) as "aiConfidenceMaxTokens"], 1, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "0" }), /must be at least 1/, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "-4" }), /must be at least 1/, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "2.5" }), /must be an integer/, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "abc" }), /must be an integer/, id);
-  }
-  // Boolean validation: only the exact words parse; anything else throws.
-  for (const id of ["ai-confidence-anthropic-effort-support", "ai-confidence-structured-output-support"] as const) {
-    assert.equal(loadConfig(contract, { ...raw, [id]: "true" })[toCamelCase(id) as "aiConfidenceAnthropicEffortSupport"], true, id);
-    assert.throws(() => loadConfig(contract, { ...raw, [id]: "yes" }), /must be 'true' or 'false'/, id);
-  }
-  // Every new schema entry is declared in the contract.
-  for (const id of [
-    "ai-confidence-anthropic-effort-support", "ai-confidence-structured-output-support",
-    "ai-confidence-max-tokens", "ai-confidence-prompt-tokens", "ai-confidence-model-context-tokens",
-  ]) {
-    assert.ok(BOOLEAN_INPUTS.has(id) || INTEGER_INPUTS.has(id), id);
-    assert.ok(contract.inputs.some((input) => input.id === id), id);
   }
 });

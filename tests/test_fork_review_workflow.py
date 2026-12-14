@@ -347,16 +347,12 @@ def test_fork_compute_bounds(fork_text) -> None:
 
 
 def test_fork_model_policy_pinned_to_fork_variables(fork_text) -> None:
-    """Tests 11/12: primary and smart models come from the FORK_* pins."""
+    """Tests 11/12: the primary model comes from the FORK_* pins."""
     values = _extract_with_block(REVIEW_STEP, fork_text)
     assert values.get("ai-model") == "${{ vars.FORK_PRIMARY_MODEL }}"
     assert values.get("ai-api-format") == "${{ vars.FORK_PRIMARY_FORMAT }}"
-    assert values.get("ai-smart-model") == "${{ vars.FORK_SMART_MODEL }}"
-    assert values.get("ai-smart-api-format") == "${{ vars.FORK_SMART_FORMAT }}"
-    assert values.get("review-routing-mode") == "auto"
     # #922: context windows come from fork pins too, never the dogfood ones.
     assert values.get("primary-model-context-tokens") == "${{ vars.FORK_PRIMARY_CONTEXT_TOKENS }}"
-    assert values.get("smart-model-context-tokens") == "${{ vars.FORK_SMART_CONTEXT_TOKENS }}"
 
 
 def test_fork_model_policy_ignores_org_dogfood_variables(fork_text) -> None:
@@ -529,8 +525,6 @@ def test_config_guard_checks_the_scoped_secret(fork_text) -> None:
     for required in (
         "FORK_PRIMARY_MODEL",
         "FORK_PRIMARY_FORMAT",
-        "FORK_SMART_MODEL",
-        "FORK_SMART_FORMAT",
         "LITELLM_URL",
         "FORK_LITELLM_API_KEY",
     ):

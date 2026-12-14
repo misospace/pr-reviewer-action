@@ -10,7 +10,7 @@ import { GitHubAdapter } from "../src/platform/github.js";
 import { SemanticFixtureAdapter } from "../src/platform/semantic-fixture.js";
 import { TangledAdapter } from "../src/platform/tangled-adapter.js";
 import { buildPlatformReadAdapter } from "../src/run/platform.js";
-import { resolveLoopLimits } from "../src/tools/harness.js";
+import { resolveLoopLimits } from "../src/tools/loop-limits.js";
 import { adaptiveLoopBudgets } from "../src/tools/loop.js";
 import { stageEnvFromConfig, buildStageEnv, validateStageEnv, type RunContext } from "../src/run/env.js";
 import { buildHumanReviewsSection } from "../src/run/stages.js";
@@ -241,57 +241,30 @@ test("#1020: smart-tier round and wall-clock inputs reach resolveLoopLimits from
     name: string;
     inputs: Record<string, string>;
     ambient?: Record<string, string>;
-    smart: [number, number, boolean];
-    smartCap: number;
     primary: [number, number, boolean];
     primaryCap: number;
   }[] = [
     {
-      name: "runner default: smart inputs exported empty",
-      inputs: { "smart-tool-max-rounds": "", "smart-tool-loop-wall-clock-sec": "" },
-      smart: [4, 600, false], smartCap: 32, primary: [4, 600, false], primaryCap: 32,
-    },
-    {
-      name: "smart inherits an explicit primary pair",
-      inputs: { "tool-max-rounds": "3", "tool-loop-wall-clock-sec": "300" },
-      smart: [3, 300, true], smartCap: 6, primary: [3, 300, true], primaryCap: 6,
-    },
-    {
-      name: "smart override with the primary pair unset",
-      inputs: { "smart-tool-max-rounds": "5", "smart-tool-loop-wall-clock-sec": "120" },
-      smart: [5, 120, true], smartCap: 10, primary: [4, 600, false], primaryCap: 32,
-    },
-    {
-      name: "smart override beats an explicit primary pair",
-      inputs: {
-        "tool-max-rounds": "2", "smart-tool-max-rounds": "6",
-        "tool-loop-wall-clock-sec": "300", "smart-tool-loop-wall-clock-sec": "900",
-      },
-      smart: [6, 900, true], smartCap: 12, primary: [2, 300, true], primaryCap: 4,
-    },
-    {
-      name: "ambient SCREAMING_SNAKE env is not a route",
+      name: "runner default: loop limits exported empty",
       inputs: {},
-      ambient: { SMART_TOOL_MAX_ROUNDS: "6", SMART_TOOL_LOOP_WALL_CLOCK_SEC: "120" },
-      smart: [4, 600, false], smartCap: 32, primary: [4, 600, false], primaryCap: 32,
+      primary: [4, 600, false], primaryCap: 32,
+    },
+    {
+      name: "an explicit primary pair is honored",
+      inputs: { "tool-max-rounds": "3", "tool-loop-wall-clock-sec": "300" },
+      primary: [3, 300, true], primaryCap: 6,
     },
   ];
   for (const entry of cases) {
     await t.test(entry.name, () => {
       const stage = stageFor(runnerEnv(entry.inputs, entry.ambient));
-      assert.deepEqual(resolveLoopLimits(stage, "smart"), entry.smart, "smart limits");
-      assert.equal(caps(stage, "smart", 45), entry.smartCap, "smart rounds cap");
       assert.deepEqual(resolveLoopLimits(stage, "primary"), entry.primary, "primary limits");
       assert.equal(caps(stage, "primary", 40), entry.primaryCap, "primary rounds cap");
     });
   }
-  await t.test("the smart round cap is part of the config fingerprint", () => {
-    const stage = stageFor(runnerEnv({ "smart-tool-max-rounds": "5", "smart-tool-loop-wall-clock-sec": "120" }));
-    assert.ok(collectConfigLines(stage).includes("SMART_TOOL_MAX_ROUNDS=5"));
-  });
   // A longer loop can finish more rounds, so a wall-clock change on an
   // unchanged diff has to re-review rather than skip as already reviewed.
-  for (const id of ["tool-loop-wall-clock-sec", "smart-tool-loop-wall-clock-sec"]) {
+  for (const id of ["tool-loop-wall-clock-sec"]) {
     await t.test(`changing ${id} changes the config hash`, () => {
       const hashOf = (value: string) => computeConfigHash(collectConfigLines(stageFor(runnerEnv({ [id]: value }))));
       assert.notEqual(hashOf("120"), hashOf("900"));
@@ -320,12 +293,11 @@ test("#928: env-only stage knobs survive buildStageEnv, so blind replays really 
   };
   const config = loadConfig(contract, { "repo": "o/r", "pr-number": "7", "ai-base-url": "http://m/v1", "ai-model": "m" });
   const env = buildStageEnv(config, base, {
-    HUMAN_REVIEWS_CONTEXT: "false", DEEP_REVIEW_EXECUTION: "prime_then_fanout", AI_FALLBACK_RETRIES: "2", AI_SMART_RETRIES: "1",
+    HUMAN_REVIEWS_CONTEXT: "false", DEEP_REVIEW_EXECUTION: "prime_then_fanout", AI_FALLBACK_RETRIES: "2",
   });
   assert.equal(env.HUMAN_REVIEWS_CONTEXT, "false");
   assert.equal(env.DEEP_REVIEW_EXECUTION, "prime_then_fanout");
   assert.equal(env.AI_FALLBACK_RETRIES, "2");
-  assert.equal(env.AI_SMART_RETRIES, "1");
 
   const review = { id: 1, state: "CHANGES_REQUESTED", user: { login: "maintainer", type: "User" }, body: "Blocker: the resolver ignores ctx.sourceSha.", commit_id: "a".repeat(40), submitted_at: "2026-09-30T00:00:00Z" };
   const adapter = { listPrReviewsPaginated: () => Promise.resolve({ ok: true, data: [review] }) } as never;

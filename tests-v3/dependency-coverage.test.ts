@@ -363,8 +363,7 @@ function parsedVerdict(overrides: Partial<ParsedReviewVerdict> = {}): ParsedRevi
     threadDispositionsEmitted: false,
     humanReviewDispositions: null,
     humanReviewDispositionsEmitted: false,
-    smartReviewRequested: false,
-    smartReviewReason: null,
+
     reviewTriageDecision: "unknown",
     reviewTriageReason: "",
     reviewTriageTargets: [],

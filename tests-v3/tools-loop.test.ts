@@ -22,8 +22,7 @@ import {
   type NativeLoopRoundTelemetry,
   type ToolTurnSignal,
 } from "../src/tools/loop.js";
-import { buildSummarizerConversation, loopContextLimits } from "../src/tools/harness.js";
-import { attachTransportTiming, readTransportTiming, type TransportTiming } from "../src/transport/timing.js";
+from "../src/tools/loop-limits.js";import { attachTransportTiming, readTransportTiming, type TransportTiming } from "../src/transport/timing.js";
 
 function scriptedLoop(responses: unknown[], execResults: Record<string, unknown>[], clock: number[] = []) {
   let responseIndex = 0;
@@ -1134,7 +1133,7 @@ test("adaptiveLoopBudgets: rounds double and cap at 12 (explicit override, the d
 // #895 — the round cap didn't scale with the #810 size-scaled tool-call
 // budget, so reviews were stopping on max-rounds with roughly half the call
 // budget unspent. `roundsExplicit: false` is what the harness passes when
-// TOOL_MAX_ROUNDS/SMART_TOOL_MAX_ROUNDS was never explicitly set.
+// TOOL_MAX_ROUNDS was never explicitly set.
 // ---------------------------------------------------------------------------
 
 test("#895: a default (non-explicit) config with a 32-call budget yields at least 16 rounds", () => {
@@ -1162,48 +1161,6 @@ test("#895: a small non-explicit budget still gets at least the doubled-rounds f
 test("a non-explicit round cap allows one round per tool call", () => {  assert.equal(adaptiveLoopBudgets(4, 24, 600, false).maxRounds, 24);
   assert.equal(adaptiveLoopBudgets(4, 32, 600, false).maxRounds, 32);
 });
-
-test("#1043 review: the summarizer request advertises no tools in either wire format", () => {
-  // The digest request rides postFn with no executor — a fresh Conversation
-  // inherits the global TOOL_SCHEMAS, so the summarizer must clear them and
-  // the payload must omit the field entirely (an empty array is still a
-  // tools field some providers reject).
-  const summarizer = buildSummarizerConversation("compress these results");
-  const openai = summarizer.toRequestPayload("openai", "m", { stream: false, maxTokens: 128 }) as Record<string, unknown>;
-  assert.equal("tools" in openai, false);
-  const anthropic = summarizer.toRequestPayload("anthropic", "m", { stream: false, maxTokens: 128 }) as Record<string, unknown>;
-  assert.equal("tools" in anthropic, false);
-  assert.match(String(openai.messages ? JSON.stringify(openai.messages) : ""), /compress these results/);
-  // Sanity: the default loop conversation still advertises the tool set.
-  const loopConversation = new Conversation();
-  const loopPayload = loopConversation.toRequestPayload("openai", "m", { stream: false }) as Record<string, unknown>;
-  assert.ok(Array.isArray(loopPayload.tools) && (loopPayload.tools as unknown[]).length > 0);
-});
-
-// ---------------------------------------------------------------------------
-// #1199 — per-round model latency and provider-reported token usage.
-// A dedicated telemetry clock (`nowFn`) keeps per-round measurement independent
-// of the budget clock, so these tests pin latency without touching the
-// scripted wall-clock sequences the reliability tests above rely on.
-// ---------------------------------------------------------------------------
-
-function telemetryLoop(
-  responses: unknown[],
-  execResults: Record<string, unknown>[],
-  nowClock: number[],
-) {
-  let responseIndex = 0;
-  let execIndex = 0;
-  let nowIndex = 0;
-  const postFn = async () => responses[responseIndex++];
-  const executeFn = async () => execResults[execIndex++] ?? { tool: "?", status: "error", result: { error: "none" } };
-  // Budget clock is held constant so no wall-clock stop fires; per-round
-  // latency is measured purely by the separate telemetry clock below.
-  const timeFn = () => 0;
-  const nowFn = () => nowClock[nowIndex++] ?? Number.MAX_SAFE_INTEGER / 2;
-  const rounds: NativeLoopRoundTelemetry[] = [];
-  return { postFn, executeFn, timeFn, nowFn, rounds };
-}
 
 test("#1199: onRound records one bounded telemetry record per model turn", async () => {
   const conversation = new Conversation();

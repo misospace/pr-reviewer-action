@@ -36,7 +36,7 @@ function parsed(overrides: Partial<ParsedReviewVerdict> = {}): ParsedReviewVerdi
     requiredCheckDispositions: null, requiredCheckDispositionsEmitted: false,
     threadDispositions: null, threadDispositionsEmitted: false,
     humanReviewDispositions: null, humanReviewDispositionsEmitted: false,
-    smartReviewRequested: false, smartReviewReason: null,
+
     reviewTriageDecision: "unknown", reviewTriageReason: "", reviewTriageTargets: [],
     dependencyCoverage: null, dependencyCoverageEmitted: false,
     materialUnknowns: [], materialUnknownsEmitted: false,

@@ -43,7 +43,6 @@
  * read by the rules above. No-file leads remain advisory, not file-coverage gaps.
  */
 
-import { SPECIALIST_ROLES_ORDER } from "../specialists/types.js";
 import { escapeCodeSpan } from "../context/fence.js";
 import { splitChunks } from "../corpus/diff-priority.js";
 import { STOP_BUDGET, STOP_MAX_ROUNDS, STOP_REQUEST_ERROR, STOP_WALL_CLOCK, STOP_WALL_CLOCK_RESERVE, type LoopOutcome } from "./loop.js";
@@ -155,14 +154,6 @@ function normalizeRelPath(value: unknown): string {
   return value.trim().replace(/^\.\//, "").replace(/\/+$/, "");
 }
 
-function excerptOf(message: unknown): string {
-  const text = typeof message === "string" ? message : "";
-  const singleLine = text.replace(/\s+/g, " ").trim();
-  return singleLine.length > COVERAGE_LEAD_EXCERPT_CHARS
-    ? singleLine.slice(0, COVERAGE_LEAD_EXCERPT_CHARS) + "…"
-    : singleLine;
-}
-
 /** One parsed view of the changed-file manifest: the tool-read surface
  * (`files` — deleted files excluded, #810) and the removed paths, which the
  * #921 corpus-diff credit rule still accounts for. */
@@ -220,35 +211,6 @@ export function loadChangedFilePaths(read: (name: string) => string | null): str
  */
 export function loadRemovedFilePaths(read: (name: string) => string | null): string[] {
   return parseChangedManifest(read("pr-files.json")).removed;
-}
-
-/**
- * Specialist leads from the per-role artifacts (the same artifacts the
- * planning context renders leads from). Roles without an artifact (or with
- * an unparsable one) contribute nothing.
- */
-export function loadSpecialistLeadRefs(read: (name: string) => string | null): CoverageLeadRef[] {
-  const leads: CoverageLeadRef[] = [];
-  for (const role of SPECIALIST_ROLES_ORDER) {
-    const body = read(`specialist-${role}.json`);
-    if (body === null || body.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(body) as unknown;
-    } catch {
-      continue;
-    }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const list = (parsed as Record<string, unknown>).leads;
-    if (!Array.isArray(list)) continue;
-    for (const lead of list) {
-      if (lead === null || typeof lead !== "object" || Array.isArray(lead)) continue;
-      const record = lead as Record<string, unknown>;
-      const file = typeof record.file === "string" && record.file.trim() !== "" ? normalizeRelPath(record.file) : null;
-      leads.push({ role, file, excerpt: excerptOf(record.message) });
-    }
-  }
-  return leads;
 }
 
 // ---------------------------------------------------------------------------
