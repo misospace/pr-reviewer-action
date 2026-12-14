@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
-import type { ChangeAnchorsArtifact } from "../context/change-anchors.js";
-import type { RelatedContext } from "../context/related-context.js";
+import { ChangeAnchorsArtifact } from "../context/change-anchors.js";
+import { RelatedContext } from "../context/related-context.js";
 import { detectEquivalentPathGroups, renderEquivalentPathsJson, renderEquivalentPathsMarkdown } from "../context/equivalent-paths.js";
 import { runProcess } from "../runtime/subprocess.js";
 import { splitChunks } from "../corpus/diff-priority.js";
@@ -13,10 +13,9 @@ import {
   prepareStandardsContext,
   prepareToolHarness,
   type CorpusBuildResult,
-  type CorpusWorkspace,
 } from "../corpus/assemble.js";
 import { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES } from "../corpus/budgets.js";
-import type { PlatformReadAdapter } from "../platform/types.js";
+import { PlatformReadAdapter } from "../platform/types.js";
 import { deriveIsFork } from "../platform/pr.js";
 import {
   clipRelatedCodeMarkdown,
@@ -50,26 +49,34 @@ import {
   resolveSyntaxProvider,
   syntaxContextToArtifact,
 } from "../context/syntax/index.js";
-import { enforcementView as threadEnforcementView, prepareThreads, renderResolvedFindingLeads, renderReviewThreads, type ReviewThread } from "../context/review-threads.js";
+import {
+  enforcementView as threadEnforcementView,
+  prepareThreads,
+  renderResolvedFindingLeads,
+  renderReviewThreads,
+  type ReviewThread,
+} from "../context/review-threads.js";
 import { enforcementView as humanEnforcementView, prepareReviews, renderOutstanding } from "../context/human-reviews.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
 import { runEvidenceProvidersPhase } from "../evidence/index.js";
-import { runToolHarness, type HarnessDeps, type HarnessTransport } from "../tools/harness.js";
-import type { ReviewDependencies } from "../engine/types.js";
-import { GOVERNOR_PRIORITY_AUTHORITATIVE, GOVERNOR_PRIORITY_RECOVERY, GovernorCancelledError, inferenceEndpointKey, sharedRunInferenceGovernor } from "../model/governor.js";
+import {
+  GOVERNOR_PRIORITY_AUTHORITATIVE,
+  GOVERNOR_PRIORITY_RECOVERY,
+  GovernorCancelledError,
+  inferenceEndpointKey,
+  sharedRunInferenceGovernor,
+} from "../model/governor.js";
 import { RETRYABLE_HTTP_STATUSES, runChatRequest } from "../transport/transport.js";
 import { classifyTerminalProviderFailure } from "../transport/terminal.js";
 import { describedTransportFailure, endpointUrlCredentialOrEmpty, TransportFailure } from "../transport/http.js";
-import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
-import { attachSseReassemblyQuality, readSseReassemblyQuality } from "../transport/sse.js";
-import { attachTransportTiming, type TransportTiming } from "../transport/timing.js";
-import type { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
-import type { TierProfile } from "../model/call.js";
-import type { ReviewLoopTurnRequest } from "../tools/review-loop.js";
-import type { TierBudgets } from "../corpus/budgets.js";
-import type { StageEnv } from "./env.js";
-import type { RunWorkspace } from "./workspace.js";
+import { callKnownSecrets } from "../transport/headers.js";
+import { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
+import { TierProfile } from "../model/call.js";
+import { ReviewLoopTurnRequest } from "../tools/review-loop.js";
+import { TierBudgets } from "../corpus/budgets.js";
+import { StageEnv } from "./env.js";
+import { RunWorkspace } from "./workspace.js";
 
 /** Small tolerant readers shared by the stage helpers. */
 
@@ -781,14 +788,6 @@ export function assembleCorpus(
   return result;
 }
 
-/** The specialist corpus builder reads the run workspace by the same v2
- * filenames plus the `$CI_CHECKS_FILE` sentinel. */
-export function specialistWorkspace(ws: RunWorkspace, ciChecksContent: Uint8Array | null): Record<string, Uint8Array | null> {
-  const record: Record<string, Uint8Array | null> = { __ci_checks_file__: ciChecksContent };
-  for (const [name, data] of ws.snapshot()) record[name] = data;
-  return record;
-}
-
 function ciChecksBytes(env: StageEnv): Uint8Array | null {
   const path = env.CI_CHECKS_FILE ?? "";
   if (path === "") return null;
@@ -802,109 +801,6 @@ function ciChecksBytes(env: StageEnv): Uint8Array | null {
 // ---------------------------------------------------------------------------
 // corpus.sh tail: the native tool harness
 // ---------------------------------------------------------------------------
-
-export function harnessTransportAdapter(env: StageEnv, signal?: AbortSignal): HarnessTransport {
-  return async (baseUrl, apiFormat, payload, apiKey, timeoutSec, maxRetryAttempts, attemptBudgetSec) => {
-    // #1037: the tool-harness transport is a provider call like any other.
-    // Parsed per request INSIDE the closure (as pre-fix) so a malformed set
-    // stays fail-soft per request; unset config yields `undefined` and the
-    // key is omitted entirely (byte-identical request, nothing to merge).
-    const extra = extraHeadersForEnv(env.AI_EXTRA_HEADERS ?? "");
-    // #1515: the native loop's model turns are the authoritative review
-    // (class 1) — the smart escalation's loop is the recovery class (3), the
-    // same split the corpus review tier calls use. The turn admits through
-    // the run-wide governor before any wire attempt; the wire format and
-    // model of THIS turn are the scheduling identity (never the credential).
-    // A request cancelled while queued throws here, which the loop treats
-    // exactly like any other thrown transport (degradation, never a crash).
-    const harnessTier = env.TOOL_HARNESS_TIER || "primary";
-    const wireFormat = apiFormat === "anthropic" ? "anthropic" : "openai";
-    const harnessModel = typeof (payload as Record<string, unknown> | undefined)?.model === "string"
-      ? (payload as Record<string, unknown>).model as string
-      : "";
-    // #1598: the fallback tier's evidence loop is recovery class, like the
-    // smart loop (#1515) — it only ever runs after the primary already lost
-    // its investigation to a transport failure.
-    const recoveryTier = harnessTier === "smart" || harnessTier === "fallback";
-    // #1466: count the request's ACTUAL wire calls. The #1200 hook fires once
-    // per wire call — including the ones a 429/5xx backoff, a #824 clamp or a
-    // #1047 strip discarded — so the count is the HTTP attempts the request
-    // really made, not the number of calls the loop believes it made.
-    let wireCalls = 0;
-    const outcome = await sharedRunInferenceGovernor().admit(
-      {
-        priority: recoveryTier ? GOVERNOR_PRIORITY_RECOVERY : GOVERNOR_PRIORITY_AUTHORITATIVE,
-        endpointKey: inferenceEndpointKey({ baseUrl, apiFormat: wireFormat, model: harnessModel }),
-        ...(signal !== undefined ? { signal } : {}),
-      },
-      () => runChatRequest({
-        baseUrl,
-        apiFormat: wireFormat,
-        payload: {
-          endpointPath: apiFormat === "anthropic" ? "/messages" : "/chat/completions",
-          body: payload as unknown as TransportWirePayload["body"],
-        },
-        apiKey,
-        anthropicVersion: env.ANTHROPIC_VERSION ?? "2023-06-01",
-        requestTimeoutSec: Math.max(1, Math.trunc(timeoutSec)),
-        connectTimeoutSec: Number(env.AI_CONNECT_TIMEOUT_SEC ?? "30") || 30,
-        // #1037: unset config omits the key entirely (byte-identical request,
-        // nothing to merge).
-        ...(extra !== undefined ? { extraHeaders: extra } : {}),
-        // #726 (engine cancellation): the harness's model turns bind to the
-        // run's cancellation scope; unset signal keeps the request unchanged.
-        ...(signal !== undefined ? { signal } : {}),
-        ...(maxRetryAttempts !== undefined ? { maxRetryAttempts } : {}),
-        ...(attemptBudgetSec !== undefined ? { attemptBudgetSec } : {}),
-        onWireCall: () => { wireCalls += 1; },
-      }),
-    ).catch((cause: unknown) => {
-      // #1515: the harness transport contract throws plain Errors (the loop
-      // degrades on them, never crashes); a queued cancel becomes one too.
-      // #1628: a queued cancel carries the typed `cancelled` kind so the
-      // loop's per-attempt classifier says "cancelled" instead of "unknown".
-      if (cause instanceof GovernorCancelledError) throw new TransportFailure("cancelled", cause.message);
-      throw cause;
-    });
-    // #846: carry the HTTP status and a redacted body excerpt (plus the
-    // ai-api-format hint on a 404) instead of the bare "model endpoint
-    // returned HTTP <status>" message. `secrets` masks the configured key
-    // unconditionally, on top of `redactText`'s heuristics. #1037: the
-    // configured extra-header VALUES join that list — a provider error body
-    // can quote them back, and they routinely carry proxy tokens.
-    // #1628: `describedTransportFailure` keeps the same message AND carries
-    // the structured kind/status/wire-observation, so the native loop's
-    // per-attempt classifier can say what the discarded attempt was (524?
-    // timeout? closed connection?) without any body ever leaving the seam.
-    if (outcome.status === "failure") {
-      const failure = describedTransportFailure(outcome.failure, { secrets: [apiKey, ...(extra ? Object.values(extra) : [])] });
-      const terminal = classifyTerminalProviderFailure(outcome.failure);
-      if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);
-      throw failure;
-    }
-    // A streamed turn's `raw` is the reassembled NormalizedModelResponse, not
-    // provider JSON. The loop's tool-call extraction and usage accounting
-    // read the OpenAI chat shape (as v2's reassembler produced), so project
-    // it; a non-streamed turn's raw provider JSON passes through untouched.
-    let body = (payload as Record<string, unknown>).stream === true ? normalizedToOpenAiChat(outcome.response) : outcome.raw;
-    // #1628: the reassembly-quality probe rides the body too, on the same
-    // reasoning as the timing probe below — the streamed projection is a NEW
-    // object, and a malformed-vs-empty verdict made upstream without the
-    // probe would be a guess.
-    const quality = readSseReassemblyQuality(outcome.response);
-    if (quality !== null) body = attachSseReassemblyQuality(body, quality);
-    // #1466: the transport probe rides the body the caller receives, on BOTH
-    // paths. The streamed projection is a NEW object, so the probe the
-    // transport attached to the reassembled response would be lost here —
-    // and a probe that never reaches the caller is a measurement nobody can
-    // attribute. The wire-call count is added on the way out: the transport
-    // measures ONE HTTP turn and does not know how many attempts its caller
-    // made.
-    const timing: TransportTiming | undefined = outcome.timing;
-    if (timing === undefined) return body;
-    return attachTransportTiming(body, { ...timing, wireCalls });
-  };
-}
 
 /** A NormalizedModelResponse in the OpenAI chat-completion shape. */
 export function normalizedToOpenAiChat(response: NormalizedModelResponse): Record<string, unknown> {
@@ -1036,42 +932,6 @@ export function signoffModelTurn(
     // list, not here.
     return outcome.response;
   };
-}
-
-/** #1145: the probe is threaded through `HarnessDeps` as an additive
- * optional field (the harness's `RunNativeLoopInput` carries it; the native
- * loop invokes it at most once after an accepted verdict). Omitting it
- * keeps the loop byte-for-byte pre-#1145. #1210: likewise `ghApi` — the
- * run's configured forge read capability, bound to the native loop's
- * gh_api/repo_contents executors. */
-export async function runToolHarnessPhase(ws: RunWorkspace, env: StageEnv, runDir: string, log: (line: string) => void, signal?: AbortSignal, ghApi?: HarnessDeps["ghApi"], wallClockSecCap?: number, fallbackLane?: HarnessDeps["fallbackLane"], toolIo?: HarnessDeps["toolIo"], checkpoint?: ReviewDependencies["checkpoint"]): Promise<void> {
-  const deps: HarnessDeps & { signal?: AbortSignal } = {
-    env,
-    cwd: runDir,
-    readText: (name) => ws.readText(name),
-    exists: (name) => ws.isFile(name),
-    writeArtifact: (name, text) => {
-      ws.write(name, text);
-    },
-    deleteArtifact: (name) => ws.remove(name),
-    transport: harnessTransportAdapter(env, signal),
-    ...(signal !== undefined ? { signal } : {}),
-    log,
-    ...(ghApi !== undefined ? { ghApi } : {}),
-    // #1598 (review): the evidence-failover phase passes the remaining share
-    // of the loop wall-clock envelope, so the second investigation can never
-    // start a second full budget. Unset keeps the configured ceiling.
-    ...(wallClockSecCap !== undefined ? { wallClockSecCap } : {}),
-    // #1598 (review): the evidence-failover phase binds the engine's
-    // already-resolved fallback lane, so the loop dials the same endpoint,
-    // credential, and format its fallback verdict came from — never a lane
-    // re-resolved from the route-rebound base keys. Unset keeps env
-    // resolution (direct callers without a resolved profile).
-    ...(fallbackLane !== undefined ? { fallbackLane } : {}),
-    ...(toolIo !== undefined ? { toolIo } : {}),
-    ...(checkpoint !== undefined ? { checkpoint } : {}),
-  };
-  await runToolHarness(deps);
 }
 
 // ---------------------------------------------------------------------------

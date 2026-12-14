@@ -139,7 +139,6 @@ import { STOP_HARNESS_UNREADABLE, type PartialCoverage } from "../tools/coverage
 import { failClosedEnforcementFired, type EnforcementInputs } from "../enforcement/enforce.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
-import { unresolvedReviewObligations, type ReviewObligation } from "../enforcement/review-obligations.js";
 import { parseLoopSettlementsReport, reconcileSettlements, type LoopEvidenceSettlement } from "../enforcement/settlement.js";
 import { changedSubjectText } from "../enforcement/requirement-trace.js";
 import { prContractIssueRefIdentities } from "../precheck/linked-issues.js";
@@ -211,28 +210,11 @@ export interface RunReviewResult {
   analysisEngine: string;
   classification: Record<string, unknown>;
   ciGate: GateOutcome;
-  specialistGate: GateOutcome;
   /** The resolved verdict policy, plus the #810 coverage record and the #812
    * CI conclusion the publish step needs for the marker and body. */
   verdictPolicy: string;
   partialCoverage?: PartialCoverage;
   ciState?: string;
-  /** #1449: the run's derived-obligation state ("complete" | "unresolved" |
-   * "unavailable"), present ONLY when the derived-obligation feature is
-   * enabled — a disabled run has no state at all and keeps its pre-#1449
-   * published bytes exactly. The publish step carries it into the PUBLISHED
-   * metadata marker, so a reader of the review (not only of the run's own
-   * artifacts) can tell that a trusted approve was withheld because a
-   * derived architectural obligation stayed undischarged. */
-  derivedObligationState?: DerivedObligationState;
-  /** #1505: the run's required-evidence state ("complete" | "unresolved"),
-   * present ONLY when the review-owned required-evidence contract was
-   * active — an inactive run has no state at all and keeps its pre-#1505
-   * published bytes exactly. The publish step carries it into the marker
-   * and the approval guardrail: unresolved required evidence reads
-   * `partial` and withholds the native APPROVE (COMMENT), never a
-   * manufactured blocking request. */
-  requiredEvidenceState?: RequiredEvidenceState;
   /** #1656: the run's authoritative final disposition — the ONE post-
    * validation object the published recommendation, the machine handoff,
    * the marker's `review_result`, the attestation and the native review
@@ -286,15 +268,6 @@ export interface RunReviewResult {
    * not resolve. These are the merge-gating ids of the enforcement pass, not
    * model claims. */
   unresolvedRequiredChecks?: string[];
-  /** #1521: the review-obligation rows that BLOCKED this review — the
-   * deterministic enforcement pass's own rows (never model claims). A row is
-   * present iff it is forcing per #1505: a review-owned
-   * (`must_check`, `trusted_base_guidance`) row with status `unmet`.
-   * An `unresolved` row is an availability failure (coverage, never a
-   * defect) and a `derived` row is coverage, so neither rides here. The published handoff and the local
-   * bundle name these rows so a controller sees WHAT blocked the review, not
-   * only an opaque id. */
-  unresolvedReviewObligations?: ReviewObligation[];
   /** #1541: the same honest count for the required-check ids. */
   unresolvedRequiredChecksSourceTotal?: number;
   /** #1455: the verifier's own telemetry — the unscored cause, the measured
@@ -773,7 +746,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const budgets = resolveTierBudgets({
     modelContextTokens: env.MODEL_CONTEXT_TOKENS,
     primaryModelContextTokens: env.PRIMARY_MODEL_CONTEXT_TOKENS,
-    smartModelContextTokens: env.SMART_MODEL_CONTEXT_TOKENS,
     // #922: only a configured fallback model can receive the shared corpus.
     fallbackModelContextTokens: (env.AI_FALLBACK_MODEL ?? "") !== "" ? env.FALLBACK_MODEL_CONTEXT_TOKENS : undefined,
     aiMaxTokens: env.AI_MAX_TOKENS,
@@ -783,7 +755,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // like a too-small corpus window, rather than overflowing every turn.
   if ((env.TOOL_MODE ?? "off").toLowerCase() === "native_loop") {
     loopContextLimits(env, "primary");
-    if (env.AI_SMART_MODEL) loopContextLimits(env, "smart");
     // #1598 (review): the fallback tier's native loop enforces the fallback
     // lane's own window, so a fallback window too small for the loop fails
     // up front too — before the failover would ever need it.
@@ -795,9 +766,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   env.PRIMARY_MAX_CORPUS = String(budgets.primary.maxCorpus);
   env.PRIMARY_MAX_DIFF = String(budgets.primary.maxDiff);
   env.PRIMARY_MAX_FILES = String(budgets.primary.maxFiles);
-  env.SMART_MAX_CORPUS = String(budgets.smart.maxCorpus);
-  env.SMART_MAX_DIFF = String(budgets.smart.maxDiff);
-  env.SMART_MAX_FILES = String(budgets.smart.maxFiles);
 
   // Every ws.write below persists forge/model-read data as run artifacts —
   // untrusted data on disk is the pipeline's design (CodeQL
@@ -949,25 +917,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   context.repositorySkillsFingerprint = env.REPOSITORY_SKILLS_FINGERPRINT;
   context.repositorySkillAddendum = env.REPOSITORY_SKILL_ADDENDUM;
 
-  // Specialist lead artifacts reset (#609): unconditional, before anything
-  // can consume a stale value.
-  ws.write("specialists.md", "");
-  ws.write("specialist-leads-present.txt", "");
   // #1043 (review): the applied-skills artifact is reset unconditionally —
   // the loop writes it back only on real read_skill success, so a reused
   // run dir (zero reads, or tools disabled entirely) never reports the
   // previous run's skills.
   ws.remove("repository-skills-applied.json");
 
-  let diffText: string;
-  const cachedDiff = ws.readText("pr.diff");
-  if (cachedDiff !== null && cachedDiff !== "") {
-    log("Reusing PR diff fetched by precheck");
-    diffText = cachedDiff;
-  } else {
-    diffText = await adapter.getPrDiff();
-    checkpoint();
-  }
+  let diffText = await adapter.getPrDiff();
+  checkpoint();
   // #1154: the diff is PR-authored untrusted content, and every artifact it
   // feeds (`pr.diff`, `pr.diff.truncated`, the corpus sections built from it,
   // and `ai-request.<tier>.json`, which must keep recording exactly what was
@@ -1043,7 +1000,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // (base→head) the verdict and summary describe, and the prior-head delta
   // (previous-reviewed-head→current-head) that only prioritizes inspection.
   // Written unconditionally — possibly empty — so a reused run directory
-  // never carries a previous run's section (the specialist-reset pattern
+  // never carries a previous run's section (the unconditional-reset pattern
   // above). The delta probe is fail-soft: a shallow checkout that no longer
   // holds the force-pushed-away prior head still gets the identities-only
   // section, never a guessed delta.
@@ -1132,8 +1089,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const harnessObligations = relatedInputs === null || !obligationsOn ? [] : buildHarnessObligations(relatedInputs);
 
   // #875: bounded equivalent-implementation-path detection, from the same
-  // anchors. Off by default; a lead-generation hint, not a ledger entry —
-  // see the correctness specialist wiring below.
+  // anchors. Off by default; a lead-generation hint, not a ledger entry.
   buildEquivalentPathsSection(ws, env, workspace, relatedInputs === null ? null : relatedInputs.anchors);
 
   // #764: the optional syntax-aware context stage, from the same anchors.
@@ -1149,8 +1105,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   );
 
   // PR-metadata-derived context (context.sh): linked issues + Linear, the
-  // requirement ledger, review threads and human reviews. Built here and
-  // again after the CI wait (#812), so edits made while CI runs are seen.
+  // requirement ledger, review threads and human reviews. Built exactly once
+  // per run — the post-CI rebuild (#812) was considered and deliberately not
+  // restored: Signoff publishes only against the reviewed head, a head move
+  // is superseded at the publish boundary, and a thread state that changes
+  // mid-run errs toward incomplete, never toward approval.
   // `threadContext` carries the LAST read's parsed threads + listing
   // completeness for the signoff evidence feed (a truncated listing is a
   // disclosure gap, not proof that unseen threads are absent).
@@ -2131,8 +2090,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     analysisEngine,
     classification: classificationArtifact,
     ciGate: ciFork === null ? NO_GATE_OUTCOME("ci") : await ciFork.join(),
-    // The specialists gate has no producer on this path: never ran.
-    specialistGate: NO_GATE_OUTCOME("specialists"),
     durationSec: Math.max(0, finished - started),
     verdictPolicy,
     ...(ciState !== undefined ? { ciState } : {}),
@@ -2165,7 +2122,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     unresolvedRequirementIdsSourceTotal: 0,
     unresolvedRequiredChecks: [],
     unresolvedRequiredChecksSourceTotal: 0,
-    unresolvedReviewObligations: [],
   };
 }
 
@@ -2226,7 +2182,6 @@ function admissionSkipResult(
     analysisEngine: "",
     classification: {},
     ciGate: NO_GATE_OUTCOME("ci"),
-    specialistGate: NO_GATE_OUTCOME("specialists"),
     verdictPolicy: "",
     durationSec,
     shouldReview: false,
@@ -2501,8 +2456,8 @@ function resolveStandards(
   }
 }
 
-export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback" | "smart", env: StageEnv): TierProfile {
-  const resolved = tier === "fallback" ? profiles.fallback : tier === "smart" ? profiles.smart : profiles.primary;
+export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", env: StageEnv): TierProfile {
+  const resolved = tier === "fallback" ? profiles.fallback : profiles.primary;
   // #1251: the raw-env default is the contract's, not a second literal —
   // non-finite or non-positive values fall back to it, same coercion the
   // `||` performed before.
@@ -2519,7 +2474,7 @@ export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallb
   // byte-identical.
   const extraHeaders = extraHeadersForEnv(env.AI_EXTRA_HEADERS ?? "");
   return {
-    label: tier === "fallback" ? "Fallback" : tier === "smart" ? "Smart" : "Primary",
+    label: tier === "fallback" ? "Fallback" : "Primary",
     baseUrl: resolved.baseUrl,
     apiFormat: resolved.apiFormat === "anthropic" ? "anthropic" : "openai",
     model: resolved.model,
@@ -2532,14 +2487,13 @@ export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallb
     connectTimeoutSec: resolved.connectTimeoutSec,
     retries: resolved.retries,
     retryDelaySec: resolved.retryDelaySec,
-    shape: tierRequestShape(tier === "smart" ? "smart" : tier === "fallback" ? "fallback" : "primary", env),
+    shape: tierRequestShape(tier === "fallback" ? "fallback" : "primary", env),
     maxTokens: aiMaxTokens,
     temperature: temperatureRaw === "" ? "" : Number.isFinite(temperature) ? temperature : 0.1,
     responseFormat: resolved.responseFormat,
     tokensParam: (env.AI_TOKENS_PARAM ?? "max_tokens") as TierProfile["tokensParam"],
     // #998: the lane's resolved effort; "" omits the provider field entirely.
-    // #1049 review: the Anthropic opt-in is the lane's own assertion —
-    // the smart lane never inherits the base flag.
+    // #1049 review: the Anthropic opt-in is the lane's own assertion.
     reasoningEffort: resolved.reasoningEffort,
     anthropicEffortSupported: resolved.anthropicEffortSupported,
     // #1047: the lane's own structured-output assertion, same per-lane rule.
@@ -2552,7 +2506,7 @@ export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallb
  * contains another is masked whole: the route-bound AI_API_KEY plus each
  * configured profile, so the mask holds if the route binding changes. */
 function configuredApiKeys(routeKey: string | undefined, profiles: TierProfiles): string[] {
-  const keys = [routeKey, profiles.primary.apiKey, profiles.smart.apiKey, profiles.fallback.apiKey]
+  const keys = [routeKey, profiles.primary.apiKey, profiles.fallback.apiKey]
     .filter((key): key is string => typeof key === "string" && key !== "");
   return [...new Set(keys)].sort((a, b) => b.length - a.length);
 }
@@ -2581,7 +2535,7 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
   // set is applied (the raw URL itself is structurally redacted at the
   // interpolation sites via `redactEndpointUrlCredential`; this value mask
   // is the defense-in-depth layer for a decoded echo).
-  const urlCredentials = [profiles.primary.baseUrl, profiles.smart.baseUrl, profiles.fallback.baseUrl]
+  const urlCredentials = [profiles.primary.baseUrl, profiles.fallback.baseUrl]
     .map((baseUrl) => endpointUrlCredentialOrEmpty(baseUrl))
     .filter((credential) => credential !== "");
   return [...new Set([...configuredApiKeys(env.AI_API_KEY, profiles), ...configuredExtraHeaderValues(env), ...urlCredentials])]

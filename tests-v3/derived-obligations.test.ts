@@ -23,7 +23,7 @@ type DerivedObligation,
 } from "../src/derived/index.js";
 import { buildReviewCorpus, type CorpusWorkspace } from "../src/corpus/index.js";
 import { extractCorpusRegions } from "../src/tools/harness.js";
-import { extractClaimsDeterministic } from "../src/claims/index.js";
+
 import type { SpecialistRequestFn, SpecialistTransportOutcome } from "../src/specialists/runner.js";
 
 const modelConfig = {
@@ -483,11 +483,6 @@ type RegressionFixture = {
 const fixture = JSON.parse(
   readFileSync(join(__dirname, "..", "..", "tests", "fixtures", "derived-obligations", "issue-1443-cross-path-identity.json"), "utf8"),
 ) as RegressionFixture;
-
-test("#1448: the #1443/#1446-class fixture carries no author-claim material — derivation is the only source", () => {
-  const scan = extractClaimsDeterministic({ prBody: fixture.pr_body, diffText: fixture.diff });
-  assert.deepEqual(scan.claims.map((claim) => claim.claim), []);
-});
 
 test("#1448: the cross-path generation-identity obligation flows derivation → render → corpus without any author-stated claim", async () => {
   const result = await runDerivedObligationsPass({

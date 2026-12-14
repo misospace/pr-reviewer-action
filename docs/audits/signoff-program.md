@@ -325,3 +325,11 @@ Controller run-directory ownership: closed as EXCLUSIVE (`docs/audits/signoff-co
 Residual, inferred and accepted without new machinery: nothing in code enforces the single-controller assumption. Two controller daemons sharing one runs root on the local executor could in theory dispatch the same attempt into one directory. That is deployment misuse, not a reachable path in a supported configuration. Add one sentence to the self-hosted deployment runbook in the documentation pass; no lock.
 
 Queued for QFN when the tree is stable after deletion: the three-tree offline request measurement (main, PR #1985, Signoff), one local build and run in the coordinator's validation slot.
+
+### 15:25 deletion step 2 and decisions
+
+Deletion step 2 done by the engine session: `src/claims/*`, `src/enforcement/risk-obligations.ts`, and three test files (`claims`, `risk-obligations`, `tools-harness`, about 6,000 lines) are gone; `src/engine/review.ts` is down to about 2,580 lines; the vestigial `unresolvedReviewObligations` family is removed from the result and the controller envelope (stale durable envelopes carrying that key now fail closed, by policy).
+
+Coordinator decision: delete the old review harness wholesale. `src/tools/harness.ts` keeps only the loop limit helpers the Signoff loop uses, moved to a small module. What the harness alone kept alive goes with it: `src/derived/*`, derived obligations, review obligations, `src/risk/*`, the partition and engine-evidence modules where the boundary replaced them, and the receipt module except the one dependency-scope type classification needs. The derived-lane tests go too. Rule for the worker: never keep a module alive only because a test imports it.
+
+Compile at 15:18: 30 errors, all attributable to work in flight (run-lane carries of removed fields: 14; tests of the derived lane and deleted helpers: 16). A checkpoint commit was taken so the sessions need not wait for green.

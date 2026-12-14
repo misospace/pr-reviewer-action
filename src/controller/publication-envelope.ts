@@ -44,7 +44,6 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFinalDisposition, type FinalDisposition } from "../disposition/final.js";
-import { reviewObligationsFromArtifact, type ReviewObligation } from "../enforcement/review-obligations.js";
 import type { PublishPlatformApi } from "../platform/publish-api.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import {
@@ -87,7 +86,6 @@ export interface EnvelopePublicationFields {
   readonly unresolvedRequirementIdsSourceTotal?: number;
   readonly unresolvedRequiredChecks?: readonly string[];
   readonly unresolvedRequiredChecksSourceTotal?: number;
-  readonly unresolvedReviewObligations?: readonly ReviewObligation[];
 }
 
 /** #1926: the reviewed diff's anchor projection — only the final-file lines
@@ -288,9 +286,6 @@ export async function composePublicationEnvelope(input: {
   if (fields.unresolvedRequiredChecksSourceTotal !== undefined) {
     carriedFields.unresolvedRequiredChecksSourceTotal = fields.unresolvedRequiredChecksSourceTotal;
   }
-  if (fields.unresolvedReviewObligations !== undefined) {
-    carriedFields.unresolvedReviewObligations = fields.unresolvedReviewObligations;
-  }
 
   // The disposition comes from `derived` — the Action's OWN merge-gating
   // read already decided it: parsed object (authoritative), `refused: true`
@@ -424,8 +419,6 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
       ? { unresolved_required_checks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolved_required_checks_source_total: fields.unresolvedRequiredChecksSourceTotal } : {}),
-    ...(fields.unresolvedReviewObligations !== undefined
-      ? { unresolved_review_obligations: fields.unresolvedReviewObligations } : {}),
   };
 }
 
@@ -593,7 +586,6 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
       "required_evidence_state", "partial_coverage", "coverage_unknown",
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
-      "unresolved_review_obligations",
     ].includes(key)) return null;
   }
   if (typeof value.required_checks !== "string") return null;
@@ -643,16 +635,6 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
   if (value.unresolved_required_checks_source_total !== undefined
     && checkTotal === undefined) return null;
   if (checkTotal !== undefined) fields.unresolvedRequiredChecksSourceTotal = checkTotal;
-  if (value.unresolved_review_obligations !== undefined) {
-    // Re-validate the rows through the enforcement module's OWN strict
-    // artifact reader (closed vocabularies, unknown-key refusal) by wrapping
-    // them in the artifact envelope they were parsed out of.
-    const rows = value.unresolved_review_obligations;
-    if (!Array.isArray(rows)) return null;
-    const obligations = reviewObligationsFromArtifact({ version: 1, obligations: rows });
-    if (obligations === null) return null;
-    fields.unresolvedReviewObligations = obligations;
-  }
   return fields;
 }
 
@@ -735,8 +717,6 @@ export function buildVerdictPublishInput(
       ? { unresolvedRequiredChecks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolvedRequiredChecksSourceTotal: fields.unresolvedRequiredChecksSourceTotal } : {}),
-    ...(fields.unresolvedReviewObligations !== undefined
-      ? { unresolvedReviewObligations: fields.unresolvedReviewObligations } : {}),
     ...(envelope.finalDisposition !== null
       ? { finalDisposition: envelope.finalDisposition }
       : {}),

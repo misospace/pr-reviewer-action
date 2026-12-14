@@ -9,12 +9,12 @@ import type { StageEnv } from "../src/run/env.js";
 // valid value the contract and config loader accept — reached the wire as
 // 0.1. Zero must survive on every tier; empty still omits the field.
 
-function tierProfile(tier: "primary" | "fallback" | "smart", env: Record<string, string | undefined>) {
+function tierProfile(tier: "primary" | "fallback", env: Record<string, string | undefined>) {
   return tierProfileFrom(resolveTierProfiles(env), tier, env as StageEnv);
 }
 
 test("#1246: an explicit ai-temperature of 0 reaches every tier profile unchanged", () => {
-  for (const tier of ["primary", "fallback", "smart"] as const) {
+  for (const tier of ["primary", "fallback"] as const) {
     const profile = tierProfile(tier, { AI_TEMPERATURE: "0" });
     assert.equal(profile.temperature, 0, tier);
   }
@@ -26,7 +26,7 @@ test("#1246: an explicit ai-temperature of 0.0 is preserved, not defaulted", () 
 });
 
 test("#1246: an empty ai-temperature still omits temperature from the profile", () => {
-  for (const tier of ["primary", "fallback", "smart"] as const) {
+  for (const tier of ["primary", "fallback"] as const) {
     const profile = tierProfile(tier, { AI_TEMPERATURE: "" });
     assert.equal(profile.temperature, "", tier);
   }
@@ -57,7 +57,7 @@ test("#1251: an empty or garbage ai-max-tokens falls back to the contract defaul
 });
 
 test("#1251: an explicit ai-max-tokens reaches every tier profile unchanged", () => {
-  for (const tier of ["primary", "fallback", "smart"] as const) {
+  for (const tier of ["primary", "fallback"] as const) {
     const profile = tierProfile(tier, { AI_MAX_TOKENS: "4096" });
     assert.equal(profile.maxTokens, 4096, tier);
   }

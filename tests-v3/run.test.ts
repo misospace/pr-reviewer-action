@@ -8,7 +8,7 @@ import { resolvePartialCoverage, runReview } from "../src/run/review.js";
 import { ANTHROPIC_VERDICT_OUTPUT_FORMAT } from "../src/model/request.js";
 import { failOnRequestChanges } from "../src/run/action.js";
 import { parseMetadata } from "../src/precheck/metadata.js";
-import { authoritativeBodyRevision, harnessTransportAdapter, type PrBodyRevision } from "../src/run/stages.js";
+import { authoritativeBodyRevision, type PrBodyRevision } from "../src/run/stages.js";
 import type { StageEnv } from "../src/run/env.js";
 import { forkGate } from "../src/gates/gates.js";
 import { startMockServer, sseResponse } from "./helpers.js";
@@ -5503,53 +5503,6 @@ test("#846: primary HTTP errors carry status, a redacted body excerpt, and the 4
   }
 });
 
-test("#846 security review: harnessTransportAdapter masks the configured API key out of its thrown transport-failure message", async () => {
-  const apiKey = "harness-secret-key-value";
-  const server = await startMockServer((_req, _body, res) => {
-    res.statusCode = 404;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ error: { message: `no route for this model; credential ${apiKey} rejected` } }));
-  });
-  try {
-    const transport = harnessTransportAdapter({} as StageEnv);
-    await assert.rejects(
-      () => transport(server.url, "openai", { model: "m", stream: false, messages: [] }, apiKey, 5),
-      (error: unknown) => {
-        assert.ok(error instanceof Error);
-        assert.match(error.message, /HTTP 404/);
-        assert.match(error.message, /check ai-api-format for this model \(openai vs anthropic\)/);
-        assert.ok(!error.message.includes(apiKey), `expected the configured API key to be masked, got: ${error.message}`);
-        return true;
-      },
-    );
-  } finally {
-    await server.close();
-  }
-});
-
-test("#1037: configured extra headers ride every harness-transport request", async () => {
-  // Key ABSENCE on the unset path is deliberately not asserted here:
-  // `harnessTransportAdapter` calls `runChatRequest` directly and the suite
-  // has no transport-injection seam (no `mock.module` harness exists), so "no
-  // header on the wire" cannot distinguish an omitted key from `{}`. The
-  // absence itself is pinned at the `specialistRequestFn` seam and on
-  // `extraHeadersForEnv("") === undefined` in tests-v3/extra-headers.test.ts.
-  const server = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ id: "1", choices: [{ message: { content: "hi" }, finish_reason: "stop" }] }));
-  });
-  try {
-    const configured = harnessTransportAdapter({ AI_EXTRA_HEADERS: "X-LiteLLM-Session-Id: run-9\nx-team-id: platform" } as StageEnv);
-    await configured(server.url, "openai", { model: "m", stream: false, messages: [] }, "sk-test", 5);
-    assert.equal(server.requests.length, 1);
-    assert.equal(server.requests[0]!.headers["x-litellm-session-id"], "run-9");
-    assert.equal(server.requests[0]!.headers["x-team-id"], "platform");
-  } finally {
-    await server.close();
-  }
-});
-
 test("#846 security review: a one-character or three-character configured API key is masked in the primary error log and artifact", async () => {
   for (const apiKey of ["k", "abc"]) {
     const server = await startMockServer((_req, _body, res) => {
@@ -7127,31 +7080,6 @@ test("#1043 review: repository-skills-applied.json resets on reused run dirs", a
     await server.close();
     cleanup();
     rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test("#726: harnessTransportAdapter binds the run's cancellation signal to every turn", async () => {
-  const server = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ id: "c", choices: [{ message: { content: "x" }, finish_reason: "stop" }] }));
-  });
-  try {
-    // Pre-aborted signal: the turn never reaches the endpoint and fails with
-    // the cancellation, exactly as the loop would see it after an abort.
-    const cancelled = harnessTransportAdapter({} as StageEnv, AbortSignal.abort());
-    await assert.rejects(
-      () => cancelled(server.url, "openai", { model: "m", stream: false, messages: [] }, "k", 5),
-      (error: unknown) => error instanceof Error && /cancelled/.test(error.message),
-    );
-    assert.equal(server.requests.length, 0, "a cancelled harness turn never reaches the endpoint");
-    // No signal: unchanged behavior, the request goes out.
-    const live = harnessTransportAdapter({} as StageEnv);
-    const response = await live(server.url, "openai", { model: "m", stream: false, messages: [] }, "k", 5);
-    assert.ok(response !== null && typeof response === "object");
-    assert.equal(server.requests.length, 1);
-  } finally {
-    await server.close();
   }
 });
 
