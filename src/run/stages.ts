@@ -50,7 +50,7 @@ import {
   resolveSyntaxProvider,
   syntaxContextToArtifact,
 } from "../context/syntax/index.js";
-import { enforcementView as threadEnforcementView, prepareThreads, renderResolvedFindingLeads, renderReviewThreads } from "../context/review-threads.js";
+import { enforcementView as threadEnforcementView, prepareThreads, renderResolvedFindingLeads, renderReviewThreads, type ReviewThread } from "../context/review-threads.js";
 import { enforcementView as humanEnforcementView, prepareReviews, renderOutstanding } from "../context/human-reviews.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
@@ -58,13 +58,16 @@ import { runEvidenceProvidersPhase } from "../evidence/index.js";
 import { runToolHarness, type HarnessDeps, type HarnessTransport } from "../tools/harness.js";
 import type { ReviewDependencies } from "../engine/types.js";
 import { GOVERNOR_PRIORITY_AUTHORITATIVE, GOVERNOR_PRIORITY_RECOVERY, GovernorCancelledError, inferenceEndpointKey, sharedRunInferenceGovernor } from "../model/governor.js";
-import { runChatRequest } from "../transport/transport.js";
+import { RETRYABLE_HTTP_STATUSES, runChatRequest } from "../transport/transport.js";
 import { classifyTerminalProviderFailure } from "../transport/terminal.js";
-import { describedTransportFailure, TransportFailure } from "../transport/http.js";
-import { extraHeadersForEnv } from "../transport/headers.js";
+import { describedTransportFailure, endpointUrlCredentialOrEmpty, TransportFailure } from "../transport/http.js";
+import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
 import { attachSseReassemblyQuality, readSseReassemblyQuality } from "../transport/sse.js";
 import { attachTransportTiming, type TransportTiming } from "../transport/timing.js";
 import type { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
+import type { TierProfile } from "../model/call.js";
+import type { ReviewLoopTurnRequest } from "../tools/review-loop.js";
+import { maskKnownSecrets } from "../context/redact.js";
 import type { TierBudgets } from "../corpus/budgets.js";
 import type { StageEnv } from "./env.js";
 import type { RunWorkspace } from "./workspace.js";
@@ -223,17 +226,26 @@ export async function generatedAttributePaths(workspace: string, diffText: strin
 // context.sh: review threads + human reviews sections
 // ---------------------------------------------------------------------------
 
-export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: PlatformReadAdapter, env: StageEnv, supersededCutoff: string | null): Promise<void> {
+/** Thread-read posture: `threads` null means no parsed thread corpus was
+ * produced (read failed or context disabled); `complete` false means the
+ * listing itself was truncated/uncertain, so threads NOT present are not
+ * proven absent (signoff evidence reads both). */
+export interface ReviewThreadsSectionResult {
+  readonly threads: ReviewThread[] | null;
+  readonly complete: boolean;
+}
+
+export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: PlatformReadAdapter, env: StageEnv, supersededCutoff: string | null): Promise<ReviewThreadsSectionResult> {
   ws.write("review-threads.raw.json", "");
   ws.write("review-threads.md", "");
   ws.write("review-thread-leads.md", "");
   ws.write("review-threads.json", "");
   ws.write("review-threads-present.txt", "");
-  if ((env.REVIEW_THREADS_CONTEXT ?? "true").toLowerCase() !== "true") return;
+  if ((env.REVIEW_THREADS_CONTEXT ?? "true").toLowerCase() !== "true") return { threads: null, complete: false };
   let maxBytes = Number(env.REVIEW_THREADS_MAX_BYTES ?? "8000");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 200000) maxBytes = 8000;
   const fetched = await adapter.listReviewThreads();
-  if (!fetched.ok) return;
+  if (!fetched.ok) return { threads: null, complete: false };
   ws.write("review-threads.raw.json", pyJsonDumps(fetched.data));
   try {
     // #1663: thread origin is decided from the forge's authorship metadata,
@@ -267,11 +279,16 @@ export async function buildReviewThreadsSection(ws: RunWorkspace, adapter: Platf
     ws.write("review-thread-leads.md", renderResolvedFindingLeads(threads, undefined, supersededCutoff));
     ws.write("review-threads.json", rendered.length > 0 ? `${pythonJsonStringify(threadEnforcementView(rendered))}\n` : "");
     ws.write("review-threads-present.txt", rendered.length > 0 ? `${rendered.length}\n` : "");
+    // The platform contract (#1645/#1654): only an EXPLICIT `complete:
+    // false` declares a partial listing; an omitted flag is the adapter's
+    // proven-complete walk.
+    return { threads, complete: fetched.complete !== false };
   } catch {
     ws.write("review-threads.md", "");
     ws.write("review-thread-leads.md", "");
     ws.write("review-threads.json", "");
     ws.write("review-threads-present.txt", "");
+    return { threads: null, complete: false };
   }
 }
 
@@ -919,6 +936,113 @@ export function normalizedToOpenAiChat(response: NormalizedModelResponse): Recor
   }
   if (response.error) shaped.error = response.error;
   return shaped;
+}
+
+// ---------------------------------------------------------------------------
+// Signoff semantic cutover: the terminal review loop's model turn
+// ---------------------------------------------------------------------------
+
+export function signoffProviderUnavailable(cause: unknown): boolean {
+  if (!(cause instanceof TransportFailure)) return false;
+  if (cause.kind === "http_status") {
+    return cause.terminalProviderReason !== undefined || (cause.status !== undefined && RETRYABLE_HTTP_STATUSES.has(cause.status));
+  }
+  // In-band provider error: the wire answered and the BODY declared a
+  // provider error — an availability condition the recovery lane exists for,
+  // terminal-marked or not (the fallback lane carries its own endpoint and
+  // credential, so the primary lane's terminal evidence never gates it).
+  if (cause.kind === "provider_in_band_error") return true;
+  return cause.kind === "connect_timeout" || cause.kind === "request_timeout" || cause.kind === "network";
+}
+
+// Include schemas and JSON framing in the request bound, even without provider usage.
+const MAX_SIGNOFF_WIRE_BYTES = 1024 * 1024;
+
+/** Render one model turn and admit its bounded transport attempts. */
+export function signoffModelTurn(
+  env: StageEnv,
+  profile: TierProfile,
+  priority: "authoritative" | "recovery",
+  signal?: AbortSignal,
+): (request: ReviewLoopTurnRequest) => Promise<NormalizedModelResponse> {
+  const secrets = callKnownSecrets(profile.apiKey, profile.extraHeaders, endpointUrlCredentialOrEmpty(profile.baseUrl));
+  return async (request: ReviewLoopTurnRequest): Promise<NormalizedModelResponse> => {
+    const wireFormat = profile.apiFormat === "anthropic" ? "anthropic" : "openai";
+    const deadline = request.deadlineAtMs;
+    const remainingSeconds = deadline === undefined
+      ? undefined
+      : () => (deadline - Date.now()) / 1000;
+    const payload = request.conversation.toRequestPayload(profile.apiFormat, profile.model, {
+      stream: profile.stream,
+      maxTokens: profile.maxTokens,
+      temperature: profile.temperature === "" ? null : profile.temperature,
+      tokensParam: profile.tokensParam,
+      // #998: the lane's resolved effort rides every turn, verbatim.
+      reasoningEffort: profile.reasoningEffort,
+      anthropicEffortSupported: profile.anthropicEffortSupported,
+    });
+    if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_SIGNOFF_WIRE_BYTES) {
+      throw new RangeError("Review request exceeds the serialized byte limit");
+    }
+    const outcome = await sharedRunInferenceGovernor().admit(
+      {
+        priority: priority === "recovery" ? GOVERNOR_PRIORITY_RECOVERY : GOVERNOR_PRIORITY_AUTHORITATIVE,
+        endpointKey: inferenceEndpointKey({ baseUrl: profile.baseUrl, apiFormat: wireFormat, model: profile.model }),
+        ...(signal !== undefined ? { signal } : {}),
+      },
+      () => {
+        if (remainingSeconds !== undefined && remainingSeconds() <= 0) {
+          throw new TransportFailure("request_timeout", "The review deadline elapsed before the model request started");
+        }
+        return runChatRequest({
+          baseUrl: profile.baseUrl,
+          apiFormat: wireFormat,
+          payload: {
+            endpointPath: wireFormat === "anthropic" ? "/messages" : "/chat/completions",
+            body: payload as unknown as TransportWirePayload["body"],
+          },
+          apiKey: profile.apiKey,
+          anthropicVersion: profile.anthropicVersion,
+          requestTimeoutSec: Math.max(1, Math.trunc(profile.requestTimeoutSec)),
+          connectTimeoutSec: Number(env.AI_CONNECT_TIMEOUT_SEC ?? "30") || 30,
+          ...(profile.extraHeaders !== undefined ? { extraHeaders: profile.extraHeaders } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+          ...(remainingSeconds !== undefined ? { attemptBudgetSec: remainingSeconds } : {}),
+        });
+      },
+    ).catch((cause: unknown) => {
+      // A queued cancel becomes one plain thrown Error like any other
+      // transport failure; #1628: the typed `cancelled` kind lets the
+      // classifier say "cancelled" instead of "unknown".
+      if (cause instanceof GovernorCancelledError) throw new TransportFailure("cancelled", cause.message);
+      throw cause;
+    });
+    // #846/#1628: HTTP failures carry status + redacted excerpt and the
+    // terminal-provider classification; the configured key and extra-header
+    // VALUES join the secret list (provider error bodies can quote them
+    // back). No body ever crosses the seam unredacted.
+    if (outcome.status === "failure") {
+      const failure = describedTransportFailure(outcome.failure, {
+        secrets,
+      });
+      const terminal = classifyTerminalProviderFailure(outcome.failure);
+      if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);
+      throw failure;
+    }
+    const response = outcome.response;
+    // The conversation can move to another provider, so mask before replay.
+    return {
+      ...response,
+      toolCalls: response.toolCalls.map((call) => ({
+        ...call,
+        id: maskKnownSecrets(call.id, secrets),
+        function: {
+          name: maskKnownSecrets(call.function.name, secrets),
+          arguments: maskKnownSecrets(call.function.arguments, secrets),
+        },
+      })),
+    };
+  };
 }
 
 /** #1145: the probe is threaded through `HarnessDeps` as an additive

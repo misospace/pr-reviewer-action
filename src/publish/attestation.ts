@@ -197,8 +197,10 @@ export interface ReviewAttestationSignals {
    * review surface carry verdict-bearing events). */
   publication?: {
     status: "published" | "superseded" | "failed";
-    /** `fellBack` marks the body-only plain-review fallback (#1249): the
-     * event landed without a `commit_id`, so it binds no head. */
+    /** `fellBack` marks a landing WITHOUT a verified commit binding (the
+     * #1249 disclosed body-only fallback): the event binds no head. A
+     * commit-bound landing — including a body-only retry on a seam that
+     * verifiably binds — never sets it. */
     native?: { event: string; submitted: boolean; fellBack?: boolean };
   };
 }

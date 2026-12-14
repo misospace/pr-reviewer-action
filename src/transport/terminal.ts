@@ -17,9 +17,11 @@ import type { TransportFailure } from "./http.js";
  * recognized permanent conditions, not the only latency guard.
  *
  * Shape of the rule, deliberately narrow and evidence-gated:
- * - only an `http_status` failure carries provider evidence; network,
- *   connect/request-timeout and oversize failures have no body and can never
- *   match (they always return null);
+ * - only an `http_status` or `provider_in_band_error` failure carries
+ *   provider evidence (the former's error body, the latter's in-band error
+ *   envelope); network, connect/request-timeout, cancellation and oversize
+ *   failures have no provider body and can never match (they always return
+ *   null);
  * - the scan is bounded to the first 64 KiB of the body;
  * - a decision is either an EXACT structured token from a small allowlist of
  *   key paths (any status), or an allowlisted literal PHRASE in a provider
@@ -341,7 +343,10 @@ function terminal(reason: TerminalProviderReason, signature: string, failure: Tr
  * transient.
  */
 export function classifyTerminalProviderFailure(failure: TransportFailure): TerminalProviderFailure | null {
-  if (failure.kind !== "http_status") return null;
+  // An in-band provider error carries the SAME provider evidence as an
+  // http_status failure — the provider's own error envelope on a successful
+  // wire — so the ONE grammar below classifies both identically.
+  if (failure.kind !== "http_status" && failure.kind !== "provider_in_band_error") return null;
   const body = failure.body;
   if (body === undefined || body === "") return null;
 
@@ -366,10 +371,13 @@ export function classifyTerminalProviderFailure(failure: TransportFailure): Term
   // (an upstream error surfaced through a passthrough, or a validation error
   // that quotes the caller's payload) — so PR-controlled text could otherwise
   // flip a deterministic failover decision and cancel a retry budget that
-  // exists precisely for 5xx (#1006). Structured exact-token evidence above is
-  // unaffected: a provider must CONSTRUCT `insufficient_quota` to send it,
-  // and PR content cannot. For a non-JSON body the phrase is matched against
-  // the bounded body text itself.
+  // exists precisely for 5xx (#1006). An in-band failure carries no HTTP
+  // error status at all (the wire succeeded; the BODY declared the error),
+  // so it takes the same phrase treatment as the 4xx channel — its envelope
+  // is provider-constructed, and the transient veto still guards it.
+  // Structured exact-token evidence above is unaffected: a provider must
+  // CONSTRUCT `insufficient_quota` to send it, and PR content cannot. For a
+  // non-JSON body the phrase is matched against the bounded body text itself.
   const status = failure.status;
   if (status !== undefined && status >= 500) return null;
   const texts: string[] = [];

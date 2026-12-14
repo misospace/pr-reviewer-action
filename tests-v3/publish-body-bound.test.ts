@@ -8,6 +8,7 @@ import {
   publishReview,
   renderFindingsSummary,
 } from "../src/publish/publish.js";
+import { computeFinalDisposition } from "../src/disposition/final.js";
 import { REVIEW_HANDOFF_ANCHOR } from "../src/publish/handoff.js";
 import type {
   NativeReviewRequest,
@@ -31,6 +32,12 @@ const OMITTED_NOTE = "_The review prose did not fit the forge's comment ceiling 
 class MockPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
+  /** #1941: models a GitHub-shaped seam that projects review bodies and an
+   * authenticated login, so a failed first write reconciles through the
+   * landed-write probe (proven absence) instead of deferring. */
+  readonly reviewListingProjectsBodies = true;
+  async authenticatedIdentity(): Promise<string | null> { return "bot"; }
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   reviews: PublishReviewRef[] = [];
@@ -72,7 +79,7 @@ class MockPublishApi implements PublishPlatformApi {
 function publishInput(overrides: Partial<Parameters<typeof publishReview>[0]> = {}): Parameters<typeof publishReview>[0] {
   return {
     mode: "comment", reviewMarkdown: "Safe.", verdict: "approve", analysisEngine: "m",
-    baseSha: "base-1", headSha: HEAD, prNumber: "7", commentMarker: MARKER,
+    baseSha: "base-1", headSha: HEAD, prNumber: "7", commentMarker: MARKER, reviewId: "0123456789abcdef",
     requiredChecks: "complete", reviewRoute: "primary", escalationReason: "", cacheHitRatio: "-",
     inlineFindings: false, inlineFindingsMax: 10, findings: [], cleanupPreviousNativeReviews: "false",
     allowApprove: false, approveForks: false, isForkPr: false, upstreamLinkMode: "inert",
@@ -86,6 +93,18 @@ function publishInput(overrides: Partial<Parameters<typeof publishReview>[0]> = 
 }
 
 const codepoints = (value: string): number => [...value].length;
+
+/** The recorded disposition the engine writes for a grounded blocking run
+ * (an open major finding) — post-Signoff that record is the publisher's
+ * native-event source for `review_verdict`. */
+function recordedRequestChangesDisposition() {
+  return computeFinalDisposition({
+    reviewProduced: true, validVerdict: true, verdict: "request_changes", degraded: false,
+    exactHead: true, publicationHeadBound: true, blockingFindingOpen: true,
+    evidenceProviderBlocker: false, provenUnmetRequirement: false, verdictBearing: true,
+    approvalScopeAllowed: true, evidence: [],
+  });
+}
 
 test("#1554: a fitting body is byte-identical to the unguarded build, with and without a tail block", () => {
   const options = {
@@ -409,6 +428,7 @@ test("#1554: fallback body is byte-identical to the old primary + findings-summa
     mode: "review_verdict",
     verdict: "request_changes",
     findings,
+    finalDisposition: recordedRequestChangesDisposition(),
   }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.equal(api.submitted.length, 2);
@@ -459,6 +479,7 @@ test("#1554: the rebuilt fallback body stays under the ceiling when the review p
     verdict: "request_changes",
     findings,
     reviewMarkdown: "審査".repeat(80_000),
+    finalDisposition: recordedRequestChangesDisposition(),
   }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.equal(api.submitted.length, 2);

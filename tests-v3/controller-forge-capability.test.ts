@@ -1124,9 +1124,9 @@ test("#1926: the verdict route delivers inline anchors from the persisted projec
   assert.equal(anchored!.line, 3, "the inline comment is anchored at the finding's line");
 });
 
-test("#1941: the durable record discloses an unbound landing instead of a clean publication", async (t) => {
+test("#1941: the durable record publishes the commit-bound retry without an unbound disclosure", async (t) => {
   let reviewPosts = 0;
-  const { fetchImpl } = makeGitHubFetch((call) => {
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
     const identity = publisherIdentity(call);
     if (identity !== null) return identity;
     if (call.url.includes("/reviews") && call.method === "GET") return { status: 200, body: [] };
@@ -1156,7 +1156,11 @@ test("#1941: the durable record discloses an unbound landing instead of a clean 
   assert.equal((await publisher.publish(publishingJobRecord(jobId))).kind, "published");
   const publication = await store.getPublication(jobId);
   assert.equal(publication!.publicationId, "github-review:778");
-  assert.match(publication!.lastError, /landed unbound \(body-only fallback\); head binding unconfirmed/);
+  assert.equal(publication!.lastError, "", "a bound retry leaves no publication error");
+  const writes = REVIEW_WRITES(calls);
+  assert.equal(writes.length, 2, "one rejected bound attempt, one landed bound retry");
+  const retry = JSON.parse(writes[1]!.body!) as Record<string, unknown>;
+  assert.equal(retry.commit_id, GITHUB_HEAD_SHA, "the retry dropped the inline comments, never the head binding");
 });
 
 test("#1926: a request without the mode field keeps the sticky path", async (t) => {
@@ -1220,6 +1224,21 @@ function landedHandoffBody(reviewId = "abcd1234", headSha = GITHUB_HEAD_SHA): st
 const REVIEW_WRITES = (calls: readonly GitHubCall[]) =>
   calls.filter((call) => call.method === "POST" && call.url.includes("/reviews"));
 
+test("a stored scalar approval requires a fresh review before native publication", async () => {
+  const { fetchImpl, calls } = makeGitHubFetch(() => ({ status: 200, body: prBody }));
+  const composed = githubCompose(fetchImpl);
+  for (const retry of [false, true]) {
+    await assert.rejects(composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire({ final_disposition: undefined }),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry,
+    }), /a fresh review must record an authoritative disposition/);
+  }
+  assert.equal(REVIEW_WRITES(calls).length, 0);
+  assert.equal(calls.filter((call) => call.url.includes("/reviews")).length, 0);
+});
+
 test("#1926: an ambiguous retry adopts the already-landed review instead of duplicating", async () => {
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
     const identity = publisherIdentity(call);
@@ -1229,7 +1248,7 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
         status: 200,
         // #1941: the landed review carries the forge-reported commit binding,
         // so the retry adopts it as a HEAD-BOUND verdict (no disclosure).
-        body: [{ id: 321, body: landedHandoffBody(), commit_id: GITHUB_HEAD_SHA, user: { login: GITHUB_PUBLISHER_LOGIN } }],
+        body: [{ id: 321, body: landedHandoffBody(), commit_id: GITHUB_HEAD_SHA, state: "APPROVED", user: { login: GITHUB_PUBLISHER_LOGIN } }],
       };
     }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
@@ -1255,11 +1274,12 @@ test("#1926: an ambiguous retry adopts the already-landed review instead of dupl
   );
 });
 
-test("#1941: a retry that adopts an UNBOUND landing discloses it instead of claiming a head-bound verdict", async () => {
-  // The #1249 body-only fallback lands WITHOUT a commit_id. If that write's
-  // response was lost, the retry probe adopts the landed review — but the
-  // receipt MUST carry `nativeUnbound`, or the durable record would read a
-  // body-only landing as a clean head-bound native verdict.
+test("#1941: a retry that finds an UNBOUND verdict landing settles terminally — never a receipt", async () => {
+  // A verdict row landed WITHOUT a commit binding. The write exists and
+  // cannot be re-attempted or re-bound after the fact, so the pass throws the
+  // typed terminal error (the durable publisher settles the record refused
+  // with disclosure) — it never records an unbound verdict as published and
+  // never resubmits over a write that is already there.
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
     const identity = publisherIdentity(call);
     if (identity !== null) return identity;
@@ -1273,14 +1293,61 @@ test("#1941: a retry that adopts an UNBOUND landing discloses it instead of clai
     return { status: 201, body: { id: 559 } };
   });
   const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: true,
+    }),
+    UnreconcilableVerdictPublication,
+  );
+  assert.equal(REVIEW_WRITES(calls).length, 0, "the landed write was never duplicated");
+});
+
+test("#1941: an UNBOUND advisory COMMENT landing is adopted with the disclosure", async () => {
+  // The advisory COMMENT event carries no merge authority, so a landing the
+  // listing cannot attest as commit-bound is still adopted — disclosed on the
+  // receipt, never silently head-bound, and never resubmitted.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [{ id: 326, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: { id: 561 } };
+  });
+  const composed = githubCompose(fetchImpl);
   const published = await composed.capability.publish({
     job: githubJob(),
-    resultPayload: verdictEnvelopeWire(),
+    resultPayload: verdictEnvelopeWire({
+      review: { verdict: "approve", review_markdown: "Looks fine.\n", findings: [] },
+      final_disposition: {
+        kind: "incomplete",
+        reason: "material_unknown",
+        nativeEvent: "COMMENT",
+        blockerProven: false,
+        approvalCertified: false,
+        materialUnknowns: [{
+          code: "unverified_blocking_claim",
+          ruledBy: "deterministic",
+          materiality: "material",
+          subject: "model-verdict",
+        }],
+        advisoryDiagnostics: [],
+        recommendation: "rec",
+        statement: "stmt",
+      },
+    }),
     resultHeadSha: GITHUB_HEAD_SHA,
     retry: true,
   });
-  assert.equal(published.publicationId, "github-review:324");
-  assert.equal(published.nativeUnbound, true, "an unbound adoption rides the disclosure");
+  assert.equal(published.publicationId, "github-review:326");
+  assert.equal(published.nativeUnbound, true, "the advisory unbound landing rides the receipt disclosure");
   assert.equal(REVIEW_WRITES(calls).length, 0, "the adopted landing was not duplicated");
 });
 
@@ -1338,7 +1405,7 @@ test("#1941: an ambiguous FIRST attempt whose write landed is reconciled before 
     if (call.url.includes("/reviews") && call.method === "GET") {
       return {
         status: 200,
-        body: [{ id: 330, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+        body: [{ id: 330, body: landedHandoffBody(), commit_id: GITHUB_HEAD_SHA, state: "APPROVED", user: { login: GITHUB_PUBLISHER_LOGIN } }],
       };
     }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
@@ -1598,12 +1665,12 @@ test("#1941: incomplete and unavailable dispositions never produce an APPROVE ev
   }
 });
 
-test("#1941: a body-only fallback landing is disclosed as unbound, not recorded head-bound", async () => {
+test("#1941: a body-only retry keeps the commit binding and lands clean, not disclosed unbound", async () => {
   // The commit-bound POST is rejected outright (422), the probe proves
-  // absence (complete listing, authenticated identity), and the body-only
-  // fallback lands. The Action path demotes exactly this landing in its
-  // attestation (#1249/#1580); the controller route discloses it on the
-  // receipt instead of silently recording a head-bound native verdict.
+  // absence (complete listing, authenticated identity), and the retry lands.
+  // The retry drops the INLINE COMMENTS, never `commit_id` — so the receipt
+  // is a clean head-bound verdict: the unbound disclosure is reserved for
+  // landings the forge genuinely cannot attest.
   const { fetchImpl, calls } = makeGitHubFetch((call) => {
     const identity = publisherIdentity(call);
     if (identity !== null) return identity;
@@ -1624,12 +1691,12 @@ test("#1941: a body-only fallback landing is disclosed as unbound, not recorded 
     retry: false,
   });
   assert.equal(published.publicationId, "github-review:777");
-  assert.equal(published.nativeUnbound, true, "the unbound landing rides the receipt to the durable publisher");
+  assert.equal(published.nativeUnbound, undefined, "the retry kept the binding, so nothing is disclosed");
   const writes = REVIEW_WRITES(calls);
-  assert.equal(writes.length, 2, "one rejected bound attempt, one landed fallback");
+  assert.equal(writes.length, 2, "one rejected bound attempt, one landed bound retry");
   const fallback = JSON.parse(writes[1]!.body!) as Record<string, unknown>;
   assert.equal(fallback.event, "APPROVE");
-  assert.ok(!("commit_id" in fallback), "the disclosed landing is the body-only fallback");
+  assert.equal(fallback.commit_id, GITHUB_HEAD_SHA, "the retry retains the reviewed commit binding");
 });
 
 test("#1941: a success whose response carried no id names the landed review through the probe", async () => {
@@ -1642,7 +1709,7 @@ test("#1941: a success whose response carried no id names the landed review thro
     if (call.url.includes("/reviews") && call.method === "GET") {
       return {
         status: 200,
-        body: [{ id: 450, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+        body: [{ id: 450, body: landedHandoffBody(), commit_id: GITHUB_HEAD_SHA, state: "APPROVED", user: { login: GITHUB_PUBLISHER_LOGIN } }],
       };
     }
     if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
@@ -1656,7 +1723,37 @@ test("#1941: a success whose response carried no id names the landed review thro
     retry: false,
   });
   assert.equal(published.publicationId, "github-review:450");
+  assert.equal(published.nativeUnbound, undefined, "the confirmed row is commit-bound");
   assert.equal(REVIEW_WRITES(calls).length, 1, "the write was never re-submitted to fish for an id");
+});
+
+test("#1941: a no-id confirmation that finds the verdict UNBOUND settles terminally — never a receipt", async () => {
+  // Same lost-id response, but the listing projects no commit binding: an
+  // authoritative verdict this record cannot attest to the reviewed head is
+  // terminal with disclosure, not a published receipt and not a resubmit.
+  const { fetchImpl, calls } = makeGitHubFetch((call) => {
+    const identity = publisherIdentity(call);
+    if (identity !== null) return identity;
+    if (call.url.includes("/reviews") && call.method === "GET") {
+      return {
+        status: 200,
+        body: [{ id: 452, body: landedHandoffBody(), user: { login: GITHUB_PUBLISHER_LOGIN } }],
+      };
+    }
+    if (call.url.includes("/pulls/") && call.method === "GET") return { status: 200, body: prBody };
+    return { status: 201, body: {} };
+  });
+  const composed = githubCompose(fetchImpl);
+  await assert.rejects(
+    composed.capability.publish({
+      job: githubJob(),
+      resultPayload: verdictEnvelopeWire(),
+      resultHeadSha: GITHUB_HEAD_SHA,
+      retry: false,
+    }),
+    UnreconcilableVerdictPublication,
+  );
+  assert.equal(REVIEW_WRITES(calls).length, 1, "the accepted write was never duplicated");
 });
 
 test("#1941: an id the confirmation probe cannot name defers — no unlocatable id is ever recorded", async () => {
@@ -1766,7 +1863,7 @@ test("#1941: the Forgejo retry probe adopts its own landed review via the /user 
     if (url.pathname === "/api/v1/repos/acme/widgets/pulls/7") return Response.json(forgejoPrBody);
     if (url.pathname.endsWith("/reviews") && method === "GET") {
       return Response.json([
-        { id: 810, body: landedHandoffBody(), user: { login: "review-bot" }, state: "COMMENT" },
+        { id: 810, body: landedHandoffBody(), commit_id: FORGEJO_HEAD_SHA, user: { login: "review-bot" }, state: "APPROVED" },
       ]);
     }
     if (method !== "GET") writes.push(`${method} ${url.pathname}`);

@@ -318,6 +318,7 @@ function mockPlatform(pr: Record<string, unknown>, pinned?: PinnedActionFixture)
 class MinimalPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   submitted: NativeReviewRequest[] = [];
   comments: string[] = [];
   constructor(private readonly head: string) {}

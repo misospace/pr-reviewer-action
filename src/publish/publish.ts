@@ -22,10 +22,10 @@ import {
 } from "./inline-findings.js";
 import { redactText } from "../context/redact.js";
 import { escapeCodeSpan } from "../context/fence.js";
-import { buildReviewHandoff, parseReviewHandoffBlock, renderReviewHandoffBlock } from "./handoff.js";
+import { buildReviewHandoff, handoffMatchesHead, parseReviewHandoffBlock, renderReviewHandoffBlock } from "./handoff.js";
 import { probePublishedNativeReview } from "./native-write-probe.js";
-import { computeReviewDisposition, normalizePublishedRecommendation } from "./disposition.js";
-import { MATERIAL_CODE_CLAUSES, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
+import { normalizePublishedRecommendation } from "./disposition.js";
+import { MATERIAL_CODE_CLAUSES, parseFinalDisposition, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
 import { buildReviewObligations, renderReviewObligationsBlock, REVIEW_OBLIGATIONS_MAX_BYTES, type ReviewObligationsInput } from "./obligations.js";
 import { stripRevealedCapNoteTails } from "../confidence/result.js";
 import type { ConfidenceTelemetry } from "../confidence/telemetry.js";
@@ -36,7 +36,7 @@ import { deriveOutcomeEvents, type PriorFindingObservation } from "../outcomes/r
 import { aggregateOutcomeEvents } from "../outcomes/report.js";
 import { resolveSupersededThreads, cleanupManagedReviews, resolveCleanupFlag, retireManagedInlineComments, resolvePublishTrustedOwner, selectManagedReviews, hideSupersededManagedReviews, type CleanupLog } from "./cleanup.js";
 import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
-import { strictReviewResult, hasBlockingOpenFinding } from "../enforcement/verdict-policy.js";
+import { strictReviewResult } from "../enforcement/verdict-policy.js";
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
 import { isUnusableExecutionStopReason, renderCoverageGapLines, type PartialCoverage } from "../tools/coverage.js";
@@ -159,16 +159,9 @@ export interface PublishInput {
   /** #1656: the run's authoritative final disposition (the engine's ONE
    * post-validation object). When present, the published recommendation,
    * the native review event and the withheld-approval notices are derived
-   * from it and from nothing else. Absent (a legacy run directory or a
-   * direct publish invocation) keeps the pre-#1656 scalar derivation
-   * byte-for-byte. */
+   * from it. Native verdict modes require this record. */
   finalDisposition?: FinalDisposition;
-  /** #1656 audit round 2: a run DIRECTORY was involved but its serialized
-   * disposition record was missing, malformed or incoherent — publication
-   * fails closed to an unavailable abstention instead of re-deriving an
-   * approval from the legacy scalars. Only a caller with NO run-directory
-   * provenance (a direct publish invocation) may use the legacy
-   * derivation. */
+  /** The persisted record was missing, malformed, or incoherent. */
   finalDispositionRefused?: boolean;
   /** Forgejo inline-comment position backend. */
   forgejoPositions: boolean;
@@ -257,10 +250,14 @@ export interface PublishResult {
    * comments and inline-findings COMMENT reviews carry no verdict). This is
    * the record the trusted-review attestation consumes: an advisory
    * publication and a native approval must be distinguishable without
-   * parsing human-readable messages. `fellBack` marks the body-only
-   * plain-review fallback (#1249): the event landed, but no longer bound to
-   * a commit_id, so head binding rests on the pre-submission exact-head
-   * guard plus the consumer's own head comparison. */
+   * parsing human-readable messages. `fellBack` marks an event that landed
+   * WITHOUT a verified commit binding: an authoritative verdict whose
+   * reconciliation found the write unbound (recorded alongside
+   * `submitted: false` — it is never an authoritative success), or an
+   * advisory landing on a seam that cannot verify the binding. An
+   * authoritative submission can only be ATTEMPTED on a seam that declares
+   * binding support, so a `submitted: true` record without the flag landed
+   * bound to the reviewed commit. */
   native?: { event: NativeReviewEvent; submitted: boolean; fellBack?: true };
   /** #1926: the forge-assigned id of the native review this publication
    * created (verdict submission or inline-findings review), when the forge
@@ -1813,8 +1810,9 @@ export function evaluateApprovalGuardrails(options: {
 /**
  * Submit the native review bound to the reviewed commit, attaching inline
  * comments when present. If the platform rejects the JSON payload (e.g. an
- * anchor raced a new push), fall back to the body-only review so publishing
- * never breaks because of inline findings or commit binding. #1581: a
+ * anchor raced a new push), retry body-only so inline findings cannot break
+ * publication — while the exact-head invariant below keeps the verdict's
+ * commit binding. #1581: a
  * rejected payload and a thrown transport/API failure are the same failed
  * submission — both produce a result record (with `fellBack` and the error),
  * so the caller's event-aware failure handling never sees a raw throw. #1249: the
@@ -1824,11 +1822,30 @@ export function evaluateApprovalGuardrails(options: {
  * The caller supplies the compensated body only when the findings are not
  * already in `body` (strict renders them itself), so no policy duplicates the
  * findings table; the summary is the same bounded renderer the body uses
- * (at most 50 rows, capped messages). #1941: a failed first submission is
- * AMBIGUOUS, not a proven non-write — when the submitted body names this
- * publication (its parsed handoff), the shared landed-write probe reconciles
- * before any second write: adopted on `landed`, the fallback runs only on
- * PROVEN `absent`, and `unknown` defers the attempt without resubmitting.
+ * (at most 50 rows, capped messages).
+ *
+ * Submission contract (exact-head invariant): every submission is refused
+ * BEFORE any native side effect unless it can land bound to the reviewed
+ * commit. An authoritative event (APPROVE / REQUEST_CHANGES) requires a
+ * non-empty `commitId` AND the seam to DECLARE binding support
+ * (`commitBindingSupported: true`) — an undeclared capability is not
+ * authority, it is uncertainty, and uncertainty may not certify or block.
+ * A declared-unsupported seam (GitLab: endpoints drop `commit_id`, listings
+ * cannot project it) is refused the same way. `inlineDropped` records that
+ * the requested inline comments were never part of an accepted write.
+ * A retry of a PROVEN-absent first write re-checks the current head through
+ * the existing head API immediately before writing (a race between the
+ * boundary re-check and the retry must not land a stale verdict either) and
+ * ALWAYS retains `commit_id` — the inline comments may be dropped, the head
+ * binding never is. An ambiguous first write reconciles through the shared
+ * landed-write probe (#1941) BEFORE any second write: adopted on bound
+ * `landed`; an authoritative landing found UNBOUND is disclosed
+ * (`fellBack: true`) as a landed-but-unbound write and is NEVER an
+ * authoritative success — the reconciling publisher settles it terminally,
+ * never resubmits; `unknown` defers the attempt. Advisory COMMENT events keep
+ * the historical disclosed behavior (#1249): they bind nothing, so an
+ * unverifiable landing is disclosed through `fellBack`, never silently
+ * claimed bound.
  */
 export async function submitNativeReview(
   api: PublishPlatformApi,
@@ -1842,11 +1859,39 @@ export async function submitNativeReview(
     commitId: string;
     comments: NativeReviewComment[];
   },
-): Promise<{ ok: boolean; inlineCount: number; fellBack: boolean; error?: string; reviewId?: number | string }> {
+): Promise<{ ok: boolean; inlineCount: number; fellBack: boolean; inlineDropped: boolean; error?: string; reviewId?: number | string }> {
   if (options.event !== "APPROVE" && options.event !== "REQUEST_CHANGES" && options.event !== "COMMENT") {
-    return { ok: false, inlineCount: 0, fellBack: false, error: `Unsupported native review event: ${options.event}` };
+    return { ok: false, inlineCount: 0, fellBack: false, inlineDropped: false, error: `Unsupported native review event: ${options.event}` };
   }
   const inlineCount = options.comments.length;
+  // Authoritative = the event carries merge authority (an approval or a
+  // blocking request). A COMMENT is the abstention/advisory event: it can
+  // certify nothing, so it keeps the disclosed-advisory path instead of the
+  // refuse-before-write gate.
+  const authoritative = options.event !== "COMMENT";
+  // Exact-head invariant, checked BEFORE any native side effect: an
+  // authoritative verdict must name the reviewed commit and land on a seam
+  // that DECLARES it binds (and reports) that binding. Silently dropping the
+  // binding — or trusting an undeclared one — is how an APPROVE lands
+  // attributable to no commit the run ever reviewed.
+  if (authoritative && options.commitId === "") {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: false,
+      error: `refusing to submit the authoritative native verdict (${options.event}) without the reviewed commit id; nothing was written`,
+    };
+  }
+  if (authoritative && api.commitBindingSupported !== true) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: false,
+      error: `the ${api.platform} publish seam ${api.commitBindingSupported === false ? "declares it cannot bind" : "does not declare it can bind"} a native review event to an exact commit; refusing the authoritative verdict (${options.event}) before any native write`,
+    };
+  }
   const request: NativeReviewRequest = {
     body: options.body,
     event: options.event,
@@ -1859,19 +1904,19 @@ export async function submitNativeReview(
   }
   // #1581: a createReview that THROWS is a failed submission exactly like an
   // `ok: false` return (the #1518 pattern at the inline-findings site). The
-  // record-based flow below — the body-only fallback retry, the `fellBack`
-  // flag, and the caller's event-aware failure reporting — must run for it
-  // too; letting the throw escape into publishReview's outer catch would
-  // skip the fallback attempt and lose the attempted-event context.
+  // record-based flow below — the body-only retry and the caller's
+  // event-aware failure reporting — must run for it too; letting the throw
+  // escape into publishReview's outer catch would skip the retry attempt and
+  // lose the attempted-event context.
   // #1941: "failed submission" is what the CLIENT knows — every platform
   // seam turns a transport error into `ok:false`, so a lost response can
   // hide an ALREADY-ACCEPTED review, and a second write would publish the
   // verdict twice. When the submitted body names this publication (its
   // parsed handoff), reconcile through the ambiguous-write probe BEFORE any
-  // second write: a landed review is adopted, the body-only fallback runs
-  // only on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and
-  // the caller's bounded retry policy (the controller's own landed-write
-  // probe on the next pass) settles it.
+  // second write: a bound landing is adopted, the body-only retry runs only
+  // on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and the
+  // caller's bounded retry policy (the controller's own landed-write probe
+  // on the next pass) settles it.
   let created: { ok: boolean; error?: string; reviewId?: number | string };
   try {
     created = await api.createReview(request);
@@ -1879,46 +1924,113 @@ export async function submitNativeReview(
     created = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
   if (created.ok) {
-    return { ok: true, inlineCount, fellBack: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
+    return { ok: true, inlineCount, fellBack: false, inlineDropped: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
   }
   const submittedHandoff = parseReviewHandoffBlock(options.body);
-  if (submittedHandoff !== null) {
-    const requestedCommit = options.commitId !== "" ? options.commitId : submittedHandoff.head_sha;
-    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit);
+  const requestedCommit = options.commitId || submittedHandoff?.head_sha || "";
+  if (submittedHandoff === null || !handoffMatchesHead(submittedHandoff, requestedCommit)) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: true,
+      error: `${created.error ?? "native review submission failed"}; second attempt deferred: the submitted review has no usable publication identity`,
+    };
+  }
+  {
+    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit, options.event);
     if (probe.kind === "landed") {
       // #1941 review: the adopted review's forge-reported commit binding is
-      // the evidence. A landing without it (the #1249 body-only fallback) is
-      // disclosed through `fellBack`, the ONE flag the attestation and the
-      // durable record consume — never silently read as a bound submission.
-      return {
-        ok: true,
-        inlineCount,
-        fellBack: options.commitId !== "" && !probe.headBound,
-        reviewId: probe.review.id,
-      };
+      // the evidence. A BOUND adoption is the original accepted write (its
+      // comments may be on the forge with only the response lost). An
+      // UNBOUND adoption is a write that landed without the binding — for an
+      // authoritative event that is disclosed as `fellBack` and is NOT a
+      // success: the verdict is not treated as submitted, and nothing
+      // resubmits over a write that demonstrably exists (the reconciling
+      // publisher settles it terminally). An advisory unbound landing keeps
+      // the historical disclosed-success (#1249) — it binds nothing.
+      if (probe.headBound) {
+        return { ok: true, inlineCount, fellBack: false, inlineDropped: false, reviewId: probe.review.id };
+      }
+      if (authoritative) {
+        return {
+          ok: false,
+          inlineCount,
+          fellBack: true,
+          inlineDropped: true,
+          reviewId: probe.review.id,
+          error: `${created.error ?? "native review submission failed"}; reconciliation found a write that landed WITHOUT a commit binding to ${requestedCommit} — disclosed unbound, never treated as an authoritative submission`,
+        };
+      }
+      return { ok: true, inlineCount, fellBack: true, inlineDropped: true, reviewId: probe.review.id };
     }
     if (probe.kind === "unknown") {
       return {
         ok: false,
         inlineCount,
         fellBack: false,
+        inlineDropped: true,
         error: `${created.error ?? "native review submission failed"}; second attempt deferred: ${probe.reason}`,
       };
     }
   }
+  // Proven absent: ONE retry, gated on a
+  // fresh head read through the existing head API — the #451 boundary
+  // re-check ran before the first write, and a push that landed since then
+  // must not meet a second write. An unreadable head fails closed like a
+  // superseded one. The retry ALWAYS retains `commit_id`; the inline
+  // findings are what it drops, never the head binding.
+  let freshHead: string | null;
+  try {
+    freshHead = await api.getHeadSha();
+  } catch {
+    freshHead = null;
+  }
+  if (freshHead === null) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: true,
+      error: `${created.error ?? "native review submission failed"}; retry refused: the current head could not be re-read before the second write`,
+    };
+  }
+  if (freshHead !== requestedCommit) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: true,
+      error: `${created.error ?? "native review submission failed"}; retry refused: a newer push superseded ${requestedCommit}`,
+    };
+  }
+  const retry: NativeReviewRequest = { body: options.fallbackBody ?? options.body, event: options.event };
+  if (options.commitId !== "") {
+    retry.commit_id = options.commitId;
+  }
   let plain: { ok: boolean; error?: string; reviewId?: number | string };
   try {
-    plain = await api.createReview({ body: options.fallbackBody ?? options.body, event: options.event });
+    plain = await api.createReview(retry);
   } catch (error) {
     plain = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
   if (plain.ok) {
-    return { ok: true, inlineCount, fellBack: true, ...(plain.reviewId !== undefined ? { reviewId: plain.reviewId } : {}) };
+    // The retry carried the commit whenever one was requested; its landing
+    // is head-bound when the seam DECLARES binding, and disclosed unbound
+    // when the capability is unknown or declared absent (an advisory
+    // landing on such a seam cannot claim a binding it cannot verify).
+    return {
+      ok: true,
+      inlineCount,
+      fellBack: options.commitId === "" || api.commitBindingSupported !== true,
+      inlineDropped: true,
+      ...(plain.reviewId !== undefined ? { reviewId: plain.reviewId } : {}),
+    };
   }
   const error = plain.error ?? created.error;
   return error === undefined
-    ? { ok: false, inlineCount, fellBack: true }
-    : { ok: false, inlineCount, fellBack: true, error };
+    ? { ok: false, inlineCount, fellBack: false, inlineDropped: true }
+    : { ok: false, inlineCount, fellBack: false, inlineDropped: true, error };
 }
 
 /** The approval-failure guidance the v2 publish step prints verbatim. */
@@ -1946,6 +2058,15 @@ export async function publishReview(
   },
 ): Promise<PublishResult> {
   const messages: string[] = [];
+  const recordedDisposition = parseFinalDisposition(input.finalDisposition);
+  if (isNativeVerdictMode(input.mode) && recordedDisposition === null) {
+    return { status: "failed", messages, error: "Native verdict publication requires a fresh review with a recorded disposition." };
+  }
+  const disposition = recordedDisposition ?? unreadableFinalDisposition();
+  if (isNativeVerdictMode(input.mode) && disposition.nativeEvent === "APPROVE"
+    && (input.mode !== "review_verdict" || (input.isForkPr !== false && !input.approveForks))) {
+    return { status: "failed", messages, error: "The recorded approval conflicts with the current publication mode or fork policy. Run a fresh review." };
+  }
   // #588: the platform's native pull-review surface, read ONCE for the whole
   // publication. An ABSENT capability (an untyped caller, an `as unknown as`
   // cast) keeps the historical behavior — the platform is assumed to have a
@@ -2074,69 +2195,12 @@ export async function publishReview(
     }
   }
 
-  // The marker's review_result. Under verdict_policy=strict (#811) it
-  // distinguishes the non-blocking states (clean / findings / partial) from
-  // issues, from the same still-open findings and coverage the strict
-  // mapping decided the verdict on; a #810 tool-loop coverage gap is also
-  // `partial`. Every other policy keeps the binary clean/issues consumers
-  // rely on; the unchanged-diff carry-forward reads this field
-  // (findings/partial carry an approve).
   const strict = input.verdictPolicy === "strict";
   const incompleteReason = resolveIncompleteReason(input);
-  // #1656: the authoritative disposition. A run that computed one (every
-  // run of this action version writes `final-disposition.json` and passes
-  // the object) consumes it directly — the recommendation, the native event
-  // and the withheld-approval notices below all read from it and from
-  // nothing else. A caller without one (a legacy run directory, or a direct
-  // publish invocation) keeps the #1596 scalar derivation, byte-compatible
-  // with the pre-#1656 publish behavior.
-  // #1656 audit round 2: resolution order — (1) the explicit authoritative
-  // object; (2) a REFUSED record (run dir present, artifact missing/
-  // malformed/incoherent) → the canonical unavailable abstention, never a
-  // legacy approval; (3) the legacy scalar derivation, only for callers
-  // with no run-directory provenance.
-  // The objective scope guardrails are a pure function of the publish input;
-  // they are computed once here and read by BOTH disposition paths — the
-  // legacy scalar derivation's certification check below and the withheld-
-  // approval notices further down. They no longer choose the event.
-  const guardrails = evaluateApprovalGuardrails({
-    verdict: input.verdict,
-    approveForks: input.approveForks,
-    isForkPr: input.isForkPr,
-    ...(input.derivedObligationState !== undefined ? { derivedObligationState: input.derivedObligationState } : {}),
-    ...(input.requiredEvidenceState !== undefined ? { requiredEvidenceState: input.requiredEvidenceState } : {}),
+  const reviewResult = reviewResultFromDisposition(disposition, {
+    strict,
+    openFindings: Array.isArray(input.findings) ? input.findings.length : 0,
   });
-  const disposition = input.finalDisposition ?? (input.finalDispositionRefused === true
-    ? unreadableFinalDisposition()
-    : (() => {
-    const legacyReviewResult = markerReviewResult(input);
-    const legacyCompleteCoverage = !input.partialCoverage && !input.coverageUnknown
-      && legacyReviewResult !== "partial" && incompleteReason === "none" && input.degradedGateBypass !== true;
-    return computeReviewDisposition({
-      verdict: input.verdict,
-      validVerdict: isValidPublishVerdict(input.verdict),
-      reviewResult: legacyReviewResult,
-      coverageIncomplete: reviewCoverageIncomplete(legacyReviewResult),
-      approvalCertified: input.mode === "review_verdict" && guardrails.canApprove && legacyCompleteCoverage && input.degradedGateBypass !== true,
-      verdictBearing: isNativeVerdictMode(input.mode),
-      incompleteReason,
-      blockingFindingOpen: hasBlockingOpenFinding(input.findings),
-    });
-  })());
-  // #1656: the marker's review_result is a PROJECTION of the disposition on
-  // the authoritative path, so the marker can never disagree with it; the
-  // legacy path keeps the pre-#1656 rollup.
-  const reviewResult = input.finalDisposition !== undefined
-    ? reviewResultFromDisposition(input.finalDisposition, {
-      strict,
-      openFindings: Array.isArray(input.findings) ? input.findings.length : 0,
-    })
-    : markerReviewResult(input);
-  const validVerdict = isValidPublishVerdict(input.verdict);
-  // #1656: coverage is incomplete exactly when the disposition abstained —
-  // a material unknown withheld certification, or the review was
-  // unavailable. An advisory-only diagnostic never reads as a gap.
-  const coverageIncomplete = disposition.kind === "incomplete" || disposition.kind === "unavailable";
   // Sanitize model output first — the same pipeline for every mode. Any
   // outside-diff findings are appended as their own section: unlike inline
   // comments (which can only anchor in-diff findings), every publish mode
@@ -2193,7 +2257,6 @@ export async function publishReview(
    * surface publishes a comment; a platform without a native review surface
    * publishes a managed review record. Only the non-native wording differs —
    * the native path's bytes are unchanged. */
-  const advisoryNoun = nativeSurface.supported ? "advisory comment" : "advisory review record";
   // #1003: rendered only when triage ran; the three modes share the one
   // block so a triage answer can never differ by publish mode.
   const triageBlock = input.reviewTriage ? renderReviewTriageBlock(input.reviewTriage, input.upstreamLinkMode) : "";
@@ -2693,189 +2756,20 @@ export async function publishReview(
         }
       }
     } else {
-      // #1161: `review_verdict` and `review_blockers` both publish a native
-      // review; only `review_verdict` can ever approve.
-      if (input.mode === "review_verdict" && !validVerdict) {
-        // #1145: verdict mode must publish a verdict. A run that reaches this
-        // point without a valid final verdict is an explicit action failure —
-        // never a COMMENT disguised as a completed advisory review. The
-        // blockers-only mode keeps #1161's advisory "No review verdict"
-        // comment: that mode's published output IS a comment.
-        return {
-          status: "failed",
-          messages,
-          error: `review_verdict mode requires a final verdict of approve, request_changes, or incomplete, got "${input.verdict}" — refusing to publish a COMMENT substitute (#1145)`,
-        };
-      }
-      // #588: on a platform without a native review surface there is no
-      // native event to carry the recommendation, so the body states it —
-      // BEFORE the untrusted review text, so no model content can swallow it
-      // (a model blockquote can still LOOK similar; that exposure is the
-      // pre-existing one of every action-owned notice in this body, and the
-      // action's own marker stays the authoritative one). The verdict itself
-      // never changes: the recommendation is published as advisory text only.
-      // #1596: the advisory word is the DISPOSITION's, not the verdict's —
-      // an open blocker under a non-strict approve reads as REQUEST CHANGES
-      // here too, never as an APPROVE beside the blocking recommendation.
       const platformNotice = nativeSurface.supported
         ? ""
-        : validVerdict && (disposition.kind === "request_changes" || disposition.kind === "approve")
-          ? `\n> **Automated recommendation: ${disposition.kind === "request_changes" ? "REQUEST CHANGES" : "APPROVE"}** — advisory only: ${surfaceReason}. The review is published as a managed top-level review record; no native approval, blocking request, or inline comment was submitted.\n`
-          : `\n> **Native review verdicts are unavailable on this platform**: ${surfaceReason}. The review is published as a managed top-level review record; no native approval, blocking request, or inline comment was submitted.\n`;
-      // #1554: the withholding notices below used to be appended to the
-      // finished body; they are now decided BEFORE the build and ride it as
-      // the tail block, so the aggregate publish-boundary guard counts their
-      // bytes too and a trimmed review prose can never push a notice past
-      // the forge's comment ceiling. Exactly one notice fires, or none — the
-      // branches stay mutually exclusive exactly as the appends were, and
-      // each branch passes the same string literal the append used, so a
-      // fitting body keeps today's bytes exactly.
-      // #1596: when a proven blocker owns the disposition, this publication
-      // IS a blocking request (native event REQUEST_CHANGES, recommendation
-      // REQUEST CHANGES) — the advisory-withholding wordings below ("this
-      // review is advisory rather than a clean approval", "a clean review
-      // is published as an advisory record") would contradict it beside it.
-      // The withholding reason still rides the step messages (unchanged);
-      // only the published advisory notice is suppressed.
-      const blockingPublication = disposition.kind === "request_changes";
+        : `\n> **Native reviews are unavailable on this platform**: ${surfaceReason}. This is a managed review record; no native review was submitted.\n`;
       let withheldNotice = "";
-      if (!validVerdict) {
-        // #1161: a missing or invalid verdict is a failed run, not a clean
-        // review — it must never publish as an approval or as a blocking
-        // request, and it must not read as a successful clean review.
-        // (#1145: in `review_verdict` this run already failed above — the
-        // branch is reachable only in the blockers-only mode, whose published
-        // output is an advisory comment.)
-        withheldNotice = "\n> **No review verdict**: this run produced no valid verdict (model failure or an invalid verdict payload), so neither an approval nor a blocking request is published.\n";
-        messages.push(`Publishing advisory review for #${input.prNumber} (no valid verdict produced)`);
-      } else if (input.finalDisposition === undefined && input.finalDispositionRefused === true) {
-        // #1656 audit round 2: the disposition record was unreadable — the
-        // publication states the refusal instead of any conclusion.
-        if (!blockingPublication) {
-          withheldNotice = "\n> **Review unavailable**: the run's disposition record could not be read, so no conclusion (approval or block) is certified.\n";
+      if (disposition.kind === "unavailable") {
+        withheldNotice = "\n> **Review unavailable**: no review conclusion is certified.\n";
+      } else if (disposition.kind === "incomplete" && disposition.reason === "material_unknown") {
+        withheldNotice = `\n> **Review incomplete**: ${dispositionReasonText(disposition)} No native approval is certified.\n`;
+      } else if (disposition.kind === "incomplete" && disposition.reason === "approval_withheld") {
+        if (input.mode === "review_blockers") {
+          withheldNotice = `\n> **Advisory review (blockers-only mode)**: this mode never publishes an approval.\n`;
+        } else if (input.isForkPr !== false && !input.approveForks) {
+          withheldNotice = "\n> **Approval withheld by scope policy**: native approvals are disabled for cross-repository pull requests and pull requests of unknown origin.\n";
         }
-        messages.push(`Review unavailable for #${input.prNumber} (disposition record unreadable; no conclusion certified)`);
-      } else if (input.finalDisposition !== undefined && input.finalDisposition.kind === "unavailable" && input.finalDisposition.reason === "degraded_no_evidence") {
-        // #1656: a degraded no-evidence fallback verdict certifies nothing —
-        // the authoritative disposition reads UNAVAILABLE, so the publication
-        // states that no conclusion (approval or block) could be certified.
-        if (!blockingPublication) {
-          withheldNotice = "\n> **Review unavailable**: this run's verdict came from a degraded no-evidence fallback, so no review conclusion (approval or block) is certified.\n";
-        }
-        messages.push(`Review unavailable for #${input.prNumber} (degraded no-evidence fallback; no conclusion certified)`);
-      } else if (input.mode === "review_verdict" && input.verdict === "approve" && guardrails.scopeBlocked) {
-        // #1161: the cross-repository scope policy is the only thing that
-        // withholds an approval here (the deprecated allow_approve input
-        // no longer gates anything). A withheld approval stays advisory:
-        // a blocking REQUEST_CHANGES would invent an issue the model did
-        // not find.
-        const scope = guardrails.isForkPr === null
-          ? "the fork status of this pull request could not be determined, so it is treated as a cross-repository (fork) pull request"
-          : "this is a cross-repository (fork) pull request";
-        // #752: a review with open findings or a coverage gap must not
-        // call itself clean, even when its verdict is an approve.
-        const advisory = reviewResult === "clean"
-          ? "this clean review is advisory"
-          : "this review is advisory rather than a clean approval — the findings and coverage notes above are informational";
-        if (!blockingPublication) {
-          withheldNotice = `\n> **Approval withheld by scope policy**: ${scope} and native approvals for fork pull requests are disabled (\`approve-forks: ${input.approveForks}\`), so ${advisory}.\n`;
-        }
-        messages.push(
-          `Withholding native approval for #${input.prNumber} (cross-repository PR, approve_forks=${input.approveForks}, is_fork=${guardrails.isForkPr ?? "unknown"})`,
-        );
-      } else if (input.finalDisposition !== undefined && input.finalDisposition.kind === "incomplete" && input.finalDisposition.reason === "material_unknown" && input.mode === "review_verdict" && input.verdict === "approve") {
-        // #1656: the abstention notice names the material unknowns the
-        // disposition withheld certification for — one authority, the same
-        // reasons the recommendation line carries. An `approval_withheld`
-        // abstention (fork scope policy, advisory surface) renders the
-        // scope notice above or no notice at all — the review itself
-        // completed, so it never reads as a coverage gap.
-        const gap = dispositionReasonText(input.finalDisposition);
-        if (!blockingPublication) {
-          withheldNotice = `\n> **Approval withheld — review incomplete**: ${gap} No blocking code defect was proven; this run needs review and no native approval is certified.\n`;
-        }
-        messages.push(`Withholding native approval for #${input.prNumber} (review incomplete: ${gap})`);
-      } else if (input.finalDisposition === undefined && input.mode === "review_verdict" && input.verdict === "approve" && guardrails.derivedBlocked === true) {
-        // #1449: the derived-obligation state withholds the native approval
-        // at the publish boundary too — a native `review_verdict` approval
-        // must not be a way around the obligation contract. The withholding
-        // stays ADVISORY, exactly like the scope-policy case above: the
-        // native event becomes a COMMENT, never a blocking REQUEST_CHANGES,
-        // because an incomplete review must not invent an issue.
-        const state = input.derivedObligationState ?? "unresolved";
-        const gap = state === "unavailable"
-          ? "the derived architectural obligations could not be fully derived, so their verification coverage is unknown"
-          : "a derived architectural obligation was not discharged by this review";
-        // #752: a review with open findings or a coverage gap must not
-        // call itself clean, even when its verdict is an approve.
-        const advisory = reviewResult === "clean"
-          ? "this clean review is advisory"
-          : "this review is advisory rather than a clean approval — the findings and coverage notes above are informational";
-        if (!blockingPublication) {
-          withheldNotice = `\n> **Approval withheld by derived-obligation state**: ${gap}, so ${advisory}.\n`;
-        }
-        messages.push(
-          `Withholding native approval for #${input.prNumber} (derived obligation state: ${state})`,
-        );
-      } else if (input.finalDisposition === undefined && input.mode === "review_verdict" && input.verdict === "approve" && guardrails.requiredEvidenceBlocked === true) {
-        // #1505: unresolved required review evidence withholds the native
-        // approval at the publish boundary too — an approve verdict over
-        // evidence the review could not gather is an abstention, not a
-        // trust certificate. The withholding stays ADVISORY, exactly like
-        // the derived/scope cases above: the native event becomes a
-        // COMMENT, never a blocking REQUEST_CHANGES, because an incomplete
-        // review must not invent an issue.
-        const state = input.requiredEvidenceState ?? "unresolved";
-        const gap = state === "unavailable"
-          ? "the required-evidence state could not be read, so the review's required-evidence coverage is unknown"
-          : "required review evidence was not gathered by this review (budget, capability, or provider availability)";
-        // #752: a review with open findings or a coverage gap must not
-        // call itself clean, even when its verdict is an approve.
-        const advisory = reviewResult === "clean"
-          ? "this clean review is advisory"
-          : "this review is advisory rather than a clean approval — the findings and coverage notes above are informational";
-        if (!blockingPublication) {
-          withheldNotice = `\n> **Approval withheld by required-evidence state**: ${gap}, so ${advisory}.\n`;
-        }
-        messages.push(
-          `Withholding native approval for #${input.prNumber} (required-evidence state: ${state})`,
-        );
-      } else if (input.finalDisposition === undefined && input.mode === "review_verdict" && input.verdict === "approve" && input.degradedGateBypass === true) {
-        // #1447: degraded review state is an abstention, never a trusted
-        // native approval, even if the surviving coverage fields look clean.
-        if (!blockingPublication) {
-          withheldNotice = "\n> **Approval withheld by degraded review state**: this run bypassed a normal review gate, so it needs review; no native approval is certified.\n";
-        }
-        messages.push(
-          `Withholding native approval for #${input.prNumber} (degraded review state)`,
-        );
-      } else if (input.finalDisposition === undefined && input.mode === "review_verdict" && input.verdict === "approve" && coverageIncomplete) {
-        // #1447: incomplete or unprovable review coverage is an abstention.
-        // Keep the authoritative verdict output as `approve`, but withhold the
-        // native APPROVE event. The event below becomes COMMENT on platforms
-        // that support native reviews; platforms without that surface already
-        // publish a managed advisory record.
-        const gap = incompleteReason === "requirement_trace"
-          ? "an in-scope requirement lacks fully verified enforcement or test evidence"
-            : incompleteReason === "both"
-              ? "execution coverage is incomplete and an in-scope requirement lacks fully verified enforcement or test evidence"
-            : input.coverageUnknown
-              ? "this review's tool-loop coverage could not be verified (the run directory or its coverage artifact was unavailable to confirm it)"
-              : "required-check coverage or the tool-loop investigation did not finish";
-        if (!blockingPublication) {
-          withheldNotice = `\n> **Approval withheld by incomplete review coverage**: ${gap}. This run needs review; no native approval is certified.\n`;
-        }
-        messages.push(
-          `Withholding native approval for #${input.prNumber} (incomplete review coverage; reason=${incompleteReason})`,
-        );
-      }
-      if (input.mode === "review_blockers" && input.verdict === "approve" && !blockingPublication) {
-        // #1161: the mode is blockers-only — a review without blockers is
-        // published as an advisory comment and never as an approval. (A
-        // missing/invalid verdict is covered by the "No review verdict"
-        // notice above: it is a failed run, not a clean review.)
-        withheldNotice = `\n> **Advisory review (blockers-only mode)**: \`publish-mode: review_blockers\` publishes blocking findings only; a clean review is published as an ${advisoryNoun} and is never published as an approval.\n`;
-        messages.push(`Publishing advisory review for #${input.prNumber} (blockers-only mode; no approval published)`);
       }
       const body = buildPublishedBody({
         markers,
@@ -2980,16 +2874,32 @@ export async function publishReview(
           commitId: input.headSha,
           comments: inlineComments,
         });
-        fallbackSubmission = submitted.fellBack;
-        if (submitted.fellBack) {
-          const compensated = !strict && fallbackBody !== body;
+        // Disclosure and the replacement-completeness gate (#1144): a landed
+        // unbound write (fellBack) and any accepted write that dropped this
+        // run's inline findings both reset the outcome ledger and keep the
+        // previous publication un-retired. The bound retry discloses the
+        // dropped findings, never the binding — the verdict stayed bound.
+        const inlineLost = submitted.inlineDropped && inlineComments.length > 0;
+        const findingsSuffix = !strict && fallbackBody !== body
+          ? " with the findings summary appended to the review body"
+          : "";
+        fallbackSubmission = submitted.fellBack || inlineLost;
+        if (!submitted.ok && submitted.fellBack) {
           messages.push(
-            "WARN: commit-bound review submission failed; falling back to plain review"
-              + (compensated ? " with the findings summary appended to the review body" : ""),
+            "WARN: reconciliation found the native verdict landed WITHOUT a commit binding;"
+              + " it is disclosed unbound, not treated as an authoritative submission, and nothing is resubmitted",
           );
-          // #1027: the plain fallback carries no inline comments, so nothing
-          // this run derived for them was ever published.
           outcomes = undefined;
+        } else if (submitted.ok && (submitted.fellBack || inlineLost)) {
+          messages.push(
+            (submitted.fellBack
+              ? "WARN: commit-bound review submission failed; the review landed WITHOUT a verified commit binding"
+              : "WARN: commit-bound review submission failed; the retry landed the verdict commit-bound WITHOUT the inline comments")
+              + findingsSuffix,
+          );
+          outcomes = undefined;
+        } else if (!submitted.ok) {
+          messages.push("WARN: commit-bound review submission failed; the commit-bound retry also failed and no native review landed");
         }
       if (!submitted.ok) {
         // #1576: the attestation must distinguish "the native APPROVE

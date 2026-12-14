@@ -24,8 +24,6 @@ export { specialistRequestFn, toV2Completion, type SpecialistTransportConfig } f
 export { guardedWrite, resolveArtifactPath } from "./guarded-write.js";
 export {
   CI_GATE_SUBMODE,
-  SPECIALIST_GATE_SUBMODE,
   ciGateBranch,
-  specialistGateBranch,
   type WorkloadBranchOptions,
 } from "./workloads.js";

@@ -111,6 +111,7 @@ function reassembleOpenai(text: string, quality: SseReassemblyQuality): Normaliz
   // also arrives as), text deltas, and flushed tool calls.
   let textDeltas = 0;
   let reasoningSegments = 0;
+  let toolUsePresent = false;
 
   const flushAll = (): void => {
     for (const index of [...tools.keys()].sort((a, b) => a - b)) {
@@ -162,6 +163,7 @@ function reassembleOpenai(text: string, quality: SseReassemblyQuality): Normaliz
       const toolCallItems: unknown[] = Array.isArray(rawToolCalls)
         ? rawToolCalls
         : isRecord(rawToolCalls) ? [rawToolCalls] : [];
+      if (toolCallItems.length > 0) toolUsePresent = true;
       for (const item of toolCallItems) {
         if (!isRecord(item)) continue;
         const index = typeof item.index === "number" ? item.index : 0;
@@ -199,7 +201,7 @@ function reassembleOpenai(text: string, quality: SseReassemblyQuality): Normaliz
   // usage.completion_tokens == 0, so an absent usage must not read as null.
   const usage = withCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, 0);
   return withBlockCounts(
-    baseResponse(id, model, contentParts.join(""), toolCalls, finishReason || "stop", usage, error),
+    { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason || "stop", usage, error), ...(toolUsePresent ? { toolUsePresent: true } : {}) },
     reasoningSegments,
     textDeltas,
     toolCalls.length,
@@ -403,7 +405,7 @@ function reassembleAnthropic(text: string, quality: SseReassemblyQuality): Norma
   const cacheWriteTokens = resolvedUsageField(usageState.cacheWriteTokens);
   const usage = withReportedCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, cacheWriteTokens);
   return withBlockCounts(
-    baseResponse(id, model, contentParts.join(""), toolCalls, finishReason, usage, error),
+    { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason, usage, error), ...(toolBlocks > 0 ? { toolUsePresent: true } : {}) },
     thinkingBlocks,
     textDeltas,
     toolBlocks,

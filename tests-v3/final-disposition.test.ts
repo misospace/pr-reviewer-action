@@ -753,6 +753,7 @@ test("parseFinalDisposition accepts the computed object and refuses malformed sh
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface;
+  readonly commitBindingSupported = true;
   constructor(surface: NativeReviewSurface = { supported: true }) { this.nativeReviewSurface = surface; }
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];

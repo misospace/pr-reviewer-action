@@ -184,6 +184,8 @@ export interface NormalizedModelResponse {
   model: string;
   content: string;
   toolCalls: NormalizedToolCall[];
+  /** Investigation intent survives normalization even when no call is usable. */
+  toolUsePresent?: true;
   finishReason: string;
   usage: NormalizedUsage | null;
   error: unknown;

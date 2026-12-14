@@ -226,6 +226,7 @@ async function runConfidenceRun(
 class StickyCaptureApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   readonly bodies: string[] = [];
   readonly submitted: NativeReviewRequest[] = [];
   constructor(private readonly head: string) {}

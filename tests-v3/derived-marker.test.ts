@@ -44,6 +44,7 @@ const HEAD = "head-123";
 class StickyApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   readonly sticky: { marker: string; body: string }[] = [];
   comments: never[] = [];
   reviews: never[] = [];

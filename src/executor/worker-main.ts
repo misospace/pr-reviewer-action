@@ -222,6 +222,33 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Signoff snapshot identity: re-check the envelope's acquisition workspace
+ * and hand the engine the commit triple of the LOCAL checkout. The envelope
+ * validator guarantees shape only — it never cross-checks the workspace
+ * against the run's reviewed head — so a mismatched workspace could
+ * otherwise make another commit's diff/manifest authoritative. Fail closed
+ * at the seam (refuse the identity): an absent field means "no verified
+ * local snapshot", which the engine handles explicitly; nothing here
+ * invents or repairs a triple. The engine independently re-verifies every
+ * commit and merge-base with `readReviewSnapshot` before trusting it. The
+ * SHA rule is written independently of `review-snapshot.ts` so the two
+ * checks cannot drift into a false sense of agreement. */
+function workerSnapshotIdentity(request: ExecutionRequest): { baseSha: string; headSha: string; mergeBaseSha: string } | null {
+  const exactSha = (value: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+  const workspaceHead = request.workspace.headSha.trim().toLowerCase();
+  if (!exactSha(workspaceHead)) return null;
+  // The workspace must BE the reviewed head's checkout; "" (a headless job
+  // kind) can never name an exact head either.
+  const reviewedHead = request.headSha.trim().toLowerCase();
+  if (reviewedHead === "" || reviewedHead !== workspaceHead) return null;
+  // An empty or malformed merge base is an UNPROVEN diff base (the workspace
+  // seam records "" for no-base and for unrelated histories); the snapshot
+  // refuses ambiguity independently, but a proven triple is what crosses
+  // this seam.
+  if (!exactSha(request.workspace.mergeBaseSha)) return null;
+  return { baseSha: request.baseSha.trim().toLowerCase(), headSha: workspaceHead, mergeBaseSha: request.workspace.mergeBaseSha };
+}
+
 /** The engine's log/error stream, tail-bounded behind a one-line summary —
  * stderr is diagnostics, never the result protocol. */
 function diagnosticsWith(summary: string, tail: readonly string[]): string {
@@ -506,6 +533,7 @@ export async function workerMain(
     }
   }
 
+  const snapshotIdentity = workerSnapshotIdentity(request);
   const engineRequest: ReviewRequest = {
     signal: controller.signal,
     repository: request.repoFullName,
@@ -546,6 +574,10 @@ export async function workerMain(
   };
   const engineDependencies: ReviewDependencies = {
     workspace: request.workspace.rootPath,
+    // Signoff snapshot identity: absent unless the envelope's workspace is
+    // provably this run's reviewed head with a proven merge base — see
+    // `workerSnapshotIdentity`.
+    ...(snapshotIdentity !== null ? { snapshotIdentity } : {}),
     runDir: request.runDir,
     outputsSink: "/dev/null",
     log: (line) => {

@@ -23,7 +23,7 @@ import { readReviewedTangledIdentityFromRunDir, readReviewedTicketCurrentHead } 
 import { TangledAtprotoClient, atprotoConfigFromEnv } from "../platform/tangled-atproto.js";
 import { tangledContextFromEnv } from "../platform/tangled.js";
 import { eventLabelName } from "../precheck/decide.js";
-import { publishReview, type PublishInput, type PublishResult, type PublishMode } from "../publish/publish.js";
+import { isNativeVerdictMode, publishReview, type PublishInput, type PublishResult, type PublishMode } from "../publish/publish.js";
 import { parseInlineFindingsMax } from "../publish/inline-findings.js";
 import type { PublishPlatformApi } from "../platform/publish-api.js";
 import type { UpstreamLinkMode } from "../publish/sanitize.js";
@@ -44,6 +44,9 @@ import { unresolvedTraceRequirementIds } from "../enforcement/requirement-trace.
 import { boundedIdList } from "../context/id-lists.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { parseFinalDisposition } from "../disposition/final.js";
+import { MAX_SNAPSHOT_DIFF_BYTES } from "../acquisition/review-snapshot.js";
+import { readBoundedFileNoFollow } from "../executor/paths.js";
+import { isProvenHeadSha } from "../outcomes/schema.js";
 
 /**
  * Production entrypoints for the #706 composite cutover: the precheck and
@@ -730,8 +733,7 @@ function mergeGatingFieldsFromRunDir(
   // round 2: a run DIRECTORY carrying no readable disposition record is a
   // REFUSAL, not a legacy fallback — the publish boundary abstains
   // (unavailable) instead of re-deriving an approval from the scalars.
-  // Only a caller with NO run directory (a direct publish invocation) may
-  // use the legacy scalar derivation.
+  // No caller may reconstruct a verdict from the legacy scalars.
   const dispositionRecord = reader.readJson(join(runDir, "final-disposition.json"));
   const finalDisposition = parseFinalDisposition(dispositionRecord);
   if (finalDisposition !== null) fields.finalDisposition = finalDisposition;
@@ -865,7 +867,8 @@ function reviewedDiffFromRunDir(runDir: string | undefined): string | undefined 
     return undefined;
   }
   try {
-    if (!fstatSync(fd).isFile()) return undefined;
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_SNAPSHOT_DIFF_BYTES) return undefined;
     return readFileSync(fd, "utf8");
   } catch {
     return undefined;
@@ -962,8 +965,8 @@ export function buildPublishApi(env: NodeJS.ProcessEnv, runDir?: string): { api:
     // the `runDir` parameter — the same value the caller hands to
     // `publishWithOutcome` — so the two anchor decisions cannot diverge by
     // construction; ambient `PR_REVIEWER_RUN_DIR` is never consulted here.
-    // A caller that passes no run dir gets only the fresh-read fallback.
-    reviewedDiffFromRunDir(runDir) ?? buildAdapter(env).getPrDiff();
+    // Without the reviewed diff, there is no source for inline anchors.
+    reviewedDiffFromRunDir(runDir) ?? "";
   // #740: GitLab's publish API takes the raw GITLAB_TOKEN (the PRIVATE-TOKEN
   // header is attached at the transport) and an explicit GITLAB_API_URL —
   // there is no default endpoint, so an empty base fails at the constructor
@@ -1131,13 +1134,18 @@ export async function publishWithOutcome(input: PublishInput, seam: ReturnType<t
   // #1520: hand the REVIEWED diff to the publish step on EVERY platform. The
   // anchor map `buildComments` derives from it is what makes the contract's
   // `inline-findings` promise real on GitHub (native line-anchored review
-  // comments) and lets `hasPublishablePrescription` see the prescriptions, so
-  // the #762 usefulness-feedback read runs there too and #1518's handoff can
-  // carry a `suggestion`. The historical per-platform sources below remain
-  // only as the fallback for a caller with no run dir / no `pr.diff` artifact.
-  const diffText = reviewedDiffFromRunDir(runDir)
-    ?? (seam.platform === "forgejo" ? await seam.diffProvider() : "");
-  const result: PublishResult = await publishReview(input, seam.api, { diffText });
+  // comments). No reviewed diff means no inline anchors.
+  let result: PublishResult;
+  if (isNativeVerdictMode(input.mode) && input.finalDisposition === undefined) {
+    result = {
+      status: "failed",
+      messages: [],
+      error: "Native verdict publication requires a fresh review with a recorded disposition.",
+    };
+  } else {
+    const diffText = reviewedDiffFromRunDir(runDir) ?? "";
+    result = await publishReview(input, seam.api, { diffText });
+  }
   // #1027: the artifact is written only for a review that was actually
   // published (or superseded): a failed publication never published the
   // current findings, so their `reported` events must not reach the ledger.
@@ -1203,6 +1211,23 @@ export async function publishMain(env: NodeJS.ProcessEnv): Promise<number> {
   // that names no review, and the strict parser refuses such a document.
   const reviewId = randomBytes(8).toString("hex");
   const publishInput = { ...publishInputFromEnv(env, seam.platform), reviewId };
+  if (isNativeVerdictMode(publishInput.mode)) {
+    let record: unknown;
+    if (runDir !== undefined) {
+      const read = await readBoundedFileNoFollow(join(runDir, "final-disposition.json"), 256 * 1024);
+      if (read.kind === "ok") {
+        try { record = JSON.parse(read.text); } catch { /* malformed records have no authority */ }
+      }
+    }
+    const disposition = parseFinalDisposition(record);
+    if (disposition === null || !isProvenHeadSha(publishInput.headSha)
+      || (record as Record<string, unknown>).reviewedHeadSha !== publishInput.headSha) {
+      process.stderr.write("Native verdict publication requires a fresh review with a disposition bound to the requested head.\n");
+      writePublishStatusOutput(env, "failed");
+      return 1;
+    }
+    publishInput.finalDisposition = disposition;
+  }
   const outcome = await publishWithOutcome(publishInput, seam, runDir);
   writePublishStatusOutput(env, outcome.status);
   return outcome.exitCode;

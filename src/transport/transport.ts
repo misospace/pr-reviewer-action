@@ -606,11 +606,32 @@ function systemCacheCheckpointStripRetry(input: ChatRequestInput, failure: Trans
 }
 
 /**
+ * An in-band provider error as a typed failure: the wire call succeeded
+ * (2xx), but the body itself declares a provider error — a non-stream JSON
+ * `error` envelope or an SSE `error` event. Consumers then see an ordinary
+ * transport failure: the SAME terminal/availability classification, secret
+ * masking, and bounded lane recovery apply, and no consumer ever receives a
+ * "successful" response carrying a raw error body. The failure carries the
+ * provider's error text for the classifier's bounded scan; a stream has no
+ * single body, so the captured error value rides a synthesized envelope the
+ * classifier's own grammar reads.
+ */
+function inBandProviderError(bodyText: string): TransportFailure {
+  return new TransportFailure(
+    "provider_in_band_error",
+    "model endpoint answered with an in-band provider error",
+    { body: bodyText },
+  );
+}
+
+/**
  * The single-shot transport path: exactly one wire attempt, no 429/5xx
  * backoff loop and no clamp/strip retries. #1073's confidence scorer uses
  * this — its contract is one bounded attempt that degrades to `unscored`
  * on any failure, never a retry — while every review lane keeps
- * `runChatRequest`.
+ * `runChatRequest`. An in-band provider error (a 2xx body declaring an
+ * error) surfaces as a `provider_in_band_error` failure here, so BOTH
+ * entries of the transport surface report it the same way.
  */
 export async function runChatRequestOnce(input: ChatRequestInput): Promise<ChatRequestOutcome> {
   const streaming = input.payload.body.stream === true;
@@ -644,9 +665,22 @@ export async function runChatRequestOnce(input: ChatRequestInput): Promise<ChatR
       // response body stays byte-identical to what the provider sent.
       if (parsed !== null && typeof parsed === "object") attachTransportTiming(parsed, result.timing);
       const response = attachTransportTiming(normalizeNonStreamedResponse(parsed), result.timing);
+      // The conversion boundary is the loop's own consumption view (a
+      // truthy `error` is the error it would throw): a falsy error key
+      // (`null`, `false`, absent) stays a success, byte-for-byte as before.
+      if (response.error) {
+        const failure = inBandProviderError(result.body);
+        attachTransportTiming(failure, result.timing);
+        return { status: "failure", failure };
+      }
       return { status: "ok", response, raw: parsed, timing: result.timing };
     }
     const response = attachTransportTiming(reassembleSse(result.body, input.apiFormat), result.timing);
+    if (response.error) {
+      const failure = inBandProviderError(JSON.stringify({ error: response.error }));
+      attachTransportTiming(failure, result.timing);
+      return { status: "failure", failure };
+    }
     return { status: "ok", response, raw: response, timing: result.timing };
   } catch (error) {
     if (error instanceof TransportFailure) return { status: "failure", failure: error };
@@ -683,6 +717,7 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
 
   let content = "";
   let toolCalls: NormalizedModelResponse["toolCalls"] = [];
+  let toolUsePresent = false;
   let finishReason: string;
   if (Array.isArray(record.choices)) {
     const first = typeof record.choices[0] === "object" && record.choices[0] !== null
@@ -691,6 +726,7 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
     const message = typeof first.message === "object" && first.message !== null ? first.message as Record<string, unknown> : {};
     content = typeof message.content === "string" ? message.content : "";
     const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    toolUsePresent = rawToolCalls.length > 0;
     toolCalls = rawToolCalls.flatMap((item) => {
       if (typeof item !== "object" || item === null) return [];
       const tool = item as Record<string, unknown>;
@@ -704,6 +740,14 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
     finishReason = typeof first.finish_reason === "string" ? first.finish_reason : "stop";
   } else {
     content = contentBlocksText(record.content);
+    if (Array.isArray(record.content)) {
+      for (const block of record.content) {
+        if (block === null || typeof block !== "object" || block.type !== "tool_use") continue;
+        toolUsePresent = true;
+        if (typeof block.id !== "string" || !block.id || typeof block.name !== "string" || !block.name) continue;
+        toolCalls.push({ id: block.id, type: "function", function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
+      }
+    }
     finishReason = typeof record.stop_reason === "string" ? record.stop_reason : "stop";
   }
   return {
@@ -712,6 +756,7 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
     model: typeof record.model === "string" ? record.model : "",
     content,
     toolCalls,
+    ...(toolUsePresent ? { toolUsePresent: true as const } : {}),
     finishReason,
     usage: usageRecord ? { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens } : null,
     error: record.error ?? undefined,

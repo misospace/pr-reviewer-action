@@ -47,7 +47,15 @@ export type TransportFailureKind =
   // #726: the caller's own cancellation AbortSignal fired (#725 worker
   // lifecycle). Distinct from a timeout so retry/fallback policy never treats
   // an operator cancellation as a transient upstream hiccup.
-  | "cancelled";
+  | "cancelled"
+  // In-band provider error: the HTTP call itself succeeded (2xx), but the
+  // body declares a provider error — a non-stream JSON `error` envelope or
+  // an SSE `error` event. No existing kind describes it truthfully (`
+  // http_status` would claim a failed wire; `network` would claim a dead
+  // socket), so it is its own kind. The terminal classifier and the
+  // availability predicate treat it exactly like an HTTP provider failure:
+  // the body's own evidence decides terminal vs availability-eligible.
+  | "provider_in_band_error";
 
 /**
  * Finite response-byte ceiling for model calls (#745). The timeout bounds
@@ -135,25 +143,42 @@ export interface DescribeTransportFailureOptions {
 }
 
 /**
+ * The redacted, length-capped body excerpt shared by the status-bearing and
+ * in-band failure descriptions: known secrets are masked FIRST, on the full
+ * untruncated body (a secret split across the truncation boundary is never
+ * partially exposed), then `redactText` runs, then the bound applies.
+ */
+function redactedBodyExcerpt(body: string, maxBodyChars: number, secrets: readonly (string | null | undefined)[]): string {
+  const withoutKnownSecrets = maskKnownSecrets(body.trim(), secrets);
+  const redacted = redactText(withoutKnownSecrets);
+  const points = Array.from(redacted);
+  return points.length > maxBodyChars ? `${points.slice(0, maxBodyChars).join("")}...[truncated]` : redacted;
+}
+
+/**
  * A short, secret-redacted, length-capped detail string for a
  * `TransportFailure`, suitable for logs and error telemetry (#846):
  * `HTTP <status>: <redacted body excerpt>`, with the #846 hint appended on a
- * 404. Falls back to the bare `.message` for failure kinds that carry no
- * status/body (connect/request timeouts, network errors) — there is nothing
- * to excerpt there; `secrets` is still masked out of `.message` in that case.
+ * 404. In-band provider errors render as `in-band provider error: <excerpt>`
+ * through the SAME redaction pipeline — the wire status was a success, so
+ * there is no status prefix to carry. Falls back to the bare `.message` for
+ * failure kinds that carry no status/body (connect/request timeouts, network
+ * errors) — there is nothing to excerpt there; `secrets` is still masked out
+ * of `.message` in that case.
  */
 export function describeTransportFailure(failure: TransportFailure, options: DescribeTransportFailureOptions | number = {}): string {
   // Backward-compatible with the original `(failure, maxBodyChars)` shape.
   const resolved: DescribeTransportFailureOptions = typeof options === "number" ? { maxBodyChars: options } : options;
   const maxBodyChars = resolved.maxBodyChars ?? 300;
   const secrets = resolved.secrets ?? [];
+  if (failure.kind === "provider_in_band_error") {
+    const body = redactedBodyExcerpt(failure.body ?? "", maxBodyChars, secrets);
+    // The whole-string pass as below: a short configured key can coincide
+    // with letters in the static prefix, and the body pass never touches it.
+    return maskKnownSecrets(`in-band provider error${body ? `: ${body}` : ""}`, secrets);
+  }
   if (failure.status === undefined) return maskKnownSecrets(failure.message, secrets);
-  // Known secrets are masked first, on the full untruncated body, so a
-  // secret split across the truncation boundary is never partially exposed.
-  const withoutKnownSecrets = maskKnownSecrets((failure.body ?? "").trim(), secrets);
-  const redacted = redactText(withoutKnownSecrets);
-  const points = Array.from(redacted);
-  const body = points.length > maxBodyChars ? `${points.slice(0, maxBodyChars).join("")}...[truncated]` : redacted;
+  const body = redactedBodyExcerpt(failure.body ?? "", maxBodyChars, secrets);
   const hint = failure.status === 404 ? ` — ${API_FORMAT_404_HINT}` : "";
   // A second, whole-string mask pass: a very short configured key (down to
   // one character, since ai-api-key has no minimum length) can coincide

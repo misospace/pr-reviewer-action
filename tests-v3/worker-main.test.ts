@@ -6,7 +6,10 @@
  * outcome), and the cancellation/deadline semantics agreed with the local
  * executor's classification, and the #1496 model-selection mapping
  * (envelope coordinates → engine inputs, #735 projected credential →
- * optional `ai-api-key` input that never reaches the result file). The
+ * optional `ai-api-key` input that never reaches the result file), and the
+ * signoff snapshot-identity plumbing (envelope workspace commit triple →
+ * `ReviewDependencies.snapshotIdentity`, refused when the workspace is not
+ * provably this run's reviewed head). The
  * review runner is injected — the worker must not need model calls to be
  * testable. */
 
@@ -27,7 +30,7 @@ import type { WorkerEngineOutcome } from "../src/executor/worker-main.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
 
 const HEAD = "aa11bb22cc33dd44ee55ff667788990001122334";
-const BASE = "dd44ee55ff66aa77bb88cc99001122334455667788";
+const BASE = "dd44ee55ff66aa77bb88cc9900112233445566ff";
 
 // ── in-file harness ─────────────────────────────────────────────────────
 
@@ -147,6 +150,9 @@ test("a completed run writes a contract-conforming result naming the publication
     assert.equal(run.requests[0]?.platform, "github");
     assert.equal(run.dependencies[0]?.workspace, fixture.root);
     assert.equal(run.dependencies[0]?.runDir, fixture.request.runDir);
+    // The envelope workspace's proven commit triple rides the engine deps:
+    // head matches the run's reviewed head, merge base is an exact SHA.
+    assert.deepEqual(run.dependencies[0]?.snapshotIdentity, { baseSha: BASE, headSha: HEAD, mergeBaseSha: BASE });
     // The result names the publication artifact the engine persisted.
     const result = assertConformingResult(fixture.request, {
       status: "completed",
@@ -258,6 +264,64 @@ test("the engine's verified reviewed head is the result head when the envelope p
 });
 
 // ── model selection (#1496) ─────────────────────────────────────────────
+
+// signoff snapshot identity ──────────────────────────────────────────────
+
+test("a workspace whose head is not the run's reviewed head carries no snapshot identity", async () => {
+  const base = makeRequest();
+  const fixture = makeRequest({
+    workspace: Object.freeze({
+      ...base.request.workspace,
+      headSha: "bb22cc33dd44ee55ff66aa77bb88cc9900112233",
+    }),
+  });
+  try {
+    const { run, deps } = fakeRunner(async () => ({ reviewedHeadSha: HEAD }));
+    writeFileSync(path.join(fixture.request.runDir, "ai-output.json"), "{}", "utf8");
+    // The run proceeds exactly as before this plumbing (job kinds that
+    // legitimately carry no matching workspace keep working), but the
+    // mismatched workspace is NEVER handed to the engine as snapshot
+    // authority: the identity is refused, so revision-addressed evidence
+    // can only fail closed downstream.
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(run.dependencies[0]?.snapshotIdentity, undefined);
+  } finally {
+    cleanup(base);
+    cleanup(fixture);
+  }
+});
+
+test("an empty merge base (unproven diff base) runs the engine without a snapshot identity", async () => {
+  const base = makeRequest();
+  const fixture = makeRequest({
+    workspace: Object.freeze({ ...base.request.workspace, mergeBaseSha: "" }),
+  });
+  try {
+    const { run, deps } = fakeRunner(async () => ({ reviewedHeadSha: HEAD }));
+    writeFileSync(path.join(fixture.request.runDir, "ai-output.json"), "{}", "utf8");
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(run.dependencies[0]?.snapshotIdentity, undefined);
+  } finally {
+    cleanup(base);
+    cleanup(fixture);
+  }
+});
+
+test("a non-exact workspace head (short SHA) carries no snapshot identity", async () => {
+  const base = makeRequest();
+  const fixture = makeRequest({
+    workspace: Object.freeze({ ...base.request.workspace, headSha: HEAD.slice(0, 12) }),
+  });
+  try {
+    const { run, deps } = fakeRunner(async () => ({ reviewedHeadSha: HEAD }));
+    writeFileSync(path.join(fixture.request.runDir, "ai-output.json"), "{}", "utf8");
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(run.dependencies[0]?.snapshotIdentity, undefined);
+  } finally {
+    cleanup(base);
+    cleanup(fixture);
+  }
+});
 
 test("the envelope's model selection reaches the engine inputs verbatim (#1496)", async () => {
   const fixture = makeRequest();

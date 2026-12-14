@@ -6,7 +6,7 @@ import { assertSupportedNode } from "./runtime/node-version.js";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { runPromptAssemblyFixture } from "./prompt/fixture.js";
 import { runStripSourceTextFixture } from "./context/linked-sources-fixture.js";
-import { CI_GATE_SUBMODE, SPECIALIST_GATE_SUBMODE, ciGateMain, exitAfterFlush, specialistsGateMain } from "./gates/workloads.js";
+import { CI_GATE_SUBMODE, ciGateMain, exitAfterFlush } from "./gates/workloads.js";
 import { runReview, RunReviewError } from "./run/index.js";
 import { engineMain } from "./engine/cli.js";
 import { workerMain } from "./executor/worker-main.js";
@@ -57,7 +57,7 @@ export function main(): void {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const firstArg = argv[0] ?? "";
-  if (process.env.PR_REVIEWER_GATE_CHILD === "1" && firstArg !== CI_GATE_SUBMODE && firstArg !== SPECIALIST_GATE_SUBMODE) {
+  if (process.env.PR_REVIEWER_GATE_CHILD === "1" && firstArg !== CI_GATE_SUBMODE) {
     // Recursion guard: a gate child only ever runs its gate workload.
     process.stderr.write(`v3 runtime: refusing '${firstArg || "<action>"}' inside a gate child process\n`);
     process.exit(1);
@@ -131,14 +131,11 @@ if (require.main === module) {
         process.stderr.write(`v3 controller error: ${error instanceof Error ? error.message : "unknown error"}\n`);
         exitAfterFlush(1);
       });
-  } else if (firstArg === CI_GATE_SUBMODE || firstArg === SPECIALIST_GATE_SUBMODE) {
-    // Gate workloads (#706 PR 6), launched by runConcurrentGates.
+  } else if (firstArg === CI_GATE_SUBMODE) {
     assertSupportedNode(process.versions.node);
-    const run = firstArg === CI_GATE_SUBMODE ? ciGateMain() : specialistsGateMain(argv.slice(1));
-    run.then(exitAfterFlush, (error: unknown) => {
+    ciGateMain().then(exitAfterFlush, (error: unknown) => {
       process.stderr.write(`v3 ${firstArg} error: ${error instanceof Error ? error.message : "unknown error"}\n`);
-      // wait_for_ci.sh's fatal code is 2; run_specialists.py dies with 1.
-      exitAfterFlush(firstArg === CI_GATE_SUBMODE ? 2 : 1);
+      exitAfterFlush(2);
     });
   } else if (firstArg === "strip-source-text-fixture") {
     assertSupportedNode(process.versions.node);

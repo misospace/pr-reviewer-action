@@ -223,11 +223,10 @@ async function readCommittedFileBytes(
   return { ok: true, text: toText(r.stdout), truncated: r.stdoutTruncated === true };
 }
 
-/** #1015: the helper `readCommittedFileBytes` calls into, distinguished so a
- * failing case can fall back to the working tree without losing the source
- * bytes the model needs to see. The provenance the caller stamps is degraded
- * to `untrusted_text` so a downstream literal-claim check cannot authorize on
- * unverified bytes. */
+/** #1015: the working-tree fallback's provenance, stamped only when an
+ * UNPINNED read falls back to the checkout's bytes (a pinned revision
+ * refuses instead — see `readFile`). Degraded to `untrusted_text` so a
+ * downstream literal-claim check cannot authorize on unverified bytes. */
 function provenanceForWorkingTreeFallback(file: string | null): EvidenceProvenance {
   return untrustedTextProvenance(file);
 }
@@ -680,17 +679,21 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
   // succeed for a literal that does not exist at HEAD. `git show <rev>:<p>`
   // returns the literal bytes from the committed tree — byte-identity with
   // the blob at that revision — so a literal claim against that provenance
-  // cannot authorize a phantom claim. Fall through to the working tree when
-  // the read cannot be bound (no SHA, file missing from tree, git refused);
+  // cannot authorize a phantom claim. #F2: when an exact revision IS
+  // pinned, the working tree is a DIFFERENT tree than the pin — the read
+  // refuses with an error result instead of serving other-tree bytes.
+  // Unpinned callers (no exact SHA bound) keep the working-tree behavior;
   // the caller stamps `untrusted_text` so a downstream verifier cannot
   // authorize.
   const committed = await readCommittedFileBytes(relative, ctx.sourceRevision, ctx);
   const bound = committed.ok;
   let content: string;
   let captureTruncated = false;
-  if (bound) {
+  if (committed.ok) {
     content = committed.text;
     captureTruncated = committed.truncated;
+  } else if (typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision)) {
+    return { error: `pinned revision ${ctx.sourceRevision} could not serve ${relative} (${committed.error}); refusing working-tree bytes from another tree` };
   } else {
     try {
       content = fs.readFileSync(guarded.path!, "utf8");

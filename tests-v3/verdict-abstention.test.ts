@@ -74,6 +74,7 @@ function input(overrides: Partial<FinalDispositionInput> = {}): FinalDisposition
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   submitted: Parameters<PublishPlatformApi["createReview"]>[0][] = [];
   async getHeadSha() { return HEAD; }
   async listIssueComments() { return []; }

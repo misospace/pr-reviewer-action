@@ -1239,6 +1239,7 @@ function outcomesFake(options: {
   return {
     platform: options.platform ?? "github",
     nativeReviewSurface: options.nativeSurface ?? { supported: true },
+    commitBindingSupported: true,
     getHeadSha: async () => options.head ?? "b".repeat(40),
     listIssueComments: async () => sticky,
     ...(options.omitCommentEnumeration === true ? {} : {
