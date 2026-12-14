@@ -266,3 +266,11 @@ The publication migration session finished its fixes. Its three type errors in `
 The three CI evidence failures and the engine suite hang went to the session that owns the engine evidence path. That session is the one already running legacy deletion, so the two packages run in one session: dead-helper deletion in the lower half of `src/engine/review.ts`, CI evidence fixes in the active path and `tests-v3/signoff-engine.test.ts`. Open question it must answer: whether the trusted CI test-job config is read from the base commit or from an unverified working-tree path.
 
 Slots at 13:50: Qwen4-35B one of two in use (deletion plus CI evidence fixes), QFN one of one (publication triage).
+
+### 14:05
+
+The publication test triage finished (`docs/audits/signoff-publication-test-triage.md`, verdicts from test names only): 71 keep and migrate, 22 obsolete, 1 unclear. It agrees with the migration on direction and flags four items to confirm by running the tests rather than by argument: #3 (a CLI withhold-on-partial-coverage name that reads as retired), #5 and #6 (the retired fresh-read fallback, re-scoped), #64 (a degraded approve candidate, survivability depends on engine certification), and a 94 versus 93 count gap. Decision: the compiled test run after the deletion lands is the arbiter; a migrated test whose name asserts retired scalar withholding is renamed or removed then.
+
+A fresh QFN session now holds a read-only adversarial review of the new trust seams: in-band provider error conversion, provider recovery and replay masking, and the publication head-binding gate.
+
+Slots at 14:05: Qwen4-35B one of two (deletion plus CI evidence fixes), QFN one of one (adversarial review).
