@@ -1475,10 +1475,11 @@ class TestDispositionVocabularyMirror:
             Path(__file__).resolve().parent.parent
             / "src" / "model" / "types.ts"
         ).read_text(encoding="utf-8")
-        union = re.search(
-            r"type VerdictValue = (.*?);", types_ts, re.S
+        # Pin to VERDICT_VALUES, the single source of truth VerdictValue derives from.
+        values = re.search(
+            r"const VERDICT_VALUES = \[(.*?)\] as const", types_ts, re.S
         ).group(1)
-        assert set(re.findall(r'"([^"]+)"', union)) == set(ARTIFACT_VERDICT_VALUES)
+        assert set(re.findall(r'"([^"]+)"', values)) == set(ARTIFACT_VERDICT_VALUES)
 
 
 # ---------------------------------------------------------------------------
