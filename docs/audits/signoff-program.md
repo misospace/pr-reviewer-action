@@ -274,3 +274,13 @@ The publication test triage finished (`docs/audits/signoff-publication-test-tria
 A fresh QFN session now holds a read-only adversarial review of the new trust seams: in-band provider error conversion, provider recovery and replay masking, and the publication head-binding gate.
 
 Slots at 14:05: Qwen4-35B one of two (deletion plus CI evidence fixes), QFN one of one (adversarial review).
+
+### 14:25
+
+The combined session reported only the CI evidence fixes; the deletion package was not started because the session read it as another worker's job. Confirmed by inspection: `src/specialists`, `src/confidence`, `producePrimaryReview` and `runToolHarnessPhase` are all still present. The session was told it owns deletion and to run it now.
+
+CI evidence root causes it found: the ENOENT was a fixture bug (nested directory not created before the write); the trusted CI config is read from the base commit through `git show` after verifying the ref, so production is correct. The CI overlap failure came from the rewrite stopping the observation when no declared leg could settle, so a check that turned red one poll later was never seen. The 16-minute hang was an unclosed mock server (created before the fixture, outside try/finally), not the observation; about 20 older tests share the pattern and were left alone.
+
+Decision overriding its fix: waiting up to `CI_TIMEOUT_SEC` whenever any check is pending breaks the contract that ordinary CI is optional evidence. With a declared leg unsettled, wait to the CI deadline. With nothing declared, take one extra observation of at most one poll interval after the loop, so a check already turning red is seen, then certify; record the settled final in every case and never record a clean state for pending or unknown.
+
+Lesson for delegation: a package sent to a running session joins that run and the session may misattribute it. Name the owner explicitly in every follow-up.
