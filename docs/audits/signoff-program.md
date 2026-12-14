@@ -244,3 +244,17 @@ Slots at 12:40: Qwen4-35B two of two (both on the short follow-ups above), QFN o
 ### Checkpoint commits 2026-12-14 13:10
 
 Local commits now protect the work; nothing is pushed. `signoff/runtime`: `f2490a55` holds the whole runtime integration (code and tests, validation not yet green) and `af867444` holds every Signoff audit report and task brief. Each audit worktree has one checkpoint commit on its own branch. The copy of this file in `signoff-runtime/docs/audits` is the live one from now on; the untracked copy in the main checkout is stale and can be deleted.
+
+### 13:30
+
+Transport follow-up complete: `provider_in_band_error` maps to the `provider_error_object` record in `src/tools/stream-attempt.ts`. Decision: the loop's own `if (response.error) throw` stays. It is the loop's boundary for any injected model turn, a live test pins it, and removing it would turn an error body into a spent format repair.
+
+Engine suite run with a per-test timeout (compile 12:25) stopped by the coordinator after 16 minutes because the timeout did not end the hang. Found:
+
+- "an unsettled declared mandatory requirement makes a clean approval incomplete" and "a settled exact-head CI pass settles the declared leg" fail with ENOENT on `.github/pr-reviewer-ci-tests.yml` under the fixture directory: the trusted CI test-job config is read from the workspace path and the new `gitFixture(baseFiles)` fixture does not leave it there.
+- "CI overlap — failing CI withholds certification": the CI state is undefined where the test expects `failure`.
+- A later test never completes and keeps the process alive; not yet located.
+
+These go to the evidence session on the first free Qwen4-35B slot. The deletion package (the knob map, steps 1 to 6) launched on the transport session, which now owns legacy deletion. A fresh QFN session triages the 94 failing publication test names from a plain list, verdicts from names only.
+
+Slots at 13:30: Qwen4-35B two of two (publication test type and "detaches" fixes; legacy deletion), QFN one of one (publication triage).
