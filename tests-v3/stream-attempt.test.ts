@@ -67,6 +67,29 @@ test("#1628: a 200 body carrying a provider error object classifies provider_err
   assert.equal(classification.status, null);
 });
 
+test("#1628: a FALSY `error` key beside a valid verdict is consumed, not refused", () => {
+  // The transport's own consumption check is `if (response.error)` — a
+  // TRUTHINESS test. The seam must agree, or a body the loop would consume
+  // is discarded here, and a provider's falsy `error` placeholder
+  // (`false`, `""`, `0`) miscounts as an error object.
+  for (const falsy of [false, "", 0, null]) {
+    const body = {
+      error: falsy,
+      choices: [{ index: 0, message: { role: "assistant", content: "The review found nothing actionable." }, finish_reason: "stop" }],
+    };
+    assert.equal(classifyUnusableStreamedBody(body, "openai"), null, `error: ${JSON.stringify(falsy)} stays a consumed success`);
+  }
+  // A TRUTHY error object beside the same verdict is still refused — the
+  // parity fix narrows presence to truthiness, it does not drop the class.
+  const truthy = {
+    error: { type: "server_error", message: "upstream exploded" },
+    choices: [{ index: 0, message: { role: "assistant", content: "The review found nothing actionable." }, finish_reason: "stop" }],
+  };
+  const classification = classifyUnusableStreamedBody(truthy, "openai");
+  assert.ok(classification !== null);
+  assert.equal(classification.reason, "provider_error_object");
+});
+
 test("#1628: a well-formed terminated stream with no output is empty_completion, not malformed", () => {
   const text = [
     frame({ choices: [{ index: 0, delta: {} }] }),

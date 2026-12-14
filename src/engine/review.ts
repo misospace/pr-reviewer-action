@@ -1,14 +1,12 @@
 import { V3_CONTRACT } from "../../.v3-generated/contract.generated.js";
 import { AI_MAX_TOKENS_DEFAULT, validateContract } from "../config/contract.js";
-import { loadConfig, type RawInputs } from "../config/load-config.js";
+import { loadConfig } from "../config/load-config.js";
 import { resolveRepositoryConfig } from "../config/repository-config.js";
 import { resolveCiTestJobsFromRef } from "../config/ci-test-jobs.js";
-import type { TrustedCiJobs, TrustedCiTestScope } from "../config/ci-test-jobs.js";
-import { resolveRequirementOwners } from "../config/requirement-owners.js";
+import { TrustedCiTestScope } from "../config/ci-test-jobs.js";
 import { assertSupportedNode } from "../runtime/node-version.js";
 import { createCancellationScope, type CancellationScope } from "../runtime/signals.js";
 import { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES, resolveTierBudgets } from "../corpus/budgets.js";
-import { CORPUS_DIFF_SECTION_ARTIFACT, CORPUS_DIFF_SECTION_FALLBACK_ARTIFACT, CORPUS_DIFF_SECTION_SMART_ARTIFACT } from "../corpus/assemble.js";
 import { prioritizeDiff } from "../corpus/diff-priority.js";
 import { truncateClean } from "../corpus/truncate.js";
 import { readFileSync } from "node:fs";
@@ -17,80 +15,66 @@ import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js
 import { npmReviewInventory } from "../context/npm-review-inventory.js";
 import { fenced } from "../context/fence.js";
 import { type BoundedIdList } from "../context/id-lists.js";
-import { redactDiffText, redactPrTextDeep, redactPrTextLines, redactText } from "../context/redact.js";
+import {
+  redactDiffText,
+  redactPrTextDeep,
+  redactPrTextLines,
+  redactText,
+} from "../context/redact.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { buildHarnessObligations } from "../requirements/obligations.js";
-import { externalChecksConclusion } from "../precheck/decide.js";
-import { renderCiEvidenceOutput } from "../gates/ci-wait.js";
 import { readStandardsFileAtRef, StandardsFileRefError } from "../context/standards-file-ref.js";
-import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, repositorySkillsAllowed } from "../context/repository-skills.js";
-import { envIntBounded, loopContextLimits, resolveLoopLimits, VERDICT_WALL_CLOCK_RESERVE_MIN_SEC, type HarnessDeps } from "../tools/harness.js";
-import { harnessGatheredNoEvidence } from "../tools/execution-counts.js";
-import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
-import { runChatRequest } from "../transport/transport.js";
 import {
-  describeTransportFailure,
-  endpointUrlCredentialOrEmpty,
-  redactEndpointUrlCredential,
-} from "../transport/http.js";
+  discoverRepositorySkills,
+  readRepositorySkill,
+  renderExplicitSkill,
+  renderSkillCatalog,
+  repositorySkillsAllowed,
+} from "../context/repository-skills.js";
+import { envIntBounded, loopContextLimits, resolveLoopLimits } from "../tools/harness.js";
+import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
+import { endpointUrlCredentialOrEmpty, redactEndpointUrlCredential } from "../transport/http.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
-import type { TerminalProviderReason } from "../transport/terminal.js";
-import { withCancellationSignal, type FetchLike } from "../platform/http.js";
+import { withCancellationSignal } from "../platform/http.js";
 import { normalizePrIdentity } from "../platform/pr.js";
-import { ciGatingChecks } from "../platform/normalize.js";
-import type { PlatformReadAdapter } from "../platform/types.js";
+import { PlatformReadAdapter } from "../platform/types.js";
 import { buildPlatformReadAdapter } from "../run/platform.js";
-import type { ReviewDependencies, ReviewRequest } from "./types.js";
+import { ReviewDependencies, ReviewRequest } from "./types.js";
 import { runEngineAdmission, admissionStageEnv } from "./admission.js";
-import type { PrecheckOutput } from "../precheck/decide.js";
-import { buildStageEnv, validateStageEnv, type RunContext, type StageEnv } from "../run/env.js";
+import { PrecheckOutput } from "../precheck/decide.js";
+import {
+  buildStageEnv,
+  validateStageEnv,
+  type RunContext,
+  type StageEnv,
+} from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
 import { trustFramingOverhead } from "../context/repo-map.js";
 import { generateRepoMap, renderRepoMapJson, renderRepoMapMarkdown } from "../context/repo-map.js";
-import { buildDependencyCoverageContext } from "../context/dependency-coverage.js";
 import { buildReReviewScopeMd, computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
 import { buildReReviewEvidenceMd, computeReReviewEvidencePlan, renderReReviewEvidenceJson } from "../context/rereview-evidence.js";
-import { renderDependencyCoverageBlock } from "../model/dependency-coverage.js";
 import {
   buildLinkedIssueContext,
   buildManifestContext,
-  buildRepoImpactHistory,
   parseAllowedHosts,
   parseAllowedRepos,
 } from "../context/index.js";
 import { extractRequirementLedger, ledgerToArtifact, renderRequirementLedgerMarkdown } from "../requirements/ledger.js";
 import { requirementLedgerPresence } from "../requirements/presence.js";
-import { buildTracePlan, TRACE_PLAN_ARTIFACT } from "../requirements/trace-plan.js";
 // #1678 hardening: one owner for the closing-verdict requirement-decision
 // contract (artifact, closing block, pre-acceptance validator, correction).
+import { classifyPr, classificationToArtifact, parseDependencyScope } from "../classification/classify.js";
+import { resolveTierProfiles, tierRequestShape, type TierProfiles } from "../routing/tiers.js";
 import {
-  VERDICT_CONTRACT_ARTIFACT,
-  buildVerdictContract,
-  describeVerdictContractDiagnostics,
-  renderRequiredRequirementDecisionsBlock,
-  renderVerdictContractArtifact,
-  renderVerdictContractCorrectionMessage,
-  validateVerdictRequirementContract,
-} from "../requirements/verdict-contract.js";
-import { classifyPr, classificationToArtifact, DEPENDENCY_UPDATE_KINDS, parseDependencyScope } from "../classification/classify.js";
-import { resolveReviewRoute, resolveTierProfiles, resolveConfidenceProfile, tierRequestShape, anthropicEffortInactiveWarning, anthropicJsonObjectsPromptOnlyWarning, anthropicStructuredOutputInactiveWarning, effectiveWireEffort, effectiveWireResponseFormat, type TierProfiles } from "../routing/tiers.js";
-import { reviewerRequestedEscalation } from "../routing/escalation.js";
-import { buildSpecialistCorpus } from "../specialists/corpus.js";
-import { forkGate, type ForkedGate, type GateName, type GateOutcome } from "../gates/gates.js";
+  forkGate,
+  type ForkedGate,
+  type GateName,
+  type GateOutcome,
+} from "../gates/gates.js";
 import { ciGateBranch } from "../gates/workloads.js";
-import { runSpecialistsGate } from "../gates/specialists-gate.js";
-import { specialistRequestFn } from "../gates/specialist-transport.js";
-import { runClaimFalsificationPass } from "../claims/pass.js";
-import { renderClaimsSection } from "../claims/render.js";
-import { runDerivedObligationsPass } from "../derived/pass.js";
-import { renderDerivedSectionForStatus, renderDerivedUnavailable } from "../derived/render.js";
-import { buildModelRequest } from "../model/request.js";
-import { callModelTier, governedScorerTransport, type TierProfile } from "../model/call.js";
+import { type TierProfile } from "../model/call.js";
 import {
   DEFAULT_MAX_CONCURRENT_REQUESTS,
-  GOVERNOR_PRIORITY_AUTHORITATIVE,
-  GOVERNOR_PRIORITY_RECOVERY,
-  GOVERNOR_PRIORITY_REQUIRED_PREPASS,
   MAX_CONFIGURABLE_CONCURRENCY,
   RUN_INFERENCE_CAP_ENV,
   configureSharedRunInferenceGovernor,
@@ -98,25 +82,30 @@ import {
   inferenceGovernorFromEnv,
   parseRunInferenceCap,
   renderRunInferenceTelemetryLine,
-  sharedRunInferenceGovernor,
 } from "../model/governor.js";
-import { formatResponseDiagnosticsLine } from "../model/response-diagnostics.js";
-import { maskDiagnostic, maskKnownSecrets, redactTextDeep } from "../context/redact.js";
+import { maskKnownSecrets } from "../context/redact.js";
 import { parseVerdictResponse } from "../model/verdict.js";
-import { resolveReviewTriageDecision } from "../model/triage.js";
-import type { RequiredCheckDispositionReceipt, ReviewTriageDecision } from "../model/types.js";
-import { resolveReviewerRouting } from "../config/reviewer-routing.js";
-import { resolveHumanReviewRouting, type HumanReviewRoutingMode, type HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
-import { buildConfidencePrompt, unresolvedConfidencePins } from "../confidence/prompt.js";
-import { runConfidenceScorer } from "../confidence/scorer.js";
-import { confidenceTelemetryOf, confidenceUsageWireShape, validConfidenceUsageTelemetry, type ConfidenceTelemetry, type ConfidenceUsageTelemetry } from "../confidence/telemetry.js";
-import { boundConfidenceField, boundConfidenceReason, CONFIDENCE_DISABLED, CONFIDENCE_RUBRIC_VERSION, confidenceCapNote, confidenceOutputFields, confidenceReasonWithoutCapNote, maskComposedConfidenceReason, MAX_CONFIDENCE_CONCERN_EVIDENCE_CHARS, MAX_CONFIDENCE_CONCERN_FILE_CHARS, unscoredConfidenceResult, type ConfidenceResult } from "../confidence/result.js";
-import { annotateAnalysisEngine, analysisEngineBase, buildUserMessage, handleModelFailure, MODEL_UNAVAILABLE_ENGINE, applySystemPromptFragments, applySpecialistLeadsFragment, applySupersededDiscussionFragment, applyRequirementTraceFragment, applyReviewTriageFragment, resolveSystemPrompt, workspaceAt, type PromptWorkspace } from "../prompt/index.js";
-import { reviewArtifactFromParsed, declaredMaterialUnknownsOf, type ArtifactFinding } from "../enforcement/artifact.js";
+import { type ConfidenceTelemetry } from "../confidence/telemetry.js";
+import {
+  annotateAnalysisEngine,
+  analysisEngineBase,
+  handleModelFailure,
+  MODEL_UNAVAILABLE_ENGINE,
+  applySystemPromptFragments,
+  resolveSystemPrompt,
+  workspaceAt,
+  type PromptWorkspace,
+} from "../prompt/index.js";
+import { reviewArtifactFromParsed } from "../enforcement/artifact.js";
 // Signoff semantic cutover: the production semantic path is the review loop
 // plus the deterministic decision boundary (docs/audits/signoff-semantic-cutover.md).
 import { readReviewSnapshot, ReviewSnapshotError, type ReviewSnapshot } from "../acquisition/review-snapshot.js";
-import { createCiObservation, type CiObservation, type CiObservationFinal, type CiObservationSettlement } from "../gates/ci-observation.js";
+import {
+  createCiObservation,
+  type CiObservation,
+  type CiObservationFinal,
+  type CiObservationSettlement,
+} from "../gates/ci-observation.js";
 import { assembleSignoffEvidence, type SignoffCiObservation, type SignoffEvidenceGap } from "../disposition/signoff-evidence.js";
 import {
   runReviewLoop,
@@ -127,7 +116,6 @@ import {
   type ReviewLoopOutcome,
   type ReviewLoopUsage,
   type ReviewToolDispatcher,
-  type TerminalReviewFinding,
   type TerminalReviewVerdict,
 } from "../tools/review-loop.js";
 import { decideReviewBoundary, type ReviewBoundaryDecision, type SnapshotValidation } from "../disposition/review-boundary.js";
@@ -135,83 +123,50 @@ import { createHeadBlobIndex } from "./head-blobs.js";
 import { acquireForkHeadStore } from "./fork-acquisition.js";
 import { forgejoTokenFromEnv } from "../platform/forgejo-auth.js";
 import { dispositionEvidence, type DispositionEvidence } from "../disposition/final.js";
-import { buildTrackedIndex, executeToolRequest, type ToolContext, type TrackedIndex } from "../tools/executors.js";
+import {
+  buildTrackedIndex,
+  executeToolRequest,
+  type ToolContext,
+  type TrackedIndex,
+} from "../tools/executors.js";
 import { resolveToolMaxRequests } from "../tools/budget.js";
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
 import { gitEnv } from "../acquisition/git-env.js";
-import { applyStrictVerdictPolicy, applyVerdictPolicy, hasUnunderminedBlockingFinding, relaxCiOnlyVerdict, relaxUnverifiedBlockerVerdict, relaxVerificationOnlyVerdict } from "../enforcement/verdict-policy.js";
-import { applyBlockerVerification } from "../enforcement/blocker-verification.js";
-import { createActionSourceReader } from "../enforcement/action-source.js";
-import { createPinnedActionWitness, resolvePinnedActionRevision } from "../enforcement/pinned-action-source.js";
-import { createHeadSourceReader } from "../enforcement/source-verifier.js";
-import { readWorkflowInputNamesByFile, resolveActionSlug } from "../enforcement/workflow-inputs.js";
-import { capCiEvidenceFindings } from "../enforcement/ci-evidence.js";
-import { applyNegativeEvidenceToRecord, negativeEvidenceRulesFromArtifact } from "../enforcement/negative-evidence.js";
-import { EVIDENCE_NEGATIVE_EVIDENCE_FILE } from "../evidence/negative-evidence.js";
-import { publishStepRuns } from "../publish/publish.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition } from "../disposition/final.js";
-import { buildDispositionEvidence } from "../disposition/engine-evidence.js";
-import { toolCapabilityFailure, toolMinSuccessfulFloorUnmet } from "../enforcement/enforce.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
-import { isUnusableExecutionStopReason, loadChangedFilePaths, STOP_HARNESS_UNREADABLE, type PartialCoverage } from "../tools/coverage.js";
-import { applyRequiredCheckValidation, unresolvedRequiredCheckIds } from "../enforcement/completeness.js";
-import { parseHeadBoundCiEvidence, reconcileObligationsWithCiEvidence, type HeadBoundCiEvidence } from "../enforcement/required-check-ci.js";
-import { applyAllEnforcement, failClosedEnforcementFired, reconcileEnforcedReviewMarkdown, type EnforcementInputs } from "../enforcement/enforce.js";
-import type { ThreadReconciliationInput } from "../enforcement/threads.js";
+import { STOP_HARNESS_UNREADABLE, type PartialCoverage } from "../tools/coverage.js";
+import { failClosedEnforcementFired, type EnforcementInputs } from "../enforcement/enforce.js";
+import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
-import { blockingReviewObligations, candidateRowsToObligations, deriveUnresolvedCause, dispositionReceiptFromArtifact, foldObligationDispositions, isForcingObligation, mustCheckObligationsEnabled, reviewObligationsToArtifact, riskEvidenceReadPaths, unresolvedReviewObligations, type ReviewObligation } from "../enforcement/review-obligations.js";
-import { derivedCoverageRow, derivedObligationStateReason, resolveDerivedObligations, type DerivedObligationResolution } from "../enforcement/derived-obligations.js";
-import { riskCoverageRow, resolveRiskObligations } from "../enforcement/risk-obligations.js";
-import { scanRiskObligations } from "../risk/classify.js";
-import { DEFAULT_RISK_SECTION_MAX_BYTES } from "../risk/types.js";
-import { renderRiskUnavailable, riskCorpusSection } from "../risk/render.js";
-import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evidenceLedgerToArtifact, receiptVocabularyForTrace, type EvidenceLedger } from "../enforcement/evidence-receipts.js";
-import { finalSettlementsToArtifact, parseLoopSettlementsReport, reconcileSettlements, type LoopEvidenceSettlement } from "../enforcement/settlement.js";
-import { normalizeRequirementCoverage } from "../enforcement/requirement-coverage.js";
-import { applyRequirementTraceEnforcement, changedSubjectText, confirmedUnmetRows, distributedRequirementHints, distributedRequirementWarnings, finalTraceFailureLog, parseChangedFileLines, requirementTraceScope, SATISFIED_NO_ENFORCEMENT_CITATION_NOTE, traceUnmetClaimedInScopeRows, unresolvedTraceRequirementIds, type ChangedFileLines } from "../enforcement/requirement-trace.js";
+import { unresolvedReviewObligations, type ReviewObligation } from "../enforcement/review-obligations.js";
+import { parseLoopSettlementsReport, reconcileSettlements, type LoopEvidenceSettlement } from "../enforcement/settlement.js";
+import { changedSubjectText } from "../enforcement/requirement-trace.js";
 import { prContractIssueRefIdentities } from "../precheck/linked-issues.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
 import { buildRunMetadataMarker } from "../metadata/markers.js";
 import { ACTION_VERSION } from "../version.js";
+import { formatOutputAssignment, formatReviewStepOutputs, type ReviewStepOutputs } from "../publish/outputs.js";
 import {
-  buildCacheHitRatioOutput,
-  buildToolCallsOutput,
-  formatOutputAssignment,
-  formatReviewStepOutputs,
-  type IncompleteReason,
-  type ReviewStepOutputs,
-} from "../publish/outputs.js";
-import {
-  assembleCorpus,
   buildEquivalentPathsSection,
   buildHumanReviewsSection,
-  buildPrThreadSection,
   buildRelatedCodeSection,
   buildReviewThreadsSection,
   buildSyntaxContextSection,
-  ciChecksBytes,
   deriveFork,
-  extractEnrichmentArtifacts,
   filesProjection,
   generatedAttributePaths,
   persistOutputs,
   projectPr,
-  renderLinkedSourcesPhase,
-  runEvidencePhase,
-  runImageDigestPhase,
-  runNpmPackageProvenancePhase,
   authoritativeBodyRevision,
-  runToolHarnessPhase,
   safeJson,
   safeJsonArray,
   seededFileTotals,
   signoffModelTurn,
   signoffProviderUnavailable,
-  specialistWorkspace,
 } from "../run/stages.js";
 import { writeStepSummary } from "../run/summary.js";
-import type { ReadResult } from "../platform/types.js";
+import { ReadResult } from "../platform/types.js";
 
 /**
  * The action-independent v3 review engine (#726, #809): the typed successor
@@ -604,423 +559,6 @@ export function persistedLoopSettlements(harness: unknown): { settlements: LoopE
   return { settlements: report.rows, dropped: report.dropped };
 }
 
-/**
- * Fold the run's review-owned required-evidence obligations (#1381).
- *
- * Rows come VERBATIM from the harness-authored candidates artifact (exactly
- * what the model was shown), never re-derived here — identity drift between
- * the harness and engine layers would make exact-text dispositions unmatched
- * and permanently block. Absent candidates (fork/skipped-harness paths) fall
- * back to must_check-only rows with harness-compatible ids. The derived
- * unresolved cause is stamped ONLY on rows whose folded status is
- * `unresolved` (#1381: an `unmet` row was resolved negatively — the check
- * was performed and failed — so it carries no evidence-gathering cause; a
- * `satisfied` row carries none either). The telemetry names every
- * not-clean row regardless of which side of that line it fell on.
- * `VALIDATE_REQUIRED_CHECKS=false` removes must_check rows from the contract
- * at both layers (harness presentation and engine enforcement), so an
- * operator who disabled #750 validation does not get #1381 forcing instead.
- *
- * #1449: the #1448 derived pre-pass output joins the SAME contract — the
- * derived rows are appended BEFORE the dispositions are folded, so one fold
- * covers every source. The derived rows are the engine's own (the pre-pass
- * output is not harness-authored), and they are built by the pure resolver in
- * `src/enforcement/derived-obligations.ts` from the artifact the pre-pass
- * wrote. When the derived coverage is incomplete, exactly ONE synthetic
- * coverage-marker row is added: it states that coverage is unavailable and
- * why, it is never a defect claim, and it carries the `derivation-incomplete`
- * cause (never the harness cause).
- */
-function resolveReviewObligations(
-  classification: Record<string, unknown>,
-  review: Record<string, unknown>,
-  ws: RunWorkspace,
-  harnessArtifactName: string,
-  validateRequiredChecks: string | undefined,
-  derivedEnabled: boolean,
-  ciEvidence: HeadBoundCiEvidence | null,
-  trustedCiJobs: TrustedCiJobs | null,
-  reviewedHeadSha: string,
-  riskEnabled: boolean,
-): { obligations: ReviewObligation[]; derived: DerivedObligationResolution; contractActive: boolean; dispositionReceipt: RequiredCheckDispositionReceipt | null; ledger: EvidenceLedger } {
-  const candidates = safeJson(ws.read("review-obligations-candidates.json")) as { injected?: unknown; obligations?: unknown } | null;
-  const includeMustCheck = mustCheckObligationsEnabled(validateRequiredChecks);
-  const candidateRows = (candidates?.injected === true && Array.isArray(candidates.obligations)
-    ? candidates.obligations as unknown[]
-    : []).filter((row) => includeMustCheck || (row as { source?: unknown } | null)?.source !== "must_check");
-  // #1657 (review): the producer's trusted evidence tags flow from the
-  // classification artifact into the obligation rows — row class is this
-  // metadata, never inferred from wording. Rows without a tag are `legacy`.
-  const mustCheckEvidenceTags = checkEvidenceTagsFromArtifact(classification.must_check_evidence);
-  const obligations = candidateRowsToObligations(candidateRows, includeMustCheck ? stringList(classification.must_check) : [], mustCheckEvidenceTags);
-  // #1449: the derived rows join the contract before the fold. The feature
-  // gate is the operator-only `derived-obligations` input — off means no
-  // rows, no coverage claim, and byte-identical behavior.
-  const derived = resolveDerivedObligations(safeJson(ws.read("derived-obligations.json")), derivedEnabled);
-  const derivedRows: ReviewObligation[] = derived.rows.map((row) => ({
-    id: row.id,
-    source: "derived",
-    text: row.text,
-    status: "unresolved",
-    cause: null,
-    // #1627: a pre-fold row has matched no disposition yet; the fold
-    // assigns the final reason on every path.
-    reason: "no-disposition",
-    anchors: row.anchors,
-  }));
-  if (derived.coverage === "incomplete") {
-    const coverageRow = derivedCoverageRow(derived);
-    if (coverageRow !== null) {
-      derivedRows.push({
-        id: coverageRow.id,
-        source: "derived",
-        text: coverageRow.text,
-        status: "unresolved",
-        cause: coverageRow.cause,
-        // #1627: the marker's reason restates its own pre-set cause.
-        reason: "derivation-incomplete",
-      });
-    }
-  }
-  // #1577: the deterministic risk-evidence rows join the SAME contract
-  // before the fold, with the #1449 coverage semantics: an undischargeable
-  // scan-coverage marker on incomplete scan coverage, and rows the fold can
-  // close only with a rationale that names a flagged path.
-  const risk = resolveRiskObligations(safeJson(ws.read("risk-obligations.json")), riskEnabled);
-  const riskRows: ReviewObligation[] = risk.rows.map((row) => ({
-    id: row.id,
-    source: "risk",
-    text: row.text,
-    status: "unresolved",
-    cause: null,
-    anchors: row.anchors,
-  }));
-  if (risk.coverage === "incomplete") {
-    const coverageRow = riskCoverageRow(risk);
-    if (coverageRow !== null) {
-      riskRows.push({
-        id: coverageRow.id,
-        source: "risk",
-        text: coverageRow.text,
-        status: "unresolved",
-        cause: coverageRow.cause,
-      });
-    }
-  }
-  const dispositions = Array.isArray(review.required_check_dispositions)
-    ? review.required_check_dispositions as Array<{ check: string; status: string; rationale?: string | null }>
-    : null;
-  // #1577 (review fix): the risk discharge must be backed by the run's OWN
-  // evidence receipt — deterministic records, never model output. Two
-  // sources, both records the run already wrote: the harness result's
-  // executed-call log (a successful read of the path) and the
-  // assembler-certified corpus-diff payload (#921's byte-exact rule — the
-  // path's complete head diff rode the review corpus, so the actual changed
-  // lines were in the reviewer's context). The candidate set feeds only the
-  // credit lookup: a path with no chunk in the raw diff earns nothing, so
-  // widening it with the dispositions' cited paths can never credit a path
-  // the run did not actually carry.
-  // #1627: the disposition parser's drop receipt rides the review artifact
-  // (`ai-output.json`) and joins the fold's own disclosure — the drops are
-  // unattributable by definition, so they are never per-row reasons.
-  const dispositionReceipt = dispositionReceiptFromArtifact(review.required_check_disposition_receipt);
-  // #1657: the evidence-receipt ledger — derived STRICTLY from the
-  // enforcement harness artifact's `tool_calls`/`tool_results` traces, the
-  // assembler-certified corpus-diff payloads, and the CI gate's head-bound
-  // evidence (the acquisitions the run itself recorded; the same surface
-  // `verdictHarnessFindingsBody` renders from). The gate is INERT only when
-  // the artifact is absent and nothing code-owned was derived (fresh
-  // standard-call and fork paths); verified npm comparison receipts still
-  // produce a valid ledger without a harness trace (#1821 review of #1825),
-  // and a PRESENT-but-malformed trace REFUSES the ledger, which keeps the
-  // gate active with nothing usable (#1634 review's fail-closed rule, carried
-  // over). No model prose, no tool result bodies: objective fields only.
-  const harness = safeJson(ws.read(harnessArtifactName)) as { stop_reason?: unknown; planning_error?: unknown; error?: unknown; successful_request_count?: unknown; tool_calls?: unknown; tool_results?: unknown; tool_loop_telemetry?: unknown } | null;
-  const riskAnchorPaths = new Set<string>();
-  for (const row of riskRows) {
-    for (const anchor of row.anchors ?? []) {
-      const separator = anchor.lastIndexOf(":");
-      for (const part of separator === -1 ? [anchor] : [anchor, anchor.slice(0, separator)]) {
-        const normalized = part.trim().replace(/^\.\//, "").replace(/\/+$/, "");
-        if (normalized !== "") riskAnchorPaths.add(normalized);
-      }
-    }
-  }
-  const candidatePaths = [...riskAnchorPaths];
-  for (const entry of dispositions ?? []) {
-    if (entry === null || typeof entry !== "object" || typeof entry.rationale !== "string") continue;
-    for (const token of entry.rationale.match(/[A-Za-z0-9_./\\:-]+/g) ?? []) {
-      const normalized = (token.split(":")[0] ?? "").trim().replace(/^\.\//, "").replace(/\/+$/, "");
-      if (normalized !== "") candidatePaths.push(normalized);
-    }
-  }
-  // Corpus-diff credit candidates: every changed file is eligible (a path
-  // with no chunk in the raw diff earns nothing, so widening the candidate
-  // set can never credit a file the corpus did not actually carry).
-  for (const path of loadChangedFilePaths((name) => ws.readText(name))) {
-    if (path !== "") candidatePaths.push(path);
-  }
-  const certifiedDiffPayloads = [
-    ws.readText(CORPUS_DIFF_SECTION_ARTIFACT),
-    ws.readText(CORPUS_DIFF_SECTION_SMART_ARTIFACT),
-    ws.readText(CORPUS_DIFF_SECTION_FALLBACK_ARTIFACT),
-  ].filter((payload): payload is string => payload !== null && payload !== "");
-  const ledger = buildEvidenceLedger({
-    toolCalls: harness?.tool_calls,
-    toolResults: harness?.tool_results,
-    certifiedDiffPayloads,
-    rawDiff: ws.readText("pr.diff"),
-    candidatePaths,
-    ciEvidence,
-    // #1821: this run's code-owned npm published-package comparison facts.
-    npmPackageComparisons: safeJson(ws.read("npm-package-comparisons.json")),
-    reviewedHeadSha,
-  });
-  // #1577 (review fix): the risk discharge must be backed by the run's OWN
-  // evidence receipt — deterministic records, never model output. Two
-  // sources, both records the run already wrote: the harness result's
-  // executed-call log (a successful read of the path) and the
-  // assembler-certified corpus-diff payload (#921's byte-exact rule — the
-  // path's complete head diff rode the review corpus, so the actual changed
-  // lines were in the reviewer's context).
-  const readPaths = riskEvidenceReadPaths({
-    harness,
-    rawDiff: ws.readText("pr.diff"),
-    certifiedDiffPayloads,
-    candidatePaths,
-  });
-  const folded = foldObligationDispositions([...obligations, ...derivedRows, ...riskRows], dispositions, ledger, { readPaths });
-  const cause = deriveUnresolvedCause({
-    stopReason: typeof harness?.stop_reason === "string" ? harness.stop_reason : null,
-    harnessError: harness?.error != null ? String(harness.error) : null,
-    planningError: harness?.planning_error != null ? String(harness.planning_error) : null,
-    // #1597: the cause predicate asks "did the investigation produce ANY
-    // usable evidence" — the ok-status count, historically carried under
-    // the executed-only name. Read the truthfully-named field; the
-    // executed count now includes failed attempts and would mask a
-    // all-calls-errored run.
-    // #1606: this consumer keeps the EVIDENCE meaning (calls that
-    // succeeded) — a run whose every call failed gathered no evidence and
-    // must read as such. The tool-failure ENFORCEMENT reads the other
-    // count (calls attempted) for its own question; the two consumers read
-    // the counters through ONE shared reader
-    // (`src/tools/execution-counts.ts`), so they cannot drift apart.
-    degraded: harnessGatheredNoEvidence(harness),
-  });
-  // Only an `unresolved` row carries the evidence-gathering cause; a
-  // `satisfied` row was resolved positively and an `unmet` row negatively.
-  // #1449: a row that already carries its own cause (the synthetic derived
-  // coverage marker) keeps it — the harness cause never describes a
-  // derivation that never ran.
-  // #1594: the CI-evidence reconciliation runs AFTER cause annotation so
-  // every downstream consumer (persistReviewObligations, the required-
-  // evidence state, the enforcement gate, and the strict mapping) reads the
-  // reconciled rows: a head-bound green test-execution check discharges an
-  // unresolved test-run ask with `resolvedBy` provenance; a head-bound
-  // failed one contradicts a model-claimed satisfaction. Derived rows never
-  // reconcile, and an `unmet` (forcing) row is never argued away.
-  const annotated = folded.map((obligation) => (
-    obligation.status === "unresolved" ? { ...obligation, cause: obligation.cause ?? cause } : obligation
-  ));
-  return {
-    obligations: reconcileObligationsWithCiEvidence(annotated, ciEvidence, reviewedHeadSha, trustedCiJobs),
-    derived,
-    // #1577: the risk rows already ride `obligations` and the
-    // required-evidence state; the scan's own coverage answer needs no
-    // separate field on the result.
-    // #1627: the parser's drop receipt, re-recorded on the fold artifact
-    // and in the log line (null when the parser reported nothing).
-    dispositionReceipt,
-    // #1657: the evidence-receipt ledger the folds were given, so the #750
-    // completeness fold (applied later, over the same artifact) validates
-    // the very same satisfied answers against the very same receipts — the
-    // two folds agree.
-    ledger,
-    // #1505: whether the review-owned required-evidence contract was ACTIVE
-    // this run (the must_check checklist enabled, or trusted-base rows were
-    // injected). The required-evidence state and its publish sentinel exist
-    // only for an active contract — an inactive run keeps its bytes
-    // exactly. #1577: an enabled risk-obligation scan activates the
-    // contract too, so the withhold cannot be opted out of implicitly.
-    contractActive: includeMustCheck || candidates?.injected === true || risk.enabled,
-  };
-}
-
-function persistReviewObligations(
-  ws: RunWorkspace,
-  obligations: ReviewObligation[],
-  dispositionReceipt: RequiredCheckDispositionReceipt | null,
-  log: (line: string) => void,
-): void {
-  if (obligations.length === 0) return;
-  ws.write("review-obligations.json", pyJsonDumps(reviewObligationsToArtifact(obligations, dispositionReceipt)));
-  const unmet = obligations.filter((item) => item.status === "unmet");
-  const unresolved = obligations.filter((item) => item.status === "unresolved");
-  const satisfied = obligations.length - unmet.length - unresolved.length;
-  // #1627: the reason summary replaces the per-id detail — the ids are
-  // persisted in review-obligations.json, and the log only needs the
-  // content-free counts of WHY rows stayed unresolved. Bounded by the
-  // closed reason vocabulary; a pre-#1627 row without a reason reads as
-  // `unknown`.
-  const reasonCounts = new Map<string, number>();
-  for (const item of unresolved) {
-    const reason = item.reason ?? "unknown";
-    reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
-  }
-  const reasonDetail = unresolved.length > 0
-    ? ` (${[...reasonCounts.entries()].map(([reason, count]) => `${reason}=${count}`).join(", ")})`
-    : "";
-  // #1449: the derived counts ride the same line, and only when derived rows
-  // exist — a run without them keeps the #1381 line byte-for-byte.
-  const derived = obligations.filter((item) => item.source === "derived");
-  const derivedDetail = derived.length > 0
-    ? ` | derived: ${derived.length} total, ${derived.filter((item) => item.status === "satisfied").length} satisfied, ${derived.filter((item) => item.status === "unmet").length} unmet, ${derived.filter((item) => item.status === "unresolved").length} unresolved`
-    : "";
-  // #1627: the disposition parser's drop receipt — counts by drop reason
-  // plus the truncation flag — rides the same line only when the parser
-  // reported something. Content-free counts, never check text.
-  const dropCounts = new Map<string, number>();
-  for (const drop of dispositionReceipt?.dropped ?? []) {
-    dropCounts.set(drop.reason, (dropCounts.get(drop.reason) ?? 0) + 1);
-  }
-  const dropDetail = dispositionReceipt !== null
-    ? ` | disposition-drops: ${[
-        ...[...dropCounts.entries()].map(([reason, count]) => `${reason}=${count}`),
-        ...(dispositionReceipt.capReached ? ["cap-reached"] : []),
-      ].join(", ")}`
-    : "";
-  log(`Review obligations: ${obligations.length} total, ${satisfied} satisfied, ${unmet.length} unmet, ${unresolved.length} unresolved${reasonDetail}${derivedDetail}${dropDetail}`);
-}
-
-/**
- * #1449: the derived-obligation state artifact. Written ONLY when the
- * feature is enabled (a disabled run must not create the file), and it
- * records the coverage answer next to the rows that carry it — so an
- * operator can tell "the derivation found nothing" from "the derivation
- * never completed" without reading the pre-pass artifact.
- *
- * The `reason` field is the reason for the DISCLOSED state (see
- * `derivedObligationStateReason`): the closed coverage reason when the
- * derivation never completed, `not-discharged` when the coverage is
- * complete but a row stayed open, and null when every row was discharged.
- */
-function persistDerivedObligationState(
-  ws: RunWorkspace,
-  derived: DerivedObligationResolution,
-  obligations: readonly ReviewObligation[],
-  reason: string | null,
-): void {
-  if (!derived.enabled) return;
-  const rows = obligations
-    .filter((obligation) => obligation.source === "derived")
-    .map(({ id, source, text, status, cause }) => ({ id, source, text, status, cause }));
-  ws.write("derived-obligation-state.json", `${pyJsonDumps({
-    version: 1,
-    enabled: derived.enabled,
-    coverage: derived.coverage,
-    reason,
-    obligations: rows,
-  })}\n`);
-}
-
-/**
- * #1449: the run's derived-obligation state — the one word a reader needs
- * to tell WHY a trusted approve was withheld.
- *
- * - "unavailable": the derivation never completed (or never ran), so the
- *   derived-obligation coverage is unknown — the synthetic coverage-marker
- *   row is what withheld the approval;
- * - "unresolved": the derivation completed, but at least one derived row
- *   stayed undischarged;
- * - "complete": the derivation completed and every derived row was
- *   discharged — including the clean "no obligations" answer.
- *
- * A DISABLED run has no state at all (""): the marker and the coverage
- * record then keep their pre-#1449 bytes exactly.
- */
-export type DerivedObligationState = "complete" | "unresolved" | "unavailable";
-
-function derivedObligationState(
-  derived: DerivedObligationResolution,
-  obligations: readonly ReviewObligation[],
-): DerivedObligationState | "" {
-  if (!derived.enabled) return "";
-  if (derived.coverage === "incomplete") return "unavailable";
-  const rows = obligations.filter((obligation) => obligation.source === "derived");
-  return rows.every((obligation) => obligation.status === "satisfied") ? "complete" : "unresolved";
-}
-
-/** #1505: the run's required-evidence state — the one word a reader needs
- * to tell WHY a trusted approve was withheld when required review evidence
- * stayed unresolved (budget exhausted, tool capability, provider failure).
- *
- * - "unresolved": the contract was active and at least one `must_check` or
- *   `trusted_base_guidance` row stayed non-satisfied;
- * - "complete": the contract was active and every row was discharged —
- *   including the clean "no obligations" answer.
- *
- * An INACTIVE contract has no state at all (""): the marker and the
- * coverage record then keep their pre-#1505 bytes exactly. (The `derived`
- * state has an "unavailable" arm because a derivation can fail to run;
- * the required-evidence rows always exist once the contract is active, so
- * there is nothing to be unavailable.) */
-export type RequiredEvidenceState = "complete" | "unresolved";
-
-function requiredEvidenceObligationState(
-  contractActive: boolean,
-  obligations: readonly ReviewObligation[],
-): RequiredEvidenceState | "" {
-  if (!contractActive) return "";
-  // #1657: a must_check row the evidence layer classified as a REVIEW PROMPT
-  // (generic auth/path/security/scrutiny or absence ask) is not required
-  // evidence — its unresolved disposition is disclosed reason-coded but it
-  // never withholds the trusted approval on its own (a generic high-priority
-  // scrutiny row cannot independently poison an adequate review; a concrete
-  // objective gate or the reviewer's material unknown/finding is what
-  // affects the merge, and #1656 owns that disposition). Rows with no
-  // rowClass (pre-#1657 callers) keep today's semantics. Attention rows
-  // never reach the contract at all.
-  const rows = obligations.filter((obligation) =>
-    obligation.source !== "derived"
-    && !(obligation.source === "must_check" && obligation.rowClass === "review-prompt"));
-  return rows.every((obligation) => obligation.status === "satisfied") ? "complete" : "unresolved";
-}
-
-/** #1505: persist the run's required-evidence state sentinel next to the
- * derived one. Written ONLY when the contract was active, so the file is
- * the run's own "the contract was on" flag the publish boundary fails
- * closed on (an unreadable state over a present sentinel is
- * `unavailable` → approval withheld, never approved). */
-function persistRequiredEvidenceState(
-  ws: RunWorkspace,
-  contractActive: boolean,
-  obligations: readonly ReviewObligation[],
-): void {
-  if (!contractActive) return;
-  const rows = obligations
-    .filter((obligation) => obligation.source !== "derived")
-    .map(({ id, source, text, status, cause, rowClass }) => ({
-      id, source, text, status, cause,
-      // #1657: the must_check evidence class rides the sentinel additively
-      // so the publish-side reader can see WHY a row is (or is not) part of
-      // the withhold set.
-      ...(rowClass !== undefined ? { row_class: rowClass } : {}),
-    }));
-  ws.write("required-evidence-state.json", `${pyJsonDumps({
-    version: 1,
-    enabled: true,
-    obligations: rows,
-  })}\n`);
-}
-
-function mergeBlockerVerificationPasses(
-  first: Awaited<ReturnType<typeof applyBlockerVerification>> | null,
-  second: Awaited<ReturnType<typeof applyBlockerVerification>>,
-): Awaited<ReturnType<typeof applyBlockerVerification>> {
-  if (first === null) return second;
-  return { findings: [...first.findings, ...second.findings], demoted: first.demoted + second.demoted };
-}
-
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {
   if (request.signal !== undefined && request.signal.aborted) throw new RunReviewError("review request cancelled before start", 1);
   const cancellation = createRunCancellation(request);
@@ -1065,21 +603,6 @@ export async function runReviewEngine(request: ReviewRequest, dependencies: Revi
     // can never inherit it).
     configureSharedRunInferenceGovernor(null);
   }
-}
-
-/** #1380 budget priority: on a dependency update the optional claim
- * pre-pass must never compete ahead of the mandatory dependency-evidence
- * obligations (#1379 provenance/release-delta/security work), so its launch
- * is gated on the evidence phase settling. The evidence promise never
- * rejects (the phase catches internally); the pass-through rejection handler
- * keeps that fail-soft property explicit. Non-dependency PRs launch
- * concurrently, unchanged. */
-export function claimsPrepassGate(
-  dependencyUpdate: boolean,
-  evidencePhase: Promise<unknown>,
-): Promise<void> {
-  if (!dependencyUpdate) return Promise.resolve();
-  return evidencePhase.then(() => undefined, () => undefined);
 }
 
 /** #1645: re-read the authoritative live thread listing at settlement time.
@@ -2910,17 +2433,6 @@ export function traceChangedFilePaths(ws: Pick<RunWorkspace, "readText" | "read"
   return changedFilePaths(safeJsonArray(ws.read("pr-files.json"))).map((path) => path.toLowerCase());
 }
 
-/** #1600: the raw diff's added/removed lines attributed to the file each came
- * from, so content-based boundary corroboration can never combine one path
- * with another file's text. Undefined when the diff is unavailable or cannot
- * be attributed (over-budget, unusable headers): the scope rule then keeps the
- * lexical match's full weight instead of inferring attribution. */
-export function traceChangedFileLines(ws: Pick<RunWorkspace, "readText">): ChangedFileLines[] | undefined {
-  const diff = ws.readText("pr.diff");
-  if (diff === null || diff === undefined || diff === "") return undefined;
-  return parseChangedFileLines(diff) ?? undefined;
-}
-
 /** Changed file paths (current and previous names) from `pr-files.json`. */
 function changedFilePaths(files: unknown[] | null): string[] {
   const out: string[] = [];
@@ -2932,128 +2444,6 @@ function changedFilePaths(files: unknown[] | null): string[] {
     }
   }
   return out;
-}
-
-function splitCsv(raw: string): string[] {
-  return raw.split(",").map((part) => part.trim()).filter((part) => part !== "");
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-}
-
-function isSecurityFlagged(classification: Record<string, unknown>): boolean {
-  const flags = stringList(classification.risk_flags);
-  return flags.some((flag) => flag.includes("security") || flag.includes("secret"));
-}
-
-/** Every path that ends without a real score must leave the run dir free of
- * this run's confidence artifacts. A reused `PR_REVIEWER_RUN_DIR` would
- * otherwise keep a previous run's `confidence-score.json` sitting next to an
- * `unscored` status, so a later reader could pair a stale score with the
- * current run. Used by the disabled branch, where NO confidence surface
- * exists at all. */
-function clearConfidenceArtifacts(ws: RunWorkspace): void {
-  ws.remove("confidence-score.json");
-  removeConfidenceWireArtifacts(ws);
-}
-
-/** The wire artifacts belong to a model call. A run that never called the
- * model (disabled, publish step skipped, incomplete review, incomplete
- * proof context) must not leave an earlier run's request/response behind. */
-function removeConfidenceWireArtifacts(ws: RunWorkspace): void {
-  ws.remove("confidence-request.json");
-  ws.remove("confidence-response.json");
-}
-
-/** Persist the canonical confidence result. The artifact is the only surface
- * that carries the machine-token cause, so EVERY path that ends without a
- * score writes one — including the enabled-but-skipped ones
- * (`not_published`, `incomplete_review`, `incomplete_proof_context`) that
- * never reach the model call.
- * Without it, `confidence-status: unscored` is unexplainable: the operator
- * could not tell "the publish step was skipped" from "the call failed".
- *
- * #1369: artifact `version` 2 adds the `rubric` field
- * (`CONFIDENCE_RUBRIC_VERSION`). That version IS the migration marker: a
- * version-1 artifact (no `rubric` field) is a pre-#1369 prose-quality
- * confidence grade, and consumers must never reinterpret it as a
- * merge-readiness verifier result — the two semantics are not comparable.
- *
- * #1368: `provenance` is an ADDITIVE record of the request budgets and
- * capability assertions the enabled profile resolved; absent when disabled,
- * and every pre-existing key stays byte-for-byte as before.
- *
- * #1455: `latencyMs` and `usage` are ADDITIVE records of the verifier's ONE
- * wire attempt — the wall-clock duration it observed and the provider's
- * normalized token usage. Both are absent when no call was attempted or when
- * the provider reported no usage; every pre-existing key stays byte-for-byte
- * as before and the artifact `version` stays 2 (the new keys are additive,
- * not a semantic migration). */
-interface ConfidenceRequestProvenance {
-  max_tokens: number;
-  prompt_tokens: number;
-  model_context_tokens: number;
-  reasoning_effort_sent: boolean;
-  anthropic_effort_support: boolean;
-  structured_output_support: boolean;
-}
-
-function writeConfidenceScoreArtifact(
-  ws: RunWorkspace,
-  result: ConfidenceResult,
-  diagnostic?: string,
-  provenance?: ConfidenceRequestProvenance,
-  latencyMs?: number | null,
-  usage?: ConfidenceUsageTelemetry | null,
-): void {
-  // #1455: the usage goes through the SAME validation the marker builder
-  // applies, so the artifact and the published marker can never disagree
-  // about the same measurement.
-  const validUsage = validConfidenceUsageTelemetry(usage);
-  ws.write("confidence-score.json", Buffer.from(`${pyJsonDumps({
-    version: 2,
-    rubric: CONFIDENCE_RUBRIC_VERSION,
-    status: result.status,
-    score: result.score,
-    risk: result.risk,
-    reason: result.reason,
-    concerns: result.concerns.map((concern) => ({
-      type: concern.type,
-      severity: concern.severity,
-      file: concern.file,
-      line: concern.line,
-      evidence: concern.evidence,
-    })),
-    model: result.model,
-    cause: result.cause,
-    caps: result.caps,
-    // #1369: action-owned parser notes (e.g. `concern_dropped_*` tokens) so a
-    // dropped concern — and the ceiling implication it would have carried —
-    // stays operator-visible instead of vanishing silently.
-    parser_notes: result.parserNotes,
-    ...(diagnostic !== undefined && diagnostic !== "" ? { diagnostic } : {}),
-    ...(provenance !== undefined ? { request: provenance } : {}),
-    // #1455: the measured latency and the provider's token usage, in the
-    // same wire shape the metadata marker carries them. Both go through the
-    // SAME validation the marker builder applies, so the artifact and the
-    // published marker can never disagree about the same measurement.
-    ...(typeof latencyMs === "number" && Number.isInteger(latencyMs) && latencyMs >= 0 ? { latency_ms: latencyMs } : {}),
-    ...(validUsage !== null ? { usage: confidenceUsageWireShape(validUsage) } : {}),
-  })}\n`, "utf8"));
-}
-
-/** corpus.sh's gate_feature_for_forks for the tool harness. Null = run. */
-function gateForkForForks(env: StageEnv, forkFlag: string): { md: string; json: string } | null {
-  if (forkFlag === "true" && (env.TOOL_ENABLE_FOR_FORKS ?? "false").toLowerCase() !== "true") {
-    return {
-      md: "Tool harness was skipped for a cross-repository pull request. Set tool_enable_for_forks=true to override.\n",
-      json: '{"mode":"native_loop","planned_request_count":0,"executed_request_count":0,'
-        + '"successful_request_count":0,"refused_request_count":0,"deduplicated_request_count":0,'
-        + '"tool_results":[],"skipped":true,"skip_reason":"fork-pr"}\n',
-    };
-  }
-  return null;
 }
 
 /** #885: standards must be read from the trusted base ref, never the PR
@@ -3111,28 +2501,6 @@ function resolveStandards(
   }
 }
 
-interface ReviewCallInput {
-  env: StageEnv;
-  ws: RunWorkspace;
-  profiles: TierProfiles;
-  streamBool: boolean;
-  userMessage: string;
-  log: (line: string) => void;
-  errorLog: (line: string) => void;
-  annotate: (line: string) => void;
-  clock: () => number;
-  readonly sleep?: ((seconds: number) => Promise<void>) | undefined;
-  /** #726: the run's cancellation scope signal. Attached to every model
-   * request this input produces so an aborted caller tears the in-flight
-   * provider request down instead of abandoning it. */
-  readonly signal?: AbortSignal;
-  /** #1678 hardening: the run's exact in-scope requirement IDs (from the
-   * deterministic trace scope). A corpus closing verdict whose
-   * `requirement_coverage` is not exactly this set gets ONE bounded
-   * no-evidence correction before acceptance. Empty = no contract. */
-  readonly verdictContractIds?: readonly string[];
-}
-
 export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback" | "smart", env: StageEnv): TierProfile {
   const resolved = tier === "fallback" ? profiles.fallback : tier === "smart" ? profiles.smart : profiles.primary;
   // #1251: the raw-env default is the contract's, not a second literal —
@@ -3177,431 +2545,6 @@ export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallb
     // #1047: the lane's own structured-output assertion, same per-lane rule.
     anthropicStructuredOutputSupported: resolved.anthropicStructuredOutputSupported,
     ...(extraHeaders !== undefined ? { extraHeaders } : {}),
-  };
-}
-
-/** #1678 hardening: the DISCARDED-diagnostic sibling of a lane's request
- * artifact (`ai-request.primary.json` →
- * `ai-request.primary.contract-discarded.json`). The rejected
- * serialization never shares a name with any authoritative artifact. */
-function diagnosticArtifactName(requestArtifact: string): string {
-  return requestArtifact.replace(/\.json$/, ".contract-discarded.json");
-}
-
-/** #1678 round 3: the fixed notice a contract-failed corpus lane emits —
- * deliberately NOT the availability notice. The endpoint WORKED and
- * produced a parseable verdict whose closing requirement table failed the
- * requirement contract even after its one allowed correction; an "endpoint
- * unreachable, re-run later" body would misattribute a deterministic
- * quality stop to infrastructure. The notice-surface guarantees are the
- * same: `request_changes` step verdict on a COMMENT event, the
- * `(model unavailable)` engine marker (never approval-bearing), and the
- * machine reason `verdict_contract_incomplete` rides the authoritative
- * disposition. */
-function contractNotice(ws: RunWorkspace, reason: string): ReturnType<typeof noticeResult> {
-  const markdown =
-    "## AI review incomplete: closing verdict contract failure\n\n"
-    + "The model endpoint responded, but the closing verdict did not decide every required "
-    + `requirement (reason: ${reason}) — not even after the one allowed serialization `
-    + "correction. The rejected serialization was discarded and is never treated as a review "
-    + "verdict.\n\n"
-    + "This is an automated INCOMPLETE notice, not a substantive review. Machine reason: "
-    + "`verdict_contract_incomplete`; a partial requirement table can never certify an "
-    + "approval.\n";
-  return noticeResult(ws, {
-    aiOutputJson: JSON.stringify({ verdict: "request_changes", review_markdown: markdown }),
-    analysisEngine: MODEL_UNAVAILABLE_ENGINE,
-  });
-}
-
-async function callTier(
-  tier: "primary" | "fallback" | "smart",
-  profile: TierProfile,
-  input: ReviewCallInput,
-  corpusName: string,
-  requestArtifact: string,
-  responseArtifact: string,
-): Promise<{ ok: boolean; artifact: Record<string, unknown> | null; rawResponse: unknown; terminal?: TerminalProviderReason;
-  /** #1678 hardening: the lane produced a parseable verdict whose closing
-   * requirement-decision serialization failed the contract even
-   * after its ONE bounded correction. This is NOT an availability failure:
-   * the caller must not spend another model lane on it — the run settles
-   * deterministically through the disposition feed
-   * (`verdict_contract_incomplete`). */
-  contractFailed?: boolean;
-  attempts?: number; elapsedSec?: number; lastFailure?: string }> {
-  const { env, ws, log, errorLog, annotate } = input;
-  const corpusText = ws.readText(corpusName) ?? "";
-  // #998 (#1049 review): an Anthropic effort the operator configured but the
-  // lane's endpoint opt-in refuses is NOT sent. Say so once, per call, at the
-  // runtime boundary — a silently dropped parameter is exactly the confusion
-  // this feature exists to remove.
-  if (profile.apiFormat === "anthropic" && profile.reasoningEffort !== "" && !profile.anthropicEffortSupported) {
-    log(`WARNING: ${anthropicEffortInactiveWarning(tier, profile.reasoningEffort, " (review call)")}`);
-  }
-  // #1047: same truth-telling for structured output. A resolved json_schema
-  // the endpoint opt-in refuses is NOT enforced, and json_object has no
-  // Anthropic-native wire form at all — either way the JSON contract is
-  // prompt-only, and the operator is told so by name instead of believing a
-  // parameter was sent.
-  if (profile.apiFormat === "anthropic" && profile.responseFormat === "json_schema" && !profile.anthropicStructuredOutputSupported) {
-    log(`WARNING: ${anthropicStructuredOutputInactiveWarning(tier, " (review call)")}`);
-  } else if (profile.apiFormat === "anthropic" && profile.responseFormat === "json_object") {
-    log(`WARNING: ${anthropicJsonObjectsPromptOnlyWarning(tier, "json_object", " (review call)")}`);
-  }
-  // Persist the request artifact before the first attempt (v2 writes it once).
-  const requestPayload = buildModelRequest({
-    apiFormat: profile.apiFormat,
-    model: profile.model,
-    system: env.SYSTEM_PROMPT ?? "",
-    user: input.userMessage,
-    corpus: corpusText,
-    stream: profile.stream,
-    shape: profile.shape,
-    maxTokens: profile.maxTokens,
-    temperature: profile.temperature,
-    responseFormat: profile.responseFormat,
-    tokensParam: profile.tokensParam,
-    reasoningEffort: profile.reasoningEffort,
-    anthropicEffortSupported: profile.anthropicEffortSupported,
-    anthropicStructuredOutputSupported: profile.anthropicStructuredOutputSupported,
-    // #1655: the persisted request artifact must show the bytes the wire
-    // actually carries, and the wire body is built by the same review lane
-    // (`src/model/call.ts` → `requestConfig`), so BOTH sides state the same
-    // checkpoint decision and the artifact cannot drift from the request at
-    // construction. The one case where the successful wire bytes differ is
-    // the transport's checkpoint strip: the artifact then keeps the
-    // FIRST-sent bytes (the v2 once-write semantics) and the effective-
-    // request record written beside it after the call states the degradation.
-    anthropicCacheCheckpoint: true,
-  });
-  ws.write(requestArtifact, pyJsonDumps(requestPayload.body));
-  ws.write(responseArtifact, "");
-  // #1037: ONE known-secret list for every response surface of this call —
-  // the persisted `ai-response.<tier>.json` body, the verdict parse, the
-  // diagnostics line, and the transport-failure detail. A configured
-  // extra-header VALUE is an outbound secret the provider can quote straight
-  // back into its own response body, so it is masked here, where the body
-  // enters artifact/diagnostic state, not only at each consumer.
-  const knownSecrets = callKnownSecrets(profile.apiKey, profile.extraHeaders, endpointUrlCredentialOrEmpty(profile.baseUrl));
-
-  // #1305: wall-clock spend of this tier's attempts, reported on the
-  // fallback-handoff line so the reason for leaving the lane and the time
-  // spent on it are explicit, not reconstructed from timestamps. Measured on
-  // the run's injected clock, like every other timing surface here.
-  const tierStart = input.clock();
-  const outcome = await callModelTier(profile, {
-    system: env.SYSTEM_PROMPT ?? "",
-    user: input.userMessage,
-    corpus: corpusText,
-    // #1678: every attempt of this tier asks for the run-specific pinned
-    // verdict schema where the lane sends structured output at all.
-    verdictRequirementIds: input.verdictContractIds ?? [],
-  }, {
-    ...(input.sleep !== undefined ? { sleep: input.sleep } : {}),
-    // #1515: the primary review is the authoritative class; the fallback and
-    // smart lanes are the recovery class ("smart/fallback recovery when it
-    // owns the authoritative result"). Admission never rewrites the lane —
-    // the profile reaches the transport exactly as resolved.
-    priority: tier === "primary" ? GOVERNOR_PRIORITY_AUTHORITATIVE : GOVERNOR_PRIORITY_RECOVERY,
-    // #726: the run's cancellation scope also bounds the QUEUE WAIT — a run
-    // abandoned while its request sat queued never dispatches it.
-    ...(input.signal !== undefined ? { signal: input.signal } : {}),
-    call: async (chatInput) => {
-      // #1058: the injected clock must reach the transport's own 429/5xx
-      // backoff too (that loop counts in ms, the model-tier one in seconds),
-      // or a test that opts into a deterministic clock still pays the real
-      // 1s/2s waits. Production passes no `sleep`, so nothing changes there.
-      // #726: the cancellation scope rides every model request of this run,
-      // so an abort physically tears down the provider request instead of
-      // leaving it running against a caller that already left.
-      const result = await runChatRequest({
-        ...chatInput,
-        ...(input.sleep !== undefined ? { sleep: (ms: number) => input.sleep!(ms / 1000) } : {}),
-        ...(input.signal !== undefined ? { signal: input.signal } : {}),
-      });
-      if (result.status === "failure") return result;
-      // #1037: mask the raw provider body on its way into the artifact — the
-      // response can echo a configured header value, and this artifact is read
-      // by later phases (the step summary reads `usage`) and by a human
-      // debugging a degraded run. Nothing re-parses this copy AS a verdict
-      // (the native-loop reuse reads the harness-written artifact, before this
-      // call runs), so a masked leaf cannot break a downstream parse.
-      // #1149: `redactTextDeep`, not `maskKnownSecretsDeep`. The latter masks
-      // only the CONFIGURED values, so a credential-SHAPED value the backend
-      // invented — `api_key=<never configured>`, a bare `Bearer …`, an `sk-…`
-      // token — was persisted verbatim into a body this action ships as a job
-      // artifact. `redactText`'s generic layer is exactly the rule that covers
-      // a value the operator never gave us, and it composes (configured values
-      // are still nuked first, the generic pass runs on the remainder).
-      ws.write(responseArtifact, pyJsonDumps(redactTextDeep(result.raw, knownSecrets)));
-      return result;
-    },
-  });
-  // #1047: the bounded, content-free failure-shape record — logged as one
-  // line and persisted beside the error so a degraded run explains itself.
-  // #1047: bounded failure-shape diagnostics. The record carries no response
-  // content by construction, and its one provider-controlled free-text field
-  // (finish_reason) was already masked in-record — but the LINE is still
-  // masked whole against the tier's key before it is logged, because the
-  // static field names ("failure_kind" contains a "k") can collide with a
-  // very short configured key. Over-redacting a few incidental letters is the
-  // accepted cost (the same second-pass rationale as describeTransportFailure).
-  const diagnosticsLine = outcome.status !== "ok" && outcome.diagnostics !== undefined
-    ? maskKnownSecrets(` [${formatResponseDiagnosticsLine(outcome.diagnostics.record)}]`, knownSecrets)
-    : "";
-  if (outcome.status === "ok") {
-    // #998: the effective effort is part of which request produced this
-    // verdict, so the per-call debug line carries it — appended only when one
-    // was actually sent, keeping the line unchanged for every existing setup.
-    const wireEffort = effectiveWireEffort(profile.apiFormat, profile.reasoningEffort, profile.anthropicEffortSupported);
-    const effortNote = wireEffort === "" ? "" : `, effort=${wireEffort}`;
-    // #1047 (review): report the format the SUCCESSFUL request actually
-    // carried, never the configuration. The transport's one-shot strip retry
-    // can recover a capability-mismatch 400 without the parameter — the
-    // verdict then came from a prompt-only request, so `format=json_schema`
-    // would be a lie. The strip is announced once, by surface and outcome,
-    // and persisted as bounded attempt evidence beside the initial request
-    // artifact (which keeps its original bytes: it records what was FIRST
-    // sent). No secrets and no response content — the note carries only the
-    // parameter name and the attempt count.
-    const stripped = outcome.strippedStructuredOutput;
-    if (stripped !== undefined) {
-      log(`WARNING: ${profile.label}: the endpoint rejected the structured-output parameter (${stripped}) with HTTP 400; the request was retried once without it and recovered prompt-only`);
-      const effectiveArtifact = requestArtifact.replace(/\.json$/, ".effective.json");
-      ws.write(effectiveArtifact, Buffer.from(`${pyJsonDumps({
-        removed: stripped,
-        note: "structured output removed after HTTP 400; request recovered prompt-only",
-        attempts: outcome.attempts,
-      })}\n`, "utf8"));
-    }
-    // #1655 (review round 3): the SAME truth-telling for the system cache
-    // checkpoint. The initial artifact above records the FIRST-sent bytes;
-    // when the endpoint rejected the checkpointed shape and the transport
-    // degraded to the plain-string system, the verdict came WITHOUT the
-    // checkpoint, so the degradation is announced once and persisted in the
-    // same bounded, secret-free effective-request record. The shared strip
-    // budget makes at most one of the two companion notes possible, so the
-    // artifact names cannot collide.
-    if (outcome.strippedSystemCacheCheckpoint === true) {
-      log(`WARNING: ${profile.label}: the endpoint rejected the system prompt-cache checkpoint; the request was retried once with the plain string system prompt and ran without the checkpoint`);
-      const effectiveArtifact = requestArtifact.replace(/\.json$/, ".effective.json");
-      ws.write(effectiveArtifact, Buffer.from(`${pyJsonDumps({
-        removed: "system cache checkpoint",
-        note: "prompt-cache checkpoint removed after a request-shape rejection; retried once with the plain string system prompt",
-        attempts: outcome.attempts,
-      })}\n`, "utf8"));
-    }
-    const wireFormat = effectiveWireResponseFormat(profile.apiFormat, profile.responseFormat, profile.anthropicStructuredOutputSupported);
-    const formatNote = wireFormat === "json_schema" && profile.apiFormat === "anthropic" && stripped === undefined ? ", format=json_schema" : "";
-    const raisedNote = outcome.budgetRaisedTo !== undefined ? ` (completion budget raised to ${outcome.budgetRaisedTo} after a token-cap failure)` : "";
-    log(`${profile.label} model attempt ${outcome.attempts}: ${profile.model} @ ${redactEndpointUrlCredential(profile.baseUrl)} (${profile.apiFormat}${effortNote}${formatNote})${raisedNote}`);
-    const parsed = parseVerdictResponse(outcome.rawResponse, knownSecrets);
-    // Deliberately NOT masked here: the parsed verdict is the review's own
-    // content, and its structural fields (severity/category/file/line) drive
-    // the findings table and the enforcement stages. Masking it would corrupt
-    // published output whenever the configured key is short (legal — `k` masks
-    // every `k` in `blockers: 1`). The provider REFLECTION surface is the raw
-    // body above, which is masked; the model never sees a header value.
-    let artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
-    let acceptedRaw = outcome.rawResponse;
-    // #1678 hardening — PRE-ACCEPTANCE verdict-contract validation on the
-    // corpus lane (the sibling of `produceNativeVerdict`'s gate on the
-    // native lane). A closing verdict missing a valid decision for any
-    // in-scope requirement ID is an invalid
-    // serialization, never a semantic answer, and must not become the
-    // authoritative artifact unseen: the first verdict is discarded from
-    // authority, ONE no-tools, no-new-evidence correction request reuses
-    // the same system prompt + corpus with the deterministic structural
-    // error appended, and the corrected verdict is accepted ONLY if it
-    // passes the entire contract. Still-invalid (or a failed/unparseable
-    // correction) fails the tier CLOSED: the rejected serialization is
-    // persisted ONLY as a bounded, DISCARDED diagnostic (`discarded: true`
-    // + machine reason, counts and ID hashes only — never the model's
-    // prose), the lane never writes `ai-output.json`, and the lane returns
-    // `ok: false` with the dedicated `contractFailed` flag — so the
-    // rejected verdict can never drive verdict, findings, review prose,
-    // escalation or enforcement as semantic authority. The run then
-    // follows the lane's ordinary failure route (fallback is availability
-    // recovery, never a quality loop; escalation requires a primary-
-    // produced artifact, which this lane by construction never authored),
-    // and the disposition feed keeps the machine-readable
-    // `verdict_contract_incomplete` reason over whatever artifact ends up
-    // authoritative. No second correction, ever.
-    const contractIds = input.verdictContractIds ?? [];
-    const contractCheck = validateVerdictRequirementContract(artifact.requirement_coverage, contractIds);
-    if (!contractCheck.ok && contractIds.length > 0) {
-      errorLog(
-        `${profile.label}: closing verdict failed the requirement-decision contract (${describeVerdictContractDiagnostics(contractCheck)}); re-asking ONCE for a complete serialization — same conversation, no new evidence`,
-      );
-      const correctionUser = `${input.userMessage}\n\n${renderVerdictContractCorrectionMessage(contractCheck)}`;
-      const correctionRequestArtifact = requestArtifact.replace(/\.json$/, ".contract-correction.json");
-      const correctionResponseArtifact = responseArtifact.replace(/\.json$/, ".contract-correction.json");
-      ws.write(correctionRequestArtifact, pyJsonDumps(buildModelRequest({
-        apiFormat: profile.apiFormat,
-        model: profile.model,
-        system: env.SYSTEM_PROMPT ?? "",
-        user: correctionUser,
-        corpus: corpusText,
-        stream: profile.stream,
-        shape: profile.shape,
-        maxTokens: profile.maxTokens,
-        temperature: profile.temperature,
-        responseFormat: profile.responseFormat,
-        tokensParam: profile.tokensParam,
-        reasoningEffort: profile.reasoningEffort,
-        anthropicEffortSupported: profile.anthropicEffortSupported,
-        anthropicStructuredOutputSupported: profile.anthropicStructuredOutputSupported,
-        anthropicCacheCheckpoint: true,
-        // #1678: the correction asks for the SAME schema — the one
-        // run-specific schema, never the base wrapper.
-        verdictRequirementIds: contractIds,
-      }).body));
-      const correction = await callModelTier(profile, {
-        system: env.SYSTEM_PROMPT ?? "",
-        user: correctionUser,
-        corpus: corpusText,
-        verdictRequirementIds: contractIds,
-      }, {
-        ...(input.sleep !== undefined ? { sleep: input.sleep } : {}),
-        priority: tier === "primary" ? GOVERNOR_PRIORITY_AUTHORITATIVE : GOVERNOR_PRIORITY_RECOVERY,
-        ...(input.signal !== undefined ? { signal: input.signal } : {}),
-        call: async (chatInput) => {
-          const result = await runChatRequest({
-            ...chatInput,
-            ...(input.sleep !== undefined ? { sleep: (ms: number) => input.sleep!(ms / 1000) } : {}),
-            ...(input.signal !== undefined ? { signal: input.signal } : {}),
-          });
-          if (result.status === "failure") return result;
-          ws.write(correctionResponseArtifact, pyJsonDumps(redactTextDeep(result.raw, knownSecrets)));
-          return result;
-        },
-      });
-      let contractRecovered = false;
-      let failDetail = "";
-      if (correction.status === "ok") {
-        try {
-          const correctionParsed = parseVerdictResponse(correction.rawResponse, knownSecrets);
-          const correctionArtifact = reviewArtifactFromParsed(correctionParsed) as unknown as Record<string, unknown>;
-          const recheck = validateVerdictRequirementContract(correctionArtifact.requirement_coverage, contractIds);
-          if (recheck.ok) {
-            contractRecovered = true;
-            artifact = correctionArtifact;
-            acceptedRaw = correction.rawResponse;
-            // The response artifact must carry the SAME body the engine
-            // accepted (deep-redacted exactly like the primary write), so a
-            // debugging operator never reads a discarded serialization as
-            // the published verdict.
-            ws.write(responseArtifact, pyJsonDumps(redactTextDeep(correction.rawResponse, knownSecrets)));
-            log(`${profile.label}: the single verdict-contract correction returned a complete requirement table; the corrected serialization is authoritative`);
-          } else {
-            failDetail = `correction stayed invalid (${describeVerdictContractDiagnostics(recheck)})`;
-          }
-        } catch (exc) {
-          failDetail = `correction did not parse as a verdict (${exc instanceof Error ? exc.message : "unknown"})`;
-        }
-      } else {
-        failDetail = `correction request failed (${correction.status})`;
-      }
-      if (!contractRecovered) {
-        // Fail CLOSED: bounded, content-free diagnostic of the REJECTED
-        // serialization (counts + capped ID hashes only — never the model's
-        // prose, so this artifact can neither leak review content nor be
-        // mistaken for one), written beside the lane's own artifacts. The
-        // rejected artifact is NEVER persisted as `ai-output.json` and never
-        // returned: diagnostic state and authoritative semantic state are
-        // physically separate files.
-        const rejectedDiags = validateVerdictRequirementContract(artifact.requirement_coverage, contractIds);
-        ws.write(diagnosticArtifactName(requestArtifact), pyJsonDumps({
-          discarded: true,
-          reason: "verdict_contract_incomplete",
-          detail: `closing verdict failed the requirement-decision contract (${describeVerdictContractDiagnostics(rejectedDiags)}); ${failDetail} — the rejected serialization is diagnostic only, never authoritative`,
-          no_further_correction: true,
-        }));
-        errorLog(`${profile.label}: ${failDetail} — the rejected serialization is DISCARDED (diagnostic only), the lane produces no authoritative verdict, and approval is withheld as a verdict-contract failure; no further correction`);
-        return { ok: false, artifact: null, rawResponse: null, contractFailed: true };
-      }
-    }
-    ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
-    return { ok: true, artifact, rawResponse: acceptedRaw };
-  }
-  if (outcome.status === "empty_completion") {
-    errorLog(`${profile.label}: model returned an empty completion; not retrying ${tier}${diagnosticsLine}`);
-    // #1149: routed like the success write above. As written today this is a
-    // BACKSTOP rather than a new guarantee, and the reason is worth recording
-    // precisely: both fields are already generically redacted where they are
-    // built — `outcome.failure.message` through `maskDiagnostic`
-    // (model/verdict.ts) or through `describeTransportFailure`'s `redactText`
-    // (transport/http.ts), and `diagnostics.record`'s one provider-controlled
-    // field through `safeReasonToken`'s `redactText`
-    // (model/response-diagnostics.ts). The routing buys independence from those
-    // three upstream sites staying generically-redacted, which is exactly the
-    // kind of coupling that produced this gap in the first place. It is
-    // structure-preserving and idempotent, so no downstream consumer of this
-    // artifact can tell the difference.
-    if (outcome.diagnostics !== undefined) {
-      ws.write(responseArtifact, pyJsonDumps(redactTextDeep({ error: outcome.failure.message, diagnostics: outcome.diagnostics.record }, knownSecrets)));
-    }
-  } else if (outcome.status === "parse_exhausted") {
-    // #868: the raw response artifact was written before parsing could tell
-    // whether the body carried an in-body error (already-masked message
-    // below, via `parseVerdictResponse`'s `secrets` — see
-    // `surfaceStreamError`); replace it so an unmasked provider body never
-    // survives on disk, mirroring the transport-exhausted branch below.
-    // #1149: routed through `redactTextDeep` for the provider-authored reason
-    // spelled out in the `empty_completion` branch above.
-    errorLog(`${profile.label}: parse/validate failures exhausted (${outcome.failure.message})${diagnosticsLine}`);
-    ws.write(responseArtifact, pyJsonDumps(redactTextDeep(outcome.diagnostics !== undefined
-      ? { error: outcome.failure.message, diagnostics: outcome.diagnostics.record }
-      : { error: outcome.failure.message }, knownSecrets)));
-  } else {
-    // #846: carry the HTTP status and a redacted, length-capped body excerpt
-    // (plus the ai-api-format hint on a 404) instead of the bare "model
-    // endpoint returned HTTP <status>" message. `secrets` masks this tier's
-    // configured key unconditionally, on top of `redactText`'s heuristics.
-    // #1037: this lane's configured extra-header VALUES join that list (a
-    // provider error body can quote them back, and they carry proxy tokens).
-    // #1149: `redactTextDeep` on the persisted body for the provider-authored
-    // reason spelled out in the `empty_completion` branch above.
-    const detail = describeTransportFailure(outcome.failure, { secrets: knownSecrets });
-    // #1080: ONE line for a terminal provider stop — the lane label, the
-    // normalized reason, the HTTP status, and the fact that retries were
-    // bypassed. Built from enums and an allowlisted signature (never provider
-    // prose) and masked against the lane's known secrets like every other line
-    // here, because the static text can collide with a very short configured
-    // key. Non-terminal failures keep the byte-identical line.
-    const terminalNote = outcome.terminal !== undefined
-      ? maskKnownSecrets(
-        ` [terminal ${outcome.terminal.reason} (${outcome.terminal.signature}) HTTP ${outcome.terminal.httpStatus ?? "?"}; bypassing retries]`,
-        knownSecrets,
-      )
-      : "";
-    errorLog(`${profile.label}: transport failures exhausted (${detail})${diagnosticsLine}${terminalNote}`);
-    if (outcome.nonRetryable === true) {
-      // The SAME annotation carries the terminal reason — never a second one.
-      const terminalReason = outcome.terminal !== undefined ? ` [terminal=${outcome.terminal.reason}]` : "";
-      annotate(`::error::${profile.label}: model endpoint returned a non-retryable HTTP status${terminalReason}; failing over without retrying (${annotationSafe(detail)})`);
-    }
-    ws.write(responseArtifact, pyJsonDumps(redactTextDeep(outcome.diagnostics !== undefined
-      ? { error: detail, diagnostics: outcome.diagnostics.record }
-      : { error: detail }, knownSecrets)));
-  }
-  // #1080: the normalized terminal reason rides the result so the fallback
-  // line below can be truthful about WHY the lane is being left. #1305 adds
-  // the bounded, content-free attempt accounting: how many attempts the tier
-  // spent, how long they took, and the last failure's kind/status (our own
-  // enums and a status number — never provider prose, so no extra masking).
-  const lastFailure = outcome.status === "transport_exhausted"
-    ? `${outcome.failure.kind}${outcome.failure.status !== undefined ? ` ${outcome.failure.status}` : ""}`
-    : `parse ${outcome.failure.kind}`;
-  return {
-    ok: false,
-    artifact: null,
-    rawResponse: null,
-    attempts: outcome.attempts,
-    elapsedSec: Math.round((input.clock() - tierStart) * 10) / 10,
-    lastFailure,
-    ...(outcome.status === "transport_exhausted" && outcome.terminal !== undefined ? { terminal: outcome.terminal.reason } : {}),
   };
 }
 
@@ -3651,437 +2594,6 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
  * the same cap. */
 export { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES } from "../corpus/budgets.js";
 
-function terminalProviderReason(value: unknown): TerminalProviderReason | null {
-  return value === "quota_exhausted" || value === "model_unavailable" ? value : null;
-}
-
-/** review.sh: the primary call (native-verdict fast path, then the standard
- * corpus review) and the fallback on total primary failure. */
-async function producePrimaryReview(input: ReviewCallInput & {
-  runDir: string;
-  budgets: ReturnType<typeof resolveTierBudgets>;
-  /** #1598: what the fallback evidence-failover harness phase needs (the
-   * smart escalation's inputs, mirrored). */
-  generatedPaths: ReadonlySet<string>;
-  standards: { resolved: string | null; content: Uint8Array | null; changedInPr?: boolean };
-  /** The checkout the tool executors read (never the artifact run dir). */
-  workspace: string;
-  /** The run's configured forge read capability for the fallback tier's
-   * native loop (same adapter the primary tier binds). */
-  ghApi?: HarnessDeps["ghApi"];
-  /** #1748 TEST SEAM ONLY: the loop's tool fetch/resolver DI pair (see
-   * ReviewDependencies.toolIo) — threaded to the primary and fallback
-   * investigations alike. */
-  toolIo?: HarnessDeps["toolIo"];
-}): Promise<{
-  artifact: Record<string, unknown> | null;
-  analysisEngine: string;
-  fromPrimary: boolean;
-  fromFallback: boolean;
-  /** #1504: the artifact is the native loop's own in-conversation verdict —
-   * the conversation the loop's trace-only repair merges into. Only this
-   * artifact can suppress the standalone repair pass on the loop's behalf. */
-  nativeLoopVerdict: boolean;
-  /** #1598: the fallback tier's evidence harness ran (its outcome — verdict
-   * or recorded failure — lives in tool-harness.fallback.json). */
-  fallbackNativeLoopRan: boolean;
-  /** #1678 hardening: a corpus lane ended CLOSED on the
-   * requirement-decision contract (parseable verdict, invalid
-   * serialization, one correction spent or refused) and the run produced no
-   * authoritative artifact. NOT availability failure: the caller keeps the
-   * deterministic `verdict_contract_incomplete` reason instead of a generic
-   * model-unavailable one. */
-  contractFailed?: boolean;
-}> {
-  const { env, ws, profiles, log, errorLog, budgets } = input;
-  const toolMode = (env.TOOL_MODE ?? "off").toLowerCase();
-  const harness = safeJson(ws.read("tool-harness.json"));
-  // #965: the first pass is always the primary tier — the resolver never
-  // emits "smart", and the code encodes that instead of trusting it.
-  const firstTier = "primary" as const;
-  const firstProfile = tierProfileFrom(profiles, firstTier, env);
-
-  // native_loop in-conversation verdict (#205/#637): parse the harness's own
-  // verdict response and skip the separate review call when it is reusable.
-  const terminalReason = terminalProviderReason(harness?.terminal_provider_failure);
-  const terminalNativeLoopFailure = toolMode === "native_loop" && terminalReason !== null;
-  if (toolMode === "native_loop" && !terminalNativeLoopFailure && harness?.native_loop_verdict_produced === true) {
-    const responseBytes = ws.read("ai-response.primary.json");
-    if (responseBytes !== null && responseBytes.length > 0) {
-      log("native_loop produced an in-conversation verdict; using it and skipping the separate review call");
-      try {
-        // The native loop dials the RESOLVED primary lane's transport
-        // (#1507 — the harness resolves the same `profiles.primary` this
-        // review call uses), whose values can differ from the route-bound
-        // AI_* environment, so mask every key AND every configured
-        // extra-header value (#1094: the same list the writing lane masked
-        // the persisted envelope against — a gateway can quote either
-        // straight back into this re-parse's thrown messages).
-        const parsed = parseVerdictResponse(JSON.parse(Buffer.from(responseBytes).toString("utf8")), configuredKnownSecrets(env, profiles));
-        const artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
-        ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
-        return {
-          artifact,
-          analysisEngine: annotateAnalysisEngine(
-            // #1507: name the lane the harness actually dialed — the resolved
-            // primary profile, not the raw AI_* base env, which in the
-            // default routing mode (off) can differ from the lane an
-            // ai-primary-* override selected.
-            // #1465: the profile's model is already the trimmed opaque id the
-            // harness sends, so the published engine names the model the
-            // provider actually saw.
-            // #1474 review round 3: the profile's apiFormat is the checked
-            // wire family (#1493), so the published family is exactly the
-            // one the verdict request was formatted for.
-            analysisEngineBase(profiles.primary.model, profiles.primary.baseUrl.trim(), profiles.primary.apiFormat),
-            "primary",
-            {
-              ...(env.REVIEW_ROUTE !== undefined ? { reviewRoute: env.REVIEW_ROUTE } : {}),
-              ...(env.ROUTE_REASON !== undefined ? { routeReason: env.ROUTE_REASON } : {}),
-            },
-          ),
-          fromPrimary: true,
-          fromFallback: false,
-          nativeLoopVerdict: true,
-          fallbackNativeLoopRan: false,
-        };
-      } catch (cause) {
-        errorLog(`native_loop verdict did not parse (${cause instanceof Error ? cause.message : "unknown"}); falling back to the standard review call`);
-      }
-    } else {
-      errorLog(`native_loop flagged a verdict but ai-response.primary.json is missing or empty (${String(harness.native_loop_verdict_reason ?? "unknown")}); falling back to the standard review call`);
-    }
-  } else if (toolMode === "native_loop" && !terminalNativeLoopFailure && harness?.native_loop_verdict_status === "fallback") {
-    log(`native_loop did not produce a reusable in-conversation verdict (${String(harness.native_loop_verdict_reason ?? "unknown")}); falling back to the standard review call`);
-  }
-
-  const engineBase = analysisEngineBase(firstProfile.model, firstProfile.baseUrl, firstProfile.apiFormat);
-  // The *.primary.json names are the first-pass slot, not the model. Read
-  // the model from the request body or the analysis-engine line, never from
-  // the filename.
-  const primaryTerminal: TerminalProviderReason | null = terminalNativeLoopFailure
-    ? terminalReason as TerminalProviderReason
-    : null;
-  const primary = primaryTerminal !== null
-    ? { ok: false, artifact: null, rawResponse: null, terminal: primaryTerminal, attempts: 1, elapsedSec: 0, lastFailure: "terminal provider failure" }
-    : await callTier(firstTier, firstProfile, input, "review-corpus.truncated.md", "ai-request.primary.json", "ai-response.primary.json");
-  if (primary.ok) {
-    log(`${firstProfile.label} model succeeded`);
-    return {
-      artifact: primary.artifact,
-      analysisEngine: annotateAnalysisEngine(engineBase, "primary", {
-        ...(env.REVIEW_ROUTE !== undefined ? { reviewRoute: env.REVIEW_ROUTE } : {}),
-        ...(env.ROUTE_REASON !== undefined ? { routeReason: env.ROUTE_REASON } : {}),
-      }),
-      fromPrimary: true,
-      fromFallback: false,
-      nativeLoopVerdict: false,
-      fallbackNativeLoopRan: false,
-      contractFailed: false,
-    };
-  }
-  // #1678 hardening: the lane produced a parseable verdict whose closing
-  // serialization failed the contract even after its ONE bounded
-  // correction. Fail CLOSED without spending another model lane: a fixed
-  // request_changes notice carries no semantic verdict, so the rejected
-  // serialization cannot drive anything downstream; the disposition feed
-  // names the machine reason `verdict_contract_incomplete` (the
-  // contract-failure flag outlives the notice path), and the operator's
-  // on-model-failure policy never reroutes a serialization failure into a
-  // hard run failure. This is NOT availability recovery: a contract failure
-  // is a deterministic quality stop, so no fallback lane runs for it.
-  if (primary.contractFailed === true) {
-    errorLog(`${firstProfile.label}: closing verdict failed the requirement-decision contract; the rejected serialization is discarded — no further lane runs, the review settles INCOMPLETE with the verdict-contract reason`);
-    return { ...contractNotice(ws, "closing verdict failed the requirement-decision contract"), contractFailed: true };
-  }
-
-  // Fallback is availability recovery, never quality escalation.
-  if (!profiles.fallback.resolved) {
-    const outcome = handleModelFailure(`${firstProfile.label} model unavailable and no fallback model configured`, env.ON_MODEL_FAILURE ?? "fail");
-    if (outcome.action === "fail") throw new RunReviewError(outcome.reason);
-    log("on_model_failure=notice: emitting a request_changes notice instead of failing the check");
-    return noticeResult(ws, outcome);
-  }
-
-  // #1080: after a TERMINAL provider failure the historical wording ("after
-  // retries") is false — no retry ran. Say so, in the same single line, with
-  // the normalized reason; otherwise this line stays byte-identical.
-  // #1305: the non-terminal line now states the truth explicitly too — the
-  // bounded attempt count, the wall-clock spend, and the last failure's
-  // kind/status — instead of the vague "after retries", so the reason for
-  // fallback and the time spent on primary attempts are always explicit.
-  // The line is masked like every other line in this stage (the static text
-  // can collide with a very short configured key); its variable content is
-  // enum-only, so the mask is belt-and-braces. The fallback keeps its own
-  // independent profile and credentials either way.
-  errorLog(primary.terminal !== undefined
-    ? `${firstProfile.label}: terminal=${primary.terminal}; bypassing retries${terminalNativeLoopFailure ? " (native-loop route already failed)" : ""}; trying fallback: ${profiles.fallback.model} @ ${redactEndpointUrlCredential(profiles.fallback.baseUrl)} (${profiles.fallback.apiFormat})`
-    : maskKnownSecrets(`${firstProfile.label} model unavailable after ${primary.attempts ?? "?"} attempt(s) in ${primary.elapsedSec ?? "?"}s (last failure: ${primary.lastFailure ?? "unknown"}); trying fallback: ${profiles.fallback.model} @ ${redactEndpointUrlCredential(profiles.fallback.baseUrl)} (${profiles.fallback.apiFormat})`, configuredKnownSecrets(env, profiles)));
-
-  // #1598/#1585: bounded evidence-phase failover. When the primary NATIVE
-  // tool loop stopped on a provider/transport failure BEFORE executing any
-  // investigation call, a fallback that only replaces the verdict call would
-  // inherit zero investigation. Run a fresh native investigation on the
-  // RESOLVED fallback lane first; its in-conversation verdict, when usable,
-  // IS the fallback review (the primary fast path's shape). A trigger that
-  // does not fire keeps today's byte-identical fallback path.
-  const fallbackHarnessRan = await runFallbackEvidenceHarness({
-    env, ws, profiles, log, errorLog, budgets,
-    generatedPaths: input.generatedPaths,
-    standards: input.standards,
-    workspace: input.workspace,
-    ghApi: input.ghApi,
-    ...(input.toolIo !== undefined ? { toolIo: input.toolIo } : {}),
-    ...(input.signal !== undefined ? { signal: input.signal } : {}),
-    primaryHarness: harness,
-    primaryVerdictElapsedSec: primary.elapsedSec,
-  });
-  if (fallbackHarnessRan) {
-    const fallbackHarness = safeJson(ws.read("tool-harness.fallback.json"));
-    const terminalFallbackFailure = terminalProviderReason(fallbackHarness?.terminal_provider_failure);
-    if (terminalFallbackFailure !== null) {
-      errorLog("fallback native_loop encountered a terminal provider failure; skipping the standard fallback verdict");
-      const outcome = handleModelFailure("Fallback model failed terminally", env.ON_MODEL_FAILURE ?? "fail");
-      if (outcome.action === "fail") throw new RunReviewError(outcome.reason);
-      return noticeResult(ws, outcome);
-    }
-    const status = String(fallbackHarness?.stop_reason ?? fallbackHarness?.native_loop_degraded ?? "");
-    const produced = fallbackHarness?.native_loop_verdict_produced === true;
-    const responseBytes = ws.read("ai-response.fallback.json");
-    if (status !== "request-error" && status !== "wall-clock-exceeded" && produced && responseBytes !== null && responseBytes.length > 0) {
-      try {
-        // The fallback loop dials the RESOLVED fallback lane (#1598), whose
-        // values can differ from the route-bound AI_* environment — mask
-        // every key AND every configured extra-header value, exactly like
-        // the primary fast path's re-parse (#1094).
-        const parsed = parseVerdictResponse(JSON.parse(Buffer.from(responseBytes).toString("utf8")), configuredKnownSecrets(env, profiles));
-        const artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
-        ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
-        log("Fallback tool harness produced a verdict");
-        return {
-          artifact,
-          analysisEngine: annotateAnalysisEngine(
-            analysisEngineBase(profiles.fallback.model, profiles.fallback.baseUrl.trim(), profiles.fallback.apiFormat),
-            "fallback",
-            { ...(env.REVIEW_ROUTE !== undefined ? { reviewRoute: env.REVIEW_ROUTE } : {}) },
-          ),
-          fromPrimary: false,
-          fromFallback: true,
-          nativeLoopVerdict: true,
-          fallbackNativeLoopRan: true,
-        };
-      } catch (cause) {
-        errorLog(`fallback native_loop verdict did not parse: ${cause instanceof Error ? cause.message : "unknown"}`);
-      }
-    } else {
-      // #1598: the fallback harness itself failed (transport/wall-clock or no
-      // usable verdict). Availability recovery — never abort the fallback
-      // review, never fake a clean approval; the failure stays recorded in
-      // the artifact and the standard fallback corpus review proceeds.
-      errorLog(`fallback evidence harness did not produce a usable verdict (stop: ${status || "unknown"}); continuing with the standard fallback corpus review`);
-    }
-  }
-
-  // #368: the fallback re-truncates the initial corpus. #940: the bound is
-  // the declared fallback capacity — the fallback window can be smaller
-  // than the primary tier's — never above the historical 120000-byte
-  // constant (#1256 pins the cap as named policy). #1598: when the evidence
-  // failover ran, the fallback corpus is REBUILT instead (the harness's tool
-  // evidence folded in); the untriggered path stays byte-identical.
-  if (fallbackHarnessRan) {
-    const build = assembleCorpus(ws, env, budgets, "fallback", "fallback", input.generatedPaths, input.standards);
-    if (build.overBudget) errorLog("ERROR: assembled fallback corpus exceeds its context budget");
-  } else {
-    const fallbackCorpusBudget = budgets.fallback !== null
-      ? Math.min(FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES, budgets.fallback.maxCorpus)
-      : FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES;
-    ws.write("review-corpus.fallback.truncated.md", truncateClean(ws.read("review-corpus.md") ?? new Uint8Array(0), fallbackCorpusBudget, "…[content truncated]\n"));
-  }
-  const fallbackProfile = tierProfileFrom(profiles, "fallback", env);
-  const fallback = await callTier("fallback", fallbackProfile, input, "review-corpus.fallback.truncated.md", "ai-request.fallback.json", "ai-response.fallback.json");
-  if (fallback.ok) {
-    log("Fallback model succeeded");
-    return {
-      artifact: fallback.artifact,
-      analysisEngine: annotateAnalysisEngine(
-        analysisEngineBase(profiles.fallback.model, profiles.fallback.baseUrl, profiles.fallback.apiFormat),
-        "fallback",
-        { ...(env.REVIEW_ROUTE !== undefined ? { reviewRoute: env.REVIEW_ROUTE } : {}) },
-      ),
-      fromPrimary: false,
-      fromFallback: true,
-      nativeLoopVerdict: false,
-      fallbackNativeLoopRan: fallbackHarnessRan,
-      contractFailed: false,
-    };
-  }
-  // #1678 hardening: the fallback lane closed on the contract (only possible
-  // when it ran because the PRIMARY lane failed for availability). Same
-  // fail-closed stop: no third corpus lane, notice + the machine reason.
-  if (fallback.contractFailed === true) {
-    errorLog("fallback: closing verdict failed the requirement-decision contract; the rejected serialization is discarded — the review settles INCOMPLETE with the verdict-contract reason");
-    return { ...contractNotice(ws, "fallback closing verdict failed the requirement-decision contract"), contractFailed: true };
-  }
-  const outcome = handleModelFailure("Fallback model failed", env.ON_MODEL_FAILURE ?? "fail");
-  if (outcome.action === "fail") throw new RunReviewError(outcome.reason);
-  log("on_model_failure=notice: emitting a request_changes notice instead of failing the check");
-  return noticeResult(ws, outcome);
-}
-
-/** #1598/#1585: the evidence-failover trigger's guard, as a pure predicate.
- *
- * The failover runs a FRESH investigation on the fallback lane, so it may
- * only fire when the primary lane paid for NO investigation at all:
- *
- * - the primary native loop degraded on a transport failure
- *   (`native_loop_degraded === "request-error"`), and
- * - it dispatched ZERO tool calls (`executed_request_count === 0`).
- *
- * The counter is the #1597 SETTLED `executed_request_count` — every call
- * that reached an executor, successful OR failed, the same population as
- * the `tool_calls` trace. It is the spend signal, never the ok-only
- * `successful_request_count`: a primary call that FAILED was still paid
- * for, and a trigger built on the success-only count could restart an
- * investigation the primary had already paid for (#1598: "no restarting a
- * partially executed primary investigation"; "don't repeat already-paid
- * investigation"). Before #1597 settled the field, the failover needed its
- * own dispatched counter; the settled population is exactly that, so the
- * trigger reads it directly.
- *
- * Fail-closed: an artifact that does not report the executed count is
- * UNKNOWN, and unknown state never fires the trigger — the run keeps
- * today's corpus-only fallback review instead of spending on a second
- * investigation. */
-export function fallbackEvidenceFailoverEligible(primaryHarness: Record<string, unknown> | null): boolean {
-  if (primaryHarness === null) return false;
-  if (primaryHarness.native_loop_degraded !== "request-error") return false;
-  const executed = primaryHarness.executed_request_count;
-  if (typeof executed !== "number" || !Number.isFinite(executed)) return false;
-  return executed === 0;
-}
-
-/** #1598 (review): the wall-clock share the failover's investigation may
- * spend, as a pure function of the primary's measured whole-run spend.
- *
- * The failover runs a SECOND native investigation, so it must draw from the
- * same wall-clock envelope the primary exchange was configured with —
- * a primary that spent T seconds before its transport failure leaves the
- * failover `tool-loop-wall-clock-sec − T`, never a second full budget.
- *
- * T is the WHOLE spend between the envelope's start and this decision, not
- * just the loop's own time (#1598 review round 4): between the degraded loop
- * and the failover the engine also ran the primary CORPUS-verdict attempt
- * (`primary.elapsedSec` — #1305 attempt accounting on the failed tier call,
- * the run's injected clock), and the loop artifact's #702 telemetry
- * (`tool_loop_telemetry.usage.elapsed_sec` — the loop's measured elapsed,
- * distinct from `budget.wall_clock_sec`, which on an uncapped loop records
- * the configured ceiling) stops when the loop stops. Subtracting only the
- * loop's telemetry would let the failover's `deadline = now + remaining`
- * slide past the original envelope by the verdict attempt's duration —
- * a slow primary verdict call would silently BUY the failover extra time.
- *
- * Fail-closed: EITHER spend unknown — an artifact without a finite
- * non-negative telemetry elapsed, or a tier call that did not report its
- * elapsed — returns null and the caller keeps today's corpus-only fallback
- * review instead of spending on a mis-bounded second investigation. Known
- * spends return `max(0, loopWallClockSec − loopSpend − verdictSpend)`. */
-export function fallbackEvidenceWallClockRemainingSec(
-  primaryHarness: Record<string, unknown> | null,
-  primaryVerdictElapsedSec: number | undefined,
-  loopWallClockSec: number,
-): number | null {
-  if (primaryHarness === null) return null;
-  const telemetry = primaryHarness.tool_loop_telemetry;
-  if (telemetry === null || typeof telemetry !== "object") return null;
-  const usage = (telemetry as Record<string, unknown>).usage;
-  if (usage === null || typeof usage !== "object") return null;
-  const loopSpend = (usage as Record<string, unknown>).elapsed_sec;
-  if (typeof loopSpend !== "number" || !Number.isFinite(loopSpend) || loopSpend < 0) return null;
-  const verdictSpend = primaryVerdictElapsedSec;
-  if (typeof verdictSpend !== "number" || !Number.isFinite(verdictSpend) || verdictSpend < 0) return null;
-  return Math.max(0, loopWallClockSec - loopSpend - verdictSpend);
-}
-
-/** #1598/#1585: the fallback tier's evidence-failover harness phase. The
- * trigger is deliberately narrow — the primary native loop must have degraded
- * on `request-error` with ZERO executed investigation calls, the fork gate
- * must be inactive, and the fallback harness must not already exist
- * (defensive idempotency). Anything else (any executed call, a budget/model-
- * stopped/wall-clock stop, an active fork gate) keeps today's fallback path.
- * Returns true when the phase ran; its outcome — verdict or recorded failure
- * — lives in `tool-harness.fallback.json` and is read by the caller. */
-async function runFallbackEvidenceHarness(input: {
-  env: StageEnv;
-  ws: RunWorkspace;
-  profiles: TierProfiles;
-  log: (line: string) => void;
-  errorLog: (line: string) => void;
-  budgets: ReturnType<typeof resolveTierBudgets>;
-  generatedPaths: ReadonlySet<string>;
-  standards: { resolved: string | null; content: Uint8Array | null; changedInPr?: boolean };
-  workspace: string;
-  ghApi?: HarnessDeps["ghApi"];
-  /** #1748 TEST SEAM ONLY: the loop's tool fetch/resolver DI pair (see
-   * ReviewDependencies.toolIo) — the fallback investigation rides the same
-   * seam the primary loop does, so a fixture stubs it once for both. */
-  toolIo?: HarnessDeps["toolIo"];
-  signal?: AbortSignal;
-  primaryHarness: Record<string, unknown> | null;
-  primaryVerdictElapsedSec: number | undefined;
-}): Promise<boolean> {
-  const toolMode = (input.env.TOOL_MODE ?? "off").toLowerCase();
-  if (toolMode !== "native_loop") return false;
-  if (!fallbackEvidenceFailoverEligible(input.primaryHarness)) return false;
-  // #1598 (review): bounded spend — the failover draws from the SAME loop
-  // wall-clock envelope the primary exchange was configured with, never a
-  // second full budget. The primary's WHOLE recorded spend — the loop's own
-  // telemetry plus the corpus-verdict attempt that ran between the degraded
-  // loop and this decision (#1598 review round 4: the envelope's start is
-  // the loop, and every measured second since then counts) — leaves the
-  // remaining share; a share at or below the verdict reserve's 30s floor
-  // (or an unknown spend on either side) keeps today's corpus-only fallback
-  // review — fail closed, never restart spend on an exhausted or
-  // unmeasurable budget. The gate is deliberately stricter than the reserve
-  // arithmetic itself (which caps the reserve at half of a small envelope):
-  // a share that leaves less than the 30s floor cannot fund a meaningful
-  // investigation plus its closing verdict.
-  const [, loopWallClockSec] = resolveLoopLimits(input.env, "primary");
-  const wallClockRemainingSec = fallbackEvidenceWallClockRemainingSec(input.primaryHarness, input.primaryVerdictElapsedSec, loopWallClockSec);
-  if (wallClockRemainingSec === null || wallClockRemainingSec <= VERDICT_WALL_CLOCK_RESERVE_MIN_SEC) return false;
-  // The fork privilege separation owns this decision (docs/fork-review.md):
-  // a gated run never gains a second tool loop through failover.
-  if (gateForkForForks(input.env, input.env.IS_FORK_PR ?? "false") !== null) return false;
-  if (input.ws.isFile("tool-harness.fallback.json")) return false;
-  const prebuild = assembleCorpus(input.ws, input.env, input.budgets, "fallback", "fallback", input.generatedPaths, input.standards);
-  if (prebuild.overBudget) input.errorLog("ERROR: assembled fallback corpus exceeds its context budget");
-  input.log("native_loop: primary gathered no evidence before transport failure; running fallback-lane investigation");
-  // #1515: the fallback loop is recovery class — the adapter reads
-  // TOOL_HARNESS_TIER itself, so the binding below steers both the tier's
-  // lane resolution and the governor priority.
-  const savedTier = input.env.TOOL_HARNESS_TIER;
-  input.env.TOOL_HARNESS_TIER = "fallback";
-  try {
-    // #1598 (review): bind the ALREADY-resolved fallback lane (resolved at
-    // the top of this run, before any route rebind mutated the base AI_*
-    // keys). Re-resolving from env here would hand an inherited fallback
-    // lane the primary-override endpoint/key/format while
-    // callTier('fallback', ...) still dials the original resolved lane.
-    await runToolHarnessPhase(input.ws, input.env, input.workspace, input.log, input.signal, input.ghApi, wallClockRemainingSec, input.profiles.fallback, input.toolIo);
-  } catch (cause) {
-    // #1094: a thrown message can quote a configured credential back — mask
-    // like every other diagnostics line in this stage.
-    input.errorLog(`fallback tool harness failed: ${maskKnownSecrets(cause instanceof Error ? cause.message : String(cause), configuredKnownSecrets(input.env, input.profiles))}`);
-    // The synthetic keeps the degraded fail-closed shape regardless of the
-    // thrown cause (the cause distinction rides the log line above); a
-    // degraded fallback artifact preserves the #978 no-evidence eligibility.
-    input.ws.write("tool-harness.fallback.json", '{"tier":"fallback","mode":"native_loop","error":"execution failed","native_loop_degraded":"request-error","stop_reason":"request-error","rounds":0,"planned_request_count":0,"executed_request_count":0,"successful_request_count":0,"refused_request_count":0,"deduplicated_request_count":0,"tool_results":[]}\n');
-  } finally {
-    if (savedTier === undefined) delete input.env.TOOL_HARNESS_TIER;
-    else input.env.TOOL_HARNESS_TIER = savedTier;
-  }
-  return true;
-}
-
 /** `on-model-failure: notice`: the notice verdict is already final JSON, so
  * it is parsed as the content of a provider reply (the same validation and
  * artifact normalization a model answer gets), never as the reply itself.
@@ -4099,100 +2611,6 @@ function noticeResult(
   const artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
   ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
   return { artifact, analysisEngine: outcome.analysisEngine, fromPrimary: false, fromFallback: false, nativeLoopVerdict: false, fallbackNativeLoopRan: false };
-}
-
-interface SmartReviewInput extends ReviewCallInput {
-  budgets: ReturnType<typeof resolveTierBudgets>;
-  generatedPaths: ReadonlySet<string>;
-  standards: { resolved: string | null; content: Uint8Array | null; changedInPr?: boolean };
-  runDir: string;
-  /** The checkout the tool executors read (never the artifact run dir). */
-  workspace: string;
-  /** #1210: the run's configured forge read capability for the smart tier's
-   * native loop (same adapter the primary tier binds). */
-  ghApi?: HarnessDeps["ghApi"];
-}
-
-/** review.sh `run_smart_review`: the escalated smart review with its own
- * tool harness (native_loop), corpus build, and failure mapping. */
-async function runSmartReview(input: SmartReviewInput): Promise<{ ok: boolean }> {
-  const { env, ws, profiles, log, errorLog } = input;
-  for (const name of ["ai-response.smart.json", "tool-harness.smart.md", "tool-harness.smart.json", "review-corpus.smart.truncated.md"]) ws.remove(name);
-
-  const toolMode = (env.TOOL_MODE ?? "off").toLowerCase();
-  const forkFlag = env.IS_FORK_PR ?? "false";
-  if (toolMode === "native_loop") {
-    const forkGate = gateForkForForks(env, forkFlag);
-    if (forkGate !== null) {
-      ws.write("tool-harness.smart.md", "Smart tool harness skipped for a cross-repository pull request.\n");
-      log("Smart tool harness skipped for a cross-repository pull request.");
-    } else {
-      // Build the smart-tier corpus BEFORE the harness: the native loop
-      // plans its investigation from review-corpus.smart.truncated.md
-      // (#969 — the primary flow builds its corpus before the harness too).
-      const prebuild = assembleCorpus(ws, input.env as StageEnv, input.budgets, "smart", "smart", input.generatedPaths, input.standards);
-      if (prebuild.overBudget) errorLog("ERROR: assembled smart corpus exceeds its context budget");
-      // The tier-smart harness reads its endpoint from the SMART_* env keys
-      // (tier-keyed, unlike the AI_* transport the loop uses at tier
-      // primary); bind the resolved smart profile for the harness phase.
-      const smartEnvKeys = ["SMART_BASE_URL", "SMART_MODEL", "SMART_API_FORMAT", "SMART_API_KEY", "SMART_REASONING_EFFORT"] as const;
-      const savedSmartEnv = smartEnvKeys.map((key) => [key, env[key]] as const);
-      env.SMART_BASE_URL = profiles.smart.baseUrl;
-      env.SMART_MODEL = profiles.smart.model;
-      env.SMART_API_FORMAT = profiles.smart.apiFormat;
-      env.SMART_API_KEY = profiles.smart.apiKey;
-      // #998: bind the smart lane's resolved effort beside its transport keys
-      // so the harness's loop rounds, summarizer turn, and closing verdict
-      // turn all send the smart effort rather than the base one.
-      env.SMART_REASONING_EFFORT = profiles.smart.reasoningEffort;
-      env.TOOL_HARNESS_TIER = "smart";
-      try {
-        await runToolHarnessPhase(ws, env, input.workspace, log, input.signal, input.ghApi);
-      } catch (cause) {
-        errorLog(`smart tool harness failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      } finally {
-        for (const [key, value] of savedSmartEnv) {
-          if (value === undefined) delete env[key];
-          else env[key] = value;
-        }
-      }
-      const smartHarness = safeJson(ws.read("tool-harness.smart.json")) ?? {};
-      const terminalFailure = terminalProviderReason(smartHarness.terminal_provider_failure);
-      if (terminalFailure !== null) {
-        errorLog(`smart native_loop encountered terminal provider failure (${terminalFailure}); skipping the standard smart verdict`);
-        return { ok: false };
-      }
-      const status = String(smartHarness.stop_reason ?? smartHarness.native_loop_degraded ?? "");
-      const produced = smartHarness.native_loop_verdict_produced === true;
-      const failureReason = String(smartHarness.native_loop_verdict_reason ?? "");
-      const responseBytes = ws.read("ai-response.smart.json");
-      if (status !== "request-error" && status !== "wall-clock-exceeded" && produced && responseBytes !== null && responseBytes.length > 0) {
-        try {
-          // #1037: the same masking as the writing lane, so a value the
-          // writing lane masked in this artifact cannot reappear in the
-          // messages thrown from this re-parse.
-          const parsed = parseVerdictResponse(JSON.parse(Buffer.from(responseBytes).toString("utf8")), configuredKnownSecrets(env, profiles));
-          const artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
-          ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
-          log("Smart tool harness produced a verdict");
-          return { ok: true };
-        } catch (cause) {
-          errorLog(`smart native_loop verdict did not parse: ${cause instanceof Error ? cause.message : "unknown"}`);
-        }
-      }
-      if (status === "request-error" || status === "wall-clock-exceeded" || failureReason === "tool-error" || failureReason === "deadline") {
-        return { ok: false };
-      }
-    }
-  }
-
-  // Rebuild the smart-tier corpus with the harness's tool evidence included
-  // (slot smart → dedicated artifact names) and call the smart tier.
-  const build = assembleCorpus(ws, input.env as StageEnv, input.budgets, "smart", "smart", input.generatedPaths, input.standards);
-  if (build.overBudget) errorLog("ERROR: assembled smart corpus exceeds its context budget");
-  const smartProfile = tierProfileFrom(profiles, "smart", env);
-  const call = await callTier("smart", smartProfile, input, "review-corpus.smart.truncated.md", "ai-request.smart.json", "ai-response.smart.json");
-  return { ok: call.ok };
 }
 
 // ---------------------------------------------------------------------------

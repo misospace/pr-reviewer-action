@@ -558,6 +558,37 @@ test("signoff engine: malformed verdicts under on-model-failure=fail fail the ru
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("signoff engine: a second run on a reused run dir clears the previous run's stale authority", async () => {
+  // The run dir is shared across runs. The first run approves and writes
+  // its disposition record; the second run on the SAME dir fails under
+  // on-model-failure: fail. The engine clears the stale authority at
+  // review start (before admission and any model call), so the failed run
+  // never leaves the previous run's verdict readable at the publish
+  // boundary.
+  const okServer = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const first = await runSignoff(f, okServer.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in first) assert.fail(`first run threw: ${first.thrown.message}`);
+    assert.equal(first.outputs.verdict, "approve");
+    assert.ok(existsSync(join(f.root, "run", "final-disposition.json")), "the approve run wrote its disposition record");
+    const failServer = await responderServer(() => ({ body: openAiBody("not json at all") }));
+    try {
+      const second = await runSignoff(f, failServer.url, {
+        snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+        extraInputs: { "on-model-failure": "fail" },
+      });
+      assert.ok("thrown" in second, "the fail policy throws");
+      assert.ok(second.thrown instanceof RunReviewError);
+      // The stale authority is gone: the failed run leaves no previous-run
+      // disposition record for the publish boundary to read back.
+      assert.ok(!existsSync(join(f.root, "run", "final-disposition.json")), "the stale disposition record is cleared, not carried");
+    } finally { await failServer.close(); }
+  } finally { await okServer.close(); f.cleanup(); }
+});
+
 test("signoff engine: no snapshotIdentity — the engine composes one from the trusted admission identities and reviews", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
@@ -762,6 +793,42 @@ test("signoff engine: a tool call is dispatched through the read-only executors 
     // itself is never persisted).
     assert.match(server.requests[1]?.body ?? "", /eval\(req\)/, "the tool result reached the follow-up request");
     assert.match(server.requests[1]?.body ?? "", /untrusted_tool_result/, "the result rides the untrusted-data envelope");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("signoff engine: replay masking keeps a short-key call id intact and masks a long key echoed in arguments", async () => {
+  // The replay sanitizer masks only ≥8-char configured secrets: a SHORT
+  // key that collides with a tool-call id must not corrupt the id the loop
+  // replays verbatim. A LONG key echoed into a call's arguments IS masked
+  // before the conversation re-sends it — and the call still dispatches
+  // (the mask splices the note value; the path the executor needs survives).
+  const shortKey = "k7x";
+  const longKey = "fallback-lane-secret-9f3";
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) {
+      return {
+        body: openAiBody("", [{ id: shortKey, name: "read_file", arguments: JSON.stringify({ path: "app.py", note: longKey }) }]),
+      };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture();
+  try {
+    const result = await runSignoff(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "ai-api-key": shortKey, "ai-fallback-api-key": longKey },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    // The call still dispatched through the read-only executors.
+    const toolCalls = JSON.parse(result.outputs.toolCalls) as Array<{ tool: string; status: string }>;
+    assert.ok(toolCalls.some((record) => record.tool === "read_file" && record.status === "ok"), "the colliding-id call still dispatched");
+    // The replayed conversation (the SECOND wire call) carries the call with
+    // its id intact and the long key masked out.
+    const replay = server.requests[1]?.body ?? "";
+    assert.ok(replay.includes(shortKey), "the short-key collision left the call id intact");
+    assert.ok(!replay.includes(longKey), "the long key echoed in arguments is masked before replay");
+    assert.equal(server.requests.length, 2, "investigation turn plus verdict turn");
   } finally { await server.close(); f.cleanup(); }
 });
 

@@ -161,8 +161,6 @@ export interface PublishInput {
    * the native review event and the withheld-approval notices are derived
    * from it. Native verdict modes require this record. */
   finalDisposition?: FinalDisposition;
-  /** The persisted record was missing, malformed, or incoherent. */
-  finalDispositionRefused?: boolean;
   /** Forgejo inline-comment position backend. */
   forgejoPositions: boolean;
   /** #810: deterministic partial-coverage record from the tool harness.

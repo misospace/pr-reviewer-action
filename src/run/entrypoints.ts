@@ -729,15 +729,28 @@ function mergeGatingFieldsFromRunDir(
     }
   }
   // #1656: the run's authoritative final disposition, read back from the
-  // engine's own artifact (never re-derived from ambient env). #1656 audit
+  // engine's own artifact (never re-derived from ambient env) through the
+  // SAME bounded no-follow reader as the reviewed diff — a planted symlink
+  // or oversized file reads as ABSENT, never through the link. #1656 audit
   // round 2: a run DIRECTORY carrying no readable disposition record is a
-  // REFUSAL, not a legacy fallback — the publish boundary abstains
-  // (unavailable) instead of re-deriving an approval from the scalars.
-  // No caller may reconstruct a verdict from the legacy scalars.
-  const dispositionRecord = reader.readJson(join(runDir, "final-disposition.json"));
+  // REFUSAL, not a legacy fallback — the field stays absent and the
+  // publisher's single unreadable-record path abstains (unavailable) instead
+  // of re-deriving an approval from the scalars. No caller may reconstruct a
+  // verdict from the legacy scalars.
+  const dispositionText = readRunDirArtifactNoFollow(join(runDir, "final-disposition.json"), FINAL_DISPOSITION_MAX_BYTES);
+  let dispositionRecord: Record<string, unknown> | null = null;
+  if (dispositionText !== null) {
+    try {
+      const parsed: unknown = JSON.parse(dispositionText);
+      dispositionRecord = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : null;
+    } catch {
+      dispositionRecord = null;
+    }
+  }
   const finalDisposition = parseFinalDisposition(dispositionRecord);
   if (finalDisposition !== null) fields.finalDisposition = finalDisposition;
-  else fields.finalDispositionRefused = true;
   return fields;
 }
 
@@ -826,6 +839,11 @@ function confidenceTelemetryFromRunDir(env: NodeJS.ProcessEnv): ConfidenceTeleme
   if (telemetry.status === "") return undefined;
   return telemetry;
 }
+
+/** The disposition record's read bound — the same ceiling the standalone
+ * `publish` CLI's async no-follow read uses, so both paths refuse the same
+ * oversized artifact. */
+const FINAL_DISPOSITION_MAX_BYTES = 256 * 1024;
 
 /** One bounded, no-follow read of a run-directory artifact — the shared
  * reader the publish boundary's two run-dir reads (`reviewedDiffFromRunDir`
@@ -1219,7 +1237,7 @@ export async function publishMain(env: NodeJS.ProcessEnv): Promise<number> {
   if (isNativeVerdictMode(publishInput.mode)) {
     let record: unknown;
     if (runDir !== undefined) {
-      const read = await readBoundedFileNoFollow(join(runDir, "final-disposition.json"), 256 * 1024);
+      const read = await readBoundedFileNoFollow(join(runDir, "final-disposition.json"), FINAL_DISPOSITION_MAX_BYTES);
       if (read.kind === "ok") {
         try { record = JSON.parse(read.text); } catch { /* malformed records have no authority */ }
       }

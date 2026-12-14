@@ -101,9 +101,9 @@ export interface InlineAnchorFile {
 }
 
 /** One durable verdict-publication envelope, as parsed from the persisted
- * payload. `finalDisposition === null` alongside `finalDispositionRefused`
- * records the #1656 refusal (the run directory was present but its
- * disposition artifact was unreadable) — the shared publisher abstains, and
+ * payload. `finalDisposition === null` records the #1656 refusal (the run
+ * directory carried no readable disposition artifact) — the shared
+ * publisher's single unreadable-record path abstains, and
  * no legacy scalar approval derivation is reachable from an envelope. */
 export interface PublicationEnvelope {
   readonly schema: typeof PUBLICATION_ENVELOPE_SCHEMA;
@@ -114,12 +114,10 @@ export interface PublicationEnvelope {
   /** The engine's review artifact, verbatim. */
   readonly review: Readonly<Record<string, unknown>>;
   /** The engine's authoritative final disposition (#1656), when one was
-   * readable at composition. */
+   * readable at composition. `null` is the refusal signal: the run dir
+   * carried no readable disposition record, and the publisher's single
+   * unreadable-record path abstains. */
   readonly finalDisposition: FinalDisposition | null;
-  /** True exactly when the run directory carried a disposition record this
-   * runtime refused (present-but-unreadable), as opposed to a notice run
-   * that never gated one (both members absent). */
-  readonly finalDispositionRefused: boolean;
   /** The engine's analysis-engine display line, when it was readable and
    * secret-free (a display fact only — never a gate). */
   readonly analysisEngine: string;
@@ -253,7 +251,7 @@ export async function composePublicationEnvelope(input: {
   const { runDir, review, reviewId } = input;
   const reader = createContainedRunDirReader(runDir);
   const derived = runDirPublicationFields({ PR_REVIEWER_RUN_DIR: runDir }, reader);
-  const { finalDisposition, finalDispositionRefused, ...fields } = derived;
+  const { finalDisposition, ...fields } = derived;
   // The engine records its EFFECTIVE verdict policy in its own provenance
   // artifact (folded with repository config, before any model call). An
   // unreadable or off-vocabulary value stays undisclosed — the publisher
@@ -312,8 +310,6 @@ export async function composePublicationEnvelope(input: {
   let dispositionMember: Record<string, unknown>;
   if (finalDisposition !== undefined) {
     dispositionMember = { final_disposition: finalDisposition };
-  } else if (finalDispositionRefused === true) {
-    dispositionMember = { final_disposition_refused: true };
   } else {
     dispositionMember = {};
   }
@@ -440,9 +436,7 @@ function envelopeToWire(envelope: PublicationEnvelope): Record<string, unknown> 
     review: envelope.review,
     ...(envelope.finalDisposition !== null
       ? { final_disposition: envelope.finalDisposition }
-      : envelope.finalDispositionRefused
-        ? { final_disposition_refused: true }
-        : {}),
+      : {}),
     analysis_engine: envelope.analysisEngine,
     fields: envelopeFieldsToWire(envelope.fields),
     ...(envelope.inlineAnchors === undefined || envelope.inlineAnchors.length === 0
@@ -523,6 +517,12 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
   }
   if (typeof parsed.review_id !== "string" || !REVIEW_ID_RE.test(parsed.review_id)) return null;
   if (!isPlainRecord(parsed.review)) return null;
+  // Legacy tolerance: older envelopes carried a `final_disposition_refused`
+  // marker. The field is gone — a null `finalDisposition` IS the refusal
+  // signal now (the publisher's single unreadable-record path covers both
+  // missing and unreadable) — but the key stays accepted so a persisted
+  // envelope from before the removal still parses, with the marker's
+  // consistency rules unchanged.
   const refused = parsed.final_disposition_refused;
   if (refused !== undefined && refused !== true) return null;
   if (parsed.final_disposition !== undefined && refused === true) return null;
@@ -547,7 +547,6 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
     reviewId: parsed.review_id,
     review: parsed.review,
     finalDisposition: disposition,
-    finalDispositionRefused: refused === true,
     analysisEngine: parsed.analysis_engine,
     fields,
     ...(inlineAnchors === undefined ? {} : { inlineAnchors }),
@@ -740,9 +739,7 @@ export function buildVerdictPublishInput(
       ? { unresolvedReviewObligations: fields.unresolvedReviewObligations } : {}),
     ...(envelope.finalDisposition !== null
       ? { finalDisposition: envelope.finalDisposition }
-      : envelope.finalDispositionRefused
-        ? { finalDispositionRefused: true }
-        : {}),
+      : {}),
     reviewId: envelope.reviewId,
     forgejoPositions: target.platform === "forgejo",
   };

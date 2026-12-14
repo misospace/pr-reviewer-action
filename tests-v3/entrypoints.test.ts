@@ -905,6 +905,46 @@ test("#1520: a symlink at the pr.diff coordinate is refused, never followed", as
   });
 });
 
+test("the disposition authority read is bounded no-follow: a symlinked final-disposition.json is refused, never followed", async () => {
+  // The disposition is the publish boundary's authority record: it reads
+  // through the SAME bounded no-follow reader as the reviewed diff. A link
+  // planted at the artifact coordinate is refused at the open — the authority
+  // reads as ABSENT (the publisher's single unreadable-record path abstains),
+  // never as the target's bytes.
+  await withRunDirAsync(async (dir) => {
+    const targetDir = mkdtempSync(join(tmpdir(), "v3-publish-entry-outside-"));
+    try {
+      // The merge-gating read only runs for a real engine record.
+      writeFileSync(join(dir, "analysis_engine.txt"), "test-model\n");
+      const disposition = {
+        kind: "approve",
+        reason: "approval_certified",
+        nativeEvent: "APPROVE",
+        blockerProven: false,
+        approvalCertified: true,
+        materialUnknowns: [],
+        advisoryDiagnostics: [],
+        recommendation: "rec",
+        statement: "stmt",
+      };
+      // Positive control: the regular-file record IS the publish authority.
+      writeFileSync(join(dir, "final-disposition.json"), JSON.stringify(disposition));
+      const real = publishInputFromEnv({ ...inlineFindingsEnv(), PR_REVIEWER_RUN_DIR: dir }, "github");
+      assert.equal(real.finalDisposition?.kind, "approve");
+      // The same coordinate as a symlink: refused, never followed out of the
+      // run dir.
+      const target = join(targetDir, "real-disposition.json");
+      writeFileSync(target, JSON.stringify(disposition));
+      rmSync(join(dir, "final-disposition.json"));
+      symlinkSync(target, join(dir, "final-disposition.json"));
+      const linked = publishInputFromEnv({ ...inlineFindingsEnv(), PR_REVIEWER_RUN_DIR: dir }, "github");
+      assert.equal(linked.finalDisposition, undefined, "the symlinked disposition reads as absent, never through the link");
+    } finally {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+});
+
 test("#1520: a directory at the pr.diff coordinate falls back like a missing artifact", async () => {
   // Non-regular files are not the reviewed-diff artifact; the read must
   // resolve to "unavailable" (fallback), never an EISDIR crash.

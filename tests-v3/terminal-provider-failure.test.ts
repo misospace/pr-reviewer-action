@@ -172,6 +172,33 @@ test("#1080: structured insufficient_quota fast-fails, and an exact token outran
   });
 });
 
+test("an in-band provider error classifies ONLY through structured tokens — a passthrough echo inside a 2xx envelope never latches a lane on phrases", () => {
+  // The wire SUCCEEDED and the BODY declares the error: a passthrough
+  // gateway can compose that envelope by echoing request content back, so
+  // phrase evidence is not provider-constructed here — even wording that
+  // is terminal on the real 4xx channel must not latch the lane.
+  const echoed = new TransportFailure("provider_in_band_error", "model endpoint answered with an in-band provider error", {
+    body: json({ error: { message: "Token Plan usage limit reached." } }),
+  });
+  assert.equal(classifyTerminalProviderFailure(echoed), null, "phrase evidence is inadmissible in-band");
+  // Contrast: the same wording on a real 4xx channel IS terminal — the
+  // block is the failure KIND, not the sentence.
+  assert.ok(
+    classifyTerminalProviderFailure(httpFailure(429, json({ error: { message: "Token Plan usage limit reached." } }))) !== null,
+    "the same phrase on http_status still classifies",
+  );
+  // The structured-token path is unaffected: a provider that CONSTRUCTS
+  // the allowlisted token in an allowlisted key path still classifies —
+  // PR content cannot manufacture that evidence.
+  const structured = new TransportFailure("provider_in_band_error", "model endpoint answered with an in-band provider error", {
+    body: json({ error: { code: "insufficient_quota", message: "Insufficient quota." } }),
+  });
+  const terminal = classifyTerminalProviderFailure(structured);
+  assert.ok(terminal !== null);
+  assert.equal(terminal.reason, "quota_exhausted");
+  assert.equal(terminal.signature, "openai_insufficient_quota");
+});
+
 test("#1080: the billing hard-limit prose is terminal quota exhaustion", () => {
   const failure = httpFailure(429, json({
     error: { message: "You exceeded your current quota. Billing hard limit has been reached for this project." },

@@ -311,3 +311,11 @@ Priority note for all workers: do not repair code that the deletion plan removes
 The headings "13:30", "13:50", "14:05", "14:25", "14:50" and "15:10" above were estimated, not read from the clock, and are wrong: the last real reading before them was 13:20 and the real time is now about 14:35. Order and content are correct; treat those headings as roughly 13:20 to 14:30.
 
 Liveness check at 14:30: Strata reported two requests running and one waiting; the two Qwen4-35B sessions were editing within the last seven minutes (`tests-v3/entrypoints.test.ts` 14:23 for the review fixes, `src/engine/review.ts` 14:25 for the CI wait correction and deletion). Deletion has not yet removed `src/specialists` or `src/confidence`, and `signoff-legacy-deletion.md` does not exist yet, so the deletion session is still on the CI wait correction.
+
+### Validation after the safety fixes (clock time on the line above)
+
+Compile of the whole test project: five errors, all from deletion in progress (`DerivedObligationState` and `RequiredEvidenceState` references in `src/engine/review.ts`, and three tests importing helpers the deletion removed: `claimsPrepassGate`, `fallbackEvidenceFailoverEligible`, `fallbackEvidenceWallClockRemainingSec`). The safety fixes compile.
+
+Suites from that compile, 635 tests: 616 pass, 19 fail. Every Signoff suite passes, including the CI evidence tests and the hang test, and so do engine (apart from three deleted-helper tests), transport, stream-attempt, terminal and publication-envelope. The 19 failures: three `engine.test.ts` claim pre-pass tests that go with the deleted helper, eleven `entrypoints.test.ts` tests from the #873/#838/#1447/#1161 families, and five `publish.test.ts` tests (#1447 material-unknown COMMENT, three #1080 terminal-failure lines). The entrypoints and publish ones went back to the session that owns those files.
+
+Deletion is split across the two Qwen4-35B sessions with disjoint file ownership: engine, stages, module deletion and enforcement (one); consumers, workflows, public contract and configuration tests (the other). QFN audits controller run-directory ownership.
