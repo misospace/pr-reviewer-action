@@ -362,6 +362,7 @@ const MARKER = "<!-- ai-pr-review -->";
 class CapturingPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   sticky: { marker: string; body: string }[] = [];
   submitted: NativeReviewRequest[] = [];
   async getHeadSha(): Promise<string | null> { return "a".repeat(40); }

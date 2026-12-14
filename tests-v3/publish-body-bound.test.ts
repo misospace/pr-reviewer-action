@@ -31,6 +31,12 @@ const OMITTED_NOTE = "_The review prose did not fit the forge's comment ceiling 
 class MockPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
+  /** #1941: models a GitHub-shaped seam that projects review bodies and an
+   * authenticated login, so a failed first write reconciles through the
+   * landed-write probe (proven absence) instead of deferring. */
+  readonly reviewListingProjectsBodies = true;
+  async authenticatedIdentity(): Promise<string | null> { return "bot"; }
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   reviews: PublishReviewRef[] = [];

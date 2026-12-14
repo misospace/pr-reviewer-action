@@ -100,6 +100,7 @@ function input(overrides: Partial<FinalDispositionInput> = {}): FinalDisposition
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   head: string | null = HEAD;
   submitted: Parameters<PublishPlatformApi["createReview"]>[0][] = [];
   comments: never[] = [];

@@ -843,6 +843,7 @@ test("#1449: a counterexample the reviewer found is an ordinary finding, not a s
 class NativeEventApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   readonly submitted: Array<{ event: string; body: string }> = [];
   readonly sticky: { marker: string; body: string }[] = [];
   async getHeadSha(): Promise<string | null> { return "head-123"; }

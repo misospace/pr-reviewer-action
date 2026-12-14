@@ -464,6 +464,7 @@ const HEAD = "head-123";
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   submitted: Parameters<PublishPlatformApi["createReview"]>[0][] = [];

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GitLabPublishApi, gitlabReviewState } from "../src/platform/publish-api.js";
+import { submitNativeReview } from "../src/publish/publish.js";
 import type { FetchLike } from "../src/platform/http.js";
 import type { PublishPlatformApi } from "../src/platform/publish-api.js";
 
@@ -280,4 +281,15 @@ test("gitlabReviewState normalizes review rows onto the GitHub vocabulary", () =
 test("the constructor fails closed on a missing endpoint and an invalid project path", () => {
   assert.throws(() => new GitLabPublishApi({ repo: "grp/proj", prNumber: "7", baseUrl: "" }), /must not be empty/);
   assert.throws(() => new GitLabPublishApi({ repo: "a/..", prNumber: "7", baseUrl: BASE }), /Invalid GitLab project path/);
+});
+
+test("exact-head: the seam declares no commit binding and the publisher refuses before any fetch", async () => {
+  const { fetchImpl, calls } = recorder([]);
+  const a = api(fetchImpl) as PublishPlatformApi;
+  assert.equal(a.commitBindingSupported, false, "GitLab endpoints drop commit_id: the seam must declare it cannot bind");
+  const result = await submitNativeReview(a, { event: "APPROVE", body: "verdict body", commitId: "abc123def", comments: [] });
+  assert.equal(result.ok, false);
+  assert.equal(result.fellBack, false);
+  assert.match(result.error ?? "", /refusing the authoritative verdict/);
+  assert.equal(calls.length, 0, "the refusal precedes any network side effect");
 });

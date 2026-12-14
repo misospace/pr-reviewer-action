@@ -154,9 +154,11 @@ export interface ForgeWriteCapability {
     readonly retry: boolean;
   }): Promise<{
     readonly publicationId: string;
-    /** The verdict review landed through the body-only fallback (#1249):
-     * no commit binding, so the record carries the disclosure instead of
-     * silently reading as a head-bound native verdict. */
+    /** The review landed WITHOUT a verified commit binding — advisory
+     * (COMMENT) landings only: an authoritative verdict never publishes
+     * unbound (it settles terminally), so a published verdict receipt never
+     * carries this flag. The record discloses it instead of silently reading
+     * as a head-bound native verdict. */
     readonly nativeUnbound?: true;
   }>;
 }
@@ -165,7 +167,7 @@ export interface ForgeWriteCapability {
  * record — fixed, single-line, bounded (a fixed phrase can never carry
  * hostile content into durable state). */
 const UNBOUND_NATIVE_DISCLOSURE =
-  "published with disclosure: the native review landed unbound (body-only fallback); head binding unconfirmed";
+  "published with disclosure: the advisory native review landed unbound; head binding unconfirmed";
 
 export interface DurablePublisherDeps {
   readonly store: ControlPlaneStore;

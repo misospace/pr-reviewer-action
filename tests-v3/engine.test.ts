@@ -2292,6 +2292,7 @@ test("#1930: pending head-bound CI is inert at the engine seam — the pin-bump 
   class CapturingPublishApi implements PublishPlatformApi {
     readonly platform = "github" as const;
     readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+    readonly commitBindingSupported = true;
     submitted: NativeReviewRequest[] = [];
     comments: string[] = [];
     constructor(private readonly head: string) {}

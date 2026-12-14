@@ -350,6 +350,7 @@ test("#1016 native review is not REQUEST_CHANGES once marker claims are refuted"
     // #588: the native review surface is declared explicitly, so the publish
     // step's untyped-caller fallback is never taken in this suite.
     readonly nativeReviewSurface = { supported: true };
+    readonly commitBindingSupported = true;
     readonly submitted: NativeReviewRequest[] = [];
     async getHeadSha(): Promise<string | null> { return this.head; }
     async createReview(request: NativeReviewRequest): Promise<{ ok: boolean }> {
@@ -403,6 +404,7 @@ test("#1656 the unverified claim publishes as a COMMENT abstention via the dispo
     // #588: the native review surface is declared explicitly, so the publish
     // step's untyped-caller fallback is never taken in this suite.
     readonly nativeReviewSurface = { supported: true };
+    readonly commitBindingSupported = true;
     readonly submitted: NativeReviewRequest[] = [];
     async getHeadSha(): Promise<string | null> { return this.head; }
     async createReview(request: NativeReviewRequest): Promise<{ ok: boolean }> {

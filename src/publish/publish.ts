@@ -257,10 +257,14 @@ export interface PublishResult {
    * comments and inline-findings COMMENT reviews carry no verdict). This is
    * the record the trusted-review attestation consumes: an advisory
    * publication and a native approval must be distinguishable without
-   * parsing human-readable messages. `fellBack` marks the body-only
-   * plain-review fallback (#1249): the event landed, but no longer bound to
-   * a commit_id, so head binding rests on the pre-submission exact-head
-   * guard plus the consumer's own head comparison. */
+   * parsing human-readable messages. `fellBack` marks an event that landed
+   * WITHOUT a verified commit binding: an authoritative verdict whose
+   * reconciliation found the write unbound (recorded alongside
+   * `submitted: false` — it is never an authoritative success), or an
+   * advisory landing on a seam that cannot verify the binding. An
+   * authoritative submission can only be ATTEMPTED on a seam that declares
+   * binding support, so a `submitted: true` record without the flag landed
+   * bound to the reviewed commit. */
   native?: { event: NativeReviewEvent; submitted: boolean; fellBack?: true };
   /** #1926: the forge-assigned id of the native review this publication
    * created (verdict submission or inline-findings review), when the forge
@@ -1813,8 +1817,9 @@ export function evaluateApprovalGuardrails(options: {
 /**
  * Submit the native review bound to the reviewed commit, attaching inline
  * comments when present. If the platform rejects the JSON payload (e.g. an
- * anchor raced a new push), fall back to the body-only review so publishing
- * never breaks because of inline findings or commit binding. #1581: a
+ * anchor raced a new push), retry body-only so inline findings cannot break
+ * publication — while the exact-head invariant below keeps the verdict's
+ * commit binding. #1581: a
  * rejected payload and a thrown transport/API failure are the same failed
  * submission — both produce a result record (with `fellBack` and the error),
  * so the caller's event-aware failure handling never sees a raw throw. #1249: the
@@ -1824,11 +1829,30 @@ export function evaluateApprovalGuardrails(options: {
  * The caller supplies the compensated body only when the findings are not
  * already in `body` (strict renders them itself), so no policy duplicates the
  * findings table; the summary is the same bounded renderer the body uses
- * (at most 50 rows, capped messages). #1941: a failed first submission is
- * AMBIGUOUS, not a proven non-write — when the submitted body names this
- * publication (its parsed handoff), the shared landed-write probe reconciles
- * before any second write: adopted on `landed`, the fallback runs only on
- * PROVEN `absent`, and `unknown` defers the attempt without resubmitting.
+ * (at most 50 rows, capped messages).
+ *
+ * Submission contract (exact-head invariant): every submission is refused
+ * BEFORE any native side effect unless it can land bound to the reviewed
+ * commit. An authoritative event (APPROVE / REQUEST_CHANGES) requires a
+ * non-empty `commitId` AND the seam to DECLARE binding support
+ * (`commitBindingSupported: true`) — an undeclared capability is not
+ * authority, it is uncertainty, and uncertainty may not certify or block.
+ * A declared-unsupported seam (GitLab: endpoints drop `commit_id`, listings
+ * cannot project it) is refused the same way. `inlineDropped` records that
+ * the requested inline comments were never part of an accepted write.
+ * A retry of a PROVEN-absent first write re-checks the current head through
+ * the existing head API immediately before writing (a race between the
+ * boundary re-check and the retry must not land a stale verdict either) and
+ * ALWAYS retains `commit_id` — the inline comments may be dropped, the head
+ * binding never is. An ambiguous first write reconciles through the shared
+ * landed-write probe (#1941) BEFORE any second write: adopted on bound
+ * `landed`; an authoritative landing found UNBOUND is disclosed
+ * (`fellBack: true`) as a landed-but-unbound write and is NEVER an
+ * authoritative success — the reconciling publisher settles it terminally,
+ * never resubmits; `unknown` defers the attempt. Advisory COMMENT events keep
+ * the historical disclosed behavior (#1249): they bind nothing, so an
+ * unverifiable landing is disclosed through `fellBack`, never silently
+ * claimed bound.
  */
 export async function submitNativeReview(
   api: PublishPlatformApi,
@@ -1842,11 +1866,39 @@ export async function submitNativeReview(
     commitId: string;
     comments: NativeReviewComment[];
   },
-): Promise<{ ok: boolean; inlineCount: number; fellBack: boolean; error?: string; reviewId?: number | string }> {
+): Promise<{ ok: boolean; inlineCount: number; fellBack: boolean; inlineDropped: boolean; error?: string; reviewId?: number | string }> {
   if (options.event !== "APPROVE" && options.event !== "REQUEST_CHANGES" && options.event !== "COMMENT") {
-    return { ok: false, inlineCount: 0, fellBack: false, error: `Unsupported native review event: ${options.event}` };
+    return { ok: false, inlineCount: 0, fellBack: false, inlineDropped: false, error: `Unsupported native review event: ${options.event}` };
   }
   const inlineCount = options.comments.length;
+  // Authoritative = the event carries merge authority (an approval or a
+  // blocking request). A COMMENT is the abstention/advisory event: it can
+  // certify nothing, so it keeps the disclosed-advisory path instead of the
+  // refuse-before-write gate.
+  const authoritative = options.event !== "COMMENT";
+  // Exact-head invariant, checked BEFORE any native side effect: an
+  // authoritative verdict must name the reviewed commit and land on a seam
+  // that DECLARES it binds (and reports) that binding. Silently dropping the
+  // binding — or trusting an undeclared one — is how an APPROVE lands
+  // attributable to no commit the run ever reviewed.
+  if (authoritative && options.commitId === "") {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: false,
+      error: `refusing to submit the authoritative native verdict (${options.event}) without the reviewed commit id; nothing was written`,
+    };
+  }
+  if (authoritative && api.commitBindingSupported !== true) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: false,
+      error: `the ${api.platform} publish seam ${api.commitBindingSupported === false ? "declares it cannot bind" : "does not declare it can bind"} a native review event to an exact commit; refusing the authoritative verdict (${options.event}) before any native write`,
+    };
+  }
   const request: NativeReviewRequest = {
     body: options.body,
     event: options.event,
@@ -1859,19 +1911,19 @@ export async function submitNativeReview(
   }
   // #1581: a createReview that THROWS is a failed submission exactly like an
   // `ok: false` return (the #1518 pattern at the inline-findings site). The
-  // record-based flow below — the body-only fallback retry, the `fellBack`
-  // flag, and the caller's event-aware failure reporting — must run for it
-  // too; letting the throw escape into publishReview's outer catch would
-  // skip the fallback attempt and lose the attempted-event context.
+  // record-based flow below — the body-only retry and the caller's
+  // event-aware failure reporting — must run for it too; letting the throw
+  // escape into publishReview's outer catch would skip the retry attempt and
+  // lose the attempted-event context.
   // #1941: "failed submission" is what the CLIENT knows — every platform
   // seam turns a transport error into `ok:false`, so a lost response can
   // hide an ALREADY-ACCEPTED review, and a second write would publish the
   // verdict twice. When the submitted body names this publication (its
   // parsed handoff), reconcile through the ambiguous-write probe BEFORE any
-  // second write: a landed review is adopted, the body-only fallback runs
-  // only on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and
-  // the caller's bounded retry policy (the controller's own landed-write
-  // probe on the next pass) settles it.
+  // second write: a bound landing is adopted, the body-only retry runs only
+  // on PROVEN absence, and an UNKNOWN probe DEFERS — no resubmit, and the
+  // caller's bounded retry policy (the controller's own landed-write probe
+  // on the next pass) settles it.
   let created: { ok: boolean; error?: string; reviewId?: number | string };
   try {
     created = await api.createReview(request);
@@ -1879,46 +1931,104 @@ export async function submitNativeReview(
     created = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
   if (created.ok) {
-    return { ok: true, inlineCount, fellBack: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
+    return { ok: true, inlineCount, fellBack: false, inlineDropped: false, ...(created.reviewId !== undefined ? { reviewId: created.reviewId } : {}) };
   }
   const submittedHandoff = parseReviewHandoffBlock(options.body);
   if (submittedHandoff !== null) {
     const requestedCommit = options.commitId !== "" ? options.commitId : submittedHandoff.head_sha;
-    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit);
+    const probe = await probePublishedNativeReview(api, submittedHandoff.review_id, requestedCommit, options.event);
     if (probe.kind === "landed") {
       // #1941 review: the adopted review's forge-reported commit binding is
-      // the evidence. A landing without it (the #1249 body-only fallback) is
-      // disclosed through `fellBack`, the ONE flag the attestation and the
-      // durable record consume — never silently read as a bound submission.
-      return {
-        ok: true,
-        inlineCount,
-        fellBack: options.commitId !== "" && !probe.headBound,
-        reviewId: probe.review.id,
-      };
+      // the evidence. A BOUND adoption is the original accepted write (its
+      // comments may be on the forge with only the response lost). An
+      // UNBOUND adoption is a write that landed without the binding — for an
+      // authoritative event that is disclosed as `fellBack` and is NOT a
+      // success: the verdict is not treated as submitted, and nothing
+      // resubmits over a write that demonstrably exists (the reconciling
+      // publisher settles it terminally). An advisory unbound landing keeps
+      // the historical disclosed-success (#1249) — it binds nothing.
+      if (probe.headBound) {
+        return { ok: true, inlineCount, fellBack: false, inlineDropped: false, reviewId: probe.review.id };
+      }
+      if (authoritative) {
+        return {
+          ok: false,
+          inlineCount,
+          fellBack: true,
+          inlineDropped: true,
+          reviewId: probe.review.id,
+          error: `${created.error ?? "native review submission failed"}; reconciliation found a write that landed WITHOUT a commit binding to ${requestedCommit} — disclosed unbound, never treated as an authoritative submission`,
+        };
+      }
+      return { ok: true, inlineCount, fellBack: true, inlineDropped: true, reviewId: probe.review.id };
     }
     if (probe.kind === "unknown") {
       return {
         ok: false,
         inlineCount,
         fellBack: false,
+        inlineDropped: true,
         error: `${created.error ?? "native review submission failed"}; second attempt deferred: ${probe.reason}`,
       };
     }
   }
+  // Proven absent (or a body the probe cannot match): ONE retry, gated on a
+  // fresh head read through the existing head API — the #451 boundary
+  // re-check ran before the first write, and a push that landed since then
+  // must not meet a second write. An unreadable head fails closed like a
+  // superseded one. The retry ALWAYS retains `commit_id`; the inline
+  // findings are what it drops, never the head binding.
+  let freshHead: string | null;
+  try {
+    freshHead = await api.getHeadSha();
+  } catch {
+    freshHead = null;
+  }
+  if (freshHead === null) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: true,
+      error: `${created.error ?? "native review submission failed"}; retry refused: the current head could not be re-read before the second write`,
+    };
+  }
+  if (options.commitId !== "" && freshHead !== options.commitId) {
+    return {
+      ok: false,
+      inlineCount,
+      fellBack: false,
+      inlineDropped: true,
+      error: `${created.error ?? "native review submission failed"}; retry refused: a newer push superseded ${options.commitId}`,
+    };
+  }
+  const retry: NativeReviewRequest = { body: options.fallbackBody ?? options.body, event: options.event };
+  if (options.commitId !== "") {
+    retry.commit_id = options.commitId;
+  }
   let plain: { ok: boolean; error?: string; reviewId?: number | string };
   try {
-    plain = await api.createReview({ body: options.fallbackBody ?? options.body, event: options.event });
+    plain = await api.createReview(retry);
   } catch (error) {
     plain = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
   if (plain.ok) {
-    return { ok: true, inlineCount, fellBack: true, ...(plain.reviewId !== undefined ? { reviewId: plain.reviewId } : {}) };
+    // The retry carried the commit whenever one was requested; its landing
+    // is head-bound when the seam DECLARES binding, and disclosed unbound
+    // when the capability is unknown or declared absent (an advisory
+    // landing on such a seam cannot claim a binding it cannot verify).
+    return {
+      ok: true,
+      inlineCount,
+      fellBack: options.commitId === "" || api.commitBindingSupported !== true,
+      inlineDropped: true,
+      ...(plain.reviewId !== undefined ? { reviewId: plain.reviewId } : {}),
+    };
   }
   const error = plain.error ?? created.error;
   return error === undefined
-    ? { ok: false, inlineCount, fellBack: true }
-    : { ok: false, inlineCount, fellBack: true, error };
+    ? { ok: false, inlineCount, fellBack: false, inlineDropped: true }
+    : { ok: false, inlineCount, fellBack: false, inlineDropped: true, error };
 }
 
 /** The approval-failure guidance the v2 publish step prints verbatim. */
@@ -2980,16 +3090,32 @@ export async function publishReview(
           commitId: input.headSha,
           comments: inlineComments,
         });
-        fallbackSubmission = submitted.fellBack;
-        if (submitted.fellBack) {
-          const compensated = !strict && fallbackBody !== body;
+        // Disclosure and the replacement-completeness gate (#1144): a landed
+        // unbound write (fellBack) and any accepted write that dropped this
+        // run's inline findings both reset the outcome ledger and keep the
+        // previous publication un-retired. The bound retry discloses the
+        // dropped findings, never the binding — the verdict stayed bound.
+        const inlineLost = submitted.inlineDropped && inlineComments.length > 0;
+        const findingsSuffix = !strict && fallbackBody !== body
+          ? " with the findings summary appended to the review body"
+          : "";
+        fallbackSubmission = submitted.fellBack || inlineLost;
+        if (!submitted.ok && submitted.fellBack) {
           messages.push(
-            "WARN: commit-bound review submission failed; falling back to plain review"
-              + (compensated ? " with the findings summary appended to the review body" : ""),
+            "WARN: reconciliation found the native verdict landed WITHOUT a commit binding;"
+              + " it is disclosed unbound, not treated as an authoritative submission, and nothing is resubmitted",
           );
-          // #1027: the plain fallback carries no inline comments, so nothing
-          // this run derived for them was ever published.
           outcomes = undefined;
+        } else if (submitted.ok && (submitted.fellBack || inlineLost)) {
+          messages.push(
+            (submitted.fellBack
+              ? "WARN: commit-bound review submission failed; the review landed WITHOUT a verified commit binding"
+              : "WARN: commit-bound review submission failed; the retry landed the verdict commit-bound WITHOUT the inline comments")
+              + findingsSuffix,
+          );
+          outcomes = undefined;
+        } else if (!submitted.ok) {
+          messages.push("WARN: commit-bound review submission failed; the commit-bound retry also failed and no native review landed");
         }
       if (!submitted.ok) {
         // #1576: the attestation must distinguish "the native APPROVE

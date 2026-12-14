@@ -48,6 +48,11 @@ class MockPublishApi implements PublishPlatformApi {
   /** #1941: the mock models a body-projecting seam (GitHub/Forgejo), so the
    * probe can prove absence and head binding. */
   readonly reviewListingProjectsBodies = true;
+  /** Exact-head invariant: the mock DEFAULTS to a production-shaped seam
+   * (binding declared, like GitHub/Forgejo). Set `false` for the
+   * declared-unsupported refusal, or `undefined` for a legacy UNDECLARED
+   * seam — neither may carry an authoritative verdict. */
+  commitBindingSupported?: boolean | undefined = true;
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   reviews: PublishReviewRef[] = [];
@@ -724,28 +729,30 @@ test("approval submission failure includes remediation guidance", async () => {
 // `ok: false` return. submitNativeReview converts the throw into a result
 // record (with `fellBack` and the error), so publishReview's event-aware
 // failure handling runs instead of the throw escaping to its outer catch.
-test("#1581: a throwing createReview becomes a fellBack failure record", async () => {
+test("#1581: a throwing createReview becomes a failure record with a commit-bound retry", async () => {
   const api = new MockPublishApi();
   api.createReview = async (request) => { api.submitted.push(request); throw new Error("socket hang up"); };
   const result = await submitNativeReview(api, { event: "REQUEST_CHANGES", body: "review body", commitId: HEAD, comments: [] });
-  assert.deepEqual(result, { ok: false, inlineCount: 0, fellBack: true, error: "socket hang up" });
-  assert.equal(api.submitted.length, 2, "the body-only fallback is still attempted after the throw");
-  assert.equal(api.submitted[1]!.commit_id, undefined, "the fallback attempt is not commit-bound");
+  assert.deepEqual(result, { ok: false, inlineCount: 0, fellBack: false, inlineDropped: true, error: "socket hang up" });
+  assert.equal(api.submitted.length, 2, "the body-only retry is still attempted after the throw");
+  assert.equal(api.submitted[1]!.commit_id, HEAD, "the retry drops the inline comments, never the commit binding");
 });
 
-test("#1581: the fallback attempt's error takes precedence over the primary rejection", async () => {
+test("#1581: the retry attempt's error takes precedence over the primary rejection", async () => {
   const api = new MockPublishApi();
   api.reviewResults = [{ ok: false, error: "anchor raced" }];
   const base = api.createReview.bind(api);
+  let attempts = 0;
   api.createReview = async (request) => {
-    if (request.commit_id !== undefined) return base(request);
+    attempts += 1;
+    if (attempts === 1) return base(request);
     throw new Error("socket hang up");
   };
   const result = await submitNativeReview(api, { event: "COMMENT", body: "review body", commitId: HEAD, comments: [] });
-  assert.deepEqual(result, { ok: false, inlineCount: 0, fellBack: true, error: "socket hang up" });
+  assert.deepEqual(result, { ok: false, inlineCount: 0, fellBack: false, inlineDropped: true, error: "socket hang up" });
 });
 
-test("#1581: a throwing primary submission lands the plain fallback with fellBack", async () => {
+test("#1581: a throwing primary submission lands the commit-bound retry, undisclosed", async () => {
   const api = new MockPublishApi();
   let first = true;
   api.createReview = async (request) => {
@@ -754,9 +761,9 @@ test("#1581: a throwing primary submission lands the plain fallback with fellBac
     return { ok: true, reviewId: 77 };
   };
   const result = await submitNativeReview(api, { event: "COMMENT", body: "review body", commitId: HEAD, comments: [] });
-  assert.deepEqual(result, { ok: true, inlineCount: 0, fellBack: true, reviewId: 77 });
+  assert.deepEqual(result, { ok: true, inlineCount: 0, fellBack: false, inlineDropped: true, reviewId: 77 });
   assert.equal(api.submitted[0]!.commit_id, HEAD, "the primary attempt was commit-bound");
-  assert.equal(api.submitted[1]!.commit_id, undefined, "the landed fallback is not commit-bound");
+  assert.equal(api.submitted[1]!.commit_id, HEAD, "the landed retry kept the commit binding: nothing to disclose");
 });
 
 test("#1581: a blocked native review whose attempts throw fails through the record, not the outer catch", async () => {
@@ -766,8 +773,8 @@ test("#1581: a blocked native review whose attempts throw fails through the reco
   assert.equal(result.status, "failed");
   assert.equal(result.error, "native review submission failed: transport exploded",
     "the thrown message rides the record's error into the event-aware failure path");
-  assert.ok(result.messages.some((line) => line.includes("falling back to plain review")),
-    "the fallback attempt is disclosed in the step messages");
+  assert.ok(result.messages.some((line) => line.includes("the commit-bound retry also failed and no native review landed")),
+    "the refused retry attempt is disclosed in the step messages");
   assert.equal(api.submitted.length, 2, "both attempts went through the API");
 });
 
@@ -806,6 +813,7 @@ test("#1941: an ambiguous first submission whose write already landed is adopted
   api.reviews = [{
     id: 321,
     body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commit_id: HEAD,
     user: { login: "bot" },
   }];
   const result = await publishReview(
@@ -825,8 +833,9 @@ test("#1941: a proven-absent first failure still takes the body-only fallback ex
     api, { diffText: "" },
   );
   assert.equal(result.status, "published");
-  assert.equal(api.submitted.length, 2, "PROVEN absence keeps the historical #1249 fallback");
-  assert.equal(api.submitted[1]!.commit_id, undefined, "the fallback attempt is not commit-bound");
+  assert.equal(api.submitted.length, 2, "PROVEN absence keeps the body-only retry");
+  assert.equal(api.submitted[1]!.commit_id, HEAD, "the retry drops only the inline comments, never the binding");
+  assert.equal(result.native?.fellBack, undefined, "a bound retry landing is not disclosed as unbound");
 });
 
 test("#1941: an unknown probe defers the second attempt — no blind resubmit on the first pass", async () => {
@@ -840,6 +849,216 @@ test("#1941: an unknown probe defers the second attempt — no blind resubmit on
   assert.equal(result.status, "failed");
   assert.equal(api.submitted.length, 1, "unknown is not absence: nothing may be written again");
   assert.match(result.error ?? "", /second attempt deferred/);
+});
+
+// Exact-head native publication invariant: on a seam that VERIFIABLY binds
+// `commit_id`, a failed first write retries with the SAME commit — the retry
+// may drop the inline comments, never the head binding — and a seam that
+// declares binding unsupported is refused before any native side effect.
+test("exact-head: a rejected inline write retries body-only but KEEPS the commit binding", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = true;
+  api.reviewResults = [{ ok: false, error: "anchor raced a push" }, { ok: true }];
+  const result = await submitNativeReview(api, {
+    event: "APPROVE",
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commitId: HEAD,
+    comments: [{ path: "a.ts", body: "A finding", line: 2 }],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(api.submitted.length, 2, "the proven-absent first write permits exactly one retry");
+  assert.equal(api.submitted[1]!.commit_id, HEAD, "the retry keeps the reviewed commit binding");
+  assert.equal(api.submitted[1]!.comments, undefined, "the retry carries no inline comments");
+  assert.equal(result.fellBack, false, "a commit-bound retry landing is not the unbound fallback");
+  assert.equal(result.inlineDropped, true, "the inline findings are what the retry dropped");
+});
+
+test("exact-head: a rejected commit-bound retry fails closed — no unbound write follows", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = true;
+  api.reviewResults = [{ ok: false, error: "anchor raced a push" }, { ok: false, error: "still rejected" }];
+  const result = await submitNativeReview(api, {
+    event: "APPROVE",
+    body: "plain verdict body",
+    commitId: HEAD,
+    comments: [{ path: "a.ts", body: "A finding", line: 2 }],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.fellBack, false, "nothing landed — there is no unbound landing to disclose");
+  assert.equal(api.submitted.length, 2, "no third, commit-less attempt exists on a binding-capable seam");
+  assert.deepEqual(api.submitted.map((r) => r.commit_id), [HEAD, HEAD], "both attempts carried the exact head");
+  assert.match(result.error ?? "", /still rejected/);
+});
+
+test("exact-head: a seam declaring no commit binding is refused before any native write", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = false;
+  const result = await submitNativeReview(api, { event: "APPROVE", body: "plain verdict body", commitId: HEAD, comments: [] });
+  assert.equal(result.ok, false);
+  assert.equal(result.fellBack, false);
+  assert.equal(result.inlineDropped, false, "nothing was attempted, so nothing was dropped");
+  assert.match(result.error ?? "", /refusing the authoritative verdict/);
+  assert.equal(api.submitted.length, 0, "no native side effect was attempted");
+});
+
+test("exact-head: a commit-bound write whose response was lost is adopted as bound", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = true;
+  // The forge ACCEPTED the write and only the response was lost: the mock
+  // lands the review row while reporting failure to the client.
+  api.createReview = async (request) => {
+    api.submitted.push(request);
+    api.reviews = [...api.reviews, {
+      id: 456,
+      body: request.body,
+      user: { login: "bot" },
+      ...(request.commit_id === undefined ? {} : { commit_id: request.commit_id }),
+    }];
+    return { ok: false, error: "socket hang up" };
+  };
+  const result = await submitNativeReview(api, {
+    event: "APPROVE",
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commitId: HEAD,
+    comments: [],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(api.submitted.length, 1, "the landed write is adopted, never duplicated");
+  assert.equal(result.fellBack, false, "the adopted review is head-bound");
+  assert.equal(result.inlineDropped, false, "a bound adoption may carry the inline comments; no drop is claimed");
+  assert.equal(result.reviewId, 456, "the adoption names the landed review");
+});
+
+test("exact-head: publishReview retries commit-bound and never marks a bound landing fellBack", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = true;
+  api.reviews = [{ id: 7, body: MARKER, user: { login: "bot" } }];
+  api.reviewResults = [{ ok: false }, { ok: true }];
+  const result = await publishReview(
+    input({ mode: "review_verdict", inlineFindings: true, findings: FINDINGS }),
+    api, { diffText: DIFF },
+  );
+  assert.equal(result.status, "published");
+  assert.equal(api.submitted.length, 2);
+  assert.equal(api.submitted[0]!.commit_id, HEAD, "the primary attempt was commit-bound");
+  assert.equal(api.submitted[1]!.commit_id, HEAD, "the body-only retry stays bound to the reviewed commit");
+  assert.equal(api.submitted[1]!.comments, undefined, "the retry drops only the inline comments");
+  assert.equal(result.native?.fellBack, undefined, "a commit-bound landing is not disclosed as an unbound fallback");
+  assert.ok(
+    result.messages.some((line) => line.includes("WITHOUT the inline comments")),
+    "the dropped findings are disclosed in the step messages",
+  );
+});
+
+test("exact-head: an UNDECLARED binding capability refuses an authoritative verdict pre-write", async () => {
+  // Uncertainty is not authority: a seam that never says it binds may not
+  // certify or block, exactly like one that says it cannot.
+  const api = new MockPublishApi();
+  api.commitBindingSupported = undefined;
+  const result = await submitNativeReview(api, { event: "APPROVE", body: "plain verdict body", commitId: HEAD, comments: [] });
+  assert.equal(result.ok, false);
+  assert.equal(result.fellBack, false);
+  assert.equal(result.inlineDropped, false);
+  assert.match(result.error ?? "", /does not declare it can bind/);
+  assert.match(result.error ?? "", /refusing the authoritative verdict/);
+  assert.equal(api.submitted.length, 0, "no native side effect was attempted");
+});
+
+test("exact-head: an authoritative event without a commit id is refused pre-write", async () => {
+  const api = new MockPublishApi();
+  const result = await submitNativeReview(api, { event: "REQUEST_CHANGES", body: "plain verdict body", commitId: "", comments: [] });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /without the reviewed commit id/);
+  assert.equal(api.submitted.length, 0, "no native side effect was attempted");
+});
+
+test("exact-head: an authoritative landing found UNBOUND is disclosed, never a submission success", async () => {
+  const api = new MockPublishApi();
+  // The write landed but the listing cannot attest the commit binding: the
+  // verdict exists, may not be resubmitted, and may not be claimed bound.
+  api.createReview = async (request) => {
+    api.submitted.push(request);
+    api.reviews = [...api.reviews, { id: 457, body: request.body, user: { login: "bot" } }];
+    return { ok: false, error: "socket hang up" };
+  };
+  const result = await submitNativeReview(api, {
+    event: "APPROVE",
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commitId: HEAD,
+    comments: [],
+  });
+  assert.equal(result.ok, false, "an unbound verdict landing is NOT a submission success");
+  assert.equal(result.fellBack, true, "the unbound landing is disclosed");
+  assert.equal(api.submitted.length, 1, "the landed write was never resubmitted");
+  assert.match(result.error ?? "", /WITHOUT a commit binding/);
+});
+
+test("exact-head: publishReview records an authoritative unbound landing as failed with disclosure", async () => {
+  const api = new MockPublishApi();
+  api.reviews = [{
+    id: 458,
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    user: { login: "bot" },
+  }];
+  api.reviewResults = [{ ok: false, error: "socket hang up" }];
+  const result = await publishReview(
+    input({ mode: "review_verdict", reviewId: "0123456789abcdef", verdict: "request_changes" }),
+    api, { diffText: "" },
+  );
+  assert.equal(result.status, "failed");
+  assert.equal(result.native?.submitted, false, "an unbound verdict is never recorded as submitted");
+  assert.equal(result.native?.fellBack, true, "the unbound landing rides the serialized disclosure");
+  assert.equal(api.submitted.length, 1, "nothing was resubmitted over the landed write");
+  assert.ok(
+    result.messages.some((line) => line.includes("landed WITHOUT a commit binding")
+      && line.includes("not treated as an authoritative submission")),
+    "the step messages disclose the terminal unbound reading",
+  );
+});
+
+test("exact-head: an ADVISORY unbound landing keeps the disclosed-success path (#1249)", async () => {
+  const api = new MockPublishApi();
+  api.commitBindingSupported = undefined;
+  api.createReview = async (request) => {
+    api.submitted.push(request);
+    api.reviews = [...api.reviews, { id: 459, body: request.body, user: { login: "bot" } }];
+    return { ok: false, error: "socket hang up" };
+  };
+  const result = await submitNativeReview(api, {
+    event: "COMMENT",
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commitId: HEAD,
+    comments: [],
+  });
+  assert.equal(result.ok, true, "a COMMENT carries no authority: the disclosed adoption stands");
+  assert.equal(result.fellBack, true, "and it is disclosed, never silently claimed bound");
+  assert.equal(api.submitted.length, 1, "the landed write was never resubmitted");
+});
+
+test("exact-head: a landed row projecting a DIFFERENT event is not adopted", async () => {
+  const api = new MockPublishApi();
+  api.createReview = async (request) => {
+    api.submitted.push(request);
+    api.reviews = [...api.reviews, {
+      id: 460,
+      body: request.body,
+      state: "CHANGES_REQUESTED",
+      commit_id: HEAD,
+      user: { login: "bot" },
+    }];
+    return { ok: false, error: "socket hang up" };
+  };
+  const result = await submitNativeReview(api, {
+    event: "APPROVE",
+    body: landedHandoffReviewBody("0123456789abcdef", HEAD),
+    commitId: HEAD,
+    comments: [],
+  });
+  assert.equal(result.ok, false, "a row whose state contradicts the submitted event proves nothing");
+  assert.equal(result.fellBack, false, "an unprovable adoption is a deferral, not an unbound disclosure");
+  assert.equal(api.submitted.length, 1, "no resubmit over a write that exists");
+  assert.match(result.error ?? "", /second attempt deferred/);
+  assert.match(result.error ?? "", /does not match the submitted APPROVE event/);
 });
 
 test("publication head boundary skips superseded review and fails closed when unknown", async () => {
@@ -1447,14 +1666,14 @@ test("#1249: non-strict body-only fallback appends the bounded findings summary"
   assert.equal(rejected.commit_id, HEAD);
   assert.equal(rejected.comments?.length, 1, "the rejected batch carried the inline finding");
   const plain = api.submitted[1]!;
-  assert.equal(plain.commit_id, undefined, "the fallback is not commit-bound");
+  assert.equal(plain.commit_id, HEAD, "the retry drops only the inline comments, never the commit binding");
   assert.equal(plain.comments, undefined, "the fallback carries no inline comments");
   assert.ok(plain.body.includes("### Findings"), "the fallback body carries the findings summary");
   assert.ok(plain.body.includes("a.ts:2"), "the fallback findings row keeps the location");
   assert.ok(plain.body.includes("A finding"), "the fallback findings row keeps the message");
   assert.ok(
-    result.messages.some((line) => line.includes("falling back to plain review with the findings summary appended")),
-    "the step messages disclose the compensation",
+    result.messages.some((line) => line.includes("WITHOUT the inline comments with the findings summary appended")),
+    "the step messages disclose the compensation without disowning the binding",
   );
 });
 
@@ -3851,7 +4070,7 @@ test("#1144: a partial review_comment run hides and dismisses through the sticky
   assert.ok(competingResult.messages.some((line) => line.includes("A newer review superseded this run; cleanup skipped")));
 });
 
-test("#1144: a fallback-submitted review is an incomplete replacement and still hides and dismisses old reviews", async () => {
+test("#1144: a commit-bound retry is a complete replacement — old reviews still hide and dismiss", async () => {
   const api = new MockPublishApi();
   api.reviews = [
     { id: 600, node_id: "node-600", state: "COMMENTED", body: `${MARKER}\nold advisory`, user: { login: "bot" }, submitted_at: "2025-01-01T00:00:00Z" },
@@ -3860,10 +4079,11 @@ test("#1144: a fallback-submitted review is an incomplete replacement and still 
   api.reviewResults = [{ ok: false, error: "commit-bound submission rejected" }];
   const result = await publishReview(input({ mode: "review_verdict", cleanupPreviousNativeReviews: "true" }), api, { diffText: "" });
   assert.equal(result.status, "published");
-  assert.ok(result.messages.some((line) => line.includes("falling back to plain review")));
+  assert.ok(!result.messages.some((line) => line.includes("WITHOUT") || line.includes("unbound")),
+    "the retry kept the binding and this run had no inline findings: nothing is disclosed");
   assert.deepEqual(api.minimized, ["node-600", "node-601"]);
-  assert.deepEqual(api.dismissed, ["601"], "the fallback path dismisses the stale approval too");
-  assert.equal(api.inlineListCalls, 0, "a fallback submission never retires inline comments");
+  assert.deepEqual(api.dismissed, ["601"], "the replacement dismisses the stale approval too");
+  assert.equal(api.inlineListCalls, 1, "a complete replacement can enumerate old inline comments even when it has none of its own");
 });
 
 test("#1144: an old COMMENTED review is hidden by a newer partial CHANGES_REQUESTED review, which stays visible", async () => {
