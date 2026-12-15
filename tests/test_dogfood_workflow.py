@@ -168,14 +168,69 @@ def test_dogfood_workflow_exists() -> None:
     assert WORKFLOW.is_file(), f"{WORKFLOW} must exist (the dogfood self-review workflow)"
 
 
-def test_dogfood_uses_default_claim_falsification() -> None:
+# The v4 cutover retired the tool-mode / deep-review / requirement-trace /
+# claim-falsification / obligation / evidence-provider / SARIF families (plus
+# the earlier specialist / smart-routing / confidence / MCP inputs). Neither
+# side may resurrect them: the workflow must not pass them and the contract
+# must not re-declare them.
+RETIRED_INPUTS = (
+    "claim-falsification",
+    "deep-review",
+    "deep-review-corpus-max-bytes",
+    "deep-review-max-tokens",
+    "deep-review-timeout-sec",
+    "derived-obligations",
+    "evidence-blocker-enforcement",
+    "evidence-enable-for-forks",
+    "evidence-provider-max-output-bytes",
+    "evidence-provider-parallelism",
+    "evidence-provider-timeout-sec",
+    "evidence-providers-file",
+    "image-digest-budget-sec",
+    "non-blocking-finding-categories",
+    "npm-package-budget-sec",
+    "requirement-trace",
+    "risk-obligations",
+    "sarif-files",
+    "sarif-max-findings",
+    "tool-enable-for-forks",
+    "tool-failure-enforcement",
+    "tool-loop-summarize",
+    "tool-loop-summarize-max-tokens",
+    "tool-min-successful-requests",
+    "tool-mode",
+    "tool-turn-timeout-sec",
+)
+
+# The retired families whose contract ids were removed even earlier; a
+# substring tripwire so a re-declaration under any name still fails here.
+RETIRED_FAMILY_TOKENS = ("specialist", "smart-routing", "confidence", "mcp")
+
+
+def test_dogfood_passes_no_retired_inputs() -> None:
+    """The dogfood lane runs plain defaults: no retired v3 knob may return.
+
+    The pre-v4 tests pinned the dogfood lane's claim-falsification default
+    through the contract. That input — like the whole tool-mode / deep-review
+    / requirement-trace family — was retired by the v4 cutover, so the
+    invariant "dogfood never opts into a special lane" is now pinned as: the
+    retired ids exist on neither side, and no contract id carries a retired
+    family token.
+    """
     workflow = yaml.safe_load(WORKFLOW.read_text())
     steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
     review = next(step for step in steps if step.get("name") == REVIEW_STEP)
-    assert "claim-falsification" not in review.get("with", {})
+    leaked = sorted(k for k in review.get("with", {}) if k in RETIRED_INPUTS)
+    assert not leaked, f"dogfood review step passes retired inputs: {leaked}"
     contract = yaml.safe_load(CONTRACTS.read_text())
-    option = next(item for item in contract["inputs"] if item["id"] == "claim-falsification")
-    assert str(option["default"]).lower() == "false"
+    declared = {item["id"] for item in contract["inputs"]}
+    resurrected = sorted(declared & set(RETIRED_INPUTS))
+    assert not resurrected, f"contract re-declares retired inputs: {resurrected}"
+    family_hits = sorted(
+        i for i in declared
+        if any(tok in i for tok in RETIRED_FAMILY_TOKENS)
+    )
+    assert not family_hits, f"contract re-declares a retired family input: {family_hits}"
 
 
 # The dogfood workflow runs the recommended setup (#706): the action defaults,
@@ -183,11 +238,11 @@ def test_dogfood_uses_default_claim_falsification() -> None:
 # reasoning-effort knobs (#998) are operator-only model controls, so they are
 # this repository's choice too. Repository skills intentionally exercise the new
 # trusted-base path in dogfood, and concise verbosity keeps this repo's review output compact.
+# (requirement-trace left this set with the v4 cutover: the input is retired.)
 DOGFOOD_OVERRIDES = {
     "github-token",
     "tool-allowed-gh-api-repos",
     "equivalent-paths",
-    "requirement-trace",
     "repository-skills",
     "review-verbosity",
     "ai-base-url",
@@ -251,14 +306,14 @@ def test_dogfood_trusted_approval_contract() -> None:
     """Trusted approval must not require a second model call.
 
     #1447 makes native APPROVE depend on deterministic completion state around
-    the authoritative review; PRA's own dogfood workflow exercises the live
-    contract inputs that support it.
+    the authoritative review. v4 settled that guarantee in the engine's
+    deterministic boundary, so the dogfood workflow no longer opts in to
+    requirement-trace (input retired); it pins the publish mode and must not
+    resurrect the retired knob.
     """
     values = _review_step_with(WORKFLOW.read_text(encoding="utf-8"))
     assert values["publish-mode"] == "review_verdict"
-    # #1447: PRA intentionally exercises requirement trace as part of the
-    # trusted-approval contract even though the public action keeps it opt-in.
-    assert values["requirement-trace"] == "true"
+    assert "requirement-trace" not in values
 
 
 def test_public_action_defaults_are_the_recommended_setup() -> None:
