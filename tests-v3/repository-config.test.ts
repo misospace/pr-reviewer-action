@@ -154,13 +154,13 @@ test("boolean input follows the same operator-explicit rule as enums", () => {
 });
 
 test("policy inputs are ignored unless the operator opts in; non-policy inputs are unaffected", () => {
-  const file = fileOf("verdict-policy: findings_severity_gated\nnon-blocking-finding-categories: security\nreview-verbosity: concise\n");
+  const file = fileOf("verdict-policy: findings_severity_gated\nreview-verbosity: concise\n");
   const gated = applyRepositoryConfig(contract, baseOperatorRaw(), file);
   assert.deepEqual(gated.appliedKeys, ["review-verbosity"]);
   assert.equal(gated.raw["verdict-policy"], "strict");
-  assert.equal(gated.warnings.filter((w) => w.includes("allow-repo-policy-overrides")).length, 2);
+  assert.equal(gated.warnings.filter((w) => w.includes("allow-repo-policy-overrides")).length, 1);
   const allowed = applyRepositoryConfig(contract, policyOperatorRaw(), file);
-  assert.deepEqual([...allowed.appliedKeys].sort(), ["non-blocking-finding-categories", "review-verbosity", "verdict-policy"]);
+  assert.deepEqual([...allowed.appliedKeys].sort(), ["review-verbosity", "verdict-policy"]);
 });
 
 test("evidence-providers-file is operator-only: repository config cannot enable command execution", () => {

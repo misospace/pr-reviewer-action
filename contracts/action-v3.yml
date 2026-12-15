@@ -156,13 +156,6 @@ inputs:
     description: "How the final verdict is decided. 'strict' (the v3 default, #811) derives the published verdict deterministically from the normalized still-open findings and required-check coverage: request_changes only when at least one still-open finding is blocker or major; otherwise approve. The metadata marker's review_result distinguishes clean (no open findings, coverage complete), findings (minor/info-only findings) and partial (coverage gap), and the findings plus the coverage gap render at the top of the published review. The model's verdict is an input, not the final answer: when the policy overrides it, the review says so in one line. 'model' keeps the v2 passthrough for consumers that gate merges on the model's own verdict — set it to opt out of the strict mapping. 'findings_severity_gated' keeps its v2 behavior: request_changes from the model is preserved and approve escalates to request_changes when any blocker-severity finding exists, with the opt-in non-blocking category capping. Enforcement settings (evidence blockers, tool failure) still apply afterwards and can force request_changes under every policy."
     repo-configurable: true
     repo-policy: true
-  - id: non-blocking-finding-categories
-    v2_id: non_blocking_finding_categories
-    required: false
-    default: ""
-    description: "Comma-separated finding categories (from tests, docs, style, question, performance, bug, other; security is never allowed) that cannot request changes on their own under verdict_policy=findings_severity_gated. Their blocker/major findings are capped at minor, and a model request_changes backed only by them is relaxed to approve. Ignored on PRs with a security risk flag and under verdict_policy=model. Empty (the default) disables it."
-    repo-configurable: true
-    repo-policy: true
   - id: inline-findings
     v2_id: inline_findings
     required: false
@@ -272,12 +265,6 @@ inputs:
     required: false
     default: "structural"
     description: "Syntax provider used for the syntax-aware context section. The dependency-free structural provider is the default; an unknown id degrades to it with a recorded reason."
-    repo-configurable: true
-  - id: requirement-trace
-    v2_id: requirement_trace
-    required: false
-    default: "false"
-    description: "Require a per-requirement trace (production enforcement + regression test locations, deterministically verified against the checkout) for every acceptance/normative requirement in the ledger before crediting it; an unverifiable or missing trace marks review coverage incomplete, and an unmet requirement is disclosed in the rendered trace without synthesizing a finding — blocking findings come only from the model's own substantiated violation. Off by default: not yet measured on the real-PR corpus."
     repo-configurable: true
   - id: linear-api-key
     v2_id: linear_api_key
@@ -430,57 +417,6 @@ inputs:
     default: "8000"
     description: "Maximum UTF-8 bytes of review-thread context in the review corpus (whole threads are dropped to fit; values above 200000 are rejected)"
     repo-configurable: true
-  - id: deep-review
-    v2_id: deep_review
-    required: false
-    default: "auto"
-    description: "Specialist leads (correctness/security/tests) over the review corpus: auto (default) = deterministic classifier-driven selection, possibly zero; true = all three roles; false = off. Advisory only."
-    repo-configurable: true
-  - id: deep-review-timeout-sec
-    v2_id: deep_review_timeout_sec
-    required: false
-    default: "600"
-    description: "Maximum wall-clock seconds for the whole deep-review specialist phase; stragglers past the deadline are recorded as role errors (advisory only). Default 600."
-    repo-configurable: true
-  - id: deep-review-max-tokens
-    v2_id: deep_review_max_tokens
-    required: false
-    default: "16384"
-    description: "Maximum completion tokens for each deep-review specialist role; independent of ai_max_tokens. Default 16384."
-    repo-configurable: true
-  - id: deep-review-corpus-max-bytes
-    v2_id: deep_review_corpus_max_bytes
-    required: false
-    default: "48000"
-    description: "Hard UTF-8 byte cap on the compact deep-review specialist corpus; independent of the final review corpus. Default 48000."
-    repo-configurable: true
-  - id: claim-falsification
-    v2_id: claim_falsification
-    required: false
-    default: "false"
-    description: "Opt-in claim falsification pre-pass (#785): a deterministic scan of the PR body and its diff's added comments/docstrings for the PR's own quantified claims and invariants (every/only/never/identical/parity, authority boundaries, compatibility promises), each anchored to the concrete code it describes; one bounded model call on the primary route merges its claims after the deterministic ones. On a dependency-update PR, machine-generated metadata is filtered first: a mixed sentence keeps only its semantic clauses, and the model call is skipped entirely (status filtered) only when the filter actually scanned content and dropped every sentence as machine-generated metadata (generic update-list/generator scaffolding lines included); a remaining non-metadata sentence keeps the model pass even when the keyword scan found no candidate, and an unscanned body or text swallowed by an unclosed HTML comment counts as content, not as absence. The review corpus treats claims and listed items as investigation leads, and asks the reviewer to report proven violations as findings. Fail-soft; never changes the verdict policy."
-    repo-configurable: true
-  # #1448/#1449: operator-only by design (no repo-configurable key): a derived
-  # obligation CAN withhold trusted approval (#1449), so it must never be
-  # switchable from repository-controlled config; trusted workflow input only.
-  - id: derived-obligations
-    required: false
-    default: "false"
-    description: "Opt-in derived architectural-obligation pre-pass (#1448): one bounded model call on the primary route derives, from the diff itself, the cross-path obligations a change implies even when the PR never states them (identity/dedupe keys, converging producers, routing keys, persistence/recovery, retry/reconciliation/fallback, trust boundaries, ordering, compatibility), each grounded in the change that raises it with concrete path:symbol locations to check. Review corpus gets a Derived Architectural Obligations section the reviewer must disposition, and a derivation that did not complete renders a visible unavailable note instead of silence. Enforcement participation (#1449): each derived obligation is a review-owned obligation row (id derived-<n>) the reviewer discharges in required_check_dispositions, and a satisfied row's rationale must name one of the derived obligation's locations. An unresolved derived obligation withholds a trusted approve and is reported as incomplete coverage, never as a fabricated blocker finding; a counterexample is reported as an ordinary evidence-backed finding; a derivation that did not complete leaves the derived coverage unknown and withholds the approve the same way."
-  # #1577: operator-only by design (no repo-configurable key), same rule as
-  # derived-obligations above: a risk evidence obligation CAN withhold
-  # trusted approval, so it must never be switchable from repository-
-  # controlled config; trusted workflow input only. No model call: the scan
-  # is deterministic, and its rows reach the reviewer through the corpus
-  # section and the steering block only - unlike derived rows (#1449) they
-  # are not wired into the tool harness (src/tools/harness.ts reads only
-  # derived-obligations.json). No `*-enable-for-forks` sibling either: the
-  # scan grants no tool, repository or access capability, so there is
-  # nothing for a fork gate to hold back.
-  - id: risk-obligations
-    required: false
-    default: "false"
-    description: "Opt-in deterministic risk-evidence obligation scan (#1577): a bounded, model-free scan of the complete diff raises one evidence obligation per risk category the CHANGED CODE itself touches - file identity/path mode (first target case: a git ls-tree blob equality proof cannot distinguish regular-file mode 100644/100755 from symlink mode 120000), bounded state/counters/concurrency, persisted state, and credential/security boundaries. Docs, lockfiles, vendor output and comment-only mentions never fire. Review corpus gets a Risk Evidence Obligations section and the review's steering block lists each row (id risk-<n>). Enforcement: each obligation is a review-owned obligation row the reviewer discharges in required_check_dispositions, and a satisfied row's rationale must name one of the row's flagged locations and state the risk-specific counterexample considered with its source or test evidence. An unverified risk obligation withholds a trusted approve and marks the review partial as incomplete coverage, never as a fabricated blocker finding; a real counterexample is reported as an ordinary evidence-backed finding; a scan that did not complete over the full diff leaves risk coverage unknown and withholds the approve the same way."
   # #1003: operator-only (no repo-configurable key — repository config must
   # never be able to switch a review behaviour on) and review-only (no
   # *-enable-for-forks sibling — it grants no tool, repository or access
@@ -503,17 +439,6 @@ inputs:
     required: false
     default: "60"
     description: "Maximum seconds to spend on enrichment (linked source fetching, release metadata, ghcr.io lookups). Exceeding the budget stops further enrichment. Default 60."
-    repo-configurable: true
-  - id: image-digest-budget-sec
-    v2_id: image_digest_budget_sec
-    required: false
-    default: "60"
-    description: "Maximum seconds to spend on image digest provenance lookups (registry tokens, manifests, revision compares). 0 disables the budget. Default 60."
-    repo-configurable: true
-  - id: npm-package-budget-sec
-    required: false
-    default: "60"
-    description: "Maximum seconds to spend on the published npm package comparison (#1821): registry version documents and integrity-verified tarball downloads for the exact bumped versions. 0 disables the budget. Default 60."
     repo-configurable: true
   - id: evidence-providers-file
     v2_id: evidence_providers_file
@@ -569,26 +494,11 @@ inputs:
     required: false
     default: ""
     description: "Optional exact trusted-base .agents/skills/<name>/SKILL.md path to include as a bounded corpus addendum when native-loop tools are off. Must exist in the trusted base; never reads PR-head content."
-  - id: tool-mode
-    v2_id: tool_mode
-    required: false
-    default: "native_loop"
-    description: "Optional tool harness mode: \"off\" (no evidence tools) or \"native_loop\". With native_loop the model uses its native tool-calling API — it holds the tool schemas and decides each next read-only call from the previous result, enabling multi-hop evidence chains. A model that never emits a tool call degrades to a corpus-only review (the verdict is still produced). Loop turns stream by default (controlled by ai_stream) so long turns don't time out behind a short-idle proxy; a stream that can't be reassembled is retried non-streamed for that turn. Budgets: tool_max_requests, tool_max_rounds, and tool_loop_wall_clock_sec. (The legacy plan_execute_once / plan_execute_loop planner modes were removed in 2.0; a stale value is treated as \"off\".)"
   - id: tool-loop-wall-clock-sec
     v2_id: tool_loop_wall_clock_sec
     required: false
     default: "600"
     description: "Wall-clock ceiling in seconds for the whole tool_mode=native_loop exchange (all model round-trips plus tool execution). Clamped to 10..900 seconds — an explicit value above 900 is capped at the hard ceiling, and one below 10 is raised to the floor. Ignored for other modes."
-  - id: tool-loop-summarize
-    v2_id: tool_loop_summarize
-    required: false
-    default: "false"
-    description: "When \"true\", tool_mode=native_loop folds the oldest tool results into a model-generated evidence digest once the conversation outgrows its context budget, instead of blunt-truncating them — preserving salient facts (versions, paths, URLs, findings) in fewer tokens at the cost of one extra model call per compaction. Off by default (truncation). Ignored for other modes."
-  - id: tool-loop-summarize-max-tokens
-    v2_id: tool_loop_summarize_max_tokens
-    required: false
-    default: "512"
-    description: "Maximum completion tokens for each result-summarization call when tool_loop_summarize is enabled. Keep it small — the digest should be terse."
   - id: tool-max-requests
     v2_id: tool_max_requests
     required: false
@@ -604,11 +514,6 @@ inputs:
     required: false
     default: ""
     description: "Round budget for tool_mode=native_loop, where a round is a single model turn. Empty (the default) resolves to 4, and the effective round cap also scales with the resolved tool-max-requests budget (#895) — one round per tool call, so a model that reads one file per turn can spend the whole size-scaled or tiered call budget; it is bounded at 32 rounds, and the wall clock is the real bound. Set this explicitly to opt back out of that scaling: the loop then allows up to twice the configured value (capped at 12), exactly as before #895, to leave room for one-call-per-turn chains and repair turns. Ignored when tool_mode=off."
-  - id: tool-turn-timeout-sec
-    v2_id: tool_turn_timeout_sec
-    required: false
-    default: "180"
-    description: "Timeout in seconds for each model turn of the tool-mode=native_loop exchange. Default 180: a ceiling, not a cost — fast endpoints finish well within it, while local models with slow prompt eval need the headroom. native_loop streams turns by default (ai-stream) to avoid short-idle-proxy timeouts."
   - id: tool-corpus-max-bytes
     v2_id: tool_corpus_max_bytes
     required: false
@@ -649,21 +554,6 @@ inputs:
     required: false
     default: "5"
     description: "Maximum results returned per web_search call; bounded to 1..15"
-  - id: tool-failure-enforcement
-    v2_id: tool_failure_enforcement
-    required: false
-    default: "false"
-    description: "If true, force request_changes when the tool harness reports a failure, or when every executed tool call failed"
-  - id: tool-min-successful-requests
-    v2_id: tool_min_successful_requests
-    required: false
-    default: "0"
-    description: "Minimum number of successful tool requests required when tool failure enforcement is enabled"
-  - id: tool-enable-for-forks
-    v2_id: tool_enable_for_forks
-    required: false
-    default: "false"
-    description: "If true, allow the tool harness to run on cross-repository pull requests"
   - id: ai-request-timeout-sec
     v2_id: ai_request_timeout_sec
     required: false

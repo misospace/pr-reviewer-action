@@ -27,7 +27,6 @@ import {
 import { buildMetadataMarker, parseMetadata, pythonJsonStringify } from "../src/precheck/metadata.js";
 import { extractLinkedIssueRefs, labelsOf, MAX_LINKED_ISSUE_CANDIDATES, prContractIssueRefIdentities } from "../src/precheck/linked-issues.js";
 import { extractIssueIdentifiers, parsePrefixes } from "../src/precheck/linear.js";
-import { buildSelectionSignature } from "../src/precheck/selection.js";
 import {
   authorMatchesTrustedIdentity,
   carriedVerdict,
@@ -38,7 +37,7 @@ import {
   runPrecheck,
   externalChecksConclusion,
 } from "../src/precheck/decide.js";
-import { FixtureAdapter, fixtureLinearCollector, type PrecheckFixture } from "../src/precheck/fixture.js";
+import { FixtureAdapter, type PrecheckFixture } from "../src/precheck/fixture.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { PlatformRequestError } from "../src/platform/http.js";
 import type { ManagedComment, ManagedReview } from "../src/platform/types.js";
@@ -292,7 +291,9 @@ test("#1255: the fingerprint key allowlist carries no removed TOOL_PLANNING_* en
   for (const removed of ["TOOL_PLANNING_TIMEOUT_SEC", "TOOL_PLANNING_MAX_CONTEXT_BYTES", "TOOL_PLANNING_MAX_TOKENS"]) {
     assert.equal(EXACT_CONFIG_KEYS.includes(removed), false, `${removed} is a removed alias; drop it from EXACT_CONFIG_KEYS`);
   }
-  for (const live of ["TOOL_TURN_TIMEOUT_SEC", "TOOL_CORPUS_MAX_BYTES", "TOOL_MAX_TOKENS_PER_TURN"]) {
+  // The inert-removal cleanup also dropped tool-turn-timeout-sec.
+  assert.equal(EXACT_CONFIG_KEYS.includes("TOOL_TURN_TIMEOUT_SEC"), false, "TOOL_TURN_TIMEOUT_SEC is removed; drop it from EXACT_CONFIG_KEYS");
+  for (const live of ["TOOL_CORPUS_MAX_BYTES", "TOOL_MAX_TOKENS_PER_TURN"]) {
     assert.ok(EXACT_CONFIG_KEYS.includes(live), `${live} is the live replacement and must stay registered`);
   }
   // The behavioral property behind the list change: a stale alias env var
@@ -838,109 +839,6 @@ test("linear prefixes and identifiers parse conservatively", () => {
   assert.deepEqual(extractIssueIdentifiers("Fix ENG-42 and ENG-7, not GEN-42", ["ENG"]), ["ENG-42", "ENG-7"]);
   assert.deepEqual(extractIssueIdentifiers("xENG-42", ["ENG"]), [], "identifiers must be token-bounded");
 });
-
-// ── Selection signature (#633) ──────────────────────────────────────────
-
-test("selection signature serialization matches the v2 Python hash byte for byte", async () => {
-  // The expected hash below was produced by the v2 implementation
-  // (scripts/build_selection_fingerprint.py) over the same inputs; this
-  // pins the byte-identical signature serialization.
-  const fixture: PrecheckFixture = JSON.parse(
-    readFileSync("tests/fixtures/parity/precheck/auto-linear-unchanged-skip.json", "utf8"),
-  );
-  const adapter = new FixtureAdapter("github", fixture.platform);
-  const { signature, error } = await buildSelectionSignature("misospace/demo", "42", adapter, {
-    linearIssuePrefixes: fixture.env.LINEAR_ISSUE_PREFIXES,
-    linearApiKey: fixture.env.LINEAR_API_KEY,
-    linearCollect: fixtureLinearCollector(fixture.platform),
-  });
-  assert.equal(error, "");
-  assert.equal(
-    signature,
-    "sha256:c1690cdf18fbb7c8801ca35349f612a4d563106adc6c3d1892b8800a42ce066b",
-  );
-  assert.equal(pythonJsonStringify({ b: 1, a: [true, null, "x\"y\n"] }), '{"a": [true, null, "x\\"y\\n"], "b": 1}');
-});
-
-test("selection signature fails conservatively on unknown inputs", async () => {
-  const failing: PrecheckFixture = {
-    env: {},
-    platform: {
-      gh_api: {
-        "repos/o/r/pulls/1": { title: "t", body: "Fixes #2" },
-        "repos/o/r/issues/2": { error: "GitHub API error: 500" },
-      },
-    },
-  };
-  const adapter = new FixtureAdapter("github", failing.platform);
-  const { signature, error } = await buildSelectionSignature("o/r", "1", adapter);
-  assert.equal(signature, null);
-  assert.match(error, /linked issue #2 fetch failed/);
-});
-
-test("selection fingerprint: a duplicate spelling of the same issue is fetched once, not twice (#872 canonical dedupe)", async () => {
-  // The body names issue #2 twice, once bare and once with an explicit
-  // same-repo owner/repo prefix — extractLinkedIssueRefs merges these into
-  // one canonical identity upstream, so the fingerprint must only fetch (and
-  // hash) it once, never perturbed by how many spellings the text used.
-  let issueFetches = 0;
-  const adapter: PlatformAdapter = {
-    platform: "github",
-    ghApi: async (endpoint: string) => {
-      if (endpoint === "repos/o/r/pulls/1") return { data: { title: "t", body: "Fixes #2 and also refs o/r#2" } };
-      if (endpoint === "repos/o/r/issues/2") {
-        issueFetches += 1;
-        return { data: { number: 2, labels: [{ name: "security" }] } };
-      }
-      return { error: `no fixture response for endpoint: ${endpoint}` };
-    },
-  } as unknown as PlatformAdapter;
-  const { signature, error } = await buildSelectionSignature("o/r", "1", adapter);
-  assert.equal(error, "");
-  assert.ok(signature);
-  assert.equal(issueFetches, 1, "bare #2 and explicit o/r#2 are the same canonical identity — one fetch");
-});
-
-test("#872 cross-stage: the selection fingerprint applies the SAME accepted-issue cap as buildLinkedIssueContext — a rejected title PR never evicts the real 8th body issue, and its own labels never perturb the signature", async () => {
-  // Title trails "(#879)" — getIssue for #879 returns a pull_request
-  // payload, so the shared acceptedLinkedIssues generator rejects it
-  // without consuming one of the 8 accepted-issue slots. Eight body issues
-  // (#1..#8, closing keywords) are all real and must all be accepted.
-  const body = Array.from({ length: 8 }, (_, i) => `Closes #${i + 1}`).join("\n");
-  const buildAdapter = (selfPrLabels: string[], issue8Labels: string[]): PlatformAdapter => ({
-    platform: "github",
-    ghApi: async (endpoint: string) => {
-      if (endpoint === "repos/o/r/pulls/1") return { data: { title: "feat: thing (#879)", body } };
-      if (endpoint === "repos/o/r/issues/879") {
-        return { data: { number: 879, pull_request: { url: "https://example/pulls/879" }, labels: selfPrLabels.map((name) => ({ name })) } };
-      }
-      const match = /^repos\/o\/r\/issues\/(\d+)$/.exec(endpoint);
-      if (match) {
-        const n = Number(match[1]);
-        const labels = n === 8 ? issue8Labels : [`label-${n}`];
-        return { data: { number: n, labels: labels.map((name) => ({ name })) } };
-      }
-      return { error: `no fixture response for endpoint: ${endpoint}` };
-    },
-  } as unknown as PlatformAdapter);
-
-  const base = await buildSelectionSignature("o/r", "1", buildAdapter(["p0"], ["team-a"]));
-  assert.equal(base.error, "");
-  assert.ok(base.signature, "the signature must build successfully — #8 was not evicted, so no unknown label to fail closed on");
-
-  // Changing issue #8's labels must change the signature: proves #8 (the
-  // real 8th accepted issue) is actually in the hashed payload, not evicted
-  // by the rejected title ref.
-  const issue8Changed = await buildSelectionSignature("o/r", "1", buildAdapter(["p0"], ["team-b"]));
-  assert.notEqual(issue8Changed.signature, base.signature, "issue #8's label change must be visible in the signature");
-
-  // Changing the self-referencing pull request's labels must be inert: it
-  // was rejected, so its labels must never enter the hashed payload.
-  const selfPrChanged = await buildSelectionSignature("o/r", "1", buildAdapter(["p1", "urgent"], ["team-a"]));
-  assert.equal(selfPrChanged.signature, base.signature, "the rejected pull request's labels must never perturb the signature");
-});
-
-// ── Managed body selection ───────────────────────────────────────────────
 
 test("last managed body reads reviews in the native verdict modes, comments otherwise", () => {
   const comments = [

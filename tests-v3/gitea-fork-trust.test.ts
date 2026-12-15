@@ -260,7 +260,6 @@ test("#1678: with no host-supplied IS_FORK_PR, the engine derives the flag from 
           "ai-model": "m",
           "ai-stream": "false",
           "ai-api-key": "k",
-          "tool-mode": "native_loop",
         },
         runDir,
         workspace: runDir,

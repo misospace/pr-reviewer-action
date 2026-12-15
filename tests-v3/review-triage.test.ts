@@ -632,7 +632,7 @@ test("#1003: enabling triage changes no tool, fork, evidence or routing capabili
   });
   const baseInputs = {
     "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-model": "m", "ai-api-key": "k",
-    "ai-stream": "false", "tool-mode": "native_loop",
+    "ai-stream": "false",
   };
   const compare = async (inputs: Record<string, string>) => {
     const server = await scripted();
@@ -747,7 +747,7 @@ test("#1003: a fork PR stays gated identically with triage enabled", async () =>
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-base-url": server.url,
         "ai-model": "m", "ai-api-key": "k", "ai-stream": "false",
-        "tool-mode": "native_loop", "review-triage": "true",
+        "review-triage": "true",
       },
       runDir,
       workspace: runDir,

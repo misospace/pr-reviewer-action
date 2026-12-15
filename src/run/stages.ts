@@ -37,9 +37,6 @@ import {
   type LinkedSourcesInput,
 } from "../context/index.js";
 import { BudgetTracker } from "../context/budget.js";
-import { buildImageProvenanceFromNetwork } from "../context/image-transport.js";
-import { MAX_NPM_COMPARISONS, buildNpmPackageProvenance, npmComparisonsArtifactJson } from "../context/npm-package-provenance.js";
-import { createNpmFetches, npmPackageDeadline } from "../context/npm-package-transport.js";
 import {
   MAX_SYNTAX_BYTES,
   buildSyntaxContext,
@@ -59,7 +56,6 @@ import {
 import { enforcementView as humanEnforcementView, prepareReviews, renderOutstanding } from "../context/human-reviews.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
-import { runEvidenceProvidersPhase } from "../evidence/index.js";
 import {
   GOVERNOR_PRIORITY_AUTHORITATIVE,
   GOVERNOR_PRIORITY_RECOVERY,
@@ -378,84 +374,6 @@ export async function renderLinkedSourcesPhase(env: StageEnv, ws: RunWorkspace, 
   const markdown = await renderLinkedSources(input, deps);
   ws.write("linked-sources.md", markdown);
   return markdown;
-}
-
-// ---------------------------------------------------------------------------
-// classification.sh forks: image digests, evidence providers
-// ---------------------------------------------------------------------------
-
-export async function runImageDigestPhase(ws: RunWorkspace, diffText: string, env: StageEnv, signal?: AbortSignal): Promise<string> {
-  const markdown = await buildImageProvenanceFromNetwork(diffText, env as NodeJS.ProcessEnv, signal !== undefined ? { signal } : {});
-  ws.write("image-digest-context.md", markdown);
-  return markdown;
-}
-
-/** #1821: deterministic exact-published-package comparison for npm bumps. Reads
- * both version documents + tarballs through the SSRF-gated npm transport, under
- * the NPM_PACKAGE_BUDGET_SEC deadline, and writes `npm-package-provenance.md`.
- * The compared old→new pairs come from the exact snapshot inventory
- * (`snapshotChanges`, #1636); null keeps the phase empty — the retired diff
- * hunk-pair parser no longer produces comparisons. When the
- * registry host is not in the operator's `allowed-source-hosts`, the reads fail
- * closed and the section reports every version unresolved — never a fabricated
- * delta. */
-export async function runNpmPackageProvenancePhase(ws: RunWorkspace, diffText: string, env: StageEnv, signal?: AbortSignal, snapshotChanges?: Array<{ slug: string; oldVersion: string; newVersion: string }> | null): Promise<string> {
-  // Clear any prior same-head derivation FIRST (#1821 AC1): the settlement
-  // artifact rides the shared run directory, so a stale verified list must
-  // never survive into — or past — this run's ledger, on every path.
-  ws.write("npm-package-comparisons.json", "");
-  const comparable = snapshotChanges ?? [];
-  if (comparable.length === 0) {
-    ws.write("npm-package-provenance.md", "");
-    return "";
-  }
-  // #1821 review round 2: the per-run cap keeps a pathological multi-bump PR
-  // bounded, but dropping the excess silently overstates the section's
-  // coverage — everything past the cap is passed to the renderer and
-  // disclosed there, unfetched.
-  const changes = comparable.slice(0, MAX_NPM_COMPARISONS);
-  const skipped = comparable.slice(MAX_NPM_COMPARISONS);
-  const allowedHosts = parseAllowedHosts(env.ALLOWED_SOURCE_HOSTS ?? "");
-  // One deadline, computed once (#1821 review round 3): the phase stops
-  // starting new reads past it, and the transport additionally clamps every
-  // in-flight read to the time left under it.
-  const deadline = npmPackageDeadline(env as NodeJS.ProcessEnv);
-  const { fetchJson, fetchBytes, fetchAdvisories } = createNpmFetches({
-    allowedHosts,
-    deadline,
-    ...(signal !== undefined ? { signal } : {}),
-  });
-  const { markdown, comparisons } = await buildNpmPackageProvenance(changes, {
-    fetchJson,
-    fetchBytes,
-    fetchAdvisories,
-    deadline,
-  }, skipped);
-  // #1821 AC1: the structured comparison FACT rides its own artifact so the
-  // evidence-receipt ledger (the settlement contract) credits the exact
-  // published-package comparison — advisory Markdown alone left the mandatory
-  // release-delta row unsettled when no Git tag/compare exists (independent
-  // review). Failed/partial comparisons are simply absent from the list.
-  ws.write("npm-package-comparisons.json", npmComparisonsArtifactJson(comparisons));
-  ws.write("npm-package-provenance.md", markdown);
-  return markdown;
-}
-
-export async function runEvidencePhase(ws: RunWorkspace, env: StageEnv, forkFlag: string, runDir: string, log?: (line: string) => void, signal?: AbortSignal): Promise<string> {
-  const outcome = await runEvidenceProvidersPhase({
-    env: env as NodeJS.ProcessEnv,
-    cwd: runDir,
-    isForkPr: forkFlag,
-    enableForForks: env.EVIDENCE_ENABLE_FOR_FORKS ?? "false",
-    ...(log !== undefined ? { log } : {}),
-    ...(signal !== undefined ? { signal } : {}),
-  });
-  // The phase writes evidence-providers.{md,json} itself (v2 cwd
-  // semantics); refresh the bus so the corpus reads this run's values.
-  // The #1517 negative-evidence sidecar is written alongside on every
-  // outcome, so it is always this run's own derivation.
-  for (const name of ["evidence-providers.md", "evidence-providers.json", "evidence-negative-evidence.json"]) ws.refresh(name);
-  return outcome;
 }
 
 // ---------------------------------------------------------------------------

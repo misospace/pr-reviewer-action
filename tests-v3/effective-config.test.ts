@@ -80,20 +80,18 @@ test("a repository cannot widen a budget the operator left at the contract defau
   assert.match(config.warnings.join("\n"), /exceeds the operator ceiling/);
 });
 
-test("repo config cannot set secrets, models, tool, or fork authority keys", () => {
+test("repo config cannot set secrets, models, or operator-file keys", () => {
   const text = [
     "ai-api-key: stolen",
     "github-token: stolen",
     "ai-model: some-model",
     "evidence-providers-file: hostile.yml",
-    "tool-mode: native_loop",
-    "tool-enable-for-forks: true",
   ].join("\n");
   const config = resolve(instance(), text);
   assert.deepEqual({ ...config.reviewerSettings }, {});
   assert.deepEqual([...config.reviewerAppliedKeys], []);
   const joined = config.warnings.join("\n");
-  for (const key of ["ai-api-key", "github-token", "ai-model", "evidence-providers-file", "tool-mode", "tool-enable-for-forks"]) {
+  for (const key of ["ai-api-key", "github-token", "ai-model", "evidence-providers-file"]) {
     assert.match(joined, new RegExp(`${key}.*not repo-configurable`), key);
   }
 });
@@ -366,14 +364,14 @@ test("provenance records which layer supplied each shared rule (last writer wins
     "require-suggested-fix": true,
   };
   const config = scoped(
-    instanceWithNamespace({ "reviewer-defaults": { "non-blocking-finding-categories": "docs,style" } }, policy),
+    instanceWithNamespace({ "reviewer-defaults": { "equivalent-paths": "true" } }, policy),
     "inline-findings-max: 5\nignore-paths: [generated/**, vendor/**]\nreview-instructions: [docs/rules.md]\n",
     { owner: "frontend-org", name: "web" },
   );
   assert.deepEqual({ ...config.provenance }, {
     "reviewer-settings/review-verbosity": "namespace:frontend",
     "reviewer-settings/inline-findings-max": "repository",
-    "reviewer-settings/non-blocking-finding-categories": "instance",
+    "reviewer-settings/equivalent-paths": "instance",
 "ignore-paths/generated/**": "namespace:frontend",
     "ignore-paths/vendor/**": "repository",
     "skip-only-paths/src/**": "namespace:frontend",

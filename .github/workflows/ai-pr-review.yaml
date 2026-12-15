@@ -299,7 +299,6 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token }}
           primary-model-context-tokens: ${{ vars.PRIMARY_CONTEXT_TOKENS }}
           publish-mode: review_verdict
-          requirement-trace: "true"
           repository-skills: "true"
           review-verbosity: concise
           tool-allowed-gh-api-repos: "*"

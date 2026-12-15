@@ -63,12 +63,10 @@ test("current canonical contract validates and maps every input once", () => {
     assert.ok(Object.hasOwn(config, toCamelCase(input.id)), input.id);
     assert.equal(toCamelCase(input.id).includes("_"), false);
   }
-  // #1635 + #1577 + #1821 + #1929: 182 inputs — tool-max-conversation-tokens
-  // sizes the loop's compaction watermark explicitly, risk-obligations joined
-  // the pre-pass family, npm-package-budget-sec made the npm comparison's read
-  // deadline a discoverable input, and allowed-source-hosts-mode picks how the
-  // operator's host list combines with the shipped defaults.
-  assert.equal(contract.inputs.length, 182);
+  // Signoff removed the pre-pass family and the inert-removal cleanup
+  // dropped the 18 inputs no live consumer reads (tool-mode, the
+  // deep-review family, phase budget knobs, and friends): 124 remain.
+  assert.equal(contract.inputs.length, 124);
   assert.equal(Object.hasOwn(config, "ai_base_url"), false);
 });
 

@@ -141,15 +141,6 @@ export {
   type RegistryTokenCache,
 } from "./image-provenance.js";
 export {
-  CURL_MAX_TIME_SEC,
-  MAX_REDIRECTS,
-  buildImageProvenanceFromNetwork,
-  createImageHttpJson,
-  imageDigestDeadline,
-  imageTransportAllows,
-  type ImageTransportOptions,
-} from "./image-transport.js";
-export {
   MAX_NPM_COMPARISONS,
   MAX_NPM_DELTA_ROWS,
   MAX_NPM_ENTRIES,
@@ -178,17 +169,6 @@ export {
   type NpmVerifiedComparisonEntry,
   type PackageManifest,
 } from "./npm-package-provenance.js";
-export {
-  DEFAULT_NPM_PACKAGE_BUDGET_SEC,
-  MAX_NPM_JSON_BYTES,
-  NPM_FETCH_MAX_TIME_MS,
-  createNpmFetches,
-  npmPackageDeadline,
-  npmTransportAllowsTarball,
-  npmTransportAllowsVersionDoc,
-  type NpmFetches,
-  type NpmTransportOptions,
-} from "./npm-package-transport.js";
 export {
   MAX_DEPENDENCY_CHANGES,
   buildDependencyCoverageContext,

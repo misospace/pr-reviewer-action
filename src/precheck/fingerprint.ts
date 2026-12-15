@@ -60,7 +60,6 @@ export const EXACT_CONFIG_KEYS: readonly string[] = [
   "SARIF_MAX_FINDINGS",
   "EVIDENCE_BLOCKER_ENFORCEMENT",
   "EVIDENCE_ENABLE_FOR_FORKS",
-  "TOOL_MODE",
   "REPOSITORY_SKILLS",
   "REPOSITORY_SKILL_PATH",
   "REPOSITORY_SKILLS_FINGERPRINT",
@@ -68,15 +67,11 @@ export const EXACT_CONFIG_KEYS: readonly string[] = [
   "PRIMARY_TOOL_MAX_REQUESTS",
   "TOOL_MAX_ROUNDS",
   "TOOL_LOOP_WALL_CLOCK_SEC",
-  "TOOL_TURN_TIMEOUT_SEC",
   "TOOL_CORPUS_MAX_BYTES",
   "TOOL_MAX_TOKENS_PER_TURN",
   "TOOL_MAX_RESPONSE_BYTES",
   "TOOL_ALLOWED_GH_API_REPOS",
   "TOOL_REQUEST_TIMEOUT_SEC",
-  "TOOL_FAILURE_ENFORCEMENT",
-  "TOOL_MIN_SUCCESSFUL_REQUESTS",
-  "TOOL_ENABLE_FOR_FORKS",
   "RELATED_CODE_CONTEXT",
   "RELATED_CODE_MAX_BYTES",
   // #764: toggling the syntax-aware context stage (or its budget /
@@ -91,11 +86,6 @@ export const EXACT_CONFIG_KEYS: readonly string[] = [
   "PR_THREAD_MAX_BYTES",
   "REVIEW_THREADS_CONTEXT",
   "REVIEW_THREADS_MAX_BYTES",
-  "DEEP_REVIEW",
-  "DEEP_REVIEW_TIMEOUT_SEC",
-  "DEEP_REVIEW_MAX_TOKENS",
-  "DEEP_REVIEW_CORPUS_MAX_BYTES",
-  "PRECHECK_SELECTION_SIGNATURE",
 ];
 
 const EXACT_CONFIG_KEY_SET = new Set<string>(EXACT_CONFIG_KEYS);
@@ -310,18 +300,6 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
   if ((env.REVIEW_VERBOSITY ?? "").toLowerCase() === "concise") {
     lines.push("REVIEW_VERBOSITY=concise");
   }
-  // CLAIM_FALSIFICATION (#785): only an enabled pre-pass changes the corpus,
-  // so only "true" contributes and the default leaves existing fingerprints
-  // valid.
-  if ((env.CLAIM_FALSIFICATION ?? "").trim().toLowerCase() === "true") {
-    lines.push("CLAIM_FALSIFICATION=true");
-  }
-  // DERIVED_OBLIGATIONS (#1448): only an enabled pre-pass changes the corpus,
-  // so only "true" contributes and the default leaves existing fingerprints
-  // valid (same rule as CLAIM_FALSIFICATION above).
-  if ((env.DERIVED_OBLIGATIONS ?? "").trim().toLowerCase() === "true") {
-    lines.push("DERIVED_OBLIGATIONS=true");
-  }
   // #1635 (PR #1638 review): the compaction watermark changes what the
   // native loop sends, so a CONFIGURED override must invalidate a cached
   // review. But its contract default is "" and `stageEnvFromConfig` stages
@@ -347,15 +325,9 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
     const sourceHosts = canonicalSourceHosts(env.ALLOWED_SOURCE_HOSTS);
     if (sourceHosts !== canonicalDefaultSourceHosts()) lines.push(`ALLOWED_SOURCE_HOSTS=${sourceHosts}`);
   }
-  // RISK_OBLIGATIONS (#1577): only an enabled scan changes the corpus and
-  // the obligation contract, so only "true" contributes and the default
-  // leaves existing fingerprints valid (same rule as above).
-  if ((env.RISK_OBLIGATIONS ?? "").trim().toLowerCase() === "true") {
-    lines.push("RISK_OBLIGATIONS=true");
-  }
   // #1003/#1005: human-review triage and its routing layer only run when
   // opted in, so only the enabled state contributes and the defaults leave
-  // existing fingerprints valid (same rule as CLAIM_FALSIFICATION above).
+  // existing fingerprints valid.
   // The routing line carries the *effective* routing mode: with triage
   // disabled the mode is inert, so only triage-enabled non-`off` modes
   // contribute — `off`/unset never invalidates a cached review on upgrade.

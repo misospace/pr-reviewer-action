@@ -1,14 +1,14 @@
 export const BOOLEAN_INPUTS = new Set([
   "fail-on-request-changes", "inline-findings",
-  "ai-stream", "related-code-context", "harness-obligations", "equivalent-paths", "requirement-trace", "linear-enable-for-forks",
+  "ai-stream", "related-code-context", "harness-obligations", "equivalent-paths", "linear-enable-for-forks",
   // #764: the syntax-aware context stage. Off by default — default
   // enablement requires measured quality/token benefit.
   "syntax-context",
   "ai-fallback-stream",
   "publish-review-comment", "allow-approve", "approve-forks", "repo-map-context", "pr-thread-context", "review-threads-context",
-  "evidence-blocker-enforcement", "evidence-enable-for-forks", "tool-loop-summarize", "tool-failure-enforcement",
-  "tool-enable-for-forks", "forgejo-skip-permission-preflight", "skip-if-diff-unchanged", "force-review",
-  "ci-status-check", "ci-skip-on-timeout", "claim-falsification", "derived-obligations", "risk-obligations", "review-triage", "repository-skills",
+  "evidence-blocker-enforcement", "evidence-enable-for-forks",
+  "forgejo-skip-permission-preflight", "skip-if-diff-unchanged", "force-review",
+  "ci-status-check", "ci-skip-on-timeout", "review-triage", "repository-skills",
   // #998: the operator's explicit assertion that the Anthropic-compatible
   // endpoint accepts `output_config.effort`. Default off; without it no
   // Anthropic request ever carries an effort field. Per-lane (#1049 review):
@@ -29,16 +29,14 @@ export const INTEGER_INPUTS = new Set([
   "related-code-max-bytes", "equivalent-paths-max-bytes", "linear-issue-timeout-sec", "model-context-tokens", "primary-model-context-tokens",
   // #764: the syntax-aware context section's corpus byte budget.
   "syntax-context-max-bytes",
-  "fallback-model-context-tokens", "repo-map-max-bytes", "pr-thread-max-bytes", "review-threads-max-bytes", "deep-review-timeout-sec",
-  "deep-review-max-tokens", "deep-review-corpus-max-bytes", "enrichment-budget-sec", "image-digest-budget-sec",
-  // #1821: the npm published-package comparison's read deadline (0 disables).
-  "npm-package-budget-sec",
+  "fallback-model-context-tokens", "repo-map-max-bytes", "pr-thread-max-bytes", "review-threads-max-bytes",
+  "enrichment-budget-sec",
   "sarif-max-findings", "evidence-provider-timeout-sec", "evidence-provider-max-output-bytes",
-  "evidence-provider-parallelism", "tool-loop-wall-clock-sec", "tool-loop-summarize-max-tokens", "tool-max-requests",
+  "evidence-provider-parallelism", "tool-loop-wall-clock-sec", "tool-max-requests",
   "primary-tool-max-requests",
-  "tool-max-rounds", "tool-turn-timeout-sec", "tool-corpus-max-bytes", "tool-max-tokens-per-turn",
+  "tool-max-rounds", "tool-corpus-max-bytes", "tool-max-tokens-per-turn",
   "tool-max-conversation-tokens",
-  "tool-max-response-bytes", "tool-request-timeout-sec", "tool-max-search-results", "tool-min-successful-requests",
+  "tool-max-response-bytes", "tool-request-timeout-sec", "tool-max-search-results",
   "ai-request-timeout-sec", "ai-connect-timeout-sec", "ai-fallback-request-timeout-sec",
   "ai-fallback-connect-timeout-sec", "ci-timeout-sec", "ci-interval-sec",
 ]);
@@ -80,8 +78,6 @@ export const ENUM_INPUTS: Readonly<Record<string, readonly string[]>> = Object.f
   "cleanup-previous-native-reviews": ["auto", "true", "false"],
   "upstream-link-mode": ["inert", "togithub"],
   "context-limit-mode": ["normal", "low", "minimal"],
-  "deep-review": ["false", "true", "auto"],
-  "tool-mode": ["off", "native_loop"],
   "primary-request-shape": ["default", "trailing_task"],
   // #1247: 'tangled' is a resolvable platform (`src/platform/resolve.ts`
   // implements it and the contract documents it), so the typed config
@@ -113,18 +109,17 @@ export const POSITIVE_INTEGER_INPUTS = new Set([
   // #764: the syntax-aware context section's corpus byte budget.
   "syntax-context-max-bytes",
   "model-context-tokens", "primary-model-context-tokens", "fallback-model-context-tokens",
-  "deep-review-timeout-sec", "deep-review-max-tokens",
   "sarif-max-findings", "evidence-provider-timeout-sec", "evidence-provider-max-output-bytes",
-  "evidence-provider-parallelism", "tool-loop-wall-clock-sec", "tool-loop-summarize-max-tokens", "tool-max-requests",
+  "evidence-provider-parallelism", "tool-loop-wall-clock-sec", "tool-max-requests",
   "primary-tool-max-requests",
-  "tool-max-rounds", "tool-turn-timeout-sec", "tool-corpus-max-bytes", "tool-max-tokens-per-turn",
+  "tool-max-rounds", "tool-corpus-max-bytes", "tool-max-tokens-per-turn",
   "tool-max-conversation-tokens",
   "tool-max-response-bytes", "tool-request-timeout-sec", "tool-max-search-results", "ai-request-timeout-sec",
   "ai-connect-timeout-sec", "ai-fallback-request-timeout-sec", "ai-fallback-connect-timeout-sec", "ci-timeout-sec",
   "ci-interval-sec",
 ]);
 
-for (const id of ["repo-map-max-bytes", "pr-thread-max-bytes", "deep-review-corpus-max-bytes"]) {
+for (const id of ["repo-map-max-bytes", "pr-thread-max-bytes"]) {
   POSITIVE_INTEGER_INPUTS.delete(id);
 }
 

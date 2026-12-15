@@ -43,8 +43,7 @@
  * inert code span, so no external byte can forge a heading, a row, or a fence.
  *
  * The network never happens here: JSON and binary reads go through injected
- * seams (`FetchJson` / `FetchBytes`); the production SSRF/allowlist transport
- * lives in `npm-package-transport.ts`, and the pure comparison is unit-testable
+ * seams (`FetchJson` / `FetchBytes`), and the pure comparison is unit-testable
  * provider-free. */
 
 import { createHash } from "node:crypto";

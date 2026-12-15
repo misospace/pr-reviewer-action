@@ -2025,8 +2025,6 @@ test("#1305: no fallback configured — an ambiguous failure still gets exactly 
         "ai-primary-retry-delay-sec": "15",
         "ai-connect-timeout-sec": "2",
         "ai-request-timeout-sec": "2",
-        "tool-mode": "off",
-        "deep-review": "false",
       },
       runDir,
       workspace: runDir,
@@ -2205,7 +2203,7 @@ test("#969: native_loop + smart_review_requested escalates through a working sma
     gitInit(runDir);
     const base = {
       "github-token": "tok", repo: "o/r", "pr-number": "7",
-      "ai-stream": "false", "review-routing-mode": "auto", "tool-mode": "native_loop", "deep-review": "false",
+      "ai-stream": "false", "review-routing-mode": "auto",
     };
 
     // (a) The smart harness completes and its verdict publishes as escalated.
@@ -2305,8 +2303,8 @@ test("#1882: terminal smart closing verdict skips the standard smart verdict req
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-smart-base-url": smartServer.url, "ai-smart-model": "smart-m", "ai-smart-api-key": "smart-key",
-        "ai-stream": "false", "review-routing-mode": "auto", "tool-mode": "native_loop", "tool-max-requests": "1",
-        "ai-primary-retries": "0", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "auto", "tool-max-requests": "1",
+        "ai-primary-retries": "0",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform(),
@@ -2340,7 +2338,6 @@ test("#965: auto routing starts on primary even for an auth-risk PR", async () =
     "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
     "ai-smart-base-url": smartServer.url, "ai-smart-model": "smart-m", "ai-smart-api-key": "smart-key",
     "ai-stream": "false", "review-routing-mode": "auto",
-    "tool-mode": "off", "deep-review": "false",
   };
   try {
     const primaryResult = await runReview({
@@ -2395,7 +2392,7 @@ test("primary non-retryable failure fast-fails to the availability fallback", as
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
         "ai-stream": "false", "review-routing-mode": "auto",
         "ai-primary-retries": "8", "ai-primary-retry-delay-sec": "0", "ai-connect-timeout-sec": "2",
-        "ai-request-timeout-sec": "2", "tool-mode": "off", "deep-review": "false",
+        "ai-request-timeout-sec": "2",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform({ files: [{ filename: "src/auth/login.ts", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
@@ -2440,7 +2437,7 @@ test("#978: a 403 gets one primary request before fallback and publishes the fal
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "known-primary-api-key-978",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "off", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off",
         "ai-primary-retries": "8", "ai-primary-retry-delay-sec": "15",
         "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
       },
@@ -2497,7 +2494,7 @@ test("#1305: a primary HTTP 524 gets one short retry, then hands off to fallback
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
         "ai-primary-retries": "3", "ai-primary-retry-delay-sec": "15",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "off", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off",
         "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
       },
       runDir, workspace: runDir,
@@ -2550,8 +2547,8 @@ test("#1882: terminal fallback native-loop investigation skips its standard verd
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
-        "ai-primary-retries": "0", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
+        "ai-primary-retries": "0",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform(),
@@ -2599,9 +2596,9 @@ test("#978: native-loop fallback request_changes without deterministic blockers 
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform(),
@@ -2669,8 +2666,8 @@ test("#1507: routing off — the tool loop dials the primary lane's wire, not th
         "ai-api-format": "openai",
         "ai-primary-base-url": laneServer.url, "ai-primary-model": "lane-m",
         "ai-primary-api-key": "lane-key", "ai-primary-api-format": "anthropic",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
-        "verdict-policy": "model", "ai-primary-retries": "0", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
+        "verdict-policy": "model", "ai-primary-retries": "0",
         "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
       },
       runDir, workspace: runDir,
@@ -2713,8 +2710,8 @@ test("#978: primary no-evidence review does not qualify for the fallback gate by
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
-        "verdict-policy": "model", "ai-primary-retries": "0", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
+        "verdict-policy": "model", "ai-primary-retries": "0",
         "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
       },
       runDir, workspace: runDir,
@@ -2780,11 +2777,10 @@ test("#978: fallback no-evidence does not bypass when requirement-trace enforcem
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
-        "ci-status-check": "false", "requirement-trace": "true",
-      },
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
+        "ci-status-check": "false", },
       runDir, workspace: runDir,
       platformAdapter: platform,
       sleep: async () => {},
@@ -2852,11 +2848,10 @@ test("#978: fallback no-evidence unverifiable trace blocks bypass without synthe
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
-        "ci-status-check": "false", "requirement-trace": "true",
-      },
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
+        "ci-status-check": "false", },
       runDir, workspace: runDir,
       platformAdapter: platform,
       sleep: async () => {},
@@ -2925,9 +2920,9 @@ async function runFallbackFindingEscalation(
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": primaryServer.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": verdictPolicy, "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
         "ci-status-check": "false",
       },
       runDir, workspace: runDir,
@@ -2997,7 +2992,6 @@ async function runZeroCallNativeReview(options: {
   corpusVerdict: Record<string, unknown>;
   loopReply?: string | null;
   platform?: PlatformReadAdapter;
-  extraInputs?: Record<string, string>;
 }): Promise<Awaited<ReturnType<typeof runReview>>> {
   const server = await startMockServer((_req, body, res) => {
     const request = JSON.parse(body) as { tools?: unknown[] };
@@ -3025,9 +3019,8 @@ async function runZeroCallNativeReview(options: {
         "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
         "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
         "ci-status-check": "false", "publish-mode": "review_verdict",
-        ...options.extraInputs,
       },
       runDir, workspace: runDir,
       platformAdapter: options.platform ?? mockPlatform(),
@@ -3061,9 +3054,9 @@ test("#1837: an adequate corpus, a deliberate zero-call completion and a clean v
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
         "ci-status-check": "false", "publish-mode": "review_verdict",
       },
       runDir, workspace: runDir,
@@ -3101,55 +3094,6 @@ test("#1837: an adequate corpus, a deliberate zero-call completion and a clean v
   }
 });
 
-test("#1837: parity — the same adequate corpus approves with tools disabled and with tools available but unused", async () => {
-  const runCorpusApprove = async (toolMode: string): Promise<Awaited<ReturnType<typeof runReview>>> => {
-    const server = await startMockServer((_req, body, res) => {
-      const request = JSON.parse(body) as { tools?: unknown[] };
-      if (Array.isArray(request.tools) && request.tools.length > 0) {
-        res.setHeader("Content-Type", "application/json");
-        res.end(zeroCallLoopReply());
-        return;
-      }
-      res.setHeader("Content-Type", "application/json");
-      res.end(verdictBody(baseVerdict()));
-    });
-    const { runDir, cleanup } = withRunDir();
-    try {
-      writeFileSync(join(runDir, "README.md"), "hello\nworld\n");
-      gitInit(runDir);
-      return await runReview({
-        env: { IS_FORK_PR: "false" },
-        inputs: {
-          "github-token": "tok", repo: "o/r", "pr-number": "7",
-          "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
-          "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
-          "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-          "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
-          "ci-status-check": "false", "publish-mode": "review_verdict",
-          "tool-mode": toolMode,
-        },
-        runDir, workspace: runDir,
-        platformAdapter: mockPlatform(),
-        sleep: async () => {},
-        quiet: true,
-      });
-    } finally {
-      await server.close();
-      cleanup();
-    }
-  };
-  // Same corpus, same verdict, same evidentiary standard: the tools-disabled
-  // run and the native-loop run that deliberately made no calls settle
-  // identically.
-  const disabled = await runCorpusApprove("off");
-  const unused = await runCorpusApprove("native_loop");
-  assert.equal(disabled.finalDisposition?.kind, "approve");
-  assert.equal(disabled.finalDisposition?.nativeEvent, "APPROVE");
-  assert.equal(unused.finalDisposition?.kind, disabled.finalDisposition?.kind);
-  assert.equal(unused.finalDisposition?.nativeEvent, disabled.finalDisposition?.nativeEvent);
-  assert.equal(unused.finalDisposition?.reason, disabled.finalDisposition?.reason);
-});
-
 test("#1837: a deliberate zero-call completion with a supported major finding is REQUEST_CHANGES", async () => {
   const result = await runZeroCallNativeReview({
     corpusVerdict: baseVerdict({
@@ -3164,7 +3108,6 @@ test("#1837: a deliberate zero-call completion with a supported major finding is
         line: 2,
       }],
     }),
-    extraInputs: { "tool-mode": "native_loop" },
   });
   assert.equal(result.outputs.verdict, "request_changes");
   assert.equal(result.finalDisposition?.kind, "request_changes", "the grounded major blocks through the finding path — the zero-call completion never suppressed it");
@@ -3183,7 +3126,6 @@ test("#1837: a transport failure before any reply still withholds as investigati
   const result = await runZeroCallNativeReview({
     corpusVerdict: baseVerdict(),
     loopReply: null,
-    extraInputs: { "tool-mode": "native_loop" },
   });
   const harness = JSON.parse(result.artifacts.get("tool-harness.json")?.toString() ?? "{}") as { native_loop_degraded?: string; executed_request_count?: number };
   assert.equal(harness.native_loop_degraded, "request-error");
@@ -3227,10 +3169,10 @@ test("#1837: a deliberate zero-call completion with an unresolved applicable req
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": server.url, "ai-model": "primary-m", "ai-api-key": "primary-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop", "tool-max-requests": "1",
+        "ai-stream": "false", "review-routing-mode": "off", "tool-max-requests": "1",
         "verdict-policy": "model", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0",
-        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2", "deep-review": "false",
-        "ci-status-check": "false", "requirement-trace": "true", "publish-mode": "review_verdict",
+        "ai-connect-timeout-sec": "2", "ai-request-timeout-sec": "2",
+        "ci-status-check": "false", "publish-mode": "review_verdict",
       },
       runDir, workspace: runDir,
       platformAdapter: platform,
@@ -3302,7 +3244,7 @@ test("#940: the declared fallback capacity bounds primary and recovery corpora",
         "ai-fallback-base-url": fallbackServer.url, "ai-fallback-model": "fallback-m", "ai-fallback-api-key": "fallback-key",
         "primary-model-context-tokens": "400000", "fallback-model-context-tokens": "24000", "ai-max-tokens": "16384",
         "ai-stream": "false", "review-routing-mode": "auto",
-        "ai-primary-retries": "1", "ai-primary-retry-delay-sec": "0", "tool-mode": "off", "deep-review": "false",
+        "ai-primary-retries": "1", "ai-primary-retry-delay-sec": "0",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform({
@@ -3385,7 +3327,7 @@ for (const fallbackWindow of [undefined, "400000"]) {
           "primary-model-context-tokens": "400000", "ai-max-tokens": "16384",
           ...(fallbackWindow !== undefined ? { "fallback-model-context-tokens": fallbackWindow } : {}),
           "ai-stream": "false", "review-routing-mode": "auto",
-          "ai-primary-retries": "1", "ai-primary-retry-delay-sec": "0", "tool-mode": "off", "deep-review": "false",
+          "ai-primary-retries": "1", "ai-primary-retry-delay-sec": "0",
         },
         runDir, workspace: runDir,
         platformAdapter: mockPlatform({
@@ -3453,7 +3395,6 @@ test("#965: auto native loop starts on primary with the primary context window",
         "ai-smart-base-url": smartServer.url, "ai-smart-model": "smart-m", "ai-smart-api-key": "smart-key",
         "primary-model-context-tokens": "200000", "smart-model-context-tokens": "400000",
         "ai-stream": "false", "review-routing-mode": "auto",
-        "tool-mode": "native_loop", "deep-review": "false",
       },
       runDir, workspace: runDir,
       platformAdapter: mockPlatform({ files: [{ filename: "src/auth/login.ts", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
@@ -3512,8 +3453,8 @@ test("legacy native-loop verdict reports the routed model when a primary overrid
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": baseServer.url, "ai-model": "base-m", "ai-api-key": "base-key",
         "ai-primary-base-url": primaryServer.url, "ai-primary-model": "primary-m", "ai-primary-api-key": "primary-key",
-        "ai-stream": "false", "review-routing-mode": "off", "tool-mode": "native_loop",
-        "tool-max-requests": "1", "deep-review": "false",
+        "ai-stream": "false", "review-routing-mode": "off",
+        "tool-max-requests": "1",
       },
       runDir, workspace: runDir, platformAdapter: mockPlatform(), quiet: true,
     });
@@ -3551,7 +3492,6 @@ test("fork PR without overrides writes the gated skip artifacts and still review
         "ai-model": "m",
         "ai-stream": "false",
         "ai-api-key": "k",
-        "tool-mode": "native_loop",
       },
       runDir,
       workspace: runDir,
@@ -3797,16 +3737,6 @@ test("model policy: the model verdict passes through minor findings", async () =
   assert.match(result.marker, /review_result.{0,4}partial/);
 });
 
-test("findings_severity_gated policy: CSV non-blocking categories are split, not matched as characters", async () => {
-  const result = await runWithVerdict(
-    { verdict: "request_changes", findings: [{ ...finding("major"), category: "tests" }] },
-    { "verdict-policy": "findings_severity_gated", "non-blocking-finding-categories": "docs, tests,style" },
-  );
-  assert.equal(result.outputs.verdict, "approve");
-  assert.equal(result.outputs.verdictSource, "findings");
-  assert.match(result.outputs.reviewMarkdown, /Verdict relaxed from structured findings/);
-});
-
 /** A minimal review_verdict-mode publish API: only what submitNativeReview
  * and the publication-boundary head re-check touch. */
 class MinimalPublishApi implements PublishPlatformApi {
@@ -3902,9 +3832,7 @@ async function runBudgetStoppedReview(verdict: Record<string, unknown>, closingV
         "ai-model": "m",
         "ai-stream": "false",
         "ai-api-key": "k",
-        "tool-mode": "native_loop",
         "tool-max-requests": "1",
-        "deep-review": "false",
         "ci-status-check": "false",
         "publish-mode": "review_verdict",
       },
@@ -4036,7 +3964,6 @@ test("#930: primary review grants corpus-diff credit through the primary artifac
         "ai-model": "m",
         "ai-stream": "false",
         "ai-api-key": "k",
-        "tool-mode": "native_loop",
         "tool-max-requests": "1",
         "review-routing-mode": "auto",
         "ai-smart-model": "m",
@@ -4101,7 +4028,6 @@ test("#810: a large PR gets a size-scaled tool budget through the run entry", as
         "ai-model": "m",
         "ai-stream": "false",
         "ai-api-key": "k",
-        "tool-mode": "native_loop",
       },
       runDir,
       workspace: runDir,
@@ -4492,7 +4418,6 @@ for (const apiFormat of ["openai", "anthropic"] as const) {
         inputs: {
           "github-token": "tok", repo: "o/r", "pr-number": "7",
           "ai-base-url": server.url, "ai-model": "m", "ai-api-format": apiFormat, "ai-stream": "true", "ai-api-key": "k",
-          "tool-mode": "native_loop",
         },
         runDir,
         workspace: checkout,
@@ -4520,38 +4445,6 @@ for (const apiFormat of ["openai", "anthropic"] as const) {
     }
   });
 }
-
-test("deep review writes its artifacts where the run reads them when the run dir is not the checkout", async () => {
-  const server = await startMockServer((_req, _body, res) => {
-    res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody(baseVerdict()));
-  });
-  const checkout = mkdtempSync(join(tmpdir(), "v3-checkout-"));
-  const { runDir, cleanup } = withRunDir();
-  try {
-    writeFileSync(join(checkout, "README.md"), "hello\nworld\n");
-    gitInit(checkout);
-    await runReview({
-      env: { GITHUB_OUTPUT: join(runDir, "gh-output.txt"), IS_FORK_PR: "false", GITHUB_WORKSPACE: checkout },
-      inputs: {
-        "github-token": "tok", repo: "o/r", "pr-number": "7",
-        "ai-base-url": server.url, "ai-model": "m", "ai-stream": "false", "ai-api-key": "k",
-        "deep-review": "true",
-      },
-      runDir,
-      workspace: checkout,
-      platformAdapter: mockPlatform(),
-      persistArtifacts: true,
-      quiet: true,
-    });
-    assert.ok(existsSync(join(runDir, "specialists.json")), "specialists.json must land in the run dir");
-    assert.ok(!existsSync(join(checkout, "specialists.json")), "the checkout must not receive run artifacts");
-  } finally {
-    await server.close();
-    cleanup();
-    rmSync(checkout, { recursive: true, force: true });
-  }
-});
 
 test("recursion guard: a gate child process never starts a review", async () => {
   await assert.rejects(
@@ -4695,7 +4588,6 @@ test("#824: every tool loop turn clamps the same way and the review still publis
         "ai-model": "m",
         "ai-stream": "false",
         "ai-api-key": "k",
-        "tool-mode": "native_loop",
         "tool-max-tokens-per-turn": "16384",
         "tool-max-requests": "1",
         "ai-primary-retries": "1",
@@ -5429,9 +5321,6 @@ test("#846 security review: a one-character or three-character configured API ke
           "ai-primary-retries": "1",
           "ai-primary-retry-delay-sec": "0",
           "on-model-failure": "fail",
-          // #726: admission now runs first; keep the unrelated deep_review=auto
-          // warning out of the error-sink corpus this masking gate inspects.
-          "deep-review": "false",
         },
         runDir,
         workspace: runDir,
@@ -5547,7 +5436,6 @@ test("#874 malformed-location regression: a 'met' claim citing a non-existent en
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
       },
       runDir,
       workspace: runDir,
@@ -5605,7 +5493,6 @@ test("#954: completed investigation with an unverifiable requirement exposes tra
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
       },
       runDir,
       workspace: runDir,
@@ -5699,7 +5586,6 @@ test("#1658: a 'met' claim citing a real line that only copies the value is the 
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
       },
       runDir,
       workspace: runDir,
@@ -5771,7 +5657,6 @@ test("#874/#1095: an 'unmet' requirement with no model finding is disclosed, nev
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
       },
       runDir,
       workspace: runDir,
@@ -5826,7 +5711,6 @@ test("#874: verdict-policy=model — an unmet trace stops coverage and the marke
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
         "verdict-policy": "model",
       },
       runDir,
@@ -5876,7 +5760,6 @@ test("#874: verdict-policy=findings_severity_gated — an unmet trace stops cove
         "ai-stream": "false",
         "ai-api-key": "k",
         "ci-status-check": "false",
-        "requirement-trace": "true",
         "verdict-policy": "findings_severity_gated",
       },
       runDir,
@@ -6017,8 +5900,7 @@ for (const direction of ["added", "removed"] as const) {
         inputs: {
           "github-token": "tok", repo: "o/r", "pr-number": "7",
           "ai-base-url": server.url, "ai-model": "m", "ai-stream": "false", "ai-api-key": "k",
-          "ci-status-check": "true", "requirement-trace": "true",
-        },
+          "ci-status-check": "true", },
         runDir, workspace: runDir, platformAdapter: platform,
         ciGate: { file: "", envAllowlist: [], workload: async () => { prBody = direction === "added" ? "Fixes #40" : "No linked issue."; return 0; } },
         persistArtifacts: true, quiet: true,
@@ -6974,7 +6856,7 @@ test("#1043 review: repository-skills-applied.json resets on reused run dirs", a
     const harnessMd = readFileSync(join(runDir, "tool-harness.md"), "utf8");
     assert.match(harnessMd, /\*\*Repository skills read:\*\* dependency-upgrades/);
     // Run 2: same run dir, tools disabled — the stale artifact must be gone.
-    await runOnce({ IS_FORK_PR: "false" }, { ...baseInputs, "tool-mode": "off" });
+    await runOnce({ IS_FORK_PR: "false" }, { ...baseInputs });
     assert.equal(existsSync(join(runDir, "repository-skills-applied.json")), false, "run 2 (tools off) clears the stale artifact");
     // Run 3: same run dir, tools on, zero read_skill calls — still absent.
     await runOnce({ PR_REVIEWER_BASE_REF: baseSha, IS_FORK_PR: "false" }, { ...baseInputs, "repository-skills": "true" });
@@ -7007,8 +6889,8 @@ test("#1688: covered app-code investigation reaches a native approval", async ()
     gitInit(runDir);
     const result = await runReview({ env: { IS_FORK_PR: "false" }, inputs: {
       "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-base-url": server.url,
-      "ai-model": "m", "ai-stream": "false", "ai-api-key": "k", "tool-mode": "native_loop",
-      "tool-max-requests": "40", "deep-review": "false", "ci-status-check": "false", "publish-mode": "review_verdict",
+      "ai-model": "m", "ai-stream": "false", "ai-api-key": "k",
+      "tool-max-requests": "40", "ci-status-check": "false", "publish-mode": "review_verdict",
     }, runDir, workspace: runDir, platformAdapter: mockPlatform({ title: "Update implementation", diff,
       files: files.map((filename) => ({ filename, status: "modified", additions: 1, deletions: 1, changes: 2 })) }),
       persistArtifacts: true, quiet: true });

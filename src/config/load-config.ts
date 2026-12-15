@@ -13,7 +13,6 @@ export const INTEGER_BOUNDS: Readonly<Record<string, readonly [number, number]>>
   // #764: the syntax-aware context section's corpus budget — the same hard
   // ceiling style as the repo-map budget.
   "syntax-context-max-bytes": [1, 200_000],
-  "deep-review-corpus-max-bytes": [1, 500_000],
   // #701: the tool request budget is bounded by the same hard ceiling the v2
   // harness clamps to — an out-of-range explicit value can never widen it.
   "tool-max-requests": [1, 50],
@@ -119,11 +118,8 @@ export function loadConfig(contract: ActionContract, raw: RawInputs): RuntimeCon
       if (bounds && (number < bounds[0] || number > bounds[1])) throw new Error(`Input '${input.id}' must be between ${bounds[0]} and ${bounds[1]}`);
       if (POSITIVE_INTEGER_INPUTS.has(input.id) && number < 1) throw new Error(`Input '${input.id}' must be at least 1`);
       if (input.id === "pr-number" && number < 1) throw new Error("Input 'pr-number' must be at least 1");
-      if (input.id === "tool-min-successful-requests" && number < 0) throw new Error("Input 'tool-min-successful-requests' must be at least 0");
       if (input.id === "ai-primary-retries" && number < 0) throw new Error("Input 'ai-primary-retries' must be at least 0");
       if (input.id === "ai-primary-retry-delay-sec" && number < 0) throw new Error("Input 'ai-primary-retry-delay-sec' must be at least 0");
-      if (input.id === "image-digest-budget-sec" && number < 0) throw new Error("Input 'image-digest-budget-sec' must be at least 0");
-      if (input.id === "npm-package-budget-sec" && number < 0) throw new Error("Input 'npm-package-budget-sec' must be at least 0");
       value = number;
     } else if (FLOAT_INPUTS.has(input.id) && text !== "") {
       const number = Number(text);

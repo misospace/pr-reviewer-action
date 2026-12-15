@@ -230,13 +230,10 @@ jobs:
 
 
           # ── Fork feature policy (explicitly pinned) ───────────────────
-          # Native tool calling is OFF: the tool surface executes repository
-          # content against a checked-out workspace, and the workspace here
-          # is the trusted base checkout rather than the fork head, so tool
-          # results could only mislead. Every enrichment path that reads a
-          # checked-out workspace or private credentials is disabled.
-          tool-mode: "off"
-          tool-enable-for-forks: "false"
+          # The tool surface never runs on a fork (the engine disables it by
+          # rule, whatever the config says). The enrichment opt-ins below
+          # read a checked-out workspace or private credentials, so they stay
+          # pinned off here too.
           evidence-enable-for-forks: "false"
           linear-enable-for-forks: "false"
 
@@ -258,11 +255,6 @@ jobs:
           # CI already completed — that completion is what triggered this
           # run. Do not spend wall-clock re-polling the Checks API.
           ci-status-check: "false"
-
-          # Deep review: classifier-driven specialist selection (possibly
-          # zero roles), bounded below by deep_review_timeout_sec.
-          deep-review: "auto"
-          deep-review-timeout-sec: "300"
 
           # ── Publication (no native approvals for forks) ───────────────
           # Blockers-only mode: a review with blockers publishes a native

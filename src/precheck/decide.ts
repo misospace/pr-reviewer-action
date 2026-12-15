@@ -15,7 +15,6 @@ import { parseMetadata } from "./metadata.js";
 import { decideAuthorityFromPayload } from "./comment-authority.js";
 import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
-import { buildSelectionSignature } from "./selection.js";
 import { discoverRepositorySkills } from "../context/repository-skills.js";
 
 /** The action's precheck decision path (#674) — TS port of the decision
@@ -170,9 +169,6 @@ export interface PrecheckSpec {
   event?: PrecheckEvent | undefined;
   /** The event's head SHA (EVENT_HEAD_SHA), for the superseded-run guard. */
   eventHeadSha?: string | undefined;
-  /** Injected Linear collector for the selection signature (tests;
-   * production uses the real GraphQL adapter). */
-  linearCollect?: typeof import("./linear.js").collectFromPr | undefined;
   /** Explicit sink for precheck's legacy stderr diagnostics. Omitted, the
    * lines go to process.stderr exactly as before (the standalone precheck
    * entrypoint); the engine's admission stage injects its error sink so a
@@ -598,32 +594,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const managedMarkerHead = typeof managedMarker?.head_sha === "string" ? managedMarker.head_sha : "";
   const priorHeadSha = /^[0-9a-f]{7,64}$/i.test(managedMarkerHead) ? managedMarkerHead : "";
 
-  // ── #633 auto-selection inputs ────────────────────────────────────────
-  const deepReview = (env.DEEP_REVIEW ?? "false").toLowerCase();
   const configEnv: Record<string, string> = { ...env };
-  if (deepReview === "auto") {
-    const { signature, error } = await buildSelectionSignature(repo, prNumber, spec.adapter, {
-      linearIssuePrefixes: env.LINEAR_ISSUE_PREFIXES,
-      linearApiKey: env.LINEAR_API_KEY,
-      linearEnableForForks: env.LINEAR_ENABLE_FOR_FORKS,
-      linearTimeoutSec: toInt(env.LINEAR_ISSUE_TIMEOUT_SEC, 20),
-      ...(spec.linearCollect ? { linearCollect: spec.linearCollect } : {}),
-    });
-    if (signature) {
-      configEnv.PRECHECK_SELECTION_SIGNATURE = signature;
-    } else {
-      // Conservative failure: a per-run unique sentinel that can never
-      // match a stored marker forces a fresh review.
-      configEnv.PRECHECK_SELECTION_SIGNATURE =
-        `unavailable-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 32768)}`;
-      diagnostics(
-        "warning: deep_review=auto could not determine every selection input; forcing a fresh review (stale-skip disabled for this run)\n",
-      );
-    }
-    if (error) {
-      diagnostics(`build_selection_fingerprint: ${error}\n`);
-    }
-  }
 
   // ── The should-review decision ────────────────────────────────────────
   if ((configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "") {
@@ -897,7 +868,3 @@ async function reviewPathOutputs(
   );
 }
 
-function toInt(raw: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  return Number.isNaN(parsed) ? fallback : parsed;
-}

@@ -79,9 +79,8 @@ export class LinkedIssueProjectionError extends Error {}
 const enc = (text: string): Buffer => Buffer.from(text, "utf8");
 
 // Re-exported for existing consumers (src/context/index.ts); the
-// implementation moved to src/precheck/linked-issues.ts (#872 cross-stage
-// fix) so buildSelectionSignature can share it without a context->precheck
-// import cycle.
+// implementation lives in src/precheck/linked-issues.ts (#872) to avoid a
+// context->precheck import cycle.
 export { isPullRequestPayload };
 
 /** #1159: every forge-authored string in the projection goes through the
@@ -754,13 +753,13 @@ export async function buildLinkedIssueContext(input: LinkedIssueContextInput): P
   const title = pyStr(pyOr(isPlainObject(input.pr) ? input.pr.title : undefined, ""));
   // Extraction is uncapped up to a generous hard safety bound (candidates
   // may include refs this loop never reaches). The MAX_LINKED_ISSUES cap is
-  // enforced by the SHARED `acceptedLinkedIssues` generator (also used by
-  // buildSelectionSignature, #872 cross-stage fix), over accepted issues —
+  // enforced by the SHARED `acceptedLinkedIssues` generator (#872), over
+  // accepted issues —
   // a fetched-and-projected issue, i.e. successfully fetched and (for
   // non-closing refs) not rejected as a pull request — not over raw refs: a
   // title `(#N)` that resolves to a pull request, or a ref whose fetch
-  // fails, must not evict a real issue from the cap, in this stage or the
-  // other one. `processedRefs` is exactly the prefix of candidates this
+  // fails, must not evict a real issue from the cap. `processedRefs` is
+  // exactly the prefix of candidates this
   // loop actually attempted, in order, and is what `linked-issues.json` /
   // the requirement ledger see — refs beyond it are never fetched at all.
   const refItems = extractLinkedIssueRefs(body, input.repo, title);

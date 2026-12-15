@@ -695,10 +695,7 @@ test("engineMain accepts an explicit request file and reports usage errors", asy
 
 // ── #726: engine-owned admission (precheck/fingerprint decision) ─────────
 
-/** Admission fixtures pin deterministic fingerprints, so deep_review=auto
- * (the contract default, whose failed selection injects a per-run unique
- * sentinel into the config hash) is explicitly off. */
-const admissionInputs = { ...inputs, "deep-review": "false" };
+const admissionInputs = { ...inputs };
 
 function admissionRequest(
   aiBaseUrl: string,

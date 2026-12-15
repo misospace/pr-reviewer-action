@@ -2,8 +2,7 @@
 
 What the reviewer sees before it writes a verdict, and the inputs you use to
 steer it: deterministic classification, the requirement ledger, PR/issue
-context, repository standards and prompts, evidence providers, CI results,
-and linked sources.
+context, repository standards and prompts, CI results, and linked sources.
 
 ## Deterministic PR classification
 
@@ -230,72 +229,19 @@ change the fingerprint. Applies only to the bundled default: a
 `replace`-mode `system-prompt`/`system-prompt-file` ignores the dial
 entirely.
 
-## Evidence providers
+## Evidence providers (removed)
 
-Evidence providers are external commands (or pre-generated SARIF) whose
-output is folded into the review as evidence.
+Signoff removed the evidence-provider lane. The action no longer runs
+provider commands, and it no longer reads pre-generated SARIF files. The
+review no longer carries an evidence-provider section.
 
-```yaml
-- uses: misospace/pr-reviewer-action@v3
-  with:
-    github-token: ${{ secrets.GITHUB_TOKEN }}
-    ai-base-url: http://llama-server.internal:8080/v1
-    ai-model: qwen3-32b
-    evidence-providers-file: .github/pr-review-providers.json
-    sarif-files: reports/codeql.sarif, reports/semgrep.sarif
-    sarif-max-findings: "200"
-    evidence-provider-timeout-sec: "30"
-    evidence-provider-max-output-bytes: "20000"
-    evidence-blocker-enforcement: "true"
-```
-
-A relative `evidence-providers-file` path resolves against the reviewed
-workspace (the checked-out repository, `GITHUB_WORKSPACE`), so a value like
-`.github/pr-review-providers.json` loads from the checkout (#1531). An
-absolute path reads verbatim, for operator-managed files outside the
-checkout.
-
-Example provider config:
-
-```json
-{
-  "providers": [
-    {
-      "id": "version-compat",
-      "command": ["python3", "scripts/check_version_compat.py"],
-      "timeout_sec": 45,
-      "max_output_bytes": 15000
-    }
-  ]
-}
-```
-
-Provider commands print plain text, or JSON with `severity` and `findings`
-fields. With `evidence-blocker-enforcement: true`, any provider output with
-blocker severity forces a `request_changes` verdict. SARIF files are parsed
-as data (never executed) in the requested order, capped globally by
-`sarif-max-findings`; paths must be workspace-relative and stay inside the
-checkout. SARIF findings are evidence only — they don't trigger blocker
-enforcement on their own.
-
-Providers run with full access to the **checked-out PR working tree**
-(files, environment, installed tools) — not the base ref. Each provider
-command runs with its working directory set to that workspace
-(`GITHUB_WORKSPACE`), so a repo-relative argv command such as
-`["python3", "scripts/check_version_compat.py"]` finds its files in the
-checkout; the `evidence-providers.md` / `evidence-providers.json` artifacts
-are still written to the phase run directory, not the workspace (#1532).
-Prefer an argv
-array for `command` (e.g. `["python3", "scripts/check.py"]`): it runs via
-direct `subprocess.run` with no shell. A string `command` runs through `bash
--lc`, which is a shell-injection risk if any part of the command or
-environment is influenced by untrusted PR content.
-
-Evidence providers are **disabled by default on cross-repository PRs**
-(`evidence-enable-for-forks=false`), so a fork can't define arbitrary scripts
-that the destination repo's config then executes. Set
-`evidence-enable-for-forks: "true"` only when you trust fork contributors or
-run reviews in an isolated environment.
+The `evidence-providers-file`, `sarif-files`, `sarif-max-findings`,
+`evidence-provider-timeout-sec`, `evidence-provider-max-output-bytes`,
+`evidence-provider-parallelism`, `evidence-blocker-enforcement`, and
+`evidence-enable-for-forks` inputs remain in the contract, but nothing
+reads them. They do not change a review. The former description of the
+provider contract, SARIF parsing, and fork policy is preserved in git
+history.
 
 ## Waiting for CI checks
 
@@ -413,62 +359,21 @@ makes a request. The mode is trusted operator workflow input: a repository
 config file can never set it, so a reviewed repository cannot widen the
 allowlist.
 
-## Published npm package comparison (#1821)
+## Published npm package comparison (removed)
 
-For an npm version bump the review gains a deterministic
-`# Published npm Package Comparison` corpus section. It reads both exact
-version documents from the npm registry, downloads both published tarballs,
-checks each tarball against the registry's own integrity metadata, and
-compares the two published file trees. This shows the exact difference
-between the two published versions without needing a Git tag.
+Signoff removed the published-package comparison. For an npm version bump
+the review no longer gains a `# Published npm Package Comparison` corpus
+section: the action does not read version documents or tarballs from the
+npm registry, and it does not query the registry's advisory endpoint. The
+`npm-package-budget-sec` input was removed.
 
-- The rendered section stays **advisory corpus**, like the Image Digest
-  Provenance section. It never sets the review verdict by itself.
-- The read deadline is operator-tunable via the `npm-package-budget-sec`
-  input (default 60, 0 disables).
-- For each verified comparison it also asks the registry's bulk advisory
-  endpoint about both exact versions (#1943): one credential-free POST to
-  `registry.npmjs.org`, under the same `allowed-source-hosts` gate, deadline
-  and size cap, following no redirect. The answer is rendered for the
-  reviewer to assess and is the only thing that settles the npm
-  `security_advisory` evidence row from code. A failed, malformed or
-  off-request answer is rendered as **not checked** and settles nothing; an
-  empty answer is an acquisition fact, never a statement that the package is
-  safe.
-- It never runs `npm install`, a lifecycle script, or any package code. The
-  archive is unpacked in memory under hard bounds and rejects traversal,
-  links, and malformed or truncated archives. Termination is strict: the
-  archive ends at two consecutive all-zero blocks (a single one is
-  `archive-truncated`, a member after one is `archive-malformed`), and only
-  zero padding may follow.
-- The published manifest is content-checked, not merely present: the
-  integrity-verified `package/package.json` must parse
-  (`package-manifest-invalid`) and name exactly the package/version the
-  registry version document declared (`package-manifest-mismatch`).
-- The rendered delta is bounded content plus declarations: file-level
-  added/removed/changed, the changed production `dependencies` declarations
-  of the two published manifests, and the source repository each version
-  document itself declares — always disclosed as the document's claim, and
-  always capped by the explicit note that no source content was
-  semantically reviewed.
-- It never names a Git revision and never claims a source-commit delta. A
-  published-package delta and a source-commit delta stay distinct.
-- A version it cannot read, verify, or unpack is reported **unresolved** and
-  stays fail-closed. Do not read an unresolved version as clean or risky.
-- Settlement: provenance and release-delta obligations still settle from the
-  reviewer's own `web_fetch` reads of the registry documents, AND — for a
-  comparison the phase **fully verified** (both exact version documents,
-  integrity- and manifest-verified trees, compared) — from code-owned
-  evidence. The phase writes `npm-package-comparisons.json`
-  (`npm-package-comparisons/v1`), and `buildEvidenceLedger` turns each
-  verified entry into one receipt per exact version document targeting the
-  canonical registry URL, attributed `provenance` + `release_delta`. That is
-  how the organic #1819 shape (no per-version Git tag; ordinary version-doc
-  fetches attribute provenance only) settles its mandatory release-delta
-  row. Failed, mismatched, or partial comparisons are absent from the
-  artifact and credit nothing; `security_advisory` is never attributed (no
-  advisory was checked). A restrictive override that omits
-  `registry.npmjs.org` makes every read fail closed.
+The npm snapshot inventory is a separate feature and still runs: the
+action compares the exact merge-base and head lockfiles and lists every
+version transition as deterministic context. It reads repository files
+only; it never touches the network.
+
+The former description of the comparison contract is preserved in git
+history.
 
 ## The upstream link sanitizer
 
@@ -487,11 +392,11 @@ modes, since a bare `#N` can't be disambiguated between a PR and an issue.
 ## Empty conditional sections
 
 Every conditional review section is tied to a corpus trigger: **Linked
-Issue Fit** to linked-issue context, **Evidence Provider Findings** to
-provider output, **Tool Harness Findings** to tool output, **Standards
-Compliance** to a resolved standards file, **Unknowns or Needs
-Verification** to incomplete evidence. When a trigger is unmet, the section
-is omitted entirely rather than emitted with "No findings" filler.
+Issue Fit** to linked-issue context, **Tool Harness Findings** to tool
+output, **Standards Compliance** to a resolved standards file, **Unknowns
+or Needs Verification** to incomplete evidence. When a trigger is unmet,
+the section is omitted entirely rather than emitted with "No findings"
+filler.
 
 The prompt asks for this, and the sanitizer enforces it at publish time for
 sections whose triggers are deterministic — it reads the same presence

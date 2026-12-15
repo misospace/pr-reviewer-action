@@ -112,7 +112,7 @@ export const TERMINAL_REVIEW_CONTRACT =
   '"severity": "blocker" | "major" | "minor" | "info", ' +
   '"explanation": "the failure condition and its effect"}], ' +
   '"unknowns": ["specific merge-critical unanswered questions"], ' +
-  '"priorFindingChecks": [{"id": "the prior finding identity you were given", ' +
+  '"priorFindingChecks": [{"id": "the prior-finding thread id, exactly as listed in the first user message", ' +
   '"state": "persists" | "resolved", ' +
   '"citation": "current-head citation for the recheck, when you have one", ' +
   '"explanation": "what the current source shows"}]}';
@@ -216,6 +216,8 @@ export function parseTerminalReviewVerdict(content: string): TerminalVerdictPars
 export interface ReviewLoopBudget {
   maxTurns: number;
   maxToolCalls: number;
+  /** Per-tool-result byte cap. The engine sets it from the configured
+   * tool-max-response-bytes so the loop and the dispatcher share one bound. */
   maxToolResultBytes?: number;
   /** Cumulative reported model-usage tokens for the whole run. Checked
    * before each new turn and before the format recovery, so a run never
@@ -492,22 +494,22 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   const contextCapReached = (): boolean =>
     input.budget.maxContextTokens !== undefined && totalTokens >= input.budget.maxContextTokens;
 
-  /** Append one tool-result event and account its bytes against the shared
-   * cap. `addToolResult` truncates to `maxBytes`; the accounted bytes are the
+  /** Append one tool-result event and account its bytes. `addToolResult`
+   * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
    * post-truncation length read back from the event. The untrusted-data
    * envelope and fence-defanging apply at wire-render time, never here. */
-  const appendToolResult = (callId: string, body: unknown, isError: boolean, tool: string, maxBytes: number): void => {
-    conversation.addToolResult(callId, body, { isError, maxBytes, tool });
+  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number): void => {
+    conversation.addToolResult(callId, body, { isError, maxBytes });
     const last = conversation.events[conversation.events.length - 1];
     if (last !== undefined && last.kind === "tool_result") {
       counters.toolResultBytes += Buffer.byteLength(last.content, "utf8");
     }
   };
 
-  const resultMaxBytes = (): number => {
-    if (input.budget.maxToolResultBytes === undefined) return TOOL_RESULT_MAX_BYTES;
-    return Math.min(TOOL_RESULT_MAX_BYTES, Math.max(0, input.budget.maxToolResultBytes - counters.toolResultBytes));
-  };
+  // The engine sets this from the configured tool-max-response-bytes — the
+  // same bound the dispatcher caps each tool result with. The constant stays
+  // as the fallback for budgets built without it.
+  const resultMaxBytes = (): number => input.budget.maxToolResultBytes ?? TOOL_RESULT_MAX_BYTES;
 
   /**
    * An unusable terminal reply: either one bounded format recovery (a single
@@ -658,14 +660,13 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
           call.id,
           outcome.ok ? outcome.output : redactText(`tool execution failed: ${outcome.error}`).slice(0, 200),
           !outcome.ok,
-          call.function.name,
           resultMaxBytes(),
         );
       }
       const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";
       for (let i = dispatched.length; i < unique.length; i++) {
         const call = unique[i]!;
-        appendToolResult(call.id, refusalReason, true, call.function.name, resultMaxBytes());
+        appendToolResult(call.id, refusalReason, true, resultMaxBytes());
         counters.toolCallsRefused += 1;
       }
       continue;

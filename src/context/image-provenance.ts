@@ -8,7 +8,7 @@
  * Provenance Analysis` document. Network access goes through the injected
  * `HttpJson` seam, called with exactly the per-request headers v2 passed to
  * curl (registry Bearer token + manifest Accept list, compare Accept +
- * User-Agent); the real transport is `image-transport.ts` (#706 PR 5a). */
+ * User-Agent). */
 
 import { pySplitLines } from "../requirements/ledger.js";
 import { USER_AGENT } from "../platform/user-agent.js";
