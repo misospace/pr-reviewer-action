@@ -138,20 +138,6 @@
     ]
   },
   {
-    "title": "Evidence providers",
-    "summary": "repo-defined check commands",
-    "inputs": [
-      "evidence-providers-file",
-      "sarif-files",
-      "sarif-max-findings",
-      "evidence-provider-timeout-sec",
-      "evidence-provider-max-output-bytes",
-      "evidence-provider-parallelism",
-      "evidence-blocker-enforcement",
-      "evidence-enable-for-forks"
-    ]
-  },
-  {
     "title": "Tool harness",
     "summary": "read-only model-planned evidence gathering",
     "inputs": [

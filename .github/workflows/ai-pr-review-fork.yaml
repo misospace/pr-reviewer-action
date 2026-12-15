@@ -231,10 +231,8 @@ jobs:
 
           # ── Fork feature policy (explicitly pinned) ───────────────────
           # The tool surface never runs on a fork (the engine disables it by
-          # rule, whatever the config says). The enrichment opt-ins below
-          # read a checked-out workspace or private credentials, so they stay
-          # pinned off here too.
-          evidence-enable-for-forks: "false"
+          # rule, whatever the config says). The enrichment opt-in below
+          # reads private credentials, so it stays pinned off here too.
           linear-enable-for-forks: "false"
 
           # Linked-source URL fetching disabled outright: fork-controlled

@@ -350,7 +350,7 @@ test("openToolCallIds and approxTokens track the loop driver's contract", () => 
 test("the strict verdict schema literal stays contractually identical", () => {
   const schema = (OPENAI_VERDICT_JSON_SCHEMA as { json_schema: { schema: Record<string, unknown> } }).json_schema.schema;
   assert.deepEqual(schema.required, [
-    "verdict", "review_markdown", "smart_review_requested", "smart_review_reason",
+    "verdict", "review_markdown",
     "review_triage_decision", "review_triage_reason", "review_triage_targets",
     "findings", "requirement_coverage", "required_check_dispositions",
     // #1337: dependency-upgrade coverage accounting (null permitted, so a

@@ -19,7 +19,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actionMain } from "../src/run/action.js";
 import { publishMain } from "../src/run/entrypoints.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
+
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
 
 /** The terminal review contract's clean approve — the shape `runReviewLoop`
  * accepts and settles on its own merits (the legacy `verdict`/
@@ -140,10 +148,13 @@ async function startGithubMock(initial?: { headSha: string; baseSha: string }): 
  * Returns their real SHAs — git cannot mint the synthetic a…/b… placeholders. */
 function initWorkspaceRepo(workspace: string): { baseSha: string; headSha: string } {
   const dir = realpathSync(workspace);
+  // The ambient global git config (GPG/SSH signing agents, credential
+  // helpers) must not reach fixture commits — the same neutralization the
+  // acquisition policy forces on controller git invocations (#732).
   const git = (...args: string[]): string => execFileSync(
     "git",
-    ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args],
-    { cwd: dir, encoding: "utf8" },
+    args,
+    { cwd: dir, encoding: "utf8", env: { ...gitEnv(), ...FIXTURE_IDENTITY } },
   ).trim();
   git("init", "--initial-branch=main");
   writeFileSync(join(dir, "README.md"), "hello\n");

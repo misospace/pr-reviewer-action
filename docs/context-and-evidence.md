@@ -36,17 +36,19 @@ ids and per-source provenance. The ledger gets its own reserved slice of the
 corpus budget on every review, so it's never silently dropped by other
 content.
 
-The reviewer must report, per ledger item, a `requirement_coverage` entry:
-`satisfied`, `violated`, or `unknown`, backed by concrete evidence (`file`,
-`test`, `tool`, `ci`, or `diff`). Claims are checked deterministically
-(`src/enforcement/requirement-coverage.ts`): a claim without concrete
-evidence — or a "satisfied" invariant backed only by a source-code glance,
-with no test/tool/CI evidence — is downgraded to `unknown`, and `unknown` is
-never promoted.
+The reviewer reports one `requirement_coverage` row per ledger item in the
+closing verdict. Each row carries a status: `satisfied`, `violated`,
+`not_applicable`, or `unknown`, with a grounded rationale. The review
+boundary then settles each mandatory requirement against facts recorded at
+the exact reviewed head. A mandatory requirement that no fact settles
+produces material `mandatory_requirement_unresolved` evidence, and that
+evidence withholds approval. On current runs the mandatory set carries the
+trusted CI test jobs. The ledger rows stay the reviewer's reporting duty.
 
-This is a completeness signal for review-quality tracking, not independent
-verdict authority. A PR whose inputs carry no explicit normative text sees
-unchanged behavior.
+Concrete-evidence classification lives in `src/enforcement/requirement-trace.ts`.
+An evidence entry counts as concrete when it names a recognized kind
+(`file`, `test`, `tool`, `ci`, or `diff`) and a non-empty `ref` or `detail`.
+A PR whose inputs carry no explicit normative text sees unchanged behavior.
 
 ## Linked issues
 
@@ -238,10 +240,10 @@ review no longer carries an evidence-provider section.
 The `evidence-providers-file`, `sarif-files`, `sarif-max-findings`,
 `evidence-provider-timeout-sec`, `evidence-provider-max-output-bytes`,
 `evidence-provider-parallelism`, `evidence-blocker-enforcement`, and
-`evidence-enable-for-forks` inputs remain in the contract, but nothing
-reads them. They do not change a review. The former description of the
-provider contract, SARIF parsing, and fork policy is preserved in git
-history.
+`evidence-enable-for-forks` inputs are removed from the contract. The
+provider runner, the negative-evidence derivation lane, and the SARIF
+parsing are removed from the runtime. The former description of the
+provider contract and SARIF parsing is preserved in git history.
 
 ## Waiting for CI checks
 

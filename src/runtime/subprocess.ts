@@ -297,14 +297,10 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       //   child env (#1260);
       // - `src/run/stages.ts` launches its git invocations with an explicit
       //   PATH/HOME allowlist;
-      // - gate, evidence-provider, and executor workloads use `buildChildEnv`
+      // - gate and executor workloads use `buildChildEnv`
       //   per-child allowlists (src/runtime/env.ts).
-      // `options.file` is either a
-      // fixed binary (`git`, `process.execPath`) or, for
-      // `src/evidence/providers.ts`'s "bash -lc <command>" shape, an
-      // operator-configured evidence-provider command from trusted workflow
-      // config — never PR-controlled (that trust boundary is documented at
-      // its call site). Every call site that folds PR/diff-derived text into
+      // `options.file` is a fixed binary (`git`, `process.execPath`). Every
+      // call site that folds PR/diff-derived text into
       // `options.args` (see `src/tools/executors.ts`, `src/run/stages.ts`)
       // places it after a `--` separator so it cannot be read as a flag.
       child = spawn(options.file, options.args ?? [], {

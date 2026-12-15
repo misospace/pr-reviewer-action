@@ -18,18 +18,54 @@
  * `tests-v3/precheck-comment-command.test.ts`. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actionMain } from "../src/run/action.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
 
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+/** engine's review-authority stage anchors the reviewed range in the
+ * workspace's object database, so the run needs a real repo holding the base
+ * and head commits the mock PR reports — git cannot mint synthetic a…/b…
+ * placeholders, which the authority refuses as `commit_not_found`. */
+function initWorkspaceRepo(workspace: string): { baseSha: string; headSha: string } {
+  // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
+  // /var symlink and git refuses symlinked workspace roots.
+  const dir = realpathSync(workspace);
+  // The ambient global git config (GPG/SSH signing agents) must not reach the
+  // fixture commits — the same neutralization the acquisition policy forces.
+  const env = { ...gitEnv(), ...FIXTURE_IDENTITY };
+  const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  git("init", "--initial-branch=main");
+  writeFileSync(join(dir, "README.md"), "hello\n");
+  git("add", "README.md");
+  git("commit", "-m", "base");
+  const baseSha = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "README.md"), "hello\nworld\n");
+  git("add", "README.md");
+  git("commit", "-m", "head");
+  const headSha = git("rev-parse", "HEAD");
+  return { baseSha, headSha };
+}
+
+/** The terminal review contract's clean approve — the shape `runReviewLoop`
+ * accepts and settles on its own merits. */
 function verdictBody(): string {
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings: [], requirement_coverage: null, required_check_dispositions: [],
+      decision: "approve",
+      summary: "The change is a contained fixture edit; no defect or merge-critical unknown found.",
+      findings: [], unknowns: [], priorFindingChecks: [],
     }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
   });
@@ -242,15 +278,18 @@ async function runCase(options: {
   rereviewCommand?: string;
   commentId?: number | string;
 }): Promise<CaseResult> {
-  const workspace = mkdtempSync(join(tmpdir(), "action-rereview-comment-workspace-"));
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "action-rereview-comment-workspace-")));
   const runnerTemp = mkdtempSync(join(tmpdir(), "action-rereview-comment-runner-temp-"));
+  // The review-authority stage needs the reviewed commits in the workspace's
+  // object database before any inference runs.
+  const repo = initWorkspaceRepo(workspace);
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody());
   });
   const github = await startGithubMock({
-    baseSha: "b".repeat(40),
-    headSha: "a".repeat(40),
+    baseSha: repo.baseSha,
+    headSha: repo.headSha,
     permission: options.permission ?? "write",
     ...(options.permissionStatus !== undefined ? { permissionStatus: options.permissionStatus } : {}),
     ...(options.forkHeadRepo !== undefined ? { forkHeadRepo: options.forkHeadRepo } : {}),

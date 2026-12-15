@@ -437,3 +437,9 @@ The measurement exposed a functional gap, now fixed in source (uncompiled): prio
 Full-suite stage on macOS (temp path fixed): stopped at the time limit after 2,540 passes and 32 failures visible; it did not finish in about two hours, so macOS will not be used for whole-suite runs again. Linux CI is authoritative.
 
 Two Qwen4-35B packages running on fresh sessions (both previous sessions timed out): finishing the inert-input and orphaned-phase removal (the earlier session landed the contract, schema and fork workflow edits but left its audit a skeleton), and triage of the 32 failures (left for regeneration, deleted, migrated, production defect, environment). After both: gated typecheck, regeneration and compile; commit; push; open the implementation PR for Linux CI.
+
+### Suite triage done
+
+All 32 visible macOS failures resolved (`docs/audits/signoff-suite-triage.md`): 13 deleted (12 `ai-response.<tier>.json` persistence cases for an artifact Signoff no longer writes, with the live masking guarantees confirmed in the verdict, engine and outputs modules; one retired #1016 claims case), 5 migrated (the four action-entry tests to real Git fixtures with the terminal verdict body, one to the requirement ledger), 3 fixed, 1 rewritten (the code-map lint), 5 left for regeneration, 1 already consistent, 4 left as Linux-only or environment (Gitea intake probe EPIPE on macOS, executor long path beyond the macOS PATH_MAX, two `/proc`-based recovery identity tests). No production defect.
+
+Limit stated by the triage: 161 of 260 test files never ran on macOS, so Linux CI is the first complete picture.

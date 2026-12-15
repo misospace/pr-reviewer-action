@@ -139,21 +139,21 @@ inputs:
     v2_id: fail_on_request_changes
     required: false
     default: "false"
-    description: "If true, fail the action step when the final verdict is request_changes, so the review can act as a CI merge gate without a GitHub App. The gate runs after publishing, so the review comment and inline findings still land on the PR. It reads the same final verdict the `verdict` output reports (post-verdict_policy, post-evidence-blocker and tool-failure enforcement), not the raw model verdict. on_model_failure=notice still passes: a model outage produces no verdict and must not wedge merges. Default false — existing consumers see no behaviour change. A degraded review warns and passes only in the narrow cases listed under fail-on-degraded-review; set that input to true to fail on those too."
+    description: "If true, fail the action step when the final verdict is request_changes, so the review can act as a CI merge gate without a GitHub App. The gate runs after publishing, so the review comment and inline findings still land on the PR. It reads the same final verdict the `verdict` output reports (post-verdict_policy), not the raw model verdict. on_model_failure=notice still passes: a model outage produces no verdict and must not wedge merges. Default false — existing consumers see no behaviour change. A degraded review warns and passes only in the narrow cases listed under fail-on-degraded-review; set that input to true to fail on those too."
     repo-configurable: true
     repo-policy: true
   - id: fail-on-degraded-review
     v2_id: fail_on_degraded_review
     required: false
     default: "false"
-    description: "If true, the fail-on-request-changes gate also fails a degraded review that would otherwise warn and pass. Default false. The exemption is deliberately narrow and provenance-aware: it applies only when the blocking verdict came from the model, and only in two cases — the verdict is the on-model-failure=notice, or the review ran on the fallback model with no evidence gathered. A primary review that gathered no evidence still fails the gate, and a request_changes forced by a deterministic layer (evidence blocker, tool-failure enforcement, required-check fail mode, an incomplete requirement trace, or a verdict-policy escalation) fails the gate regardless of this input. Ignored unless fail-on-request-changes is true."
+    description: "If true, the fail-on-request-changes gate also fails a degraded review that would otherwise warn and pass. Default false. The exemption is deliberately narrow and provenance-aware: it applies only when the blocking verdict came from the model, and only in two cases — the verdict is the on-model-failure=notice, or the review ran on the fallback model with no evidence gathered. A primary review that gathered no evidence still fails the gate, and a request_changes forced by a deterministic layer (an incomplete requirement trace, unmet mandatory requirements, or a verdict-policy escalation) fails the gate regardless of this input. Ignored unless fail-on-request-changes is true."
     repo-configurable: true
     repo-policy: true
   - id: verdict-policy
     v2_id: verdict_policy
     required: false
     default: "strict"
-    description: "How the final verdict is decided. 'strict' (the v3 default, #811) derives the published verdict deterministically from the normalized still-open findings and required-check coverage: request_changes only when at least one still-open finding is blocker or major; otherwise approve. The metadata marker's review_result distinguishes clean (no open findings, coverage complete), findings (minor/info-only findings) and partial (coverage gap), and the findings plus the coverage gap render at the top of the published review. The model's verdict is an input, not the final answer: when the policy overrides it, the review says so in one line. 'model' keeps the v2 passthrough for consumers that gate merges on the model's own verdict — set it to opt out of the strict mapping. 'findings_severity_gated' keeps its v2 behavior: request_changes from the model is preserved and approve escalates to request_changes when any blocker-severity finding exists, with the opt-in non-blocking category capping. Enforcement settings (evidence blockers, tool failure) still apply afterwards and can force request_changes under every policy."
+    description: "How the final verdict is decided. 'strict' (the v3 default, #811) derives the published verdict deterministically from the normalized still-open findings and required-check coverage: request_changes only when at least one still-open finding is blocker or major; otherwise approve. The metadata marker's review_result distinguishes clean (no open findings, coverage complete), findings (minor/info-only findings) and partial (coverage gap), and the findings plus the coverage gap render at the top of the published review. The model's verdict is an input, not the final answer: when the policy overrides it, the review says so in one line. 'model' keeps the v2 passthrough for consumers that gate merges on the model's own verdict — set it to opt out of the strict mapping. 'findings_severity_gated' keeps its v2 behavior: request_changes from the model is preserved and approve escalates to request_changes when any blocker-severity finding exists."
     repo-configurable: true
     repo-policy: true
   - id: inline-findings
@@ -339,7 +339,7 @@ inputs:
     v2_id: allow_repo_policy_overrides
     required: false
     default: "false"
-    description: "If true, a repository config file may set policy inputs (marked repo-policy in the v3 contract: verdict policy, blocking categories, required-check and evidence enforcement, fail-on-request-changes, fail-on-degraded-review, system prompt mode) that the workflow left unset. Defaults to false, so a repository cannot loosen a gate its operator enforces. v3 only."
+    description: "If true, a repository config file may set policy inputs (marked repo-policy in the v3 contract: verdict policy, required-check validation, fail-on-request-changes, fail-on-degraded-review, system prompt mode) that the workflow left unset. Defaults to false, so a repository cannot loosen a gate its operator enforces. v3 only."
   - id: approve-forks
     v2_id: approve_forks
     required: false
@@ -440,52 +440,6 @@ inputs:
     default: "60"
     description: "Maximum seconds to spend on enrichment (linked source fetching, release metadata, ghcr.io lookups). Exceeding the budget stops further enrichment. Default 60."
     repo-configurable: true
-  - id: evidence-providers-file
-    v2_id: evidence_providers_file
-    required: false
-    default: ""
-    description: "Optional JSON file in the reviewed repository that defines evidence providers to run before review"
-  - id: sarif-files
-    v2_id: sarif_files
-    required: false
-    default: ""
-    description: "Comma- or newline-delimited workspace-relative SARIF 2.1.0 files to include as evidence"
-  - id: sarif-max-findings
-    v2_id: sarif_max_findings
-    required: false
-    default: "200"
-    description: "Global maximum number of findings combined across all supplied SARIF files"
-    repo-configurable: true
-  - id: evidence-provider-timeout-sec
-    v2_id: evidence_provider_timeout_sec
-    required: false
-    default: "30"
-    description: "Default timeout in seconds for each evidence provider command"
-    repo-configurable: true
-  - id: evidence-provider-max-output-bytes
-    v2_id: evidence_provider_max_output_bytes
-    required: false
-    default: "20000"
-    description: "Maximum stdout or stderr bytes captured per evidence provider command"
-    repo-configurable: true
-  - id: evidence-provider-parallelism
-    v2_id: evidence_provider_parallelism
-    required: false
-    default: "4"
-    description: "Maximum evidence provider commands run concurrently. Set 1 to force serial execution when providers contend on shared files. Default 4."
-    repo-configurable: true
-  - id: evidence-blocker-enforcement
-    v2_id: evidence_blocker_enforcement
-    required: false
-    default: "false"
-    description: "If true, force request_changes when any evidence provider reports blocker severity"
-    repo-configurable: true
-    repo-policy: true
-  - id: evidence-enable-for-forks
-    v2_id: evidence_enable_for_forks
-    required: false
-    default: "false"
-    description: "If true, allow evidence providers to run on cross-repository pull requests"
   - id: repository-skills
     required: false
     default: "false"
@@ -498,12 +452,12 @@ inputs:
     v2_id: tool_loop_wall_clock_sec
     required: false
     default: "600"
-    description: "Wall-clock ceiling in seconds for the whole tool_mode=native_loop exchange (all model round-trips plus tool execution). Clamped to 10..900 seconds — an explicit value above 900 is capped at the hard ceiling, and one below 10 is raised to the floor. Ignored for other modes."
+    description: "Wall-clock ceiling in seconds for the whole tool-loop exchange (all model round-trips plus tool execution). Clamped to 10..900 seconds — an explicit value above 900 is capped at the hard ceiling, and one below 10 is raised to the floor."
   - id: tool-max-requests
     v2_id: tool_max_requests
     required: false
     default: ""
-    description: "Maximum number of tool requests the harness executes when tool_mode is enabled. Empty resolves the primary-lane budget (#701) — 40 — then scales upward for PR size (#810) up to the hard ceiling of 50. The explicit primary-tool-max-requests outranks tool-max-requests; tool-max-requests otherwise overrides the derived budget. Wall-clock and round limits still bind."
+    description: "Maximum number of tool requests the harness executes when the tool loop runs. Empty resolves the primary-lane budget (#701) — 40 — then scales upward for PR size (#810) up to the hard ceiling of 50. The explicit primary-tool-max-requests outranks tool-max-requests; tool-max-requests otherwise overrides the derived budget. Wall-clock and round limits still bind."
   - id: primary-tool-max-requests
     v2_id: primary_tool_max_requests
     required: false
@@ -513,7 +467,7 @@ inputs:
     v2_id: tool_max_rounds
     required: false
     default: ""
-    description: "Round budget for tool_mode=native_loop, where a round is a single model turn. Empty (the default) resolves to 4, and the effective round cap also scales with the resolved tool-max-requests budget (#895) — one round per tool call, so a model that reads one file per turn can spend the whole size-scaled or tiered call budget; it is bounded at 32 rounds, and the wall clock is the real bound. Set this explicitly to opt back out of that scaling: the loop then allows up to twice the configured value (capped at 12), exactly as before #895, to leave room for one-call-per-turn chains and repair turns. Ignored when tool_mode=off."
+    description: "Round budget for the tool loop, where a round is a single model turn. Empty (the default) resolves to 4, and the effective round cap also scales with the resolved tool-max-requests budget (#895) — one round per tool call, so a model that reads one file per turn can spend the whole size-scaled or tiered call budget; it is bounded at 32 rounds, and the wall clock is the real bound. Set this explicitly to opt back out of that scaling: the loop then allows up to twice the configured value (capped at 12), exactly as before #895, to leave room for one-call-per-turn chains and repair turns."
   - id: tool-corpus-max-bytes
     v2_id: tool_corpus_max_bytes
     required: false
@@ -523,7 +477,7 @@ inputs:
     v2_id: tool_max_tokens_per_turn
     required: false
     default: "16384"
-    description: "Maximum completion tokens for each model turn of the tool-mode=native_loop exchange. Default 16384, so reasoning models are not cut off before they emit the tool call."
+    description: "Maximum completion tokens for each model turn of the tool-loop exchange. Default 16384, so reasoning models are not cut off before they emit the tool call."
   - id: tool-max-conversation-tokens
     required: false
     default: ""

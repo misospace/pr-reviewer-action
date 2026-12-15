@@ -100,10 +100,9 @@
  * Scope: ledger entries of kind `acceptance` or `normative` only — the
  * explicit MUST/acceptance-criteria items. `invariant`-kind entries
  * (ordering/sequencing text, and #796 harness obligations, which are always
- * injected as `invariant`) are out of scope here; their own
- * verification-required coverage rule already applies via
- * `requirement-coverage.ts`. Bounded by the ledger's own MAX_REQUIREMENTS
- * cap; never throws on malformed input.
+ * injected as `invariant`) are out of scope here; the ledger marks them
+ * `verification_required` for the obligations seam. Bounded by the
+ * ledger's own MAX_REQUIREMENTS cap; never throws on malformed input.
  *
  * #1062: not every acceptance criterion is a code/test-verifiable obligation.
  * A process or external item — an inventory to record in the PR description,
@@ -147,7 +146,35 @@ import { detectLanguage, isTestPath } from "../context/change-anchors.js";
 import { boundedIdListWithTotal, type BoundedIdList } from "../context/id-lists.js";
 import { boundedChildRefs } from "../precheck/linked-issues.js";
 import { parseCitationLocation } from "./citations.js";
-import { isConcreteCoverageEvidence } from "./requirement-coverage.js";
+
+/** The canonical wire evidence kinds (#624): the ONLY kinds evidence entries
+ * may carry. An entry with any other kind is dropped — a prompt-only provider
+ * is not guaranteed to enforce the schema enum, so an invented kind can never
+ * smuggle evidence past this set. */
+export const EVIDENCE_KINDS: ReadonlySet<string> = new Set(["file", "test", "tool", "ci", "diff"]);
+
+function isConcreteField(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+/**
+ * The canonical per-entry CONCRETE-EVIDENCE predicate (#1753 review): the
+ * exact rule the satisfied-omission disclosure check applies when it credits
+ * an evidence entry — a recognized (lowercased) evidence kind from
+ * {@link EVIDENCE_KINDS} AND a concrete (non-empty after trim) `ref` or
+ * `detail`. A kind-only shell (`{kind:"tool"}` with no ref and no detail) is
+ * NOT evidence, and an unrecognized kind carrying arbitrary text is NOT
+ * evidence — a prompt-only provider cannot self-authorize through an
+ * invented kind.
+ */
+export function isConcreteCoverageEvidence(item: unknown): boolean {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const record = item as Record<string, unknown>;
+  const kind = record.kind;
+  const kindNorm = typeof kind === "string" ? kind.toLowerCase() : null;
+  if (kindNorm === null || !EVIDENCE_KINDS.has(kindNorm)) return false;
+  return isConcreteField(record.ref) || isConcreteField(record.detail);
+}
 
 export const TRACE_DISPOSITIONS: readonly string[] = ["met", "unmet", "not_applicable", "unverifiable"];
 
@@ -3764,8 +3791,8 @@ export const OUT_OF_SCOPE_UNMET_NOTE = "out-of-scope-reported-unmet";
  * runtime row whose claim emitted NO enforcement-location citation at all
  * (no parseable `enforcement` field and no location-shaped wire evidence
  * ref) while the claim still disclosed CONCRETE evidence under the
- * canonical boundary (`isConcreteCoverageEvidence` from
- * `requirement-coverage.ts`: a recognized evidence kind plus a non-empty
+ * canonical boundary (`isConcreteCoverageEvidence` above:
+ * a recognized evidence kind plus a non-empty
  * `ref` or `detail` — an acquisition receipt, a detail-only entry) degrades
  * to `unverifiable` under this note with ADVISORY materiality. The reviewer
  * owns the semantic conclusion (#1656/#1658); with no citation emitted
