@@ -236,6 +236,15 @@ test("the published verdict and verdict-source vocabularies are exactly the cont
   assert.deepEqual([...VERDICT_SOURCE_OUTPUT_VALUES].sort(), [...CONTRACT_VERDICT_SOURCE_VALUES].sort());
 });
 
+test("the verdict-policy producers take their provenance from the runtime vocabulary", () => {
+  // A hand-written provenance union in the policy would need a manual edit
+  // whenever the runtime gains a provenance, even though the export side is
+  // bound to the runtime array — the drift the cba015e3 review reported.
+  const policy = readFileSync("src/enforcement/verdict-policy.ts", "utf8");
+  assert.doesNotMatch(policy, /"model"\s*\|\s*"findings"/);
+  assert.match(policy, /source: VerdictPolicySource;/);
+});
+
 test("every published verdict and verdict_source value round-trips unchanged", () => {
   // A real abstention, finding override or carry-forward must never collapse to "other".
   for (const verdict of CONTRACT_VERDICT_VALUES) {

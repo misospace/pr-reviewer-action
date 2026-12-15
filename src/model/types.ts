@@ -14,6 +14,12 @@ export type VerdictValue = (typeof VERDICT_VALUES)[number];
 export const VERDICT_SOURCES = ["model", "findings", "enforcement", "carry_forward"] as const;
 export type VerdictSource = (typeof VERDICT_SOURCES)[number];
 
+/** The provenances the verdict-policy layer writes: every runtime provenance
+ * except the unchanged-diff skip's carry-forward, which no policy pass
+ * produces. Derived from the runtime vocabulary, so a provenance the runtime
+ * gains needs no edit in the policy. */
+export type VerdictPolicySource = Exclude<VerdictSource, "carry_forward">;
+
 /**
  * Contract 1: model request config. Everything the request builder needs,
  * resolved from the typed action config. No provider or model names here:

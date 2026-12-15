@@ -22,7 +22,7 @@ import {
   REFUTED_GROUNDING_RELAXATION_NOTE,
   VERIFICATION_ONLY_RELAXATION_NOTE,
 } from "./artifact.js";
-import type { DeclaredMaterialUnknown, VerdictValue } from "../model/types.js";
+import type { DeclaredMaterialUnknown, VerdictPolicySource, VerdictValue } from "../model/types.js";
 import { citationNamesExplicitLine, parseCitationLocation } from "./citations.js";
 
 /**
@@ -438,11 +438,12 @@ export function relaxUnverifiedBlockerVerdict(
 }
 
 export interface VerdictPolicyResult {
-  /** "model" | "findings" | "enforcement" — the applied verdict source:
-   * "findings" when the strict mapping overrode the model verdict from the
-   * open-findings rule, "enforcement" when a fail-closed layer forced a
-   * verdict the model did not produce, "model" otherwise. */
-  source: "model" | "findings" | "enforcement";
+  /** The applied verdict source: "findings" when the strict mapping overrode
+   * the model verdict from the open-findings rule, "enforcement" when a
+   * fail-closed layer forced a verdict the model did not produce, "model"
+   * otherwise. The runtime owns the vocabulary, so a provenance it gains
+   * reaches this layer without a hand edit here. */
+  source: VerdictPolicySource;
 }
 
 /**
@@ -459,7 +460,7 @@ export function applyVerdictPolicy(
   options: { nonBlockingCategories: ReadonlySet<string>; securityFlagged: boolean },
 ): VerdictPolicyResult {
   const findings = artifact.findings;
-  let source: "model" | "findings" | "enforcement" = "model";
+  let source: VerdictPolicySource = "model";
 
   if (policy === "findings_severity_gated" && Array.isArray(findings)) {
     if (
@@ -545,7 +546,7 @@ export interface StrictVerdictOutcome {
   reviewResult: StrictReviewResult;
   /** "model" when the published verdict equals the model's, "findings" when
    * the strict mapping overrode it (same vocabulary as applyVerdictPolicy). */
-  source: "model" | "findings" | "enforcement";
+  source: VerdictPolicySource;
   /** True when the strict mapping's verdict differs from the model's own. */
   overridden: boolean;
 }
@@ -660,7 +661,7 @@ export function applyStrictVerdictPolicy(
 
   let verdict: VerdictValue;
   let overridden: boolean;
-  let source: "model" | "findings" | "enforcement";
+  let source: VerdictPolicySource;
   if (counts.blocking > 0) {
     verdict = "request_changes";
     overridden = modelVerdict !== "request_changes";
