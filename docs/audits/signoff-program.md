@@ -459,3 +459,12 @@ The operator's direction: stop spending the laptop on validation; rely on GitHub
 Final measured reduction against `e4fc0784` at the time of the pull request: `src/` 170,865 to 143,080 lines (399 to 351 files); diff 4,751 insertions and 32,533 deletions under `src/`, 6,098 and 52,249 in tests; 132 files deleted in total. Contract: 182 to 116 inputs, 5 outputs removed.
 
 From here: fix fallout on the pull request from CI results, with local workers editing and CI validating. No more full-suite runs on macOS.
+
+### Provisional name retired
+
+Operator direction: the name "Signoff" is retired; the project stays pr-reviewer-action and no other name is introduced. Done by the coordinator:
+
+- Branch renamed `signoff/runtime` to `v4/runtime`. The branch rename API did not retarget the open pull request: #1993 closed when the old head disappeared. The same body and the requested title opened draft #1994 from `v4/runtime`: https://github.com/misospace/pr-reviewer-action/pull/1994 . Title: `refactor!: simplify review architecture for v4`. The local worktree is on `v4/runtime`, tracking the new remote branch. The five `signoff/audit-*` branches are untouched as historical records.
+- One Qwen4-35B worker renames the new production identifiers, file names and test files to functional names (`review-evidence.ts`, `reviewModelTurn`, `providerUnavailable`, `docs/review-pipeline.md` and so on) and rewrites comments and current documentation. Everything under docs/audits/ keeps its name and content as history. This file keeps its name.
+
+Linux CI is running on the first commit; a background watch on #1994 reports when its checks finish.
