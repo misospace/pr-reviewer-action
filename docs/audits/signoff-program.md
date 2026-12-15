@@ -397,3 +397,9 @@ The deletion session removed `src/tools/loop.ts` (2,165 lines), `src/tools/strea
 Removed: `src/tools/mcp.ts` (production-orphaned), the empty tools barrel, six MCP executor tests, the SSE reassembly-quality machinery in `src/transport/sse.ts` (561 to 476 lines), and four stale comments. Three contract inputs went with the MCP tools: `tool-mcp-servers`, `tool-mcp-token`, `tool-mcp-name-prefixes` (142 inputs remain). Kept on purpose: the `TOOL_MCP_TOKEN` exclusion in the gates env allowlist (a fail-closed list) and stale prose in `docs/v3-migration.md`, `docs/tool-loop.md` and the code map, which the docs session owns. Net about 800 lines.
 
 The gated validation chain is running on this state (typecheck with regeneration, inputs reference, clean test compile, one full-suite run with a per-test timeout). Commits by area follow its result.
+
+### Gated validation stopped at typecheck again
+
+The fail-fast chain worked as intended: typecheck failed, the test output directory was cleaned, no test ran. 131 errors, all fallout of the last deletion passes, which could not compile: 3 in production (`src/engine/review.ts` still imports the deleted confidence telemetry and still emits a confidence output field; `src/disposition/engine-evidence.ts` passes rows of the wrong type into the settlement fold) and 128 in seven test files (109 in `dependency-evidence-settlement.test.ts` whose helpers were cut while their uses remain). All assigned to the deletion session with the rule: repair what protects behaviour Signoff keeps, delete what covers deleted modules, no `any` or casts to silence errors.
+
+This is the expected full-suite fallout phase; it is deferred cost of workers not being allowed to compile, and it is cheaper than the earlier overlapping full-suite runs.
