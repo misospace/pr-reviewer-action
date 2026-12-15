@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import {
   OPENAI_VERDICT_JSON_SCHEMA,
   TOOL_SCHEMAS,
-  VERDICT_DEDUP_NOTICE,
   VERDICT_USER_INSTRUCTION,
   WEB_SEARCH_SCHEMA,
   Conversation,
-  dedupeVerdictCorpus,
   truncateText,
 } from "../src/model/conversation.js";
 import { sanitizedSourceProvenance } from "../src/context/evidence-provenance.js";
@@ -288,36 +286,6 @@ test("collapsed verdict turn folds history into the system note and keeps a clos
   assert.equal(messages.length, 2);
   assert.equal(messages[1]!.role, "user");
   assert.equal(messages[1]!.content, VERDICT_USER_INSTRUCTION);
-});
-
-test("dedupeVerdict_corpus drops only byte-identical sections and preserves Related Code continuations", () => {
-  const corpus = [
-    "# PR Classification",
-    "kind: app_code",
-    "",
-    "# Related Code Context",
-    "refs follow",
-    "# Related Code (truncated)",
-    "more refs",
-    "",
-    "# PR Diff",
-    "+line",
-  ].join("\n");
-  const planning = ["# PR Classification", "kind: app_code"].join("\n");
-  const deduped = dedupeVerdictCorpus(corpus, planning);
-  const lines = deduped.split("\n");
-  // The classification section (byte-identical) collapses to the notice.
-  assert.equal(lines[0], "## PR Classification");
-  assert.equal(lines[1], VERDICT_DEDUP_NOTICE);
-  // Related Code Context + its continuation headers stayed one section, in full.
-  assert.ok(deduped.includes("# Related Code Context"));
-  assert.ok(deduped.includes("# Related Code (truncated)"));
-  assert.ok(deduped.includes("+line"));
-  // Partial overlap is never dropped.
-  const partial = dedupeVerdictCorpus(corpus, "# PR Classification\nkind: app");
-  assert.ok(partial.includes("# PR Classification\nkind: app_code"));
-  assert.equal(dedupeVerdictCorpus("", planning), "");
-  assert.equal(dedupeVerdictCorpus(corpus, ""), corpus);
 });
 
 test("truncateText cuts on a safe newline boundary and never splits a multibyte char", () => {

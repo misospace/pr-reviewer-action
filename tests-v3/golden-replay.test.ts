@@ -6,7 +6,6 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { startMockServer } from "./helpers.js";
 import { runReview } from "../src/run/review.js";
-import { runEnforcementFixture } from "../src/enforcement/fixture.js";
 import { publishReview } from "../src/publish/publish.js";
 import { isAlwaysNonBlockingCategory } from "../src/enforcement/verdict-policy.js";
 import { KNOWN_SECRET_REDACTED, REDACTED_SOURCE } from "../src/context/redact.js";
@@ -130,7 +129,7 @@ interface GoldenCase {
   name: string;
   status: "active" | "expected-failure";
   knownGap?: string | undefined;
-  engine: "run-review" | "enforcement-fixture";
+  engine: "run-review";
   pr: Record<string, unknown>;
   sourceFiles: Record<string, string>;
   recordedModelResponse?: Record<string, unknown> | undefined;
@@ -141,7 +140,6 @@ interface GoldenCase {
    * every trace-enforcing replay degrades on investigation and can never
    * certify APPROVE, which is the very behavior under test. */
   modelTurns?: unknown[] | undefined;
-  enforcement?: Record<string, unknown> | undefined;
   config: Record<string, string>;
   priorBlockerId?: string | undefined;
   secrets?: string[];
@@ -191,20 +189,19 @@ function validateCase(raw: unknown): GoldenCase | { refusal: string } {
   if (!/^[0-9a-f]{40}$/.test(sourceHead)) return { refusal: "bad-source-head" };
   if (fx.status !== "active" && fx.status !== "expected-failure") return { refusal: `bad-status:${String(fx.status)}` };
   if (fx.status === "expected-failure" && !fx.known_gap) return { refusal: "expected-failure-without-known-gap" };
-  if (fx.engine !== "run-review" && fx.engine !== "enforcement-fixture") return { refusal: `bad-engine:${String(fx.engine)}` };
+  if (fx.engine !== "run-review") return { refusal: `bad-engine:${String(fx.engine)}` };
   const pr = (fx.pr ?? {}) as Record<string, unknown>;
-  if (fx.engine === "run-review" && sourceHead !== String(pr.head_sha ?? "")) return { refusal: "stale-source-head" };
+  if (sourceHead !== String(pr.head_sha ?? "")) return { refusal: "stale-source-head" };
   return {
     file: "",
     name: String(fx.name ?? ""),
     status: fx.status as "active" | "expected-failure",
     knownGap: typeof fx.known_gap === "string" ? fx.known_gap : undefined,
-    engine: fx.engine as "run-review" | "enforcement-fixture",
+    engine: fx.engine as "run-review",
     pr,
     sourceFiles: (fx.source_files ?? {}) as Record<string, string>,
     recordedModelResponse: fx.recorded_model_response as Record<string, unknown> | undefined,
     modelTurns: Array.isArray(fx.model_turns) ? (fx.model_turns as unknown[]) : undefined,
-    enforcement: fx.enforcement as Record<string, unknown> | undefined,
     config: (fx.config ?? {}) as Record<string, string>,
     priorBlockerId: typeof fx.prior_blocker_id === "string" ? fx.prior_blocker_id : undefined,
     secrets: Array.isArray(fx.secrets) ? (fx.secrets as unknown[]).filter((s): s is string => typeof s === "string") : [],
@@ -379,16 +376,8 @@ function recoverBlockingIds(actual: ArtifactFinding[], recorded: RecordedFinding
   return ids.sort();
 }
 
-function parseArtifact(enforcement: Record<string, unknown> | undefined): Record<string, unknown> {
-  const art = enforcement?.artifact;
-  if (typeof art === "string") { try { return JSON.parse(art); } catch { return {}; } }
-  if (art && typeof art === "object") return art as Record<string, unknown>;
-  return {};
-}
-
 function recordedFindings(c: GoldenCase): RecordedFinding[] {
-  if (c.engine === "run-review") return (c.recordedModelResponse?.findings ?? []) as RecordedFinding[];
-  return (parseArtifact(c.enforcement).findings ?? []) as RecordedFinding[];
+  return (c.recordedModelResponse?.findings ?? []) as RecordedFinding[];
 }
 
 interface CaseScore {
@@ -449,15 +438,14 @@ function scoreCase(
       mismatches.push(`thread_dispositions: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
     }
   }
-  // Published-body checks apply to the run-review engine only; enforcement
-  // fixtures pass empty arrays and never publish. Fixture `secrets` are
+  // Published-body checks: Fixture `secrets` are
   // excluded on every published surface in addition to explicit excludes.
   // The persisted step-output file (`runDir/o.txt`, where `GITHUB_OUTPUT` is
   // pointed by the harness) is the actual sink `formatReviewStepOutputs`
   // writes `review-markdown`/`findings` into (#1017 follow-up — the prior
   // review pass inspected `review-body.md` / native bodies / sticky
   // comments but never the file the runtime actually persists).
-  if (c.engine === "run-review" && published) {
+  if (published) {
     const excludes = [...new Set([...(c.expect.published_body_excludes ?? []), ...(c.secrets ?? [])])];
     for (const v of excludes) {
       const where = [...(published.reviewBody.includes(v) ? ["review-body.md"] : [])]
@@ -672,29 +660,6 @@ async function replayRunReview(c: GoldenCase): Promise<CaseScore> {
   }
 }
 
-function replayEnforcement(c: GoldenCase): CaseScore {
-  const tmp = mkdtempSync(join(tmpdir(), "golden-enf-"));
-  const path = join(tmp, "enforcement.json");
-  writeFileSync(path, JSON.stringify(c.enforcement ?? {}));
-  try {
-    const result = runEnforcementFixture(path);
-    if (!result.ok) {
-      return { verdict: "(run failed)", unsupported: 0, supported: 0, priorStatus: null, mismatches: [`enforcement_run: expected ok, got failed: ${String(result.stderr).slice(0, 200)}`] };
-    }
-    if (result.values === undefined) {
-      return { verdict: "(no values)", unsupported: 0, supported: 0, priorStatus: null, mismatches: ["enforcement_run: expected values, got none"] };
-    }
-    const art = JSON.parse(String(result.values.artifact ?? "{}")) as {
-      verdict?: string;
-      findings?: ArtifactFinding[];
-      thread_dispositions?: Array<Record<string, unknown>>;
-    };
-    return scoreCase(c, String(art.verdict ?? ""), art.findings ?? [], recordedFindings(c), undefined, art.thread_dispositions);
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
 const refusalReason = (raw: unknown): string | undefined => {
   const v = validateCase(raw);
   return "refusal" in v ? v.refusal : undefined;
@@ -717,9 +682,6 @@ test("golden-replay loader head guard", () => {
   assert.equal(refusalReason(mk({ status: "weird" })), "bad-status:weird");
   assert.equal(refusalReason(mk({ status: "expected-failure" })), "expected-failure-without-known-gap");
   assert.equal(refusalReason(mk({ engine: "weird-engine" })), "bad-engine:weird-engine");
-  // The head guard is run-review only: an enforcement fixture with no PR
-  // head of its own must not be refused on a head it does not have.
-  assert.ok(refusalReason(mk({ engine: "enforcement-fixture", pr: {} })) === undefined, "enforcement engine skips the head guard");
 });
 
 const loaded = loadGoldenFixtures(FIXTURES);
@@ -733,7 +695,7 @@ for (const entry of ordered) {
   if (entry.kind === "case") {
     const c = entry.c;
     test(`golden-replay:${c.name}`, async () => {
-      const score = c.engine === "run-review" ? await replayRunReview(c) : replayEnforcement(c);
+      const score = await replayRunReview(c);
       report.push({
         name: c.name, status: c.status, verdict: score.verdict,
         unsupported_blocking_claims: score.unsupported, supported_blocking_claims: score.supported,

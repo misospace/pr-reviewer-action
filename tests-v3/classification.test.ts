@@ -4,7 +4,6 @@ import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEviden
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence, type DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
 import { dependencyObligationForCheckText } from "../src/tools/dependency-evidence.js";
 import { classificationToArtifact } from "../src/classification/classify.js";
-import { lowRiskToolBudgetCap } from "../src/tools/budget.js";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../src/context/index.js";
 
 function files(...names: string[]) {
@@ -4309,7 +4308,7 @@ test("#1595: the triage is null unless the PR is a dependency_upgrade of lockfil
 // 101+-file PR (100 lockfiles listed, source code beyond the cap) as
 // digest-only / zero-material — which deterministically suppresses
 // specialist selection, collapses must_check, activates the scoped
-// dependency guidance, and engages the #1629 low-risk tool-budget envelope.
+// dependency guidance.
 // The digest-only rule and the #1595 triage gate therefore fail closed
 // unless the listing is proven complete (authoritative count == list
 // length), and the version-bump scan runs on the FULL diff, never the
@@ -4399,22 +4398,6 @@ test("a capped file listing never opens the #1595 lockfile-only triage", () => {
     "run full test suite after upgrade",
     ...DEPENDENCY_EVIDENCE_CHECKS,
   ]);
-  // The #1629 low-risk envelope reads exactly these artifact fields (the
-  // harness reader passes null for an absent lockfile_only_refresh): the
-  // capped classification must not qualify for the low-risk cap.
-  const artifact = classificationToArtifact(result);
-  assert.ok(!("lockfile_only_refresh" in artifact));
-  assert.equal(
-    lowRiskToolBudgetCap({
-      prKind: String(artifact.pr_kind),
-      riskFlagCount: Array.isArray(artifact.risk_flags) ? (artifact.risk_flags as string[]).length : -1,
-      linkedMetadataUncertain: artifact.linked_metadata_uncertain === true,
-      lockfileOnlyMaterial: null,
-      lockfileOnlyParseable: false,
-      mandatoryRows: Array.isArray(artifact.must_check) ? (artifact.must_check as string[]).length : 0,
-    }),
-    null,
-  );
 });
 
 test("a complete zero-material lockfile refresh still triages (positive control)", () => {

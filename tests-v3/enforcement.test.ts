@@ -29,7 +29,6 @@ import {
   toolMinSuccessfulFloorUnmet,
   normalizeEnforcedReviewMarkdown,
 } from "../src/enforcement/enforce.js";
-import { extractCoveragePayload, normalizeRequirementCoverage } from "../src/enforcement/requirement-coverage.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact } from "../src/enforcement/evidence-receipts.js";
 import { buildRunMetadataMarker, emitReviewMarkers, isManagedBody, stripReservedMarkers } from "../src/metadata/markers.js";
 
@@ -675,40 +674,6 @@ test("#1606: the tool-harness failure check fires for a run whose every tool cal
   assert.equal(toolCapabilityFailure(mixed), null);
   assert.equal(toolMinSuccessfulFloorUnmet(none, 2), true);
   assert.equal(toolMinSuccessfulFloorUnmet(none, 0), false);
-});
-
-test("requirement coverage credits grounded claims, downgrades unsafe claims, and reports ledger errors", () => {
-  const ledger = { sha: "abc", requirements: [{ id: "r1", verification_required: false }, { id: "r2", verification_required: true }, { id: "r3", verification_required: false }] };
-  const normalized = normalizeRequirementCoverage([
-    { requirement_id: "r1", status: "satisfied", evidence: [{ kind: "file", ref: "src/a.ts", detail: "changed" }] },
-    { requirement_id: "r2", status: "satisfied", evidence: [{ kind: "file", ref: "src/a.ts", detail: "looked" }] },
-    { requirement_id: "r3", status: "not_applicable", evidence: [{ kind: "test", ref: "test", detail: "scope" }] },
-    { requirement_id: "r3", status: "unknown" }, { requirement_id: "outsider", status: "satisfied" },
-  ], ledger);
-  assert.equal(normalized.coverage[0]!.credited, true);
-  assert.equal(normalized.coverage[1]!.status, "unknown");
-  assert.ok(normalized.coverage[1]!.notes.includes("downgraded-invariant-unverified"));
-  assert.equal(normalized.coverage[2]!.status, "unknown");
-  assert.ok(normalized.coverage[2]!.notes.includes("not-applicable-pending-trace-validation"));
-  assert.ok(normalized.errors.includes("duplicate-coverage-r3"));
-  assert.ok(normalized.errors.includes("dropped-coverage-outsider"));
-  const noEvidence = normalizeRequirementCoverage([{ requirement_id: "r", status: "violated" }], { requirements: [{ id: "r" }] });
-  assert.equal(noEvidence.coverage[0]!.status, "unknown");
-  assert.ok(noEvidence.coverage[0]!.notes.includes("downgraded-no-concrete-evidence"));
-  assert.ok(normalizeRequirementCoverage([], null).errors.includes("ledger-unavailable"));
-});
-
-test("coverage evidence vocabulary and caps; payload extraction supports objects and arrays", () => {
-  const evidence = Array.from({ length: 10 }, (_, i) => ({ kind: i === 0 ? "NOPE" : "test", ref: "r".repeat(510), detail: `d${i}` }));
-  const normalized = normalizeRequirementCoverage([{ requirement_id: "r", status: "satisfied", evidence }], { requirements: [{ id: "r" }] });
-  assert.equal(normalized.coverage[0]!.evidence.length, 8);
-  assert.equal(normalized.coverage[0]!.evidence[0]!.ref.length, 500);
-  assert.ok(normalized.coverage[0]!.evidence[0]!.ref.endsWith("…"));
-  assert.ok(normalized.coverage[0]!.notes.includes("dropped-evidence-invalid-kind"));
-  assert.ok(normalized.coverage[0]!.notes.includes("evidence-truncated"));
-  const rows = [{ requirement_id: "r" }];
-  assert.deepEqual(extractCoveragePayload({ requirement_coverage: rows }), rows);
-  assert.deepEqual(extractCoveragePayload(rows), rows);
 });
 
 test("metadata marker preserves exact key order and omits empty/legacy values", () => {
