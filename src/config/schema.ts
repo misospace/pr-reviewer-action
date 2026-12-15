@@ -100,7 +100,7 @@ export const FLOAT_INPUTS = new Set(["ai-temperature"]);
 
 export const SECRET_INPUTS = new Set([
   "github-token", "ai-api-key", "ai-fallback-api-key", "ai-primary-api-key",
-  "linear-api-key", "tool-mcp-token", "forgejo-token",
+  "linear-api-key", "forgejo-token",
   // #1037: header VALUES routinely carry proxy/gateway tokens, so the whole
   // input is secret at the typed config boundary. The runtime stage env
   // reveals it (`stageEnvFromConfig`) because the transport parser needs the

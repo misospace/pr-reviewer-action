@@ -260,3 +260,69 @@ clean (residual hits: `loop-limits.js` prefix false-positives, the
 `ReviewLoopOutcome` Signoff type, and the stale comments above); no unused
 imports remain in the trimmed test files; no compile/npm/commits/network ran
 from this lane.
+
+## Orphan sweep (follow-up package 2, 2026-12-14)
+
+### Deleted
+
+- `src/tools/mcp.ts` — consumer check: its only importers were the barrel
+  and `tests-v3/tools-executors.test.ts`; zero references from
+  `executors.ts`, `review-loop.ts`, the engine, or the controller (the
+  broad `mcp` grep's remaining src hits are the unrelated #1349
+  operator-MCP/admin surface, the legacy env-gate exclusion, and comments).
+- `src/tools/index.ts` — the barrel: zero consumers repo-wide (ts + mjs).
+- The six MCP tests in `tests-v3/tools-executors.test.ts` (verb gate +
+  #1217 ×1 + #1233 ×4) and the now-MCP-only `tools/mcp.js` /
+  `helpers.js` imports. File 1569→1306 lines, 44 tests kept; the
+  `unifi-network-mcp` web_fetch fixture (package-name coincidence) stays.
+
+### Contract ids removed
+
+- `tool-mcp-servers` (v2 `tool_mcp_servers`)
+- `tool-mcp-token` (v2 `tool_mcp_token`)
+- `tool-mcp-name-prefixes` (v2 `tool_mcp_name_prefixes`)
+
+Cut from `contracts/action-v3.yml`, `action.yml`,
+`scripts/docs/input-groups.json` (tool-harness group), `docs/inputs.md`
+(3 rows — `generate-inputs-doc.mjs --check` reports the doc FRESH
+afterwards), and `src/config/schema.ts` (`SECRET_INPUTS`). The dogfood
+workflows (`eval-harness.yaml`, `self-hosted-qualification*.yaml`) carry
+no MCP references — nothing to remove there.
+
+Deliberately kept: `src/gates/env.ts` `TOOL_MCP_TOKEN` exclusions (the
+defensive legacy env-gate list; `gates.test.ts`/`gate-workloads.test.ts`/
+`evidence.test.ts`/`runtime.test.ts` sentinel tests pin that behavior),
+`tests-v3/action-yml.test.ts`'s `NEVER_REPO_CONFIGURABLE` entries (harmless
+policy-set entries for ids no longer in the contract), and the docs-lane
+files (`docs/v3-migration.md` historical mapping table,
+`docs/tool-loop.md` §MCP, `docs/architecture/code-map.md` gates sentence).
+
+### SSE reassembly-quality probe
+
+`src/transport/sse.ts` 561→476 lines: deleted `SSE_REASSEMBLY_QUALITY`,
+`attachSseReassemblyQuality`, `readSseReassemblyQuality`, the
+`SseReassemblyQuality` interface, `countField`, the `quality` parameter
+threading through `reassembleOpenai`/`reassembleAnthropic`, all 7 fill
+sites, and the probe construction/attach in `reassembleSse`. `reassembleSse`'s
+public signature is unchanged; `adoptPlainErrorBody`,
+`isContentBearingSseFrame`, and `bumpCount` stay (live counts). No test
+covered the trio — `stream-attempt.test.ts` was the only consumer and was
+deleted with the loop.
+
+### Stale comments (sentence-level only)
+
+- `src/tools/executors.ts`: dropped "The loop raises its
+  conversation-append budget for this tool to hold the complete body (see
+  driveToolLoop)."
+- `src/precheck/metadata.ts`, `src/engine/review.ts`,
+  `src/metadata/markers.ts`: dropped the "(see `adaptiveLoopBudgets` in
+  src/tools/loop.ts)" parentheticals. Repo-wide grep: zero remaining
+  `driveToolLoop`/`adaptiveLoopBudgets` references.
+
+### Verification
+
+esbuild transform probes: 0 errors on all six edited TS files;
+`generate-inputs-doc.mjs --check` passes; repo-wide greps clean for
+`tools/mcp`, `tools/index`, the SSE trio, and the removed input ids
+(remaining `TOOL_MCP` hits are the legacy env-gate and its sentinel tests,
+and docs-lane files above). No compile/npm/commits/network from this lane.

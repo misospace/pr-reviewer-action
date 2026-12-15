@@ -485,8 +485,7 @@ export interface RunMarkerContext {
    * (attempted executions — the same population as the outcome log line;
    * before #1597 this key carried the ok-only count). */
   toolCalls?: number;
-  /** #895: rounds the loop actually used against `maxRounds` (see
-   * `adaptiveLoopBudgets` in src/tools/loop.ts). */
+  /** #895: rounds the loop actually used against `maxRounds`. */
   toolRounds?: number;
   /** #895: the resolved round cap the loop ran against for this run. */
   maxRounds?: number;

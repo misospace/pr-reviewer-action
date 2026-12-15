@@ -391,3 +391,9 @@ Waiting on that and on the docs session before the next gated validation run.
 ### Old tool loop deleted
 
 The deletion session removed `src/tools/loop.ts` (2,165 lines), `src/tools/stream-attempt.ts`, `tests-v3/tools-loop.test.ts` (3,582 lines) and `tests-v3/stream-attempt.test.ts`; cut `src/tools/coverage.ts` from 390 to 187 lines, keeping only the live coverage surface; trimmed three other test files. Kept with named live consumers: `dependency-evidence.ts` (required checks, receipts, settlement), `loop-limits.ts`. Net about 7,300 lines. A follow-up removes what this exposed: the production-orphaned `src/tools/mcp.ts` with its configuration and tests, the SSE reassembly-quality trio, the empty tools barrel, and four stale comments.
+
+### Orphan sweep done; gated validation running
+
+Removed: `src/tools/mcp.ts` (production-orphaned), the empty tools barrel, six MCP executor tests, the SSE reassembly-quality machinery in `src/transport/sse.ts` (561 to 476 lines), and four stale comments. Three contract inputs went with the MCP tools: `tool-mcp-servers`, `tool-mcp-token`, `tool-mcp-name-prefixes` (142 inputs remain). Kept on purpose: the `TOOL_MCP_TOKEN` exclusion in the gates env allowlist (a fail-closed list) and stale prose in `docs/v3-migration.md`, `docs/tool-loop.md` and the code map, which the docs session owns. Net about 800 lines.
+
+The gated validation chain is running on this state (typecheck with regeneration, inputs reference, clean test compile, one full-suite run with a per-test timeout). Commits by area follow its result.

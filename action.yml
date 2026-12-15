@@ -645,18 +645,6 @@ inputs:
     description: If true, allow the tool harness to run on cross-repository pull requests
     required: false
     default: "false"
-  tool-mcp-servers:
-    description: Optional allowlist of read-only MCP servers for tool_mode=native_loop, as a newline/comma list of name=url (e.g. konflate=https://konflate.example/mcp). Their read-verb tools (list/get/read/…) are advertised as mcp__<name>__<tool> (double underscores); write-verb tools are refused. Empty = off (default). Fork-gated like the rest of the harness (tool_enable_for_forks). Only host-bearing http(s) URLs are accepted (HTTPS recommended); other schemes are dropped.
-    required: false
-    default: ""
-  tool-mcp-token:
-    description: Optional bearer token sent to every configured MCP server (tool_mcp_servers)
-    required: false
-    default: ""
-  tool-mcp-name-prefixes:
-    description: 'Comma-separated list of tool name prefixes to strip before the read-only verb check (e.g. toolhive workload prefixes from `prefixFormat: "{workload}_"`). Empty preserves the default-deny boundary.'
-    required: false
-    default: ""
   ai-request-timeout-sec:
     description: Timeout in seconds for the primary model API request (curl --max-time)
     required: false

@@ -184,10 +184,7 @@
       "tool-max-search-results",
       "tool-failure-enforcement",
       "tool-min-successful-requests",
-      "tool-enable-for-forks",
-      "tool-mcp-servers",
-      "tool-mcp-token",
-      "tool-mcp-name-prefixes"
+      "tool-enable-for-forks"
     ]
   },
   {

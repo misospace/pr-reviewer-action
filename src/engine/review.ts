@@ -243,7 +243,7 @@ export interface RunReviewResult {
   toolCallsRefused?: number;
   toolCallsDeduplicated?: number;
   /** #895: rounds the loop actually used, and the resolved round cap it ran
-   * against (see `adaptiveLoopBudgets` in src/tools/loop.ts). */
+   * against. */
   toolRoundsUsed?: number;
   toolMaxRounds?: number;
   /** #922: the loop's conversation budget and peak (approx tokens). */

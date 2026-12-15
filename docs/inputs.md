@@ -204,9 +204,6 @@ Read-only model-planned evidence gathering.
 | `tool-failure-enforcement` | `false` | If true, force request_changes when the tool harness reports a failure, or when every executed tool call failed |
 | `tool-min-successful-requests` | `0` | Minimum number of successful tool requests required when tool failure enforcement is enabled |
 | `tool-enable-for-forks` | `false` | If true, allow the tool harness to run on cross-repository pull requests |
-| `tool-mcp-servers` | empty | Optional allowlist of read-only MCP servers for tool-mode=native_loop, as a newline/comma list of name=url (e.g. konflate=https://konflate.example/mcp). Their read-verb tools (list/get/read/…) are advertised as mcp__<name>__<tool> (double underscores); write-verb tools are refused. Empty = off (default). Fork-gated like the rest of the harness (tool-enable-for-forks). Only host-bearing http(s) URLs are accepted (HTTPS recommended); other schemes are dropped. |
-| `tool-mcp-token` | empty | Optional bearer token sent to every configured MCP server (tool-mcp-servers) |
-| `tool-mcp-name-prefixes` | empty | Comma-separated list of tool name prefixes to strip before the read-only verb check (e.g. toolhive workload prefixes from `prefixFormat: "{workload}_"`). Empty preserves the default-deny boundary. |
 
 ### Timeouts & streaming
 

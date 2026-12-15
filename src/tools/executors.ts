@@ -1296,9 +1296,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         // below must not consume one of the loadedSkills slots, or a
         // rejected read would silently shrink the model's usable budget.
         // Masking still runs over the full text; the deterministic
-        // `bytesPerSkill` catalog cap is the bound. The loop raises its
-        // conversation-append budget for this tool to hold the complete
-        // body (see driveToolLoop).
+        // `bytesPerSkill` catalog cap is the bound.
         const fullBody = maskAndTruncateSource(content, Number.MAX_SAFE_INTEGER, path).text;
         result = { path, content: fullBody, source: "trusted-base", content_complete: true };
         // #1043 (review, second pass): the append budget binds the SERIALIZED
