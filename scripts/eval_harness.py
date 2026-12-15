@@ -2224,7 +2224,15 @@ def _materialize_semantic_fixture(
     # files) materializes an empty head tree.
     subprocess.run(["git", "-C", str(repo_path), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "commit", "--allow-empty", "-m", "materialize semantic fixture"], check=True, capture_output=True, env=env)
     pr = _fixture_pr_object(fixture["pr_json"], repo_full_name)
-    if fixture.get("replay_base") is True:
+    # The v4 engine's review snapshot requires the base and head commits to
+    # exist in the local checkout (with a unique merge base) and fails closed
+    # with `commit_not_found` without them. The fixture's recorded SHAs come
+    # from the original PR and cannot be recreated here, so materialize the
+    # change as real commits and serve those created SHAs: the head tree
+    # first, then the diff reversed into a base commit, then detach back onto
+    # the head. A fixture without a diff keeps a single commit — it serves
+    # platform reads only, and there is no change to anchor a snapshot to.
+    if str(fixture.get("diff") or ""):
         head = subprocess.run(
             ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
             check=True, capture_output=True, text=True, env=env,
@@ -2522,24 +2530,19 @@ def run_review_for_pr(
         mode: One of "tools_off", "native_loop".
         work_dir: Working directory for this run's artifacts.
         model_config: Model configuration (base_url, model, api_key, etc.).
-        deep_review: When True, run the deep-review specialist phase
-            (DEEP_REVIEW=true) and collect specialist telemetry into
-            run.specialists. The run's mode is labelled via run_label.
+        deep_review: Report label only. The deep-review specialist phase was
+            retired by the v4 cutover; when True the run's mode is labelled
+            via run_label, but the runtime is never asked for a deep phase.
         review_script: Orchestrator command to execute, verbatim. When None
             (default) the built TypeScript runtime bundle next to this
             harness (`node dist/index.js run`) is invoked. Test seam for
             substituting a fake orchestrator script.
-        deep_execution: Specialist execution shape for deep runs (#635):
-            "three_call" (production default), "combined_scout", or
-            "prime_then_fanout". Forwarded as DEEP_REVIEW_EXECUTION and
-            reflected in the run label; ignored when deep_review is False.
-        claim_falsification: When True, exports CLAIM_FALSIFICATION=true so
-            the runtime's opt-in claim falsification pre-pass (#785) runs.
-            The A/B knob for the pre-v3-measurement gate on that feature;
-            recorded in the report metadata, not the per-run label.
-        requirement_trace: #874 A/B knob. Forwarded as REQUIREMENT_TRACE=true
-            when set (the input defaults to false in production, so a plain
-            run forwards nothing).
+        deep_execution: Retired (#635 execution shapes). Report label only;
+            not forwarded to the runtime.
+        claim_falsification: Retired (#785 pre-pass). Recorded in the report
+            metadata, never forwarded to the runtime.
+        requirement_trace: Retired (#874 knob). Recorded in the report
+            metadata, never forwarded to the runtime.
 
     Returns:
         ReviewRun with collected metrics.
@@ -2558,16 +2561,11 @@ def run_review_for_pr(
     try:
         start = time.monotonic()
 
-        # Determine tool_mode argument for the runtime invocation.
-        # Every arm declares its mode explicitly (#1802): the runtime's
-        # `tool-mode` input defaults to "native_loop", so an empty or unset
-        # TOOL_MODE silently turns the tools_off arm back on — the two-mode
-        # A/B (#1799) would then measure the same arm twice.
-        if mode == "tools_off":
-            tool_mode_arg = "off"
-        elif mode == "native_loop":
-            tool_mode_arg = "native_loop"
-        else:
+        # The mode is a report label only. The v4 cutover retired the
+        # tool-mode input, so both historical arms (#1799/#1802) now run the
+        # same single-mode runtime; the label keeps report rows and history
+        # readable across the cutover.
+        if mode not in ("tools_off", "native_loop"):
             raise ValueError(f"Unknown mode: {mode}")
 
         # Build the review corpus and run the review
@@ -2638,16 +2636,8 @@ def run_review_for_pr(
             [
                 "ai-output.json", "ai-output.primary.json",
                 "ai-response.primary.json", "ai-response.fallback.json",
-                "ai-response.smart.json",
                 "analysis_engine.txt",
-                "tool-harness.json", "specialists.json", "eval-harness-output.txt",
-                "specialist-scout.json", "specialist-scout.request.json",
-                "specialist-scout.response.json",
-            ]
-            + [
-                f"specialist-{role}.{suffix}"
-                for role in SPECIALIST_ROLES
-                for suffix in ("json", "request.json", "response.json")
+                "tool-harness.json", "eval-harness-output.txt",
             ]
         )
         for name in stale_artifacts:
@@ -2722,39 +2712,22 @@ def run_review_for_pr(
             env["SEMANTIC_FIXTURE_MODE"] = "true"
             env["FORCE_REVIEW"] = "true"
             env["SKIP_IF_DIFF_UNCHANGED"] = "false"
-        # Unconditional on purpose: the arm name in the report must match the
-        # mode the runtime actually ran (#1802). An ambient TOOL_MODE from the
-        # harness parent must not select either arm either.
-        env["TOOL_MODE"] = tool_mode_arg
-        if deep_review:
-            env["DEEP_REVIEW"] = "true"
-            # #635 benchmark execution shape; the default is the production
-            # architecture, so a plain deep run forwards nothing.
-            if deep_execution != "three_call":
-                env["DEEP_REVIEW_EXECUTION"] = deep_execution
-            else:
-                env.pop("DEEP_REVIEW_EXECUTION", None)
-        else:
-            env.pop("DEEP_REVIEW", None)
-            env.pop("DEEP_REVIEW_EXECUTION", None)
-        # #785 A/B: the contract input projects to this exact env key
-        # (src/run/env.ts stageEnvFromConfig: `claim-falsification` ->
-        # `CLAIM_FALSIFICATION`); only "true" enables the pre-pass, matching
-        # the runtime's own case-insensitive gate (review.ts lowercases the
-        # value before comparing).
-        if claim_falsification:
-            env["CLAIM_FALSIFICATION"] = "true"
-        else:
-            env.pop("CLAIM_FALSIFICATION", None)
-        # #874 A/B: same pattern for the requirement-trace arm.
-        if requirement_trace:
-            env["REQUIREMENT_TRACE"] = "true"
-        else:
-            env.pop("REQUIREMENT_TRACE", None)
         if model_config.get("lane_active"):
             for key in eval_lanes.SPECIALIST_ENV_KEYS:
                 env.pop(key, None)
         env.update(model_config.get("extra_env") or {})
+        # The v4 cutover retired the tool-mode, deep-review, claim-
+        # falsification and requirement-trace inputs: the runtime reads none
+        # of their env keys. Pop them after the extra_env merge so the child
+        # env is deterministic — a retired knob can leak back in neither from
+        # the harness parent nor from a pinned env — and the deep_review /
+        # deep_execution / claim_falsification / requirement_trace call
+        # arguments remain report labels only.
+        for key in (
+            "TOOL_MODE", "DEEP_REVIEW", "DEEP_REVIEW_EXECUTION",
+            "CLAIM_FALSIFICATION", "REQUIREMENT_TRACE",
+        ):
+            env.pop(key, None)
 
         # Run the review through the TypeScript runtime (the v3 `run`
         # entrypoint: same env contract, same artifact names in run_dir).
