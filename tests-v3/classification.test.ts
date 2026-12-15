@@ -3,13 +3,6 @@ import assert from "node:assert/strict";
 import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence, type DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
 import { dependencyObligationForCheckText } from "../src/tools/loop.js";
-import {
-  classificationFromArtifact,
-  selectSpecialistRoles,
-  selectionToArtifact,
-  SPECIALIST_ROLES_ORDER,
-  SUMMARY_FILE_CAP,
-} from "../src/classification/role-selection.js";
 import { classificationToArtifact } from "../src/classification/classify.js";
 import { lowRiskToolBudgetCap } from "../src/tools/budget.js";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../src/context/index.js";
@@ -2977,89 +2970,7 @@ test("#1335: a symlink hit recovered from carried argv samples the matched token
   }
 });
 
-// ── Specialist role selection (#633 port) ─────────────────────────────────
-
-test("lane tables select roles from kind and flags", () => {
-  const security = selectFromArtifact({ pr_kind: "app_code", risk_flags: ["linked_security_issue"], changed_files_summary: ["a.py"] });
-  // app_code is the correctness lane's substantive catch-all.
-  assert.deepEqual(security.selectedRoles, ["correctness", "security"]);
-  const multiple = selectFromArtifact({ pr_kind: "dependency_upgrade", risk_flags: ["linked_priority_p1"], changed_files_summary: [] });
-  assert.deepEqual(multiple.selectedRoles, ["correctness", "tests"]);
-});
-
-test("digest-only with no flags selects zero roles via the documented gate", () => {
-  const selection = selectFromArtifact({ pr_kind: "renovate_digest_only", risk_flags: [], changed_files_summary: ["package-lock.json"] });
-  assert.deepEqual(selection.selectedRoles, []);
-  assert.deepEqual(selection.skippedRoles, SPECIALIST_ROLES_ORDER);
-  assert.match(selection.zeroSelectionReason, /digest-only lockfile change/);
-});
-
-test("image-digest-only with no flags selects zero roles via the documented gate", () => {
-  const selection = selectFromArtifact({ pr_kind: "image_digest_only", risk_flags: [], changed_files_summary: ["k8s/lemonade.yaml"] });
-  assert.deepEqual(selection.selectedRoles, []);
-  assert.deepEqual(selection.skippedRoles, SPECIALIST_ROLES_ORDER);
-  assert.match(selection.zeroSelectionReason, /image-digest-only change/);
-});
-
-test("docs/meta-only app_code PRs select zero roles; workflows keep correctness", () => {
-  const docs = selectFromArtifact({ pr_kind: "app_code", risk_flags: [], changed_files_summary: ["docs/a.md", ".github/dependabot.yml", "LICENSE"] });
-  assert.deepEqual(docs.selectedRoles, []);
-
-  const workflows = selectFromArtifact({ pr_kind: "app_code", risk_flags: [], changed_files_summary: [".github/workflows/ci.yaml"] });
-  assert.deepEqual(workflows.selectedRoles, ["correctness"]);
-});
-
-test("the docs/meta gate conservatively refuses to fire at the summary cap", () => {
-  const files = Array.from({ length: SUMMARY_FILE_CAP }, (_, i) => `docs/f${i}.md`);
-  const selection = selectFromArtifact({ pr_kind: "app_code", risk_flags: [], changed_files_summary: files });
-  assert.deepEqual(selection.selectedRoles, ["correctness"]);
-  // Unusable entries also keep the gate from firing.
-  const unusable = selectFromArtifact({ pr_kind: "app_code", risk_flags: [], changed_files_summary: ["docs/a.md", 42, "  "] });
-  assert.deepEqual(unusable.selectedRoles, ["correctness"]);
-});
-
-test("malformed, unknown-kind, no-lane, and uncertain classifications all fail conservative", () => {
-  for (const garbage of [null, undefined, "x", 42, {}, { pr_kind: "" }, { pr_kind: "   " }]) {
-    const selection = selectSpecialistRoles(classificationFromArtifact(garbage));
-    assert.deepEqual(selection.selectedRoles, SPECIALIST_ROLES_ORDER);
-    assert.equal(selection.classificationAvailable, false);
-  }
-  const unknown = selectFromArtifact({ pr_kind: "unknown", risk_flags: [], changed_files_summary: [] });
-  assert.equal(unknown.classificationAvailable, false);
-  assert.deepEqual(unknown.selectedRoles, SPECIALIST_ROLES_ORDER);
-
-  const noLane = selectFromArtifact({ pr_kind: "widget_refactor", risk_flags: [], changed_files_summary: ["src/w.ts"] });
-  assert.equal(noLane.classificationAvailable, true);
-  assert.deepEqual(noLane.selectedRoles, SPECIALIST_ROLES_ORDER);
-  // The fallback REPLACES the per-lane decisions.
-  assert.equal(noLane.decisions.length, 3);
-  assert.ok(noLane.decisions.every((d) => d.selected));
-
-  const uncertain = selectFromArtifact({
-    pr_kind: "app_code",
-    risk_flags: [],
-    changed_files_summary: ["docs/a.md"],
-    linked_metadata_uncertain: true,
-    linked_metadata_uncertainty: ["github linked issue o/r#1 fetch failed"],
-  });
-  assert.deepEqual(uncertain.selectedRoles, SPECIALIST_ROLES_ORDER);
-  assert.equal(uncertain.metadataUncertain, true);
-  // Uncertainty defeats the trivial gates: a docs-only PR with a failed
-  // lookup is NOT proven trivial.
-  assert.equal(uncertain.zeroSelectionReason, "");
-});
-
-// Deserialization boundary: artifact-shaped input → internal classification.
-function selectFromArtifact(raw: unknown) {
-  return selectSpecialistRoles(classificationFromArtifact(raw));
-}
-
-test("selection artifacts are byte-identical for identical input", () => {
-  const input = { pr_kind: "auth_changes", risk_flags: ["auth_changes"], changed_files_summary: ["src/auth.ts"] };
-  assert.deepEqual(selectFromArtifact(input), selectFromArtifact(input));
-});
-
-test("artifact serializers emit the v2 snake_case schema and round-trip", () => {
+test("the artifact serializer emits the v2 snake_case schema", () => {
   const classification = classifyPr({ prFiles: files("k8s/deployment.yaml"), linkedIssues: normalizeLinkedIssues([{ labels: [{ name: "priority/p0" }] }]) });
   const artifact = classificationToArtifact(classification);
   assert.deepEqual(
@@ -3076,20 +2987,6 @@ test("artifact serializers emit the v2 snake_case schema and round-trip", () => 
     assert.ok(["attention", "objective", "review-prompt"].includes(tag.row_class), JSON.stringify(tag));
     assert.ok(typeof tag.text === "string" && tag.text.length > 0);
   }
-  // The deserializer rebuilds an equivalent internal classification from the
-  // serialized artifact (camelCase round trip over the snake_case boundary).
-  const rebuilt = classificationFromArtifact(JSON.parse(JSON.stringify(artifact)));
-  assert.ok(rebuilt !== null);
-  assert.equal(rebuilt.prKind, classification.prKind);
-  assert.deepEqual(rebuilt.riskFlags, classification.riskFlags);
-  assert.deepEqual(rebuilt.mustCheck, classification.mustCheck);
-
-  const selection = selectSpecialistRoles(classification);
-  const selectionArtifact = selectionToArtifact(selection);
-  assert.deepEqual(
-    Object.keys(selectionArtifact),
-    ["version", "mode", "classification_available", "pr_kind", "risk_flags", "metadata_uncertain", "metadata_uncertainty_reasons", "selected_roles", "skipped_roles", "decisions", "zero_selection_reason"],
-  );
 });
 
 // ── #1834: first-party license metadata edits are not dependency upgrades ──
@@ -4578,9 +4475,6 @@ test("#1336: the home-ops #11591 fixture classifies as renovate_image_update, no
     "verify only image tags/digests changed; repository unchanged",
     ...IMAGE_EVIDENCE_CHECKS,
   ]);
-  const selection = selectSpecialistRoles(result);
-  assert.deepEqual(selection.selectedRoles, []);
-  assert.match(selection.zeroSelectionReason, /benign Renovate image tag\/digest refresh/);
 });
 
 test("#1336: authorship comes from forge metadata alone; branch alone suffices", () => {
@@ -4640,10 +4534,6 @@ test("#1336: a registry/repository change is provenance change, not the kind", (
   // The bounded risk rule still sees the provenance fact.
   assert.deepEqual(result.riskFlags, ["dependency_security_sensitive"]);
   assert.deepEqual(result.riskFlagsWithFiles["dependency_security_sensitive"], ["docker-compose.yml"]);
-  const selection = selectSpecialistRoles(result);
-  // app_code (the fall-through kind for a provenance change in a plain
-  // manifest) keeps its correctness lane; the flag adds security on top.
-  assert.deepEqual(selection.selectedRoles, ["correctness", "security"]);
 });
 
 test("#1336: a mixed diff is not renovate_image_update", () => {
@@ -4682,9 +4572,6 @@ test("#1336: Renovate chart/appVersion bumps classify renovate_chart_update", ()
   });
   assert.equal(result.prKind, "renovate_chart_update");
   assert.deepEqual(result.riskFlags, []);
-  const selection = selectSpecialistRoles(result);
-  assert.deepEqual(selection.selectedRoles, []);
-  assert.match(selection.zeroSelectionReason, /benign Renovate chart\/appVersion refresh/);
 });
 
 test("#1336: appVersion bumps in Chart.yaml classify renovate_chart_update", () => {
@@ -4721,8 +4608,6 @@ test("#1336: sensitive-component image updates fire the bounded risk flag", () =
   assert.equal(result.prKind, "renovate_image_update");
   assert.deepEqual(result.riskFlags, ["dependency_security_sensitive"]);
   assert.deepEqual(result.riskFlagsWithFiles["dependency_security_sensitive"], ["apps/auth/authelia/deployment.yaml"]);
-  const selection = selectSpecialistRoles(result);
-  assert.deepEqual(selection.selectedRoles, ["security"]);
   assert.ok(result.mustCheck.includes("verify the update provenance and any referenced security advisory"));
   // The component name can live in the IMAGE REPOSITORY alone — a
   // non-sensitive filename must still attribute from the scanned reference.
@@ -4907,9 +4792,6 @@ test("#1336: a chart refresh changes the version VALUE only — formatting along
       prAuthor: "renovate[bot]",
     });
     assert.notEqual(result.prKind, "renovate_chart_update", diffText);
-    // The kind is gone, so the benign zero-selection gate is gone with it.
-    const selection = selectSpecialistRoles(result);
-    assert.ok(selection.selectedRoles.length > 0, diffText);
   }
   // The same shape with only the value changed still classifies.
   const pure = classifyPr({
@@ -5228,12 +5110,6 @@ test("#1379: Dependabot-style automation gets the same vendor-agnostic kinds and
   for (const check of DEPENDENCY_EVIDENCE_CHECKS) {
     assert.ok(dependabotAction.mustCheck.includes(check), check);
   }
-  // The specialist zero-selection gates stay Renovate-only: non-Renovate
-  // automation is a real dependency-update review shape, not a benign
-  // digest refresh, so specialists are not suppressed for it.
-  const selection = selectSpecialistRoles(dependabotImage);
-  assert.deepEqual(selection.selectedRoles, ["correctness"]);
-  assert.equal(selection.zeroSelectionReason, "");
 });
 
 test("#1379: a workflow diff with any other changed line does not fire action_update", () => {
@@ -5318,16 +5194,13 @@ test("#1379: evidence-incomplete diffs fail closed for the new kinds", () => {
   assert.notEqual(platformShort.prKind, "platform_version_update");
 });
 
-test("#1379: the new kinds route and keep specialist scrutiny (zero-selection gates stay Renovate-only)", () => {
+test("#1379: the new kinds emit route signals", () => {
   const image = classifyPr({
     prFiles: [digestFile("apps/app.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
     diffText: `- image: ghcr.io/o/app:${TAG_OLD}\n+ image: ghcr.io/o/app:${TAG_NEW}\n`,
   });
   assert.ok(image.routeSignals.includes("image_update"));
-  const selection = selectSpecialistRoles(image);
-  assert.deepEqual(selection.selectedRoles, ["correctness"]);
-  assert.equal(selection.zeroSelectionReason, "");
 
   const chart = classifyPr({
     prFiles: [digestFile("apps/chart/helmrelease.yaml", 1, 1)],
@@ -5335,7 +5208,6 @@ test("#1379: the new kinds route and keep specialist scrutiny (zero-selection ga
     diffText: "- version: 1.2.3\n+ version: 1.2.4\n",
   });
   assert.ok(chart.routeSignals.includes("chart_update"));
-  assert.deepEqual(selectSpecialistRoles(chart).selectedRoles, ["correctness"]);
 
   const platform = classifyPr({
     prFiles: [digestFile("apps/node/cluster.yaml", 1, 1)],
@@ -5349,7 +5221,6 @@ test("#1379: the new kinds route and keep specialist scrutiny (zero-selection ga
       "+kubernetesVersion: v1.2.1\n",
   });
   assert.ok(platform.routeSignals.includes("platform_version_update"));
-  assert.deepEqual(selectSpecialistRoles(platform).selectedRoles, ["correctness"]);
 
   const action = classifyPr({
     prFiles: [digestFile(".github/workflows/ci.yaml", 1, 1)],
@@ -5357,18 +5228,7 @@ test("#1379: the new kinds route and keep specialist scrutiny (zero-selection ga
     diffText: "-        uses: actions/checkout@v3\n+        uses: actions/checkout@v4\n",
   });
   assert.ok(action.routeSignals.includes("action_update"));
-  assert.deepEqual(selectSpecialistRoles(action).selectedRoles, ["correctness"]);
 
-  // The Renovate benign zero-selection gates are unchanged.
-  const renovate = classifyPr({
-    prFiles: [digestFile("apps/app.yaml", 1, 1)],
-    authoritativeChangedFiles: 1,
-    diffText: `- image: ghcr.io/o/app:${TAG_OLD}\n+ image: ghcr.io/o/app:${TAG_NEW}\n`,
-    prAuthor: "renovate[bot]",
-  });
-  const renovateSelection = selectSpecialistRoles(renovate);
-  assert.deepEqual(renovateSelection.selectedRoles, []);
-  assert.match(renovateSelection.zeroSelectionReason, /benign Renovate image tag\/digest refresh/);
 });
 
 // ── #1657 (review round 3): the trusted dependency update identity scope ──

@@ -97,8 +97,6 @@ test("#1678 corpus: a twice-invalid serialization cannot drive verdict/findings/
     assert.match(diagnostic, /"discarded": true/);
     assert.match(diagnostic, /verdict_contract_incomplete/);
     assert.ok(!diagnostic.includes("AUTOMATED-AUTHORITY-LEAK"), "the diagnostic carries no model prose");
-    // No escalation: the contract-failed lane never authored a primary artifact.
-    assert.equal(existsSync(join(runDir, "ai-request.smart.json")), false, "a contract-failed lane cannot escalate to smart");
     // The run settles deterministically non-approving on the fixed notice —
     // never the rejected prose.
     assert.notEqual(result.outputs.verdict, "approve", "the rejected serialization cannot approve");
@@ -349,10 +347,10 @@ test("#1678 corpus: a prompt-only lane sends no schema but the request still car
   }
 });
 
-// --- 5. the exact-N schema is lane-independent (fallback/smart ride it too)
+// --- 5. the exact-N schema is lane-independent (fallback rides it too)
 
 /*
- * Primary, fallback and smart corpus calls ALL build their wire request
+ * Primary and fallback corpus calls ALL build their wire request
  * through the ONE `callModelTier` → `buildModelRequest` path — the tier only
  * selects the resolved profile. Pinning the shared construction with a
  * fallback-shaped profile therefore deterministically covers every corpus
@@ -423,7 +421,7 @@ test("#1678 corpus: a recovery-tier json_schema request carries the run-specific
 test("#1678 corpus: a recovery-tier json_schema request pins output_config.format (Anthropic arm)", async () => {
   const payload = await captureTierPayload(laneProfile({
     apiFormat: "anthropic",
-    label: "smart",
+    label: "primary",
     anthropicStructuredOutputSupported: true,
   }), "approve");
   const outputConfig = payload.output_config as { format: { type: string; schema: { properties: Record<string, any> } } };

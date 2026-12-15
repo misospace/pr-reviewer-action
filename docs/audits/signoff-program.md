@@ -349,3 +349,12 @@ The configuration session removed all 42 contract knobs (9 specialist, 14 smart-
 Coordinator compile at 17:40: 4 errors, all syntax errors in three test files the deletion session was editing at that minute (`model-identity`, `request`, `tools-loop`). Gone from the tree: `src/specialists`, `src/confidence`, `src/claims`, `src/risk`, `src/derived`, `src/partition`, `src/tools/harness.ts`. The engine session is still finishing its test cuts and owes `signoff-legacy-deletion.md`.
 
 A docs package (prose aligned with the removal, AGENTS.md authority and code-map lines, final-disposition compatibility rule, a short `docs/signoff.md` with the migration and operator notes) launched on the freed session. Next coordinator steps when the deletion session reports: compile, regenerate generated assets and `docs/inputs.md`, one full-suite run with a per-test timeout, then real commits and push.
+
+### 19:50
+
+Clock note: real time is 19:50; the "17:45" heading above was the real time of that entry.
+
+- The docs session timed out waiting for response headers before editing anything (README, AGENTS.md and SECURITY.md unchanged, no docs/signoff.md). Strata showed two running and one waiting, so its request may still be in flight. Not relaunched: both Qwen4-35B sessions count as outstanding. Relaunch on a fresh session with the same brief when a slot is confirmed free.
+- The deletion session made no file edit after 17:53 and left three test files half cut: `tests-v3/tools-loop.test.ts` (mangled import at line 25), `tests-v3/request.test.ts` (stray `});` at line 616), `tests-v3/model-identity.test.ts` (unterminated construct before line 40). Coordinator compiles at 17:40 and 19:46 show exactly these four errors and nothing else, so the production tree typechecks. It was told to finish those three, write its deletion report from what it knows, and stop.
+
+Blocked on those three files: regeneration of generated assets, the full-suite run, and split commits. If the session does not return, the next coordinator repairs the three files directly (mechanical) and proceeds.

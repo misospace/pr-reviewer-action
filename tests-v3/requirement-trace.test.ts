@@ -667,7 +667,7 @@ test("#957: the #956 linked-issue change does not scope unrelated AGENTS standar
  * metadata, not an inferred lexical signal. */
 const OWNERSHIP = [
   { match: ["fork", "privilege", "separation"], owners: [".github/workflows/ai-pr-review-fork.yaml", "scripts/fork_review_gate.py"] },
-  { match: ["untrusted", "content", "data"], owners: ["src/context/fence.ts", "src/context/pr-thread.ts", "src/context/review-threads.ts", "src/specialists/render.ts", "src/claims/render.ts", "src/requirements/ledger.ts", "src/publish/publish.ts"] },
+  { match: ["untrusted", "content", "data"], owners: ["src/context/fence.ts", "src/context/pr-thread.ts", "src/context/review-threads.ts", "src/context/syntax/render.ts", "src/publish/markers.ts", "src/requirements/ledger.ts", "src/publish/publish.ts"] },
   { match: ["model", "api", "credentials"], owners: ["src/transport/http.ts", "src/transport/sse.ts", "src/transport/transport.ts"] },
 ];
 
@@ -687,7 +687,7 @@ test("#958: a declared owner path scopes its requirement in; unrelated paths do 
   assert.deepEqual(scope([".github/workflows/ai-pr-review-fork.yaml"]), ["req-fork"]);
   assert.deepEqual(scope(["scripts/fork_review_gate.py"]), ["req-fork"]);
   // The untrusted-content boundary's fence renderers own it.
-  assert.deepEqual(scope(["src/specialists/render.ts"]), ["req-untrusted"]);
+  assert.deepEqual(scope(["src/context/syntax/render.ts"]), ["req-untrusted"]);
   // An unrelated workflow is not an owner.
   assert.deepEqual(scope([".github/workflows/foo.yaml"]), []);
   // A path that merely contains `model` is not an owner of the credential
@@ -716,7 +716,7 @@ test("#958: parseRequirementOwners accepts a valid map and drops invalid owner g
     "      - scripts/fork_review_gate.py",
     "  untrusted-content-is-data:",
     "    owners:",
-    "      - src/specialists/render.ts",
+    "      - src/context/syntax/render.ts",
     "      - src/**",
     "      - /etc/passwd",
     "      - ../escape.ts",
@@ -727,7 +727,7 @@ test("#958: parseRequirementOwners accepts a valid map and drops invalid owner g
   if ("malformed" in parsed) return;
   assert.deepEqual(parsed.rules, [
     { match: ["fork", "privilege", "separation"], owners: [".github/workflows/ai-pr-review-fork.yaml", "scripts/fork_review_gate.py"] },
-    { match: ["untrusted", "content", "data"], owners: ["src/specialists/render.ts"] },
+    { match: ["untrusted", "content", "data"], owners: ["src/context/syntax/render.ts"] },
   ]);
   assert.ok(parsed.warnings.length >= 4, JSON.stringify(parsed.warnings));
 });

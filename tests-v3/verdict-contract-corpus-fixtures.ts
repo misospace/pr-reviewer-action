@@ -19,8 +19,6 @@ export function baseVerdict(overrides: Record<string, unknown> = {}): Record<str
   return {
     verdict: "approve",
     review_markdown: "Looks fine.\n",
-    smart_review_requested: false,
-    smart_review_reason: null,
     findings: [],
     requirement_coverage: null,
     required_check_dispositions: [],

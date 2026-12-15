@@ -9,7 +9,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyPr, classificationToArtifact } from "../src/classification/classify.js";
-import { classificationFromArtifact, selectSpecialistRoles } from "../src/classification/role-selection.js";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../src/context/index.js";
 import { buildLinkedIssueContext } from "../src/context/linked-issue-context.js";
 import { resolveReviewRoute } from "../src/routing/tiers.js";
@@ -27,10 +26,9 @@ const noLinear = { apiKey: "", prefixes: "", timeoutSec: "20", enableForForks: "
 // v2 subject: tests/test_linked_issue_classification.sh. The linked-issue
 // context pipeline must enrich the canonical linked-issues.json with fetched
 // GitHub labels so classify.ts (which reads that value) emits the linked
-// risk flags and deep_review=auto role selection sees them — never a
-// helper-only echo of the right answer.
+// risk flags — never a helper-only echo of the right answer.
 
-test("github-label-routing: fetched labels reach linked-issues, risk flags and role selection", async () => {
+test("github-label-routing: fetched labels reach linked-issues and risk flags", async () => {
   const issues: Record<string, unknown> = {
     "12": { number: 12, labels: [{ name: "security" }] },
     "13": { number: 13, labels: [{ name: "priority/p0" }] },
@@ -54,18 +52,7 @@ test("github-label-routing: fetched labels reach linked-issues, risk flags and r
   assert.ok(classification.riskFlags.includes("linked_security_issue"));
   assert.ok(classification.riskFlags.includes("linked_priority_p0"));
 
-  const selection = selectSpecialistRoles(classification);
-  assert.deepEqual(selection.selectedRoles, ["correctness", "security"]);
-
-  const artifact = JSON.parse(JSON.stringify(classificationToArtifact(classification))) as Record<string, unknown>;
-  const rebuilt = classificationFromArtifact(artifact);
-  assert.ok(rebuilt !== null);
-  assert.deepEqual(rebuilt.riskFlags, classification.riskFlags);
-  assert.deepEqual(rebuilt.routeSignals, classification.routeSignals);
-  assert.deepEqual(selectSpecialistRoles(rebuilt).selectedRoles, ["correctness", "security"]);
-
-  // Linked metadata changes classification and specialist selection, never
-  // the primary-first model route.
+  // Linked metadata changes classification, never the primary-first model route.
   assert.deepEqual(resolveReviewRoute({ routingMode: "auto" }), {
     route: "primary",
     reason: "primary-first: the primary reviews first; smart is reviewer-requested only (#721)",
@@ -74,10 +61,9 @@ test("github-label-routing: fetched labels reach linked-issues, risk flags and r
   const bareClassification = classifyPr({ prFiles: [], linkedIssues: bare });
   assert.ok(!bareClassification.riskFlags.includes("linked_security_issue"));
   assert.ok(!bareClassification.riskFlags.includes("linked_priority_p0"));
-  assert.deepEqual(selectSpecialistRoles(bareClassification).selectedRoles, ["correctness"]);
 });
 
-test("github-label-routing: a failed GitHub fetch is fail-soft data but fails selection toward scrutiny", async () => {
+test("github-label-routing: a failed GitHub fetch is fail-soft data but marks the classification uncertain", async () => {
   const linked = await buildLinkedIssueContext({
     pr: { body: "Fixes #12" },
     repo: "o/r",
@@ -99,12 +85,9 @@ test("github-label-routing: a failed GitHub fetch is fail-soft data but fails se
   });
   assert.equal(classification.linkedMetadataUncertain, true);
   assert.deepEqual(classification.linkedMetadataUncertainty, ["github linked issue #12 fetch failed"]);
-  // A fresh review on a docs-only PR with a failed fetch runs ALL roles,
-  // never zero: uncertainty defeats the trivial-path gate.
-  assert.deepEqual(selectSpecialistRoles(classification).selectedRoles, ["correctness", "security", "tests"]);
 });
 
-test("github-label-routing: a failed Linear identifier lookup also forces all roles, never zero", async () => {
+test("github-label-routing: a failed Linear identifier lookup marks the classification uncertain", async () => {
   const linear503: typeof noLinear & { fetchImpl: (input: string | URL, init?: RequestInit) => Promise<Response> } = {
     apiKey: "lin-key",
     prefixes: "OPS",
@@ -132,10 +115,9 @@ test("github-label-routing: a failed Linear identifier lookup also forces all ro
     },
   });
   assert.equal(classification.linkedMetadataUncertain, true);
-  assert.deepEqual(selectSpecialistRoles(classification).selectedRoles, ["correctness", "security", "tests"]);
 });
 
-test("github-label-routing: fork-gated Linear is known-disabled, not uncertainty, so the trivial gate can still fire", async () => {
+test("github-label-routing: fork-gated Linear is known-disabled, not uncertainty", async () => {
   const linked = await buildLinkedIssueContext({
     pr: { title: "OPS-42", body: "Resolves #14" },
     repo: "o/r",
@@ -157,9 +139,6 @@ test("github-label-routing: fork-gated Linear is known-disabled, not uncertainty
     },
   });
   assert.equal(classification.linkedMetadataUncertain, false);
-  // A docs-only PR with every fetch healthy (Linear included, even though
-  // gated) still selects zero roles.
-  assert.deepEqual(selectSpecialistRoles(classification).selectedRoles, []);
 });
 
 test("github-label-routing: Linear merging composes with the GitHub-enriched labels in the same canonical value", async () => {
@@ -521,13 +500,10 @@ test("corpus-evidence-and-broken-arrow: missing CI evidence is not proof of fail
 // v2 subject: tests/test_issue_749_path_classification.py, which pinned the
 // PR #748 false-positive class against classify_from_files' on-disk
 // classification.json. tests-v3/classification.test.ts already carries the
-// full #749 signal-model suite (in-memory classifyPr) — this group instead
-// covers the two things that suite does not: the persisted-artifact round
-// trip (the disk artifact must carry the identical verdict as the in-memory
-// result) and the downstream role-selection wiring the dataflow gate exists
-// to protect.
+// covers the persisted-artifact serializer dataflow that suite does not:
+// the disk artifact must carry the identical verdict as the in-memory result.
 
-test("path-classification-untrusted-surface: trusted repo-root scaffolding never reaches the persisted artifact or role selection", () => {
+test("path-classification-untrusted-surface: trusted repo-root scaffolding never reaches the persisted artifact", () => {
   const prFiles = [
     canonicalChangedFile({ filename: "scripts/fork_review_gate.py" }),
     canonicalChangedFile({ filename: "tests/test_fork_review_gate.py" }),
@@ -549,15 +525,9 @@ test("path-classification-untrusted-surface: trusted repo-root scaffolding never
   const artifact = JSON.parse(JSON.stringify(classificationToArtifact(result))) as Record<string, unknown>;
   assert.equal(artifact.pr_kind, result.prKind);
   assert.deepEqual(artifact.path_handling_provenance, result.pathHandlingProvenance);
-  const rebuilt = classificationFromArtifact(artifact);
-  assert.ok(rebuilt !== null);
-  assert.equal(rebuilt.prKind, result.prKind);
-  // The zero-selection gate is not defeated by an untouched, non-code diff.
-  const docsOnly = classifyPr({ prFiles: [canonicalChangedFile({ filename: "docs/guide.md" })], linkedIssues: [] });
-  assert.deepEqual(selectSpecialistRoles(docsOnly).selectedRoles, []);
 });
 
-test("path-classification-untrusted-surface: genuine attacker-controlled path flow still fires the artifact and the security lane", () => {
+test("path-classification-untrusted-surface: genuine attacker-controlled path flow still fires the path-handling artifact", () => {
   const result = classifyPr({
     prFiles: [canonicalChangedFile({ filename: "src/upload.py" })],
     diffText: "+dest = os.path.join(UPLOAD_DIR, request.args['name'])\n",
@@ -571,13 +541,9 @@ test("path-classification-untrusted-surface: genuine attacker-controlled path fl
 
   const artifact = JSON.parse(JSON.stringify(classificationToArtifact(result))) as Record<string, unknown>;
   assert.equal(artifact.pr_kind, "path_handling_changes");
-  const rebuilt = classificationFromArtifact(artifact);
-  assert.ok(rebuilt !== null);
-  assert.deepEqual(selectSpecialistRoles(rebuilt).selectedRoles, selectSpecialistRoles(result).selectedRoles);
-  assert.ok(selectSpecialistRoles(result).selectedRoles.includes("security"));
 });
 
-test("path-classification-untrusted-surface: #871 a content-only file_serving/path_handling match on a substantial new module does not skip correctness", () => {
+test("path-classification-untrusted-surface: #871 a content-only file_serving/path_handling match on a substantial new module does not fire the weak path kinds", () => {
   // Reproduces #854's shape: a new network client (src/platform/*.ts, no
   // filesystem access) whose content mentions URL paths/URIs — content-only
   // FILE_SERVING_PATTERNS and path_reference_identifier (`.pathname`)
@@ -620,10 +586,4 @@ test("path-classification-untrusted-surface: #871 a content-only file_serving/pa
   assert.ok(!result.riskFlags.includes("path_handling_changes"));
   assert.equal(result.pathHandlingProvenance.fired, false);
   assert.equal(result.prKind, "app_code");
-
-  // The correctness specialist is not skipped on a substantial PR just
-  // because a weak content-only signal happened to pick a non-correctness
-  // pr_kind.
-  const selection = selectSpecialistRoles(result);
-  assert.ok(selection.selectedRoles.includes("correctness"));
 });
