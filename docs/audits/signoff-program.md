@@ -409,3 +409,7 @@ This is the expected full-suite fallout phase; it is deferred cost of workers no
 The 131 fallout errors are repaired (net 53 added, 1,630 removed across 12 files). Gated validation stopped at typecheck again, now with exactly five errors, all in one file: `scripts/confidence_bridge.ts`, the bridge for the confidence calibration tooling (it imports the deleted confidence modules). Everything under `src/` and `tests-v3/` typechecks for the first time. The bridge, its Python module, test and eval report are being deleted with the deletion session; the matching passages in docs/evals.md and the code map go to the docs session. One worker ran the typecheck itself once mid-package against the constraint; the constraint was restated.
 
 After that deletion the chain should reach the test stage for the first time on the new architecture.
+
+### Confidence scorer family fully removed
+
+Deleted with the calibration bridge: `evals/confidence-calibration/` (22 files), `evals/confidence-canary/`, the canary and dogfood reports under `evals/reports/`, `scripts/confidence_dogfood_evidence.py` and its test. No executable surface referenced them. Kept: judge calibration tooling, adjudication confidence in the eval harness, and the dogfood review workflow family. Note for the docs session: `docs/evals.md` currently says the calibration fixtures "remain as historical research data"; that sentence is now false and must go.

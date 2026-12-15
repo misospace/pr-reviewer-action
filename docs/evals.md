@@ -1229,51 +1229,34 @@ still replayed live through the forge, and merged PRs were not refused.
   need repeated runs to measure. Deterministic context changes can be checked
   with `--context-only` instead.
 
-## Confidence-scorer calibration pilot (#1074)
+## Confidence-scorer calibration pilot (#1074) — removed
 
-Bounded, offline-first pilot measuring how the production confidence scorer
-(`src/confidence/`) ranks real review outcomes. It never reimplements the
-scorer: a Node bridge (`scripts/confidence_bridge.ts` + `.mjs`) bundles the
-production prompt builder, tolerant parser, and deterministic ceilings, and
-`scripts/confidence_calibration.py` (`plan`/`review`/`score`/`report`)
-drives it — mock answers offline, or exactly one live HTTP call per row
-(no retries) against two conditions: `same-model` (anchoring/variance
-control, NOT independent evidence) and `heterogeneous` (operator must
-configure a distinct model family; unverifiable by the driver). The plan is
-predeclared and blinded (`evals/confidence-calibration/sample-plan.json`,
-rubric `confidence-rubric-v1`), with hard ceilings: 16 primary reviews,
-48 scorer calls, 60k completion tokens, 6h review-phase / 2h score-phase
-wall time, no temperature field on the wire (matching the production scorer
-request), retries none. The owning report lives in
-`evals/reports/confidence-calibration/README.md`; the hard invariant —
-unscored/disabled/missing-evidence rows never enter green or clean-pass
-denominators — is enforced in code and test.
+Signoff removed the production confidence scorer (`src/confidence/`). The
+calibration tooling that measured it is deleted from the tree as well:
+`scripts/confidence_bridge.ts` and `.mjs`, `scripts/confidence_calibration.py`,
+its test, and the report directory `evals/reports/confidence-calibration/`.
+The pilot cannot be re-run. The plan and fixtures under
+`evals/confidence-calibration/` remain as historical research data.
 
-Offline validation (mock backend, synthetic fixtures, no network; copy the
-fixtures to scratch first — `score` writes `audit/` beside the run dirs):
+Historical note. The pilot was a bounded, offline-first measurement of how the
+production confidence scorer ranked real review outcomes. A Node bridge
+bundled the production prompt builder, the tolerant parser, and the
+deterministic ceilings, and a Python driver (`plan`/`review`/`score`/`report`)
+ran mock answers offline or exactly one live HTTP call per row against a
+`same-model` condition (an anchoring/variance control, never independent
+evidence) and a `heterogeneous` condition (operator-configured distinct model
+families). Plans were predeclared and blinded, with hard ceilings: 16 primary
+reviews, 48 scorer calls, 60k completion tokens. Unscored, disabled, or
+missing-evidence rows never entered a green or clean-pass denominator.
 
-```bash
-cp -r evals/confidence-calibration/fixtures/primary /tmp/pilot-primary
-python scripts/confidence_calibration.py plan --plan evals/confidence-calibration/sample-plan.json
-python scripts/confidence_calibration.py score --plan evals/confidence-calibration/sample-plan.json \
-  --runs-dir /tmp/pilot-primary --out /tmp/pilot-results.json \
-  --condition mock --allow-missing-corpus-entry
-python scripts/confidence_calibration.py report --results /tmp/pilot-results.json
-```
-
-Live run (operator sets `CONFIDENCE_PILOT_SAME_*` /
-`CONFIDENCE_PILOT_HETERO_*` env vars first; values never printed):
-`review --plan ... --work-dir <dir>` then `score ... --condition same-model`
-then `score ... --condition heterogeneous --merge` (one live condition per
-sweep fits the 48-call ceiling with repeats) then `report`. Quality metrics
-render per condition, never pooled. Full runbook and the current dated
-result table: `evals/reports/confidence-calibration/README.md`.
-
-## Merge-safety verifier production-shape canary (#1370)
+## Merge-safety verifier production-shape canary (#1370) — historical
 
 One-shot acceptance check (2026-11-01) that the REPAIRED verifier (#1368
 budgets/reasoning controls, #1369 independent verifier semantics) works
-through its actual production request path before advisory dogfood. The
+through its actual production request path before advisory dogfood. The canary
+cannot be re-run: Signoff removed the verifier, and the driver's `canary`
+subcommand is deleted with the calibration tooling. The record below is
+retained as history. The
 driver's `canary` subcommand reuses RETAINED primary artifacts (no primary
 re-runs), resolves the declared `ai-confidence-*` config through the
 production profile resolver, and dispatches `runConfidenceScorer` via the
@@ -1286,10 +1269,12 @@ no gate-calibration claim, #1075 stays blocked). Plan, results, and the
 owning report: `evals/confidence-canary/plan.json`,
 `evals/reports/confidence-canary/README.md`.
 
-## Verifier advisory dogfood evidence (#1452)
+## Verifier advisory dogfood evidence (#1452) — historical
 
 Ordinary live dogfood telemetry for the merge-safety verifier, collected from
 the repository's own published reviews and adjudicated per #1452's classes.
+The verifier was removed by Signoff, so this collection has no live subject
+anymore; the report and evidence file below are retained as research data.
 Owning report and the bounded per-run evidence file:
 `evals/reports/confidence-dogfood/README.md`,
 `evals/reports/confidence-dogfood/evidence-2026-11-03.json`. Headline
@@ -1298,30 +1283,28 @@ unscored (99.76%; only 2 published causes, both `http_403`), 0 live catches,
 0 false challenges, no usable result on any adjudicated known-miss PR.
 Recommendation recorded 2026-11-03: **remain advisory — do not proceed to
 gate design (#1075 stays blocked); do not remove from the critical path**,
-with re-evaluation conditions in the owning report. Ongoing per-run
-collection is `scripts/confidence_dogfood_evidence.py` (PR #1454).
+with re-evaluation conditions in the owning report. The per-run collection
+script was `scripts/confidence_dogfood_evidence.py` (PR #1454); it now has no
+live verifier to collect for.
 
-## Confidence verifier status after trusted-approval simplification (#1447)
+## Confidence verifier status after trusted-approval simplification (#1447) — historical
 
-The confidence verifier remains available as an optional public feature for
-operators who want advisory second-model telemetry. It is **not** part of
-trusted-approval authority and is no longer enabled by this repository's
-dogfood workflow.
+Signoff removed the confidence lane. The merge-safety verifier is no longer an
+optional public feature, and no current review or dogfood path calls a
+confidence model or supplies `ai-confidence-*` inputs. A native APPROVE is
+certified entirely by the authoritative review plus the deterministic
+completion/coverage guardrails at the publication boundary. The section's
+pre-Signoff notes (requirement trace enabled in PRA dogfood, a bounded
+serialization correction that may still run, the claim-falsification pre-pass
+not enabled) describe the old runtime: Signoff removed the trace and claim
+machinery with it. Historical confidence reports remain retained as research
+evidence. No new manual canary, operator smoke test, or incremental confidence
+dataset is required for the trusted-approval contract.
 
-PRA dogfood therefore supplies no `ai-confidence-*` inputs and makes no
-confidence model call. A native APPROVE is certified entirely by the
-authoritative review plus deterministic completion/coverage guardrails at the
-publication boundary. Historical confidence reports below remain retained as
-research evidence; no new manual canary, operator smoke test, or incremental
-confidence dataset is required for the trusted-approval contract.
+## Verifier dogfood evidence collector (#1452) — historical tooling
 
-Requirement trace remains **enabled** in PRA dogfood. The former trace-only
-repair continuation was removed by #1658; a separate bounded correction for
-invalid requirement-decision serialization may still run. The experimental
-claim-falsification pre-pass is not enabled in dogfood; the core reviewer
-still investigates relevant claims without that additional extraction call.
-
-## Verifier dogfood evidence collector (#1452)
+Signoff removed the merge-safety verifier this collector reads from, so new
+collection has no live subject. The script survives for historical records.
 
 `scripts/confidence_dogfood_evidence.py` assembles what the merge-safety
 verifier (#1369) actually PUBLISHED for one or more dogfood pull requests into
