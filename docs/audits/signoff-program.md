@@ -573,3 +573,17 @@ CI: hosted runner concurrency rises from 20 to 60 with GitHub Team, so do not de
 The stopped Python session left two complete edits (tests/test_agents_md_budget.py and tests/test_dogfood_workflow.py) uncommitted; their fate follows the retirement audit. Its committed harness change in c5e59809 (a fixture materializer creating real base and head commits, removal of retired knobs from the child env) may be worth porting if the harness capability survives.
 
 Residue removal launched on the freed Qwen4-35B session: the unreachable modules, dead exports and settlement chain, unconsumed pre-loop stages, stale env reads and allowlist carriers, stale prompt fragments, the insecure temporary file at `src/acquisition/mirror.ts:70`, the unused imports behind the code-scanning notes, and leftover names. It reports test files it affects for the lifecycle session. Slots: Qwen4-35B two of two (lifecycle and inventory; residue removal), QFN one of one (Python retirement audit).
+
+### Python retirement audit result
+
+`docs/audits/python-retirement.md` (370 lines). Python is tooling and tests only: 9 modules under pr_reviewer/ (4,417 lines), 13 scripts (10,256), 30 tests (28,994), plus the requirements files, two mise tasks and the yamllint config; the shipped action never imports Python.
+
+Decisions per capability:
+- PORT (genuinely necessary, no TypeScript equivalent): the fork review gate (fork authorization) as a `node dist/index.js fork-gate` command; the forge CLI over `src/platform`; the deterministic offline semantic gate as `tests-v3/semantic-eval.test.ts` (merge-blocking evaluation integrity).
+- CONSOLIDATE: forge and metadata helpers into `src/platform` and `src/metadata`; credential primitives into the transport and redaction modules; the generated-asset guard into a small Node script; the workflow structural tests (dogfood, fork, AGENTS.md budget, docs lint) into node:test files; yamllint's duplicate-key check into the existing YAML parser check.
+- DELETE: the live eval-harness family and its workflow, the semantic-judge family (retired verdict shapes, never in CI), the harvest and metrics tools (no CI entry point), the retired semantic vocabulary, the differential port tests.
+- Operator calls, default DELETE unless the operator objects (recoverable from history): the live sweep, harvest mining, and the #1602 metrics tool.
+
+Guard rule: the audit names the surviving TypeScript test for every fork-authorization, credential and evaluation-integrity guard, and marks four that must be written first (fork review gate and workflow, transport credentials, semantic eval, organic regressions). One structural consequence: the fork gate runs today before any `dist/` build, so the port needs a build before that gate in the fork workflow.
+
+Removal follows the audit's nine steps, test first, each leaving the repository consistent, ending with no `.py`, no requirements files, no pytest, no Python job and no interpreter setup. Implementation is queued for Qwen4-35B in this order: (1) write the four guard tests and the semantic gate in TypeScript, (2) port the fork gate and forge CLI, (3) move the workflow and docs structural tests, (4) delete Python and its CI steps, (5) reassess CI topology and performance.
