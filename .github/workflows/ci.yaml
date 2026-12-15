@@ -5,6 +5,16 @@ on:
   push:
     branches: ["main"]
 
+# Superseded pull-request SHAs stop holding runners: only PR runs cancel
+# each other, and pushes to main never cancel (a cancelled main run leaves
+# the tree unvalidated and nothing re-runs it). The aggregate `validate`
+# gate is unaffected by cancellation: it runs with always() and compares
+# every dependency result to the literal `success`, so a cancelled run
+# simply reports no success for its SHA (fail closed).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -23,6 +33,7 @@ jobs:
       - validate-runtime-floor
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Require every validation job to pass
         # Each dependency is checked by name: a skipped, cancelled, or
@@ -49,6 +60,8 @@ jobs:
 
   validate-typescript:
     runs-on: ubuntu-latest
+    # Measured uncontended: 136-159 s (suite 127 s + Postgres init + builds).
+    timeout-minutes: 15
     # Disposable PostgreSQL for the #736 control-plane conformance battery
     # (tests-v3/state-postgres.test.ts): its transaction/CAS/race semantics
     # are only exercised against a real server, so CI provides one instead
@@ -89,6 +102,8 @@ jobs:
 
   validate-python:
     runs-on: ubuntu-latest
+    # Measured uncontended: 190-202 s (pytest 179 s dominates).
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,13 +162,17 @@ jobs:
       - name: Run Python tests (auto-discover)
         run: |
           COV_FAIL_UNDER=80
-          pytest tests/ -v --tb=short \
+          # Measured 179 s; the bound fails a wedged battery instead of
+          # wedging the runner (audit Phase 1).
+          timeout --preserve-status 600 pytest tests/ -v --tb=short \
             --cov=pr_reviewer --cov=scripts \
             --cov-report=term-missing:skip-covered \
             --cov-fail-under="$COV_FAIL_UNDER"
 
   validate-static:
     runs-on: ubuntu-latest
+    # Measured uncontended: 50 s.
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,6 +240,9 @@ jobs:
 
   validate-bash:
     runs-on: ubuntu-latest
+    # Measured uncontended: 72 s (suites total 61 s); each suite is also
+    # bounded individually by the timeout wrapper below.
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,7 +270,9 @@ jobs:
           failed=0
           for t in tests/test_*.sh; do
             echo "::group::$t"
-            if ! bash "$t"; then
+            # Per-suite bound so one wedged suite fails fast instead of
+            # holding the runner (audit Phase 1; suites measure 61 s total).
+            if ! timeout 120 bash "$t"; then
               echo "::error::$t failed"
               failed=1
             fi
@@ -264,6 +288,9 @@ jobs:
   # on Node 24.
   validate-runtime-floor:
     runs-on: ubuntu-latest
+    # Measured uncontended: 128 s (same suite as validate-typescript, Node 24,
+    # no Postgres).
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

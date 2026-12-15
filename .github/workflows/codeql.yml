@@ -29,6 +29,8 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    # Measured uncontended: 175 s (javascript-typescript) / 72 s (python).
+    timeout-minutes: 20
     permissions:
       security-events: write
       contents: read
