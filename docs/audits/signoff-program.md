@@ -555,3 +555,11 @@ The hang cause is confirmed by reading: `tests-v3/gitea-fork-trust.test.ts` drov
 Phase 1 CI bounds landed with it (commit c5e59809): `--test-timeout 60000` in the `test` script, `timeout-minutes` on every CI and CodeQL job, `timeout` wrappers around pytest and each bash suite, and `concurrency` cancelling superseded pull request runs only. The aggregate `validate` job is unchanged. A quick local typecheck passed (about ten seconds; the only local validation used) and the commit was pushed; CI run 49654696933 is the first bounded run and a background watch reports its end.
 
 Sessions: Qwen4-35B two of two (lifecycle audit and obsolete fixtures, continuing; Python and eval harness migration, relaunched after that session ended silently with only partial harness edits committed). QFN free. Queued: residue removal with the code-scanning fixes; Phase 2 CI job changes; the benchmark.
+
+### First complete TypeScript inventory from Linux (run 49655080081 on 4d1f552f)
+
+The bounds work as designed: both TypeScript jobs ended at the 15-minute job timeout instead of running forever, and the aggregate gate failed correctly on them. Before the bound, the suite reported 5,166 passes and 191 failures (5,357 of 7,708 tests). The 191 are extracted to `…/T/opencode/ts-fail-names.txt`. They are overwhelmingly tests of retired machinery: golden replays of the old engine's outputs, the thread settlement and receipt families (#1596, #1645, #1662, #1663, #1681, #1837, #1882), the post-CI metadata refresh (#812), harness obligations, and publication wording produced only by scalar reconstruction. A later file still stalls or the run is too slow; the last reported tests are the human-thread settlement cases.
+
+Policy given to the lifecycle session: delete tests whose subject is a retired subsystem (and the whole file when nothing live remains, with one replacement test on the v4 path if a live invariant loses its only coverage); migrate tests of live invariants to the v4 shape; read the generated-asset failures instead of assuming regeneration. It also has to locate the remaining stall and add a whole-file bound if the runner supports one.
+
+validate-python still fails on the ten known tests; that migration is in progress.

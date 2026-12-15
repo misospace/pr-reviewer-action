@@ -266,6 +266,15 @@ test("descendant that escapes the process group is swept by the snapshot", async
 
   await waitForFile(escapedPidFile);
   const escapedPid = Number.parseInt(readFileSync(escapedPidFile, "utf8"), 10);
+  // A sweep regression must not leak the detached sleeper: kill it if it is
+  // still alive when the test ends (a no-op once the sweep reaped it).
+  t.after(() => {
+    try {
+      process.kill(escapedPid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  });
   assert.ok(terminated(escapedPid), "detached (new process group) descendant must still be reaped");
   assert.ok(result.termination !== null);
   assert.ok(

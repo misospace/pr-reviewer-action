@@ -59,7 +59,9 @@ REQUIRED_MARKERS = (
     "Never execute model-generated shell text",
     "Fork privilege separation must not be weakened",
     "fail closed",
-    "reviewer-requested only",
+    # v4 retired smart escalation; the durable routing rule is now the
+    # fallback rule (availability recovery, not quality escalation).
+    "Fallback is availability recovery, not quality escalation",
     "## Filing issues for the autonomous loop",
     "## Label taxonomy",
     "## Documentation index",
