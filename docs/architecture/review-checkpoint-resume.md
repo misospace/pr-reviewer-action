@@ -1,5 +1,10 @@
 # Exact-head review recovery (#1855)
 
+> **Note.** Signoff removed the engine-side checkpoint-resume wiring (the
+> `engine-checkpoint-resume` integration is deleted), so this resume policy
+> is a historical record. The #1854 checkpoint store remains as the
+> persistence foundation. See [`docs/signoff.md`](../signoff.md).
+
 A controller-mode review that dies mid-investigation can resume from where it
 stopped instead of paying for the same file reads again. This page is the
 resume policy: what gets persisted at a turn boundary, what a resume may

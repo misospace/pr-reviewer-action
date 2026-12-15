@@ -139,6 +139,15 @@ evidence disclosed) rides it as an ADVISORY diagnostic — never a material
 unknown by itself. `citation_allocation_failed` and `serialization_diagnostic`
 stay unfed reserved vocabulary.
 
+> **Current wiring note.** The engine does not call `buildDispositionEvidence`
+> on the Signoff path: it assembles the evidence seam directly from the
+> boundary's output (`mandatory_requirement_unresolved` for unsettled
+> applicable requirements, `unverified_blocking_claim` for unsettled prior
+> findings, `required_ci_failing` for a known-failing CI observation). The
+> mapping below describes the seam library's contract as built; its producers
+> (the trace validators, the obligation fold, the harness degradation record)
+> are pre-Signoff machinery.
+
 The mapping after #1657/#1658 (`buildDispositionEvidence`) — still
 deliberately CONSERVATIVE where settlement has not arrived, so #1656 does not
 raise native APPROVE merely because the old proof machinery could not

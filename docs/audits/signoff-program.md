@@ -421,3 +421,9 @@ The gated chain passed typecheck, the inputs reference and the clean test compil
 Decision: no code change for it. The test stage is rerun with `TMPDIR` set to its real path. Linux CI stays the authoritative full-suite environment.
 
 QFN now holds the three-tree offline measurement (main, PR #1985, Signoff) with equivalent fixtures, writing `measure-signoff.ts`, raw JSON and `docs/audits/signoff-offline-measurement.md`. One small bundle in a temp directory was allowed for it.
+
+### Documentation alignment done; inert surfaces next
+
+The docs session finished: README, AGENTS.md, SECURITY.md, the architecture and operations docs, telemetry, opt-in features, context and evidence, verdicts and publishing, fork review and repository config now describe the current runtime; removed subsystems appear only as removal notes or labelled history; `docs/signoff.md` carries the migration and operator notes.
+
+Its open findings, now one removal package on a Qwen4-35B session ("inert inputs and orphaned phases"): contract inputs with no runtime consumer (`tool-mode`, `tool-enable-for-forks`, `deep-review*`, `requirement-trace`, `claim-falsification`, `derived-obligations`, `risk-obligations`, found by tracing each id's env name through src), the fork workflow pins of inert inputs, three evidence phases and requirement coverage with no production caller, dead compaction code in `src/model/conversation.ts`, and the split tool-result cap (8 KB constant against the configured 12 KB input). `verdict-policy` stays because it still shapes `review_result`.

@@ -301,7 +301,7 @@ itself.
 
 Admission never rewrites routing: a request queues under the identity its
 caller already chose, and the wire payload reaches the transport verbatim —
-primary/smart/fallback/provider selection is untouched, and the resolved
+primary/fallback/provider selection is untouched, and the resolved
 `TierProfile` a governed call sends is the same object an ungoverned one
 sends. The scheduling identity (`inferenceEndpointKey`) is endpoint URL +
 wire format + model ONLY; the function takes no credential-bearing input,
@@ -321,24 +321,16 @@ folded by `summarizeGovernorTelemetry`). The review pipeline drains it once
 at pipeline end and logs one bounded line; it is observability only and
 never feeds a verdict, a route, or a retry decision.
 
-Governed paths: `callModelTier`/`produceVerdict` (`src/model/call.ts`),
-the native-loop transport adapter (`src/run/stages.ts`), every
-`specialistRequestFn` lane (`src/gates/specialist-transport.ts` — priority
-defaulting to advisory 4 there; the trace repair passes 1, the two
-required pre-passes pass 2), and the confidence scorer's transport
-(`governedScorerTransport` in `src/model/call.ts`, which carries the run's
-cancellation scope on the ADMISSION request — the scorer's own signal only
-reaches the transport after admission, so a queued scorer leaves the queue
-on cancellation and never dispatches after it). The specialist gate is one
-admission surface with two postures: run IN-PROCESS (the engine's #634
-workload branch), it REUSES the run's already-configured governor and binds
-the run's cancellation scope into every role's admission; run as a genuine
-standalone subprocess, it configures an isolated governor from its own
-(allowlisted) env. Either way, every role's queue wait is bounded by the
-remaining phase deadline, so a role the runner reaps or a run cancelled
-mid-wait never dispatches after its phase or run has ended. NOT governed:
-the controller/follow-up daemon entry points (separate runs with their own
-model traffic, wired when that surface lands).
+Governed paths: the terminal review loop's model turns
+(`signoffModelTurn` in `src/run/stages.ts`) — the primary tier's turns
+admit at priority 1 (authoritative), the fallback tier's at priority 3
+(recovery). Every admission carries the run's cancellation scope, so a
+queued request leaves the queue on cancellation and never dispatches
+after it. Pre-Signoff the governed surface also included `callModelTier`,
+the verdict producer, the native-loop transport adapter, the specialist
+role lanes, and the confidence scorer's transport; those lanes are gone.
+NOT governed: controller/follow-up daemon entry points (separate runs own
+their model traffic; the wired surface lands separately).
 
 ### Non-goals (per #1515)
 
