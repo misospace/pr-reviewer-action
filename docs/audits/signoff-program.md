@@ -528,3 +528,16 @@ Provisional name retired from production identifiers, file names, and current do
 **Kept unchanged:** everything under `docs/audits/` (names and content, including `docs/audits/fixtures/signoff-context-measure/`), `CHANGELOG.md`, and the five `signoff/audit-*` branches. Current documentation says "the v4 review architecture" or "the v4 cutover"; the one allowed historical mention (the internal program was called Signoff) lives in `docs/review-pipeline.md`.
 
 **Verification:** case-insensitive grep for `signoff` is clean under `src/` and `tests-v3/` (only audit-path pointers remain), and across the repo outside `docs/audits/` and `CHANGELOG.md` (the single historical mention in `docs/review-pipeline.md` excepted). No compile or test runs were performed for this package; confirmation needs the next build.
+
+### CI performance audit result
+
+`docs/audits/ci-performance-audit.md`. The measured median pull request gate over the last 40 runs is 233 seconds, not 11 minutes; the long tail is queue time (leaf queue p90 250 s, max 667 s) and the 20-minute experience is the hang. Runner time for real work is small: pytest 179 s is the critical path, `node --test` 127 s for 7,708 tests, every build and generation step about 5 s, `npm ci` 2 s. The floor is the required CodeQL JavaScript job at 175 s.
+
+Root mechanism of the hang: no `timeout-minutes` on CI or CodeQL jobs and no `--test-timeout` on `node --test`. Each hang burned about an hour of runner time and starved other runs.
+
+Decisions:
+- Phase 1 now, in the lifecycle package: job timeouts, a 60 s per-test timeout, `timeout` wrappers around the bash and pytest suites, and `concurrency` with `cancel-in-progress` for pull requests only; the aggregate `validate` job stays as it is (compares each dependency to literal `success`, runs with `always()`).
+- Phase 2 later, as commits separate from runtime fixes: merge the static and bash jobs, drop the redundant ShellCheck install, move image and chart PR validation behind a path filter plus main and weekly. Expected gate about 210 s with 13 jobs instead of 15. No Python sharding (about 25 s at the cost of three jobs, against a queue problem).
+- Code scanning: 24 open alerts on main. On this PR the aggregate failed because GitHub compares alerts in changed code: one real finding, `js/insecure-temporary-file` (high) at `src/acquisition/mirror.ts:70`, plus about 25 unused-import notes left by the deletion. Fix the real finding and delete the unused imports; suppress nothing. No alert baseline input exists in the pinned action.
+
+QFN now audits the remaining architectural residues into `docs/audits/v4-residues.md` (dead functions, stale env reads, allowlist entries, which stages around the loop the terminal loop actually consumes, evaluation tooling coupling, leftover names).

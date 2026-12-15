@@ -16,8 +16,8 @@
  *  3. the real engine boundary: with NO host-supplied `IS_FORK_PR`, the flag
  *     the engine DERIVES from the Gitea-served object (admission → fold →
  *     `review-request.json`) lands the same deterministic fork restrictions
- *     (tool harness skipped `fork-pr`, evidence providers off) that the
- *     existing fork tests pin for the GitHub path.
+ *     the v4 review path pins for every family: the fork lane advertises no
+ *     tool surface, and a fork's clean approval is never certified.
  *
  * No Gitea-specific fork policy exists anywhere in src/: there is no fork
  * branch keyed on the declared identity, and these tests pin the
@@ -26,24 +26,30 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runReview } from "../src/run/review.js";
+import { runReviewEngine } from "../src/engine/review.js";
 import { deriveFork } from "../src/run/stages.js";
 import { deriveIsFork } from "../src/platform/pr.js";
 import { createGiteaPlatform } from "../src/platform/gitea.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { runPrecheck } from "../src/precheck/decide.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
+import { initRepo, startGitHttpFixture } from "./acquisition-fixture.js";
 import { startMockServer, type MockServer } from "./helpers.js";
 
 const REPO = "acme/widgets";
 const DIFF = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n";
 
 /** A pull object shaped as upstream Gitea's `GET /api/v1/repos/{owner}/{repo}/pulls/{n}`
- * answers (GitHub-compatible `head.repo.full_name` / `base.repo.full_name`). */
-function giteaPr(overrides: { head?: string } = {}): Record<string, unknown> {
+ * answers (GitHub-compatible `head.repo.full_name` / `base.repo.full_name`).
+ * `headSha`/`baseSha` override the commit SHAs the object vouches for — the
+ * engine tests pass the real fixture SHAs; the derivation tests need no
+ * commits at all. */
+function giteaPr(overrides: { head?: string; headSha?: string; baseSha?: string } = {}): Record<string, unknown> {
   return {
     id: 42,
     number: 7,
@@ -55,13 +61,13 @@ function giteaPr(overrides: { head?: string } = {}): Record<string, unknown> {
     html_url: `https://gitea.example/${REPO}/pulls/7`,
     user: { id: 3, login: "dev" },
     head: {
-      sha: "b".repeat(40),
+      sha: overrides.headSha ?? "b".repeat(40),
       ref: "widget-mode",
       label: `${overrides.head ?? "someone/other-widgets"}:widget-mode`,
       repo: { id: 8, name: "other-widgets", full_name: overrides.head ?? "someone/other-widgets" },
     },
     base: {
-      sha: "a".repeat(40),
+      sha: overrides.baseSha ?? "a".repeat(40),
       ref: "main",
       label: `${REPO}:main`,
       repo: { id: 9, name: "widgets", full_name: REPO },
@@ -95,7 +101,7 @@ async function startGiteaInstance(pr: unknown): Promise<MockServer & { paths: st
     }
     if (url.endsWith("/pulls/7/files")) {
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify([{ filename: "README.md", status: "modified", additions: 4, deletions: 1, changes: 5 }]));
+      res.end(JSON.stringify([{ filename: "README.md", status: "modified", additions: 1, deletions: 0, changes: 1 }]));
       return;
     }
     if (url.endsWith("/pulls/7")) {
