@@ -610,7 +610,3 @@ test("#1428: an endpoint URL credential and a separate API key are refused at ti
   const keyed = resolveTierProfiles({ AI_BASE_URL: "https://host/v1", AI_MODEL: "m", AI_API_KEY: "sk-key" });
   assert.equal(keyed.primary.apiKey, "sk-key");
 });
-
-  assert.equal(resolved.transport.baseUrl, "https://u:p@host/v1");
-  assert.equal(resolved.transport.apiKey, "");
-});

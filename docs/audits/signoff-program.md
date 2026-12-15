@@ -358,3 +358,11 @@ Clock note: real time is 19:50; the "17:45" heading above was the real time of t
 - The deletion session made no file edit after 17:53 and left three test files half cut: `tests-v3/tools-loop.test.ts` (mangled import at line 25), `tests-v3/request.test.ts` (stray `});` at line 616), `tests-v3/model-identity.test.ts` (unterminated construct before line 40). Coordinator compiles at 17:40 and 19:46 show exactly these four errors and nothing else, so the production tree typechecks. It was told to finish those three, write its deletion report from what it knows, and stop.
 
 Blocked on those three files: regeneration of generated assets, the full-suite run, and split commits. If the session does not return, the next coordinator repairs the three files directly (mechanical) and proceeds.
+
+### Deletion reports in; full validation running
+
+The deletion session repaired the three half-cut test files and delivered `docs/audits/signoff-legacy-deletion.md`: 42 source files and 25 test files deleted by area; `src/routing/tiers.ts` reduced from about 1,180 to 475 lines; the loop limit helpers and cap notes extracted into small modules; smart verdict fields and the confidence telemetry chain removed. Kept with reason: `src/tools/loop.ts`, `dependency-evidence.ts`, one dependency-scope type, and a dead terminal-latch API. Residues it listed for later: stale comments in `src/engine/review.ts`, `tests-v3/precheck.test.ts`, `tests-v3/run.test.ts`.
+
+Coordinator validation job (one local job, background): `npm run typecheck` with asset regeneration, `node scripts/generate-inputs-doc.mjs`, test compile, then the full suite with a two-minute per-test timeout. Its result decides the split commits.
+
+Strata was idle at launch time, so the docs package started on a fresh session (the earlier one timed out before editing anything), told to write files early so partial work survives a timeout.

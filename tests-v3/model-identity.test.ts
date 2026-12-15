@@ -25,7 +25,6 @@ test("differsOnlyByCase is true only for a case variant of a non-empty name", ()
   assert.equal(differsOnlyByCase("", ""), false);
 });
 
-
 test("a model value that holds only whitespace is treated as unset, and the lane says so", () => {
   const tiers = resolveTierProfiles({
     AI_MODEL: "MiniMax-M3.1-Flash",
@@ -37,6 +36,7 @@ test("a model value that holds only whitespace is treated as unset, and the lane
   assert.ok(
     tiers.warnings.some((warning) => warning.includes("ai-primary-model") && warning.includes("whitespace")),
     tiers.warnings.join("\n"),
+  );
 });
 
 test("a model name with padding is trimmed before it reaches the provider", () => {

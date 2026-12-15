@@ -22,7 +22,8 @@ import {
   type NativeLoopRoundTelemetry,
   type ToolTurnSignal,
 } from "../src/tools/loop.js";
-from "../src/tools/loop-limits.js";import { attachTransportTiming, readTransportTiming, type TransportTiming } from "../src/transport/timing.js";
+import { loopContextLimits } from "../src/tools/loop-limits.js";
+import { attachTransportTiming, readTransportTiming, type TransportTiming } from "../src/transport/timing.js";
 
 function scriptedLoop(responses: unknown[], execResults: Record<string, unknown>[], clock: number[] = []) {
   let responseIndex = 0;
