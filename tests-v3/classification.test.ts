@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyPr, PR_KINDS, RISK_FLAGS, parseDependencyScope, mustCheckEvidenceTags, mustCheckEvidenceTagsToArtifact } from "../src/classification/classify.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence, type DependencyScopeResult } from "../src/enforcement/evidence-receipts.js";
-import { dependencyObligationForCheckText } from "../src/tools/loop.js";
+import { dependencyObligationForCheckText } from "../src/tools/dependency-evidence.js";
 import { classificationToArtifact } from "../src/classification/classify.js";
 import { lowRiskToolBudgetCap } from "../src/tools/budget.js";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../src/context/index.js";

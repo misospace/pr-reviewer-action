@@ -36,13 +36,18 @@ verdict. Provider-free contract tests cannot establish model reasoning quality.
 |---|---|
 | Types, decision table, wording, marker projection, artifact parser | `src/disposition/final.ts` |
 | The engine-side evidence builder (reason-coded seam inputs) | `src/disposition/engine-evidence.ts` |
+| The signoff evidence feed the engine assembles (current review path) | `src/disposition/signoff-evidence.ts` |
 | The one computation site (post-validation, pre-publish) | `src/engine/review.ts` (`finalDisposition`) |
 | Consumers | `src/publish/publish.ts`, `src/publish/handoff.ts`, `src/publish/attestation.ts`, `src/publish/bundle.ts`, `src/run/action.ts` |
 
 The engine writes the object to `final-disposition.json` in the run
 directory; the standalone `publish` CLI reads it back (`parseFinalDisposition`,
-fail-closed) instead of re-deriving anything. A run directory without the
-artifact (pre-#1656) keeps the legacy scalar derivation, byte-compatible.
+fail-closed) instead of re-deriving anything. Signoff changed the
+missing-artifact path: a native verdict now publishes only from a recorded,
+head-bound disposition, so a run directory without the artifact refuses to
+publish ("Native verdict publication requires a fresh review with a recorded
+disposition") — old artifacts need a fresh review. The pre-#1656 legacy
+scalar derivation no longer exists.
 
 ## The closed vocabulary
 

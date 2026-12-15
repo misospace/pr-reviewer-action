@@ -43,13 +43,8 @@ import {
   reconcileObligationsWithCiEvidence,
   type HeadBoundCiEvidence,
 } from "../src/enforcement/required-check-ci.js";
-import { evaluateRequiredCheckCoverage, isMergeAffectingRowClass } from "../src/enforcement/required-checks.js";
-import { reconcileRequiredCheckRows } from "../src/enforcement/required-check-ci.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact, evaluateRowEvidence } from "../src/enforcement/evidence-receipts.js";
 import { canonicalRegistryCatalogImageIdentity, isCanonicalSourceRepoIdentity, registryDocumentSourceRepo, registryRedirectSourceMapping, sourceRepoSurfaceIdentity } from "../src/tools/dependency-evidence.js";
-import type { NormalizedRequiredCheckDisposition } from "../src/model/types.js";
-import { adaptiveLoopBudgets, DEPENDENCY_EVIDENCE_OBLIGATIONS, driveToolLoop, isDependencyEvidenceChannelCall, STOP_BUDGET, STOP_MODEL_DONE, type DependencyEvidenceObligation } from "../src/tools/loop.js";
-import { Conversation } from "../src/model/conversation.js";
 
 // #1726 (review 5979360208): the loop's no-lockout admission predicate
 // recognizes the forge-read channel through the SAME platform seam
@@ -300,60 +295,6 @@ test("#1726: the replay's CI evidence shape is the gate's own parse output", () 
     checks: [{ name: "validate", state: "success", conclusion: "success" }],
   });
   assert.equal(parsed?.headSha, HEAD);
-});
-
-// ---------------------------------------------------------------------------
-// The #1721 replay at the LOOP level: the 40-call budget burn, observed.
-//
-// The organic run's first missing link was channel-level: its successful
-// upstream evidence rode a channel the attribution grammar did not
-// recognize, so the tracked rows never discharged and the loop spent every
-// one of its 40 requests (23 rounds, stop
-// `tool-call-budget-exhausted`). This fixture replays that loop with the
-// same budget/reserve/row configuration and an upstream channel that never
-// attributes (workspace reads plus FORGE-READ calls — the organic gh_api
-// channel class, #1726 review 5979360208 — whose endpoints name no
-// obligation) — the burn is deterministic and still reachable
-// post-fix whenever the evidence channel yields nothing attributable, and
-// the fail-closed fold over the burned run reads exactly the #1721 shape.
-// The channel-fixed counterpart (attributed upstream evidence discharging
-// the rows with nearly the whole budget unspent) is pinned right below.
-// ---------------------------------------------------------------------------
-
-test("#1721 loop replay counterpart: attributed upstream evidence discharges the rows long BEFORE the budget burns", async () => {
-  // The fixed channel: the same 40-request budget, the same reserve, the
-  // same three tracked rows — but the upstream evidence attributes, so the
-  // rows discharge in round 1, the reserve is recorded as used (acquired)
-  // and never declined, and the run closes on the model's own round-2 text
-  // with 37 requests unspent — #1893 selects the stop by the model's hand,
-  // not by the acquisition.
-  const conversation = new Conversation();
-  conversation.addUser("corpus");
-  const evidenceCalls = [
-    { id: "t1", type: "function", function: { name: "gh_api", arguments: '{"endpoint":"repos/withastro/astro"}' } },
-    { id: "t2", type: "function", function: { name: "gh_api", arguments: '{"endpoint":"repos/withastro/astro/compare/v7.4.12...v7.4.13"}' } },
-    { id: "t3", type: "function", function: { name: "web_search", arguments: '{"query":"astro npm security advisories 7.4.12 7.4.13"}' } },
-  ];
-  const responses = [
-    { choices: [{ message: { content: null, tool_calls: evidenceCalls } }] },
-    { choices: [{ message: { content: "evidence gathered" } }] },
-  ];
-  let responseIndex = 0;
-  const postFn = async () => responses[responseIndex++] ?? { choices: [{ message: { content: "done" } }] };
-  const executeFn = async (tool: string, args: Record<string, unknown>) => ({ tool, status: "ok", result: { response: "{\"ok\":true}" } });
-  const timeFn = (): number => Number.MAX_SAFE_INTEGER / 2;
-  const outcome = await driveToolLoop(conversation, postFn, executeFn, {
-    apiFormat: "openai",
-    model: "m",
-    budgets: { ...adaptiveLoopBudgets(32, 40, 600), maxRounds: 32 },
-    timeFn,
-    reserveForRequiredEvidence: 4,
-    requiredEvidence: DEPENDENCY_EVIDENCE_OBLIGATIONS.map((obligation) => ({ id: obligation, tokens: [], obligation: obligation as DependencyEvidenceObligation })),
-  });
-  assert.equal(outcome.stopReason, STOP_MODEL_DONE);
-  assert.equal(outcome.requiredEvidenceSettledStop, false, "legacy telemetry only; acquisition is not a stop (#1893)");
-  assert.deepEqual(outcome.requiredEvidenceCredits, ["provenance", "release_delta", "security_advisory"]);
-  assert.equal(outcome.requestsRemaining, 37);
 });
 
 // ---------------------------------------------------------------------------

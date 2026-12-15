@@ -11,7 +11,6 @@ import { SemanticFixtureAdapter } from "../src/platform/semantic-fixture.js";
 import { TangledAdapter } from "../src/platform/tangled-adapter.js";
 import { buildPlatformReadAdapter } from "../src/run/platform.js";
 import { resolveLoopLimits } from "../src/tools/loop-limits.js";
-import { adaptiveLoopBudgets } from "../src/tools/loop.js";
 import { stageEnvFromConfig, buildStageEnv, validateStageEnv, type RunContext } from "../src/run/env.js";
 import { buildHumanReviewsSection } from "../src/run/stages.js";
 import { resolveTierProfiles } from "../src/routing/tiers.js";
@@ -206,16 +205,6 @@ test("the Tangled identity signal survives the stage-env projection (#583)", () 
   assert.ok(plain instanceof GitHubAdapter);
 });
 
-test("#895: an omitted tool-max-rounds scales the round cap through the real config path; an explicit one does not", () => {
-  const required = Object.fromEntries(contract.inputs.filter((input) => input.required).map((input) => [input.id, `required-${input.id}`]));
-  const rounds = (raw: Record<string, string>): number => {
-    const [maxRounds, wallClock, explicit] = resolveLoopLimits(stageEnvFromConfig(loadConfig(contract, raw)), "smart");
-    return adaptiveLoopBudgets(maxRounds, 32, wallClock, explicit).maxRounds;
-  };
-  assert.ok(rounds(required) >= 16, "the contract default must leave the round cap free to scale with a 32-call budget");
-  assert.equal(rounds({ ...required, "tool-max-rounds": "4" }), 8);
-});
-
 test("#1020: smart-tier round and wall-clock inputs reach resolveLoopLimits from the runner's INPUT_ channel", async (t) => {
   const base: RunContext = {
     workspace: "/ws", runDir: "/run", repo: "o/r", prNumber: "9", headSha: "",
@@ -233,33 +222,27 @@ test("#1020: smart-tier round and wall-clock inputs reach resolveLoopLimits from
   };
   const stageFor = (env: NodeJS.ProcessEnv): Record<string, string> =>
     buildStageEnv(loadConfig(contract, rawInputsFromEnv(contract, env)), base, env);
-  const caps = (stage: Record<string, string>, tier: "smart" | "primary", budget: number): number => {
-    const [maxRounds, wallClock, explicit] = resolveLoopLimits(stage, tier);
-    return adaptiveLoopBudgets(maxRounds, budget, wallClock, explicit).maxRounds;
-  };
   const cases: {
     name: string;
     inputs: Record<string, string>;
     ambient?: Record<string, string>;
     primary: [number, number, boolean];
-    primaryCap: number;
   }[] = [
     {
       name: "runner default: loop limits exported empty",
       inputs: {},
-      primary: [4, 600, false], primaryCap: 32,
+      primary: [4, 600, false],
     },
     {
       name: "an explicit primary pair is honored",
       inputs: { "tool-max-rounds": "3", "tool-loop-wall-clock-sec": "300" },
-      primary: [3, 300, true], primaryCap: 6,
+      primary: [3, 300, true],
     },
   ];
   for (const entry of cases) {
     await t.test(entry.name, () => {
       const stage = stageFor(runnerEnv(entry.inputs, entry.ambient));
       assert.deepEqual(resolveLoopLimits(stage, "primary"), entry.primary, "primary limits");
-      assert.equal(caps(stage, "primary", 40), entry.primaryCap, "primary rounds cap");
     });
   }
   // A longer loop can finish more rounds, so a wall-clock change on an

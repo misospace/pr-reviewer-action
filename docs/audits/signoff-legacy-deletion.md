@@ -152,3 +152,111 @@ landed some of the `rm`s): `action-confidence-gate`, `claims`,
 - No compile, npm, commits, or network run from this lane; the coordinator
   compiles. Brace/paren balance of every surgically trimmed file checked
   against its `HEAD` counterpart.
+## Old tool-loop retirement (follow-up package, 2026-12-14)
+
+Coordinator confirmed `driveToolLoop` has zero src callers outside
+`src/tools/loop.ts` and Signoff runs `src/tools/review-loop.ts`;
+independently re-verified — loop.ts's only importers were
+`stream-attempt.ts` (type), `coverage.ts` (STOP_*/`LoopOutcome`), the
+`tools/index.ts` barrel, five test files, and
+`scripts/export-review-diagnostics.ts`.
+
+### Deleted
+
+- `src/tools/loop.ts` — the retired native tool loop (`driveToolLoop`,
+  `adaptiveLoopBudgets`, `LoopOutcome`, the STOP_* wire vocabulary, and the
+  per-round telemetry surface).
+- `src/tools/stream-attempt.ts` — its only src consumer was loop.ts (the
+  `StreamedAttemptFailureRecord` type). Went wholesale, including the
+  terminal-failure-class mapping and the SSE quality-probe read.
+- `tests-v3/tools-loop.test.ts` — the earlier `telemetryLoop` deletion pass
+  is subsumed by the whole-file deletion.
+- `tests-v3/stream-attempt.test.ts` — subject module deleted; the lane
+  reservation was lifted by the ownership transfer ("you own this").
+
+### Trimmed (live consumers named)
+
+- `src/tools/coverage.ts` 390→187 lines. Kept the publisher/engine/
+  enforcement surface: `PartialCoverage`, `STOP_HARNESS_UNREADABLE`,
+  `isUnusableExecutionStopReason`, `renderCoverageGapLines` (all three read
+  by `publish.ts` / `engine-evidence.ts` / `action.ts` / `engine/review.ts`),
+  `corpusDiffCoveredFiles` (live at `evidence-receipts.ts:1000`),
+  `CoverageLeadRef`, `COVERAGE_NOTICE_MAX_ITEMS`. Deleted the fold side:
+  `computePartialCoverage`, `coverageGaps`, `readPathsFromToolLog`,
+  `pathsTouchedByLoop`, `loadChangedFilePaths`/`loadRemovedFilePaths`/
+  `parseChangedManifest`, `isIncompleteInvestigationStopReason`,
+  `COVERAGE_LEAD_EXCERPT_CHARS`; `isBudgetStopReason` became private with
+  the retired loop's wire literals inlined (only
+  `isUnusableExecutionStopReason` consumes it). The `LoopOutcome` dependency
+  is gone; header rewritten to the surviving surface.
+- `src/tools/index.ts` — dropped the `./loop.js` re-export.
+- `scripts/export-review-diagnostics.ts` — inlined the STOP_* and
+  STREAMED_ATTEMPT wire vocabularies as local constants (historical
+  diagnostics artifacts still carry those strings; validation behavior
+  unchanged). Still imports `STOP_HARNESS_UNREADABLE` from the surviving
+  `coverage.js`; every export `review-diagnostics-export.test.ts` imports
+  is intact.
+- `tests-v3/settlement.test.ts` 1146→752 lines, 24→15 tests: deleted the 9
+  loop-driven #1659 cases (incl. both section comments), the loop.js import
+  block, and the dead helpers (`openAiCall`/`openAiText`/`recordingLoop`/
+  `recordingTime`/`depRows`); kept the enforcement/disposition fold tests.
+- `tests-v3/dependency-evidence-settlement.test.ts` 1406→1347 lines, 32→31
+  tests: deleted the #1721 loop-replay counterpart + its section comment.
+  The four imports that died with it (`evaluateRequiredCheckCoverage`,
+  `isMergeAffectingRowClass`, `reconcileRequiredCheckRows`,
+  `NormalizedRequiredCheckDisposition`) were pruned — their live behavior is
+  covered by `required-checks.test.ts`, `required-check-ci.test.ts`,
+  `entrypoints.test.ts`, `ci-test-jobs.test.ts`, and
+  `npm-review-inventory.test.ts`.
+- `tests-v3/run-env.test.ts` 393→376 lines, 14→13 tests: deleted #895 (pure
+  adaptive-cap scaling); trimmed #1020 to its live `resolveLoopLimits` +
+  config-hash assertions (removed the `caps` helper, the `primaryCap` type
+  field, and both `primaryCap` assertions).
+- `tests-v3/classification.test.ts` — repointed the
+  `dependencyObligationForCheckText` import from loop.js (whose re-export
+  block is gone) to `src/tools/dependency-evidence.js`, where the function
+  is defined and live (`settlement.ts:59`). No test deleted; the
+  dataflow-group test titles are untouched.
+- `tests-v3/tools-coverage.test.ts` 384→95 lines, 20→4 tests: kept the four
+  pure `corpusDiffCoveredFiles` #921 tests (prioritizer credit,
+  new/renamed/mode-only, clipped/omitted, and the marker-quoting/
+  header-forging adversarial — #252 boundary class, live via
+  evidence-receipts). Deleted the fold-side tests; the file's
+  `loadSpecialistLeadRefs` import was already dangling before this package
+  (the loader no longer exists in `coverage.ts`).
+
+### Kept edges (live production consumers — rule 3)
+
+- `src/tools/dependency-evidence.ts` — consumers:
+  `enforcement/required-checks.ts` (the obligation type),
+  `enforcement/evidence-receipts.ts` (7 names),
+  `enforcement/settlement.ts` (`dependencyObligationForCheckText`); all
+  three enforcement modules are live (engine/review, classify, entrypoints).
+- `src/tools/loop-limits.ts` — `engine/review.ts` imports
+  `resolveLoopLimits`/`loopContextLimits`.
+- `src/tools/coverage.ts` (surface above), `budget.ts`, `executors.ts`,
+  `execution-counts.ts`, `review-loop.ts` — unchanged live modules.
+
+### Reported, not touched (outside the loop-only scope)
+
+- `src/tools/mcp.ts` is production-orphaned: its only importers are the
+  barrel and `tools-executors.test.ts`; zero references in `executors.ts`
+  or `review-loop.ts`. Deletion candidate for a follow-up lane.
+- The `src/tools/index.ts` barrel has zero consumers repo-wide after the
+  trim; kept as the re-export surface.
+- `transport/sse.ts`: `attachSseReassemblyQuality`/
+  `readSseReassemblyQuality`/`SSE_REASSEMBLY_QUALITY` are now orphaned —
+  stream-attempt.ts and its test were the only consumers.
+- Stale comments referencing deleted modules (files owned by other lanes):
+  `executors.ts:1301` ("see driveToolLoop"), `precheck/metadata.ts:75`,
+  `engine/review.ts:246`, `metadata/markers.ts:489` (references to
+  `adaptiveLoopBudgets` in `src/tools/loop.ts`).
+
+### Verification
+
+esbuild transform-only probes pass on all eight edited files; repo-wide
+greps for `tools/loop.js`, `stream-attempt`, and every deleted symbol are
+clean (residual hits: `loop-limits.js` prefix false-positives, the
+`ReviewLoopOutcome` Signoff type, and the stale comments above); no unused
+imports remain in the trimmed test files; no compile/npm/commits/network ran
+from this lane.

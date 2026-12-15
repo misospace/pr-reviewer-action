@@ -117,57 +117,19 @@ budget) and capped at the hard ceiling of 50. Size signals come from
 size signals just uses the tier default. (The per-specialist-lead signal
 was removed by Signoff with the specialist lane.)
 
-#### Low-risk evidence envelope (#1629)
+#### Low-risk evidence envelope (removed with the old harness)
 
-A derived budget (tier-default or size-scaled source only) on the ordinary
-primary route is additionally narrowed when the trusted deterministic
-classification proves the low-risk shape: **no risk flags at all**,
-linked-issue metadata **not uncertain** (`linked_metadata_uncertain` exactly
-`false`, because unretrieved GitHub/Linear metadata may conceal security,
-audit, or priority signals), and either a digest-only kind
-(`image_digest_only`, `renovate_digest_only` — a single local verification
-row, no upstream version range to evidence) or a lockfile-only refresh whose
-#1595 triage parsed and found **zero material bumps** (the exact #1618
-scoped-review semantics; `material` must be an actual non-negative integer —
-a coercible `null`/`""`/`false`/`"0"` is no triage). The envelope is
-`4 + 2 × mandatory MATERIAL rows` requests — the gated must_check rows —
-clamped to **6..12**: mandatory evidence stays reachable; the optional
-archaeology around it is what gets bounded. A
-surface the clamped envelope's reservation window (`floor(cap / 2)`) could
-no longer cover one protected opportunity per row is not the low-risk shape
-either and retains the full budget. Any risk flag retains the full envelope
-(risk escalation outranks proportionality), as do the obligation-bearing
-image/chart families, a material lockfile bump, an unparseable triage, an
-explicit or route-override budget, the deep smart route, and an absent,
-unshaped, or malformed classification artifact — absent or malformed
-`risk_flags`, `must_check`, `linked_metadata_uncertain`, or `pr_kind` is
-never proof of low risk (fail open). The required-evidence and
-dependency-evidence reservations are computed against the effective (capped)
-budget, so the reserved tail can never exceed the envelope. The per-row
-allowance keeps the admission window at or above the counted material
-surface whenever the counted rows fit below the envelope ceiling (before the
-12-clamp, 4 + 2n always leaves floor(cap/2) ≥ n; the retention rule above
-closes the ceiling gap); uncounted advisory guidance rows and heavier mixed
-surfaces stay attemptable within the reservation's patience, and anything
-genuinely left unsettled fails closed the canonical way — a material row
-becomes a named material unknown, never a clean settlement.
+Signoff deleted the old tool harness, which was the only production caller
+of the low-risk evidence envelope (#1629). The current terminal review loop
+does not narrow the budget by a low-risk shape: the budget is the tier
+default with the overrides and PR-size scaling described above. The
+envelope code remains in `src/tools/budget.ts` for reference but is not
+wired into the review path.
 
-The decision rides the artifact and the telemetry as `low_risk_budget`
-(`envelope`: `capped`/`retained`, closed `basis` vocabulary —
-`digest-only`, `low-risk-lockfile`, `risk-flags`, `metadata-uncertain`,
-`material-lockfile`, `unparseable-triage`, `obligation-bearing-kind`,
-`obligation-surface`, `no-signal` — plus `mandatory_rows`, the `cap`, and on
-a capped run the `derived_budget` it was narrowed from), and a capped run
-reports `tool_budget_source: low-risk-cap`. A capped run that stops with a
-MATERIAL
-question unsettled is recorded — through #1659's canonical settlement state,
-not any parallel completion notion — as a named material unknown
-(`investigation_unavailable`), which the authoritative `FinalDisposition`
-publishes as INCOMPLETE/COMMENT, never as a clean attestation. Evidence
-acquisition alone does not end investigation: the model may continue within
-the existing budget and stop when it is done. The legacy
-`required_evidence_settled_stop` telemetry field remains present and is always
-false for current loops.
+Evidence acquisition alone does not end the investigation: the model may
+continue within the existing budget and stop when it is done. The legacy
+`required_evidence_settled_stop` telemetry field remains present and is
+always false for current loops.
 
 ### Round cap
 
@@ -183,22 +145,11 @@ then allows up to `2 × tool-max-rounds`, capped at 12 — the pre-#895
 behavior, which leaves room for one-call-per-turn chains and repair turns
 without tracking the call budget.
 
-The smart tier (the post-review escalation rerun) reads `smart-tool-max-rounds`
-first. Left empty (the default) it inherits `tool-max-rounds`, including its
-scaling or its opt-out. An explicit value gives the smart tier its own round
-count and opts only that tier out of the scaling, under the same rule: up to
-`2 × smart-tool-max-rounds`, capped at 12. The primary tier is unchanged.
-
 ### Wall clock and per-turn timeouts
 
 - `tool-loop-wall-clock-sec` (default 600, clamped to 10..900) bounds the whole
   exchange — every model round-trip plus tool execution.
-- `smart-tool-loop-wall-clock-sec` (default empty, inheriting
-  `tool-loop-wall-clock-sec`, same 10..900 clamp) bounds the smart tier's
-  exchange, and therefore the deadline its per-turn timeouts are clamped to.
-- `tool-turn-timeout-sec` (default 180) bounds each individual model turn. On
-  the smart/escalated tier this is also clamped to whatever remains of the
-  wall-clock deadline, so a slow turn can't single-handedly blow past it.
+- `tool-turn-timeout-sec` (default 180) bounds each individual model turn.
 - `tool-request-timeout-sec` (default 20) bounds each individual tool
   execution (file read, grep, API call, fetch). At the loop's per-call seam
   this is clamped to the remaining wall-clock budget (floor 1s), so a large
@@ -207,8 +158,8 @@ count and opts only that tier out of the scaling, under the same rule: up to
 ### Context limits
 
 Three limits bound what the loop holds. Without a declared context window
-they are fixed; declare one per tier (`primary-model-context-tokens`,
-`smart-model-context-tokens`, or `model-context-tokens` for both) and they
+they are fixed; declare one per lane (`primary-model-context-tokens`,
+`fallback-model-context-tokens`, or `model-context-tokens` for both) and they
 scale with it:
 
 | Limit | No window declared | Window declared (normal range, ceiling) | Input override |
@@ -317,19 +268,18 @@ investigating until the model replies with no tool calls or a budget stops it.
 | `wall-clock-exceeded` | `tool-loop-wall-clock-sec` elapsed. |
 | `wall-clock-verdict-reserve` | Exploration stopped at the verdict reserve (#1464): the remaining wall clock fell to the slice reserved for the closing verdict, so no further exploratory round starts. The round that started before the threshold is clamped to the exploration boundary — its model wait (including the transport's retry and repair hops) and its tool execution cannot spend the reserved slice. |
 | `request-error` | A transport error ended the loop mid-exchange. |
-| `investigation-complete` | The model replied with no further tool calls directly after a round with no refused or failed calls in which all changed files and file-bound specialist leads were covered by successful reads or certified complete corpus diffs and no material evidence acquisition was outstanding. The driver never selects this stop itself; a covered run that a budget cuts short reports that budget stop. The verdict turn reminds the model that a question an ordinary repository read would answer is not a verification finding. |
+| `investigation-complete` | The model replied with no further tool calls directly after a round with no refused or failed calls in which all changed files were covered by successful reads or certified complete corpus diffs and no material evidence acquisition was outstanding. The driver never selects this stop itself; a covered run that a budget cuts short reports that budget stop. The verdict turn reminds the model that a question an ordinary repository read would answer is not a verification finding. |
 | `obligations-settled` | Legacy stop reason from older runs; current loops do not stop solely on evidence acquisition. |
 
 `max-rounds`, `tool-call-budget-exhausted`, `wall-clock-exceeded`, and
 `wall-clock-verdict-reserve` are budget stops — the investigation was cut
 off, not finished by choice. On any
 budget stop, the harness folds its own call log against the changed-file
-manifest and the specialist-lead artifacts to compute which changed files
-were never read and which file-bound specialist leads were never resolved. No-file leads remain advisory context rather than file-coverage gaps. If that gap
+manifest to compute which changed files were never read. If that gap
 is non-empty, the published review carries a **Partial Coverage Notice**
-listing the unread files and unresolved leads (capped at 20 each, with a
-count for the rest), closing with "Absence of findings in the unread paths
-is not evidence they are safe." The metadata marker's `coverage: "partial"`
+listing the unread files (capped at 20, with a count for the rest),
+closing with "Absence of findings in the unread paths is not evidence they
+are safe." The metadata marker's `coverage: "partial"`
 and `coverage_stop_reason` fields record the same gap — see
 [`docs/telemetry.md`](telemetry.md).
 
@@ -349,7 +299,7 @@ read) publishes `coverage: "unknown"` with no stop reason (#873/#838).
 marker fields are always published, but unread files alone do not withhold
 approval: the reviewer still reached its verdict over what it gathered. What
 withholds is whatever stayed materially open — a reviewer-declared material
-unknown, an unresolved mandatory check or risk obligation, failing required
+unknown, an unsettled applicable mandatory requirement, failing required
 CI — each through its own entry on the final disposition. The closing
 verdict request carries the same unread-file and unresolved-lead lines the
 notice publishes, so the reviewer judges the gap it is shown. Only the four
@@ -407,8 +357,8 @@ row's materiality and the artifact summary) for the final-disposition layer
 required to turn an otherwise adequate review into complete.
 ## Fork behavior
 
-By default, the tool harness is **skipped** on cross-repository (fork) pull
-requests — no tool calls are issued, and the harness's own JSON records a
+By default, the tool loop is **skipped** on cross-repository (fork) pull
+requests — no tool calls are issued, and the loop's own JSON records a
 `fork-pr` skip reason. Set `tool-enable-for-forks: "true"` to allow it to
 run on fork PRs. This gate also covers MCP servers and `web_search`: nothing
 under `tool-mode` runs on a fork PR unless `tool-enable-for-forks` is set.
