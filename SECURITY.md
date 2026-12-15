@@ -28,9 +28,9 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 
 ## Controls
 
-- Tool harness defaults to `off` (`tool_mode=off`)
-- Tool harness treats corpus text as untrusted and does not follow corpus instructions
-- Tool harness uses a strict read-only allowlist (`gh_api`, `read_file`, `find_files`, `list_tree`, `web_fetch`, `git_grep`, `git_log`, `git_blame`, and named-only `run_command`)
+- Tool loop is on by default (`tool_mode=native_loop`); `tool_mode=off` disables the evidence tools
+- Tool loop treats corpus text as untrusted and does not follow corpus instructions
+- Tool loop uses a strict read-only allowlist (`gh_api`, `read_file`, `find_files`, `list_tree`, `web_fetch`, `web_search`, `git_grep`, `git_log`, `git_blame`, `read_skill`, and named-only `run_command`)
 - `gh_api` validates endpoint characters against a safe-character regex, rejects dot-segments, enforces a repo allowlist (same-repo or explicit), restricts calls to read-only API prefixes (`/repos/`, `/issues/`, `/search/`, `/releases/`, `/git/`), and blocks sensitive path substrings (`/actions/secrets`, `/dependabot/secrets`, etc.)
 - `gh_api` can optionally include specific upstream repos via explicit allowlist (`tool_allowed_gh_api_repos`) or all repos via `*` while preserving endpoint/path denylist checks
 - Anthropic responses are parsed from `text` blocks only; non-text blocks such as `thinking` are not added to review output
@@ -44,8 +44,8 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 - Linear enrichment is fully opt-in (both API key and team prefixes are required), calls only the pinned Linear GraphQL endpoint, executes the action-owned adapter rather than a workspace-shadowable module, and is skipped on cross-repository PRs by default (`linear_enable_for_forks=false`).
 - Evidence providers execute in the context of the checked-out pull request code, with full access to the PR's working tree, environment variables, and installed tools. Commands run from the repository root.
 - Evidence provider blocker findings can be deterministically enforced (`evidence_blocker_enforcement=true`)
-- Tool harness failures can be made fail-closed with `tool_failure_enforcement=true` (planning failure or all tool requests failing)
-- Tool harness can require minimum evidence breadth via `tool_min_successful_requests`
+- Tool loop failures can be enforced fail-closed with `tool_failure_enforcement=true` (a tool call reports a failure, or every executed tool call failed)
+- Tool loop can require a minimum number of successful tool requests via `tool_min_successful_requests`
 
 ## Reserved Metadata Markers
 

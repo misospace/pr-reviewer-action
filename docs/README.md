@@ -7,11 +7,11 @@ Start with the [quick start](../README.md#-quick-start); the defaults are the re
 | Page | Covers |
 |---|---|
 | [Inputs and outputs](inputs.md) | Every input and output with its default (generated from the action contract) |
+| [Signoff](signoff.md) | The Signoff cutover: the current review boundary, what was removed, migration notes |
 | [Context and evidence](context-and-evidence.md) | Classification, standards and prompt files, linked issues, evidence providers, CI wait |
 | [Tool loop](tool-loop.md) | The native tool loop, its tools, budgets, stop reasons and partial coverage |
-| [Deep review](deep-review.md) | Specialist passes and how `deep-review: auto` picks them |
 | [Verdicts and publishing](verdicts-and-publishing.md) | Verdict policies, publish modes, approvals, re-reviews, the unchanged-diff skip |
-| [Models and routing](models-and-routing.md) | Endpoint setup, fallback models, fast/smart routing and escalation |
+| [Models and routing](models-and-routing.md) | Endpoint setup and fallback routing |
 | [Telemetry](telemetry.md) | Review marker fields and the step summary |
 | [Opt-in features](opt-in-features.md) | Default-off experimental features and their status |
 | [Troubleshooting](troubleshooting.md) | Local models, proxy timeouts, common misconfigurations |

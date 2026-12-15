@@ -366,3 +366,18 @@ The deletion session repaired the three half-cut test files and delivered `docs/
 Coordinator validation job (one local job, background): `npm run typecheck` with asset regeneration, `node scripts/generate-inputs-doc.mjs`, test compile, then the full suite with a two-minute per-test timeout. Its result decides the split commits.
 
 Strata was idle at launch time, so the docs package started on a fresh session (the earlier one timed out before editing anything), told to write files early so partial work survives a timeout.
+
+### Validation made fail-fast; reduction measured against the original baseline
+
+Validation job rebuilt as a gated chain: typecheck with regeneration, then the inputs reference, then a cleaned test output directory and a fresh test compile, then tests. Each stage runs only after the previous one exits zero, the stage name is written to a file, and the test output file is deleted before each run so a stale result cannot be read. Full suite on macOS runs once per stable state; Linux CI is the authoritative full-suite environment.
+
+First gated run stopped at the typecheck stage: three errors in `tests-v3/tools-loop.test.ts` (`telemetryLoop` removed by a cut, three cases still use it). Assigned to the deletion session. No tests ran.
+
+Production code reduction against the original main baseline `e4fc0784` (TypeScript under `src/`, working tree at measurement, generated files excluded):
+
+- Files: 399 to 366 (33 fewer, after adding about 12 new Signoff modules; 42 source files deleted).
+- Lines: 170,865 to 150,558 (20,307 fewer, about 12 percent). Diff: 104 files changed, 4,590 insertions, 24,894 deletions.
+- Tests: 88 files changed, 5,754 insertions, 34,506 deletions.
+- Public contract: 182 inputs to 145; 5 confidence outputs removed.
+
+The engine file is about 2,580 lines and the routing tiers module about 475. Further reduction is possible in `src/engine/review.ts`, which still carries the precheck, classification and context stages around the loop.
