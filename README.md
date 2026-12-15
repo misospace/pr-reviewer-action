@@ -21,7 +21,7 @@ The action reviews each pull request with the model you point it at. It collects
 ## ✨ Highlights
 
 - 🏠 **Local-model-first**: ollama, llama.cpp, vLLM, LiteLLM, or any OpenAI/Anthropic-compatible endpoint, with an optional fallback model.
-- 🔎 **Gathers its own evidence**: a native tool loop reads files, greps, follows git history and calls GitHub APIs or MCP servers before the verdict, with a budget that scales with the PR.
+- 🔎 **Gathers its own evidence**: a native tool loop reads files, greps, follows git history and calls GitHub APIs and allowlisted web pages before the verdict.
 - 🧭 **Deterministic classification**: rule-based risk flags and required checks keep the review focused, and a deterministic boundary settles the verdict.
 - ⚖️ **Verdicts you can audit**: request changes only for open blocker/major findings, and a review that couldn't read everything says so and never approves.
 - 💸 **Token-saving**: an unchanged diff skips the model entirely and carries the prior verdict forward.
@@ -142,7 +142,7 @@ No Action input controls this: the signatures are a fixed allowlist. Every failu
 | Every input and output, with defaults | [Inputs and outputs](docs/inputs.md) |
 | What Signoff changed and how to migrate | [Signoff](docs/signoff.md) |
 | What the reviewer sees and how to steer it (standards, prompts, evidence, CI) | [Context and evidence](docs/context-and-evidence.md) |
-| The native tool loop, budgets and partial coverage | [Tool loop](docs/tool-loop.md) |
+| The terminal review loop, its tools and budgets | [Tool loop](docs/tool-loop.md) |
 | Verdict policies, publish modes, re-reviews | [Verdicts and publishing](docs/verdicts-and-publishing.md) |
 | Endpoints and fallback routing | [Models and routing](docs/models-and-routing.md) |
 | Review marker fields and the step summary | [Telemetry](docs/telemetry.md) |

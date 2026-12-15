@@ -6,6 +6,7 @@ import {
   FINDINGS_SUMMARY_MAX_BYTES,
   FINDINGS_SUMMARY_MAX_ROWS,
   FINDINGS_SUMMARY_MAX_SEVERITY_CHARS,
+  MAX_REVIEW_TRIAGE_REASON_CHARS,
   REVIEW_STEP_OUTPUT_IDS,
   buildCacheHitRatioOutput,
   buildToolCallsOutput,
@@ -697,8 +698,8 @@ test("#1269: the step summary triage row never ends in a model-authored cap-note
 
   // (b) the cut lands exactly on the look-alike's closing "]": the whole
   // look-alike is revealed COMPLETE at the trailing edge.
-  const completeHead = "x".repeat(CONF_PUBLISH_CAP - TRIAGE_CAP_LOOKALIKE.length);
-  assert.equal(`${completeHead}${TRIAGE_CAP_LOOKALIKE}tail`.slice(0, CONF_PUBLISH_CAP), `${completeHead}${TRIAGE_CAP_LOOKALIKE}`);
+  const completeHead = "x".repeat(MAX_REVIEW_TRIAGE_REASON_CHARS - TRIAGE_CAP_LOOKALIKE.length);
+  assert.equal(`${completeHead}${TRIAGE_CAP_LOOKALIKE}tail`.slice(0, MAX_REVIEW_TRIAGE_REASON_CHARS), `${completeHead}${TRIAGE_CAP_LOOKALIKE}`);
   const completeRow = triageSummaryRow(`${completeHead}${TRIAGE_CAP_LOOKALIKE} and the model kept talking after it`);
   assert.ok(!completeRow.includes("[deterministic cap:"), completeRow);
   assert.ok(!completeRow.includes(TRIAGE_CAP_TOKEN), completeRow);
@@ -707,8 +708,8 @@ test("#1269: the step summary triage row never ends in a model-authored cap-note
   // (c) the look-alike STRADDLES the cut: an unterminated fragment at the
   // trailing edge still reads as the note.
   const fragment = " [deterministic cap: yyy";
-  const straddleHead = "x".repeat(CONF_PUBLISH_CAP - fragment.length);
-  assert.equal(`${straddleHead}${fragment}acker_cap_2] tail`.slice(0, CONF_PUBLISH_CAP), `${straddleHead}${fragment}`);
+  const straddleHead = "x".repeat(MAX_REVIEW_TRIAGE_REASON_CHARS - fragment.length);
+  assert.equal(`${straddleHead}${fragment}acker_cap_2] tail`.slice(0, MAX_REVIEW_TRIAGE_REASON_CHARS), `${straddleHead}${fragment}`);
   const straddleRow = triageSummaryRow(`${straddleHead}${fragment}acker_cap_2] and the model kept talking after it`);
   assert.ok(!straddleRow.includes("[deterministic cap:"), straddleRow);
   assert.ok(straddleRow.includes(`: ${straddleHead} (advisory only) |`), straddleRow);
@@ -716,7 +717,7 @@ test("#1269: the step summary triage row never ends in a model-authored cap-note
   // (d) a CASING variant is stripped too: the vocabulary is matched
   // case-insensitively.
   const upperFragment = " [DETERMINISTIC CAP: yyy";
-  const upperHead = "x".repeat(CONF_PUBLISH_CAP - upperFragment.length);
+  const upperHead = "x".repeat(MAX_REVIEW_TRIAGE_REASON_CHARS - upperFragment.length);
   const upperRow = triageSummaryRow(`${upperHead}${upperFragment}acker_cap_2] tail`);
   assert.ok(!upperRow.includes("DETERMINISTIC CAP"), upperRow);
   assert.ok(!upperRow.includes("[deterministic cap:"), upperRow);

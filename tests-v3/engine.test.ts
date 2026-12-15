@@ -6,7 +6,7 @@ import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runReview, rawInputsFromEnv, RunReviewError } from "../src/run/review.js";
-import { runReviewEngine, createRunCancellation, claimsPrepassGate } from "../src/engine/review.js";
+import { runReviewEngine, createRunCancellation } from "../src/engine/review.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 import { harnessGatheredNoEvidence } from "../src/tools/execution-counts.js";
 import { GateLaunchError, forkGate, type ForkedGate } from "../src/gates/gates.js";
@@ -306,17 +306,10 @@ test("#1521: the model-unavailable notice names no obligation row, because no ob
     req.inputs = { ...req.inputs, "on-model-failure": "notice", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0" };
     const result = await runReviewEngine(req, engineDeps(f.root, f.runDir, { adapter }));
     assert.equal(result.outputs.verdict, "request_changes", "the notice is the block");
-    assert.deepEqual(result.unresolvedReviewObligations, [], "no obligation row blocked the review");
   } finally {
     await deadServer.close();
     f.cleanup();
   }
-});
-
-test("#1380: the claim pre-pass gate is a pass-through outside dependency mode", async () => {
-  const neverSettles: Promise<never> = new Promise(() => {});
-  await claimsPrepassGate(false, neverSettles);
-  // An unsettled evidence phase must not delay a non-dependency launch.
 });
 
 test("#1606: the evidence-cause consumer reads the successful count, so a run whose every tool call failed reads as gathering no evidence", () => {
@@ -352,24 +345,6 @@ test("#1606: the evidence-cause consumer reads the successful count, so a run wh
   // An artifact that reports no successful count at all says nothing.
   assert.equal(harnessGatheredNoEvidence({}), false);
   assert.equal(harnessGatheredNoEvidence(null), false);
-});
-
-test("#1380: the claim pre-pass launches only after the evidence phase settles on a dependency update", async () => {
-  let settleEvidence!: () => void;
-  const evidencePhase = new Promise<void>((resolve) => { settleEvidence = () => resolve(); });
-  let launched = false;
-  const gate = claimsPrepassGate(true, evidencePhase).then(() => { launched = true; });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(launched, false, "the pre-pass must not start while the evidence phase is still running");
-  settleEvidence();
-  await gate;
-  assert.equal(launched, true, "the pre-pass must launch once the evidence phase has settled");
-});
-
-test("#1380: an evidence-phase rejection never blocks the claim pre-pass launch", async () => {
-  const rejected: Promise<never> = Promise.reject(new Error("evidence phase failed"));
-  rejected.catch(() => {});
-  await claimsPrepassGate(true, rejected);
 });
 
 test("the env adapter and engine produce identical structured results", async () => {

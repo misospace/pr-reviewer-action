@@ -489,12 +489,7 @@ export function ciDischargeForCheckText(
  * - a model-completed row — `satisfied` or `not_applicable` — that carries
  *   the fold's own `ok` reason and is contradicted by a head-bound FAILED
  *   test-execution check becomes `unresolved` with
- *   `ci-evidence-contradiction` — one published disposition, not two. The
- *   not_applicable arm keeps the coverage fold and the obligation fold
- *   (#1381) in agreement: `foldObligationDispositions` folds a must_check
- *   `not_applicable`+rationale into a `satisfied` obligation row, and the
- *   obligation side contradicts that row — both layers must downgrade
- *   together or the two structured artifacts disagree.
+ *   `ci-evidence-contradiction` — one published disposition, not two.
  */
 export function reconcileRequiredCheckRows(
   rows: readonly RequiredCheckRow[],

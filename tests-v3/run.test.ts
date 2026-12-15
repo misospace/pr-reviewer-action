@@ -3674,16 +3674,6 @@ test("github-token resolves from the shared GH_TOKEN binding when no INPUT_ form
   }
 });
 
-test("embedded specialist prompts equal the committed fragment files", async () => {
-  // Guards the #809 switch from disk reads to the build-time asset map.
-  const { loadSpecialistPrompt } = await import("../src/specialists/prompts.js");
-  for (const role of ["correctness", "security", "tests"]) {
-    const disk = readFileSync(join(process.cwd(), "scripts", "prompt_fragments", `specialist_${role}.txt`), "utf8");
-    assert.equal(loadSpecialistPrompt(role), disk);
-  }
-  assert.equal(loadSpecialistPrompt("correctness", "adversarial"), readFileSync(join(process.cwd(), "scripts", "prompt_fragments", "specialist_correctness_adversarial.txt"), "utf8"));
-});
-
 test("the run entry never writes to a repo checkout other than the run dir", async () => {
   const server = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -3844,7 +3834,6 @@ class MinimalPublishApi implements PublishPlatformApi {
     return { ok: true, supported: true, requestedUsers: [], requestedTeams: [], alreadyRequestedUsers: [], alreadyRequestedTeams: [] };
   }
 }
-
 
 /** The native loop only reads tracked files: make the run dir a checkout. */
 function gitInit(dir: string): void {

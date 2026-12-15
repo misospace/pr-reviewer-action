@@ -695,7 +695,7 @@ test("#1820 workflow surface verification fails closed and resolver reports miss
   assert.deepEqual(noConfig.warnings, []);
 });
 
-test("#1820 engine wiring: the base-ref resolution precedes both enforcement folds that consume it", () => {
+test("#1820 engine wiring: the base-ref resolution precedes every consumer of the resolved jobs", () => {
   const engine = readFileSync("src/engine/review.ts", "utf8");
   const resolution = engine.indexOf("resolveCiTestJobsFromRef({ baseRef");
   assert.ok(resolution > 0, "the engine resolves the trusted CI job config");
@@ -703,22 +703,20 @@ test("#1820 engine wiring: the base-ref resolution precedes both enforcement fol
     engine.indexOf("resolveRepositoryConfig(contract, raw") < resolution,
     "trusted CI jobs resolve beside repository config, after the base ref is known",
   );
-  const baseOptions = engine.indexOf("trustedCiJobs: { jobs: ciTestJobs.jobs");
-  assert.ok(baseOptions > resolution, "completenessBaseOptions consumes the resolved jobs and fence");
-  const obligationsCall = engine.indexOf("{ jobs: ciTestJobs.jobs", baseOptions + 1);
-  assert.ok(obligationsCall > baseOptions, "resolveReviewObligations consumes the resolved jobs and fence");
-  assert.equal(
-    (engine.match(/refusedJobs: ciTestJobs\.refusedJobs/g) ?? []).length,
-    2,
-    "both enforcement folds receive the refused declarations as required legs",
+  assert.ok(
+    engine.indexOf('trustedCiJobs: baseRef !== "" ? ciTestJobs : null') > resolution,
+    "the signoff-evidence seam receives the resolved jobs",
   );
   assert.ok(
-    engine.includes("reconcileObligationsWithCiEvidence(annotated, ciEvidence, reviewedHeadSha, trustedCiJobs)"),
-    "the obligation fold receives the trusted jobs",
+    engine.includes("[...ciTestJobs.jobs.keys()]"),
+    "the CI-observation settlement leg consumes the declared identities",
   );
   assert.ok(
-    engine.includes("reconcileRequiredCheckRows(coverage.checks, options.ciEvidence, options.reviewedHeadSha ?? \"\", options.trustedCiJobs)")
-      || readFileSync("src/enforcement/completeness.ts", "utf8").includes("options.trustedCiJobs"),
+    engine.includes("for (const identity of ciTestJobs.refusedJobs.keys())"),
+    "refused declarations join the settlement leg's identity set",
+  );
+  assert.ok(
+    readFileSync("src/enforcement/completeness.ts", "utf8").includes("options.trustedCiJobs"),
     "the coverage fold receives the trusted jobs",
   );
 });

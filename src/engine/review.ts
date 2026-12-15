@@ -85,7 +85,6 @@ import {
 } from "../model/governor.js";
 import { maskKnownSecrets } from "../context/redact.js";
 import { parseVerdictResponse } from "../model/verdict.js";
-import { type ConfidenceTelemetry } from "../confidence/telemetry.js";
 import {
   annotateAnalysisEngine,
   analysisEngineBase,
@@ -270,10 +269,6 @@ export interface RunReviewResult {
   unresolvedRequiredChecks?: string[];
   /** #1541: the same honest count for the required-check ids. */
   unresolvedRequiredChecksSourceTotal?: number;
-  /** #1455: the verifier's own telemetry — the unscored cause, the measured
-   * latency and the provider's token counts. The publish step carries it
-   * into the metadata marker; it is advisory and changes nothing else. */
-  confidenceTelemetry?: ConfidenceTelemetry;
   /** Wall-clock seconds for the whole run. */
   durationSec: number;
   /** #726: the engine-owned admission decision — present on BOTH the skip
@@ -2006,13 +2001,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     reviewTriageDecision: "",
     reviewTriageReason: "",
     reviewTriageRouting: "",
-    // The confidence scorer has no producer on this path yet: all five
-    // outputs stay empty (never a spurious 0).
-    confidenceStatus: "",
-    confidenceScore: "",
-    confidenceRisk: "",
-    confidenceReason: "",
-    confidenceModel: "",
     dependencyCoverageStatus: "",
     reviewMarkdown: String(reviewRecord.review_markdown ?? ""),
     findings: pyJsonDumps(renderedFindings),

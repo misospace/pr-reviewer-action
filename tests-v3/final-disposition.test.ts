@@ -627,15 +627,10 @@ test("enforcement helpers split capability failure from the count floor", () => 
   assert.equal(artifactRecord.verdict, "approve");
 });
 
-test("proven results still force: an evidence-provider blocker and an unmet obligation stay fail-closed", () => {
+test("proven results still force: an evidence-provider blocker stays fail-closed", () => {
   assert.equal(failClosedEnforcementFired({
     evidenceBlockerEnabled: true,
     evidence: { has_blocker: true },
-  }), true);
-  assert.equal(failClosedEnforcementFired({
-    evidenceBlockerEnabled: false,
-    evidence: null,
-    reviewObligations: [{ id: "mc1", source: "must_check", text: "check", status: "unmet", cause: null }],
   }), true);
 });
 

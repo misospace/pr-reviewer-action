@@ -403,3 +403,9 @@ The gated validation chain is running on this state (typecheck with regeneration
 The fail-fast chain worked as intended: typecheck failed, the test output directory was cleaned, no test ran. 131 errors, all fallout of the last deletion passes, which could not compile: 3 in production (`src/engine/review.ts` still imports the deleted confidence telemetry and still emits a confidence output field; `src/disposition/engine-evidence.ts` passes rows of the wrong type into the settlement fold) and 128 in seven test files (109 in `dependency-evidence-settlement.test.ts` whose helpers were cut while their uses remain). All assigned to the deletion session with the rule: repair what protects behaviour Signoff keeps, delete what covers deleted modules, no `any` or casts to silence errors.
 
 This is the expected full-suite fallout phase; it is deferred cost of workers not being allowed to compile, and it is cheaper than the earlier overlapping full-suite runs.
+
+### 23:35 first near-green typecheck
+
+The 131 fallout errors are repaired (net 53 added, 1,630 removed across 12 files). Gated validation stopped at typecheck again, now with exactly five errors, all in one file: `scripts/confidence_bridge.ts`, the bridge for the confidence calibration tooling (it imports the deleted confidence modules). Everything under `src/` and `tests-v3/` typechecks for the first time. The bridge, its Python module, test and eval report are being deleted with the deletion session; the matching passages in docs/evals.md and the code map go to the docs session. One worker ran the typecheck itself once mid-package against the constraint; the constraint was restated.
+
+After that deletion the chain should reach the test stage for the first time on the new architecture.

@@ -26,8 +26,6 @@ import {
   type CorpusWorkspace,
 } from "../src/corpus/index.js";
 import { corpusDiffCoveredFiles } from "../src/tools/coverage.js";
-import { buildPlanningContext, extractCorpusRegions } from "../src/tools/harness.js";
-import { dedupeVerdictCorpus } from "../src/model/conversation.js";
 import { linesInsideCodeFences } from "./helpers.js";
 
 const enc = (text: string): Uint8Array => Buffer.from(text, "utf8");
@@ -705,47 +703,13 @@ test("corpus diff and file-list headings make no truncation claim; a real cut ke
       ).artifacts.get("review-corpus.smart.truncated.md")!,
     );
   const cutFilesCorpus = filesCorpusAt(400);
-  const cutFilesSection = extractCorpusRegions(cutFilesCorpus)["PR Files"] ?? "";
-  assert.match(cutFilesSection, /^# PR Files$/m);
-  assert.ok(cutFilesSection.includes("…[file list truncated]"), "the file-list cut is signalled in-band, inside the section");
+  assert.match(cutFilesCorpus, /^# PR Files$/m);
+  assert.ok(cutFilesCorpus.includes("…[file list truncated]"), "the file-list cut is signalled in-band");
   assert.doesNotMatch(cutFilesCorpus, /^# PR Files \(/m);
   assert.ok(
-    !(extractCorpusRegions(filesCorpusAt(baseOptions.filesBudget))["PR Files"] ?? "").includes("…[file list truncated]"),
+    !filesCorpusAt(baseOptions.filesBudget).includes("…[file list truncated]"),
     "fixture: the default budget leaves the list whole, so the marker above is the cut",
   );
-});
-
-// CORPUS_TITLES in the harness splits planning regions on these exact
-// headings. Without the diff heading as a boundary, the Version Hints region
-// runs on into the diff body, the planner copies it verbatim, and the verdict
-// dedup then drops the diff section as already shown.
-test("the PR Diff heading bounds the Version Hints region, so verdict dedup keeps the diff", () => {
-  const ws = {
-    ...baseWorkspace(),
-    versionHintsTruncatedTxt: enc("example-lib 1.2.3 -> 1.3.0\n"),
-    prDiffTruncated: enc("diff --git a/src/a.ts b/src/a.ts\n+SENTINEL_DIFF_LINE\n"),
-  };
-  const corpus = dec(buildReviewCorpus(ws, baseOptions).artifacts.get("review-corpus.md")!);
-  const hints = extractCorpusRegions(corpus)["Version Hints from Diff"];
-  assert.ok(hints !== undefined && hints.includes("example-lib 1.2.3"));
-  assert.ok(!hints.includes("SENTINEL_DIFF_LINE"), "the region stops at the diff heading");
-  const verdict = dedupeVerdictCorpus(corpus, hints);
-  assert.ok(verdict.includes("+SENTINEL_DIFF_LINE"), "the diff survives verdict dedup");
-});
-
-// The file-list heading is a planner key too: CORPUS_TITLES, the region
-// allow-list and the plan row all name it. If any copy drifts, the planner
-// quietly falls back to an excerpt of the files artifact instead.
-test("the PR Files heading is the planner's PR Files region, not the excerpt fallback", () => {
-  const ws = { ...baseWorkspace(), prFilesTruncatedJson: enc('[{"filename":"src/a.ts"}]\n') };
-  const corpus = dec(buildReviewCorpus(ws, baseOptions).artifacts.get("review-corpus.md")!);
-  const { text } = buildPlanningContext(
-    50000,
-    { env: {}, readText: (name) => (name === "corpus.md" ? corpus : null), renderSpecialistLeads: () => "" },
-    "corpus.md",
-  );
-  assert.ok(text.includes('# PR Files\n```json\n[{"filename":"src/a.ts"}]'), "the corpus region is used");
-  assert.ok(!text.includes("# Changed Files"), "not the excerpt fallback");
 });
 
 // ---------------------------------------------------------------------------
