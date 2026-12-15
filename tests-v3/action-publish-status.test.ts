@@ -143,7 +143,7 @@ async function startGithubMock(initial?: { headSha: string; baseSha: string }): 
 }
 
 /** The engine's review-authority stage anchors the reviewed range in the
- * workspace's object database (the signoff snapshot), so an action-level run
+ * workspace's object database (the review snapshot), so an action-level run
  * needs a real repo holding the base and head commits the mock PR reports.
  * Returns their real SHAs — git cannot mint the synthetic a…/b… placeholders. */
 function initWorkspaceRepo(workspace: string): { baseSha: string; headSha: string } {

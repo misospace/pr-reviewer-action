@@ -7,7 +7,7 @@ Start with the [quick start](../README.md#-quick-start); the defaults are the re
 | Page | Covers |
 |---|---|
 | [Inputs and outputs](inputs.md) | Every input and output with its default (generated from the action contract) |
-| [Signoff](signoff.md) | The Signoff cutover: the current review boundary, what was removed, migration notes |
+| [Review pipeline](review-pipeline.md) | The v4 cutover: the current review boundary, what was removed, migration notes |
 | [Context and evidence](context-and-evidence.md) | Classification, standards and prompt files, linked issues, evidence providers, CI wait |
 | [Tool loop](tool-loop.md) | The terminal review loop, its tools, budgets and stop reasons |
 | [Verdicts and publishing](verdicts-and-publishing.md) | Verdict policies, publish modes, approvals, re-reviews, the unchanged-diff skip |

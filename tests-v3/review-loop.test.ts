@@ -16,7 +16,7 @@ import {
 import { Conversation, type ConversationEvent } from "../src/model/conversation.js";
 import type { NormalizedModelResponse, NormalizedToolCall, NormalizedUsage } from "../src/model/types.js";
 import { TransportFailure } from "../src/transport/http.js";
-import { signoffProviderUnavailable } from "../src/run/stages.js";
+import { providerUnavailable } from "../src/run/stages.js";
 
 // ---------------------------------------------------------------------------
 // Helpers — every boundary is injected; no network, no model, no harness.
@@ -979,7 +979,7 @@ test("an in-band provider failure on the primary spends exactly one fallback lan
     ...baseInput({ modelTurn: primaryTurn }),
     recoverModelTurn: (cause) => {
       recovered.push(cause);
-      return signoffProviderUnavailable(cause) ? fallbackTurn : undefined;
+      return providerUnavailable(cause) ? fallbackTurn : undefined;
     },
   });
   if (result.status !== "verdict") throw new Error(`expected verdict, got ${result.status}`);
@@ -1004,7 +1004,7 @@ test("the fallback lane is spent once: a second in-band failure ends the review 
       ...baseInput({ modelTurn: primaryTurn }),
       recoverModelTurn: (cause) => {
         recovered.push(cause);
-        return signoffProviderUnavailable(cause) ? fallbackTurn : undefined;
+        return providerUnavailable(cause) ? fallbackTurn : undefined;
       },
     }),
     ReviewLoopAvailabilityError,
@@ -1033,13 +1033,13 @@ test("cancellation observed during an in-band failure never spends the fallback"
 
 test("the availability predicate treats an in-band provider failure like an HTTP provider failure", () => {
   // Availability-eligible: the wire answered and the body declared an error.
-  assert.equal(signoffProviderUnavailable(inBandFailure("The model is overloaded")), true);
+  assert.equal(providerUnavailable(inBandFailure("The model is overloaded")), true);
   // Terminal-marked too: the fallback lane is a different lane, so the
   // primary's terminal evidence never gates it.
   const terminalMarked = inBandFailure("You exceeded your current quota");
   terminalMarked.markTerminalProviderFailure("quota_exhausted");
-  assert.equal(signoffProviderUnavailable(terminalMarked), true);
+  assert.equal(providerUnavailable(terminalMarked), true);
   // Cancellation and non-transport causes never recover.
-  assert.equal(signoffProviderUnavailable(new TransportFailure("cancelled", "model request cancelled")), false);
-  assert.equal(signoffProviderUnavailable(new Error("not a transport failure")), false);
+  assert.equal(providerUnavailable(new TransportFailure("cancelled", "model request cancelled")), false);
+  assert.equal(providerUnavailable(new Error("not a transport failure")), false);
 });

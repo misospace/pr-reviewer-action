@@ -1231,7 +1231,7 @@ still replayed live through the forge, and merged PRs were not refused.
 
 ## Confidence-scorer calibration pilot (#1074) — removed
 
-Signoff removed the production confidence scorer (`src/confidence/`). The
+The v4 cutover removed the production confidence scorer (`src/confidence/`). The
 calibration tooling that measured it is deleted from the tree as well:
 `scripts/confidence_bridge.ts` and `.mjs`, `scripts/confidence_calibration.py`,
 its test, and the report directory `evals/reports/confidence-calibration/`.
@@ -1255,7 +1255,7 @@ missing-evidence rows never entered a green or clean-pass denominator.
 One-shot acceptance check (2026-11-01) that the REPAIRED verifier (#1368
 budgets/reasoning controls, #1369 independent verifier semantics) works
 through its actual production request path before advisory dogfood. The canary
-cannot be re-run: Signoff removed the verifier, and the driver's `canary`
+cannot be re-run: the v4 cutover removed the verifier, and the driver's `canary`
 subcommand is deleted with the calibration tooling. The record below is
 retained as history. Its `canary` subcommand reused RETAINED primary
 artifacts (no primary re-runs), resolved the declared `ai-confidence-*`
@@ -1274,7 +1274,7 @@ historical record.
 
 Ordinary live dogfood telemetry for the merge-safety verifier, collected from
 the repository's own published reviews and adjudicated per #1452's classes.
-The verifier was removed by Signoff, so this collection has no live subject
+The verifier was removed by the v4 cutover, so this collection has no live subject
 anymore; the report and evidence file below are retained as research data.
 Owning report and the bounded per-run evidence file:
 `evals/reports/confidence-dogfood/README.md`,
@@ -1290,21 +1290,21 @@ from the tree with the rest of the family.
 
 ## Confidence verifier status after trusted-approval simplification (#1447) — historical
 
-Signoff removed the confidence lane. The merge-safety verifier is no longer an
+The v4 cutover removed the confidence lane. The merge-safety verifier is no longer an
 optional public feature, and no current review or dogfood path calls a
 confidence model or supplies `ai-confidence-*` inputs. A native APPROVE is
 certified entirely by the authoritative review plus the deterministic
 completion/coverage guardrails at the publication boundary. The section's
-pre-Signoff notes (requirement trace enabled in PRA dogfood, a bounded
+pre-v4 notes (requirement trace enabled in PRA dogfood, a bounded
 serialization correction that may still run, the claim-falsification pre-pass
-not enabled) describe the old runtime: Signoff removed the trace and claim
+not enabled) describe the old runtime: the v4 cutover removed the trace and claim
 machinery with it. Historical confidence reports remain retained as research
 evidence. No new manual canary, operator smoke test, or incremental confidence
 dataset is required for the trusted-approval contract.
 
 ## Verifier dogfood evidence collector (#1452) — removed tooling
 
-Signoff removed the merge-safety verifier this collector reads from, and the
+The v4 cutover removed the merge-safety verifier this collector reads from, and the
 collector itself (`scripts/confidence_dogfood_evidence.py` and
 `tests/test_confidence_dogfood_evidence.py`) is deleted from the tree with the
 rest of the confidence family. The description below is retained as a

@@ -1,9 +1,10 @@
-# Signoff
+# The review pipeline
 
-Signoff is the cutover that replaced the old multi-lane review runtime with
+The v4 review architecture replaced the old multi-lane review runtime with
 one review loop settled by a deterministic boundary. This page states what
-the review does now, what Signoff removed, and what operators must do after
-the upgrade. The deletion inventories live in
+the review does now, what the v4 cutover removed, and what operators must do after
+the upgrade. The internal program that drove the cutover was called Signoff;
+the project keeps its name, pr-reviewer-action. The deletion inventories live in
 [docs/audits/signoff-legacy-deletion.md](audits/signoff-legacy-deletion.md)
 and
 [docs/audits/signoff-legacy-deletion-config.md](audits/signoff-legacy-deletion-config.md).
@@ -32,7 +33,7 @@ output and it performs no IO. Its decision vocabulary is closed:
 A material finding needs a grounded citation in the one canonical citation
 grammar, plus its failure condition and effect. A citation alone never
 proves a defect. Mandatory requirements need evidence, assembled by
-`src/disposition/signoff-evidence.ts` from trusted producers only:
+`src/disposition/review-evidence.ts` from trusted producers only:
 
 - Applicable requirements come only from the trusted CI test-jobs
   configuration. Every declared leg is applicable.
@@ -52,7 +53,7 @@ The fallback model (`ai-fallback-*`) is availability recovery only. A
 fallback call completes a review the primary could not finish. It never
 upgrades quality, and there is no post-primary escalation lane.
 
-## What Signoff removed
+## What the v4 cutover removed
 
 - **The old tool harness** (`src/tools/harness.ts`). The terminal review
   loop replaced it. Only the loop limits the loop still uses were kept
@@ -103,7 +104,7 @@ and carries the prior verdict forward.
 
 1. **The fork mirror cache lives beside the run directory on Action hosts.**
    Fork head acquisition writes its bare mirror cache into
-   `signoff-mirror-cache/` next to the run directory under the runs root.
+   `mirror-cache/` next to the run directory under the runs root.
    The operator owns its lifecycle. Cleaning the runs root also cleans the
    mirror.
 2. **One controller daemon per runs root is assumed.** Each run directory is
@@ -113,7 +114,7 @@ and carries the prior verdict forward.
 
 ## Historical documents
 
-These documents describe the runtime as it was before Signoff. They are kept
+These documents describe the runtime as it was before the v4 cutover. They are kept
 for history, and each names the subsystem it describes as removed:
 
 - [v2 → v3 migration](v3-migration.md)

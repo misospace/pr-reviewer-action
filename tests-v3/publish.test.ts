@@ -571,7 +571,7 @@ test("#1161: a blocking request is never downgraded by the scope or the coverage
 test("#1161/#1145: a hostile verdict is never published as an approval, even under a permissive scope", async () => {
   // `toString` is the inherited-property trap for a plain object lookup:
   // a verdict map indexed without a type guard would read it as a verdict.
-  // Post-Signoff the native event comes from the RECORDED disposition, never
+  // The native event comes from the RECORDED disposition, never
   // from the scalar verdict — so a hostile verdict with no record is refused
   // outright, and the blockers-only surface publishes only what its record
   // says.
@@ -704,7 +704,7 @@ test("#1158: an observed publish-review-comment warns about its deprecation and 
 });
 
 test("#1161/#1145: a missing or invalid verdict is never published as an approval or a blocking request", async () => {
-  // Post-Signoff the native event comes from the RECORDED disposition, not
+  // The native event comes from the RECORDED disposition, not
   // from the scalar verdict: a run that produced no valid verdict records an
   // `unavailable` disposition (reason `no_verdict`), which certifies nothing.
   // A review_verdict run with no record at all is refused outright — the

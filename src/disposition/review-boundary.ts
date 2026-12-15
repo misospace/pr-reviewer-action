@@ -1,7 +1,7 @@
 /**
- * Signoff review boundary: the ONE deterministic, pure decision point that
+ * Review boundary: the ONE deterministic, pure decision point that
  * accepts or rejects a parsed semantic review against the authorized
- * exact-head snapshot (signoff semantic cutover).
+ * exact-head snapshot.
  *
  * Scope:
  * - The review loop owns the model conversation, parsing, and bounded

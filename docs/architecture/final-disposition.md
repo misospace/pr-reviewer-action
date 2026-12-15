@@ -36,13 +36,13 @@ verdict. Provider-free contract tests cannot establish model reasoning quality.
 |---|---|
 | Types, decision table, wording, marker projection, artifact parser | `src/disposition/final.ts` |
 | The engine-side evidence builder (reason-coded seam inputs) | `src/disposition/engine-evidence.ts` |
-| The signoff evidence feed the engine assembles (current review path) | `src/disposition/signoff-evidence.ts` |
+| The review evidence feed the engine assembles (current review path) | `src/disposition/review-evidence.ts` |
 | The one computation site (post-validation, pre-publish) | `src/engine/review.ts` (`finalDisposition`) |
 | Consumers | `src/publish/publish.ts`, `src/publish/handoff.ts`, `src/publish/attestation.ts`, `src/publish/bundle.ts`, `src/run/action.ts` |
 
 The engine writes the object to `final-disposition.json` in the run
 directory; the standalone `publish` CLI reads it back (`parseFinalDisposition`,
-fail-closed) instead of re-deriving anything. Signoff changed the
+fail-closed) instead of re-deriving anything. The v4 cutover changed the
 missing-artifact path: a native verdict now publishes only from a recorded,
 head-bound disposition, so a run directory without the artifact refuses to
 publish ("Native verdict publication requires a fresh review with a recorded
@@ -140,13 +140,13 @@ unknown by itself. `citation_allocation_failed` and `serialization_diagnostic`
 stay unfed reserved vocabulary.
 
 > **Current wiring note.** The engine does not call `buildDispositionEvidence`
-> on the Signoff path: it assembles the evidence seam directly from the
+> on the review path: it assembles the evidence seam directly from the
 > boundary's output (`mandatory_requirement_unresolved` for unsettled
 > applicable requirements, `unverified_blocking_claim` for unsettled prior
 > findings, `required_ci_failing` for a known-failing CI observation). The
 > mapping below describes the seam library's contract as built; its producers
 > (the trace validators, the obligation fold, the harness degradation record)
-> are pre-Signoff machinery.
+> are pre-v4 machinery.
 
 The mapping after #1657/#1658 (`buildDispositionEvidence`) — still
 deliberately CONSERVATIVE where settlement has not arrived, so #1656 does not

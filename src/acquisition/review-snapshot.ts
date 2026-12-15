@@ -1,4 +1,4 @@
-/** Immutable diff/manifest seam (signoff runtime).
+/** Immutable diff/manifest seam.
  *
  * Given a LOCAL repository directory and pinned base/head SHAs, resolve ONE
  * unambiguous merge base and derive the review diff plus the file manifest

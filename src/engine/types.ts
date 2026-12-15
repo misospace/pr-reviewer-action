@@ -125,7 +125,7 @@ export interface ReviewDependencies {
     readonly resume?: ReviewCheckpointRecord | null;
     onCheckpoint: (record: ReviewCheckpointRecord) => void;
   };
-  /** Signoff snapshot identity: the commit triple of the LOCAL object
+  /** Snapshot identity: the commit triple of the LOCAL object
    * store the engine reads snapshot evidence from. When present, composed
    * ONLY by the controller's worker runner from its validated execution
    * envelope's acquisition workspace (the controller-created exact-head

@@ -305,7 +305,7 @@ feeds in), tool-loop budget counters — request and round counters
 (`pr_reviewer_admin_tool_loop_requests_total`,
 `pr_reviewer_admin_tool_loop_rounds_total`, zero-label amounts fed from the
 loop telemetry) plus the stop-reason counter —, legacy role usage
-(`pr_reviewer_admin_specialist_usage_total` stays zero: Signoff removed the
+(`pr_reviewer_admin_specialist_usage_total` stays zero: the v4 cutover removed the
 specialist lane but the usage-role vocabulary remains), publication
 retry/failure, webhook verification outcomes, and
 cancellation/supersession counters. The two accepted cancel answers count

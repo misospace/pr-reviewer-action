@@ -1,10 +1,10 @@
 # Opt-in features
 
-The features below default to `false`. None change verdict policy on their own; each adds context or coverage for the final reviewer to use, and fails soft on error. Sections marked as removed describe features Signoff deleted. The inert-removal cleanup also deleted their contract inputs, so there is nothing left to configure.
+The features below default to `false`. None change verdict policy on their own; each adds context or coverage for the final reviewer to use, and fails soft on error. Sections marked as removed describe features the v4 cutover deleted. The inert-removal cleanup also deleted their contract inputs, so there is nothing left to configure.
 
 ## `claim-falsification`
 
-Signoff removed the claims pre-pass (`src/claims/`): the quantified-claim
+The v4 cutover removed the claims pre-pass (`src/claims/`): the quantified-claim
 extraction call is gone, `claim-falsification.json`/`.md` are not written,
 and the `claim-falsification` input was removed from the contract. The core
 reviewer still investigates the claims a PR makes, without that additional
@@ -12,7 +12,7 @@ extraction call. The former description of the pre-pass, its artifacts, and
 the `CLAIM_FALSIFICATION_*` knobs is preserved in git history.
 ## `derived-obligations`
 
-Signoff removed the derived lane (`src/derived/`): no derivation call runs,
+The v4 cutover removed the derived lane (`src/derived/`): no derivation call runs,
 no derived-obligation rows exist, `derived-obligation-state.json` is not
 written, and the `derived-obligations` input was removed from the contract. The
 bundle's `derived_obligation_state` field survives in the contract and
@@ -22,13 +22,13 @@ derivation call, corpus section, and coverage enforcement is preserved in
 git history.
 ## `risk-obligations`
 
-Signoff removed the risk lane (`src/risk/`): no deterministic risk scan
+The v4 cutover removed the risk lane (`src/risk/`): no deterministic risk scan
 runs, no risk obligations are raised, and the `risk-obligations` input was
 removed from the contract. The former description of the risk-evidence obligation
 contract and its enforcement semantics is preserved in git history.
 ## `requirement-trace`
 
-Signoff removed the requirement-trace machinery: no trace rows are recorded,
+The v4 cutover removed the requirement-trace machinery: no trace rows are recorded,
 no repair pass runs, and the `requirement-trace` input was removed from the
 contract. The `src/enforcement/requirement-trace.ts` module survives only as
 helpers (changed-subject text, and the prompt layer's group-size constants);
@@ -52,7 +52,7 @@ the section's size.
 
 **Status:** default off, experimental. The three-feature bundle it was
 measured with (`claim-falsification`, `derived-obligations`,
-`risk-obligations`) was removed by Signoff, and their inputs are gone from
+`risk-obligations`) was removed by the v4 cutover, and their inputs are gone from
 the contract, so its measurement history is historical only.
 ## `harness-obligations`
 
@@ -80,7 +80,7 @@ Two of the original opt-in features remain: `equivalent-paths` and
 `harness-obligations`. Both are off by default because no measurement has
 shown them helpful as a default; `harness-obligations` has its own
 blind-adjudicated A/B. They are safe to try (each fail-soft and leaves
-verdict policy alone), but treat them as experiments. Signoff removed the
+verdict policy alone), but treat them as experiments. The v4 cutover removed the
 other four (`claim-falsification`, `derived-obligations`,
 `risk-obligations`, `requirement-trace`), and the inert-removal cleanup
 deleted their contract inputs. They are gone from the action entirely.

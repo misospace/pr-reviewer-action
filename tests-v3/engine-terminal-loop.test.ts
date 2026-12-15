@@ -1,4 +1,4 @@
-/** Signoff semantic-cutover engine tests: the production review path is the
+/** Terminal review-loop engine tests: the production review path is the
  * terminal review loop over the verified exact-head snapshot, settled by the
  * deterministic decision boundary (docs/audits/signoff-semantic-cutover.md).
  *
@@ -60,7 +60,7 @@ function gitFixture(baseFiles: Record<string, string> = {}): GitFixture {
   // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
   // /var symlink, and the fork lane's bare-object cache root refuses
   // symlinked path components (fail-closed chain check).
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "signoff-engine-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "engine-")));
   gitIn(root, ["init", "-q", "-b", "main", "."]);
   writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
   writeFileSync(join(root, "README.md"), "# fixture\n");
@@ -92,7 +92,7 @@ function gitFixture(baseFiles: Record<string, string> = {}): GitFixture {
 // synchronously at the start of every read, for read-order assertions.
 // ---------------------------------------------------------------------------
 
-function signoffAdapter(
+function forgeAdapter(
   headSha: string,
   baseSha: string,
   checks: ExternalCheck[][] = [[{ name: "ci", state: "success" }]],
@@ -188,7 +188,7 @@ function responderServer(
 
 function noopSink(): void {}
 
-function signoffInputs(serverUrl: string, extra: Record<string, string> = {}): Record<string, string> {
+function defaultInputs(serverUrl: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     "github-token": "tok",
     repo: "o/r",
@@ -204,7 +204,7 @@ function signoffInputs(serverUrl: string, extra: Record<string, string> = {}): R
   };
 }
 
-function signoffRequest(
+function engineRequest(
   f: GitFixture,
   serverUrl: string,
   extraInputs: Record<string, string> = {},
@@ -219,7 +219,7 @@ function signoffRequest(
     platform: "github",
     forgejoApiUrl: "",
     ciChecksFile: join(f.root, "run", "ci-checks.md"),
-    inputs: signoffInputs(serverUrl, extraInputs),
+    inputs: defaultInputs(serverUrl, extraInputs),
     ambient: {},
     triggerReason: "manual",
     forceRereview: false,
@@ -249,7 +249,7 @@ interface RunOptions {
 
 type RunOutcome = Awaited<ReturnType<typeof runReviewEngine>> | { thrown: RunReviewError };
 
-async function runSignoff(f: GitFixture, serverUrl: string, options: RunOptions = {}): Promise<RunOutcome> {
+async function runEngine(f: GitFixture, serverUrl: string, options: RunOptions = {}): Promise<RunOutcome> {
   const runDir = join(f.root, "run");
   mkdirSync(runDir, { recursive: true });
   const dependencies: ReviewDependencies = {
@@ -257,7 +257,7 @@ async function runSignoff(f: GitFixture, serverUrl: string, options: RunOptions 
     runDir,
     outputsSink: "/dev/null",
     stepSummaryPath: join(f.root, "summary.md"),
-    adapter: options.adapter ?? signoffAdapter(f.headSha, f.baseSha, options.checks),
+    adapter: options.adapter ?? forgeAdapter(f.headSha, f.baseSha, options.checks),
     persistArtifacts: true,
     quiet: true,
     log: noopSink,
@@ -272,7 +272,7 @@ async function runSignoff(f: GitFixture, serverUrl: string, options: RunOptions 
     ...(options.headSha !== undefined ? { headSha: options.headSha } : {}),
   };
   try {
-    return await runReviewEngine(signoffRequest(f, serverUrl, options.extraInputs, overrides), dependencies);
+    return await runReviewEngine(engineRequest(f, serverUrl, options.extraInputs, overrides), dependencies);
   } catch (cause: unknown) {
     assert.ok(cause instanceof RunReviewError, `expected RunReviewError, got ${String(cause)}`);
     return { thrown: cause };
@@ -287,11 +287,11 @@ function readRunJson(f: GitFixture, name: string): Record<string, unknown> {
 // Cases
 // ---------------------------------------------------------------------------
 
-test("signoff engine: clean natural verdict approves and certifies", async () => {
+test("the review engine: clean natural verdict approves and certifies", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -314,7 +314,7 @@ test("signoff engine: clean natural verdict approves and certifies", async () =>
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: CI overlap — observation starts before the first model turn; failing CI withholds certification", async () => {
+test("the review engine: CI overlap — observation starts before the first model turn; failing CI withholds certification", async () => {
   // The CI observation's read order: pending first, failure second. The mock
   // records how many model requests had arrived when each CI read started.
   const modelRequestsSeen = { count: 0 };
@@ -325,13 +325,13 @@ test("signoff engine: CI overlap — observation starts before the first model t
   });
   const f = gitFixture();
   try {
-    const adapter = signoffAdapter(
+    const adapter = forgeAdapter(
       f.headSha,
       f.baseSha,
       [[{ name: "ci", state: "pending" }], [{ name: "ci", state: "failure" }]],
       () => { ciReadsAt.push(modelRequestsSeen.count); },
     );
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       adapter,
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
@@ -351,7 +351,7 @@ test("signoff engine: CI overlap — observation starts before the first model t
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: with nothing declared, still-pending optional CI certifies within about one interval", async () => {
+test("the review engine: with nothing declared, still-pending optional CI certifies within about one interval", async () => {
   const f = gitFixture();
   try {
     const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
@@ -359,11 +359,11 @@ test("signoff engine: with nothing declared, still-pending optional CI certifies
       // Nothing is declared and the one check stays pending forever.
       // Optional CI must not stall the review on the CI timeout: the wait
       // policy takes one extra bounded observation (one poll interval —
-      // signoffInputs sets ci-interval-sec: 1) and settles the run with the
+      // defaultInputs sets ci-interval-sec: 1) and settles the run with the
       // approval certified; the unresolved window records "pending or
       // unknown", never a clean state (#1930).
       const startedAtMs = Date.now();
-      const result = await runSignoff(f, server.url, {
+      const result = await runEngine(f, server.url, {
         snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
         checks: [[{ name: "ci", state: "pending" }]],
         // The long CI timeout proves the wait is bounded by the interval,
@@ -387,7 +387,7 @@ test("signoff engine: with nothing declared, still-pending optional CI certifies
   }
 });
 
-test("signoff engine: grounded blocker under a contradictory approve becomes request_changes", async () => {
+test("the review engine: grounded blocker under a contradictory approve becomes request_changes", async () => {
   const server = await responderServer(() => ({
     body: terminalVerdictBody({
       decision: "approve",
@@ -403,7 +403,7 @@ test("signoff engine: grounded blocker under a contradictory approve becomes req
   }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -418,7 +418,7 @@ test("signoff engine: grounded blocker under a contradictory approve becomes req
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: ungrounded blocker claims never approve (recovery spent, then unavailable notice)", async () => {
+test("the review engine: ungrounded blocker claims never approve (recovery spent, then unavailable notice)", async () => {
   // A blocker citing a path that does not exist in the snapshot: the boundary
   // cannot ground it, so the approve label with an unverified material claim is
   // rejected for bounded recovery — and the second reply is malformed too.
@@ -442,7 +442,7 @@ test("signoff engine: ungrounded blocker claims never approve (recovery spent, t
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -454,7 +454,7 @@ test("signoff engine: ungrounded blocker claims never approve (recovery spent, t
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a blocker citing a line beyond the pinned head's blob never grounds (never approves)", async () => {
+test("the review engine: a blocker citing a line beyond the pinned head's blob never grounds (never approves)", async () => {
   // The file exists at head and is a regular blob — but it has five lines,
   // so a citation to line 99 proves nothing. Full-span authority: the
   // line count comes from the pinned head's object, never the checkout.
@@ -478,7 +478,7 @@ test("signoff engine: a blocker citing a line beyond the pinned head's blob neve
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -488,7 +488,7 @@ test("signoff engine: a blocker citing a line beyond the pinned head's blob neve
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a blocker citing a committed symlink never grounds (never approves)", async () => {
+test("the review engine: a blocker citing a committed symlink never grounds (never approves)", async () => {
   // link.txt exists at head but is a symlink (mode 120000): only regular
   // blobs vouch a location, so the claim stays ungrounded — a symlinked
   // path's content is not the file's content at the pinned head.
@@ -512,7 +512,7 @@ test("signoff engine: a blocker citing a committed symlink never grounds (never 
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -522,11 +522,11 @@ test("signoff engine: a blocker citing a committed symlink never grounds (never 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: malformed verdicts never approve — notice policy publishes the fixed notice", async () => {
+test("the review engine: malformed verdicts never approve — notice policy publishes the fixed notice", async () => {
   const server = await responderServer(() => ({ body: openAiBody("I think this PR is mostly fine but hmm") }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -542,11 +542,11 @@ test("signoff engine: malformed verdicts never approve — notice policy publish
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: malformed verdicts under on-model-failure=fail fail the run", async () => {
+test("the review engine: malformed verdicts under on-model-failure=fail fail the run", async () => {
   const server = await responderServer(() => ({ body: openAiBody("not json at all") }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "on-model-failure": "fail" },
     });
@@ -558,7 +558,7 @@ test("signoff engine: malformed verdicts under on-model-failure=fail fail the ru
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a second run on a reused run dir clears the previous run's stale authority", async () => {
+test("the review engine: a second run on a reused run dir clears the previous run's stale authority", async () => {
   // The run dir is shared across runs. The first run approves and writes
   // its disposition record; the second run on the SAME dir fails under
   // on-model-failure: fail. The engine clears the stale authority at
@@ -568,7 +568,7 @@ test("signoff engine: a second run on a reused run dir clears the previous run's
   const okServer = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const first = await runSignoff(f, okServer.url, {
+    const first = await runEngine(f, okServer.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in first) assert.fail(`first run threw: ${first.thrown.message}`);
@@ -576,7 +576,7 @@ test("signoff engine: a second run on a reused run dir clears the previous run's
     assert.ok(existsSync(join(f.root, "run", "final-disposition.json")), "the approve run wrote its disposition record");
     const failServer = await responderServer(() => ({ body: openAiBody("not json at all") }));
     try {
-      const second = await runSignoff(f, failServer.url, {
+      const second = await runEngine(f, failServer.url, {
         snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
         extraInputs: { "on-model-failure": "fail" },
       });
@@ -589,7 +589,7 @@ test("signoff engine: a second run on a reused run dir clears the previous run's
   } finally { await okServer.close(); f.cleanup(); }
 });
 
-test("signoff engine: no snapshotIdentity — the engine composes one from the trusted admission identities and reviews", async () => {
+test("the review engine: no snapshotIdentity — the engine composes one from the trusted admission identities and reviews", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
@@ -597,7 +597,7 @@ test("signoff engine: no snapshotIdentity — the engine composes one from the t
     // identity from admission's trusted base and the run's reviewed head,
     // and readReviewSnapshot re-verifies it against the workspace's own
     // commit objects — the review runs on the verified snapshot.
-    const result = await runSignoff(f, server.url, {});
+    const result = await runEngine(f, server.url, {});
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 1, "the composed identity admitted the review");
     assert.equal(result.outputs.verdict, "approve");
@@ -605,11 +605,11 @@ test("signoff engine: no snapshotIdentity — the engine composes one from the t
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: snapshot identity head mismatch withholds authority", async () => {
+test("the review engine: snapshot identity head mismatch withholds authority", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       // The identity names the BASE commit as head: it cannot vouch for the
       // run's reviewed head, so authority is withheld before any read.
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.baseSha, mergeBaseSha: f.baseSha },
@@ -621,7 +621,7 @@ test("signoff engine: snapshot identity head mismatch withholds authority", asyn
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a fork PR acquires its head into a bare store — the base checkout is never the evidence", async () => {
+test("the review engine: a fork PR acquires its head into a bare store — the base checkout is never the evidence", async () => {
   // A real smart-HTTP forge: the base on main, the PR head commit on a
   // feature branch, reachable through refs/pull/7/head. The trusted
   // workspace holds an UNRELATED base-only history — the fork head is never
@@ -649,14 +649,14 @@ test("signoff engine: a fork PR acquires its head into a bare store — the base
     // The trusted base checkout: a real git repo whose history is unrelated
     // to the forge's — it does not hold the fork head, and must never be
     // read as if it did.
-    wsRoot = realpathSync(mkdtempSync(join(tmpdir(), "signoff-fork-ws-")));
+    wsRoot = realpathSync(mkdtempSync(join(tmpdir(), "fork-ws-")));
     gitIn(wsRoot, ["init", "-q", "-b", "main", "."]);
     writeFileSync(join(wsRoot, "README.md"), "# trusted base checkout\n");
     gitIn(wsRoot, ["add", "-A"]);
     gitIn(wsRoot, ["commit", "-qm", "base"]);
 
-    const adapter = signoffAdapter(forgeHead, forgeBase, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r");
-    const result = await runSignoff(f, server.url, {
+    const adapter = forgeAdapter(forgeHead, forgeBase, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r");
+    const result = await runEngine(f, server.url, {
       adapter,
       workspace: wsRoot,
       headSha: forgeHead,
@@ -690,7 +690,7 @@ test("signoff engine: a fork PR acquires its head into a bare store — the base
   }
 });
 
-test("signoff engine: a generic HTTP 400 does not invoke the fallback lane — the notice settles the run", async () => {
+test("the review engine: a generic HTTP 400 does not invoke the fallback lane — the notice settles the run", async () => {
   const server = await responderServer((model) => {
     if (model === "m") {
       // Unclassified 4xx: outside the retryable set and carrying no
@@ -701,7 +701,7 @@ test("signoff engine: a generic HTTP 400 does not invoke the fallback lane — t
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "ai-fallback-model": "fb" },
     });
@@ -713,7 +713,7 @@ test("signoff engine: a generic HTTP 400 does not invoke the fallback lane — t
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: classified quota exhaustion retires the primary lane; the fallback recovers within the same allowances", async () => {
+test("the review engine: classified quota exhaustion retires the primary lane; the fallback recovers within the same allowances", async () => {
   const server = await responderServer((model) => {
     if (model === "m") {
       // The structured quota token is decisive at any status: the lane is
@@ -724,7 +724,7 @@ test("signoff engine: classified quota exhaustion retires the primary lane; the 
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "ai-fallback-model": "fb" },
     });
@@ -743,7 +743,7 @@ test("signoff engine: classified quota exhaustion retires the primary lane; the 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: classified model retirement relaunches the fallback lane", async () => {
+test("the review engine: classified model retirement relaunches the fallback lane", async () => {
   const server = await responderServer((model) => {
     if (model === "m") {
       // The retirement token classifies the primary lane terminal: the
@@ -754,7 +754,7 @@ test("signoff engine: classified model retirement relaunches the fallback lane",
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "ai-fallback-model": "fb" },
     });
@@ -767,7 +767,7 @@ test("signoff engine: classified model retirement relaunches the fallback lane",
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a tool call is dispatched through the read-only executors and recorded", async () => {
+test("the review engine: a tool call is dispatched through the read-only executors and recorded", async () => {
   const server = await responderServer((_model, callIndex) => {
     if (callIndex === 0) {
       return {
@@ -778,7 +778,7 @@ test("signoff engine: a tool call is dispatched through the read-only executors 
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -796,7 +796,7 @@ test("signoff engine: a tool call is dispatched through the read-only executors 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: replay masking keeps a short-key call id intact and masks a long key echoed in arguments", async () => {
+test("the review engine: replay masking keeps a short-key call id intact and masks a long key echoed in arguments", async () => {
   // The replay sanitizer masks only ≥8-char configured secrets: a SHORT
   // key that collides with a tool-call id must not corrupt the id the loop
   // replays verbatim. A LONG key echoed into a call's arguments IS masked
@@ -814,7 +814,7 @@ test("signoff engine: replay masking keeps a short-key call id intact and masks 
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "ai-api-key": shortKey, "ai-fallback-api-key": longKey },
     });
@@ -832,7 +832,7 @@ test("signoff engine: replay masking keeps a short-key call id intact and masks 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: model prose quoting the lane credential is masked before publication", async () => {
+test("the review engine: model prose quoting the lane credential is masked before publication", async () => {
   // A value the generic pattern masker cannot recognize (no sk- prefix, no
   // key=value shape): only the known-lane-secret mask can catch it.
   const laneKey = "lane-secret-token-abc123";
@@ -847,7 +847,7 @@ test("signoff engine: model prose quoting the lane credential is masked before p
   }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       extraInputs: { "ai-api-key": laneKey },
     });
@@ -865,11 +865,11 @@ test("signoff engine: model prose quoting the lane credential is masked before p
 // #F1: run-dir review-range artifacts take the verified snapshot's bytes
 // ---------------------------------------------------------------------------
 
-test("signoff engine: run-dir pr.diff equals the snapshot's diff bytes, not the forge listing (#F1)", async () => {
+test("the review engine: run-dir pr.diff equals the snapshot's diff bytes, not the forge listing (#F1)", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -893,11 +893,11 @@ test("signoff engine: run-dir pr.diff equals the snapshot's diff bytes, not the 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: withheld authority removes the stale forge pr.diff (#F1)", async () => {
+test("the review engine: withheld authority removes the stale forge pr.diff (#F1)", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       // The identity names the BASE commit as head: authority is withheld
       // before any read. `on-model-failure: notice` settles the run with
       // the fixed request_changes notice instead of throwing, so the
@@ -918,7 +918,7 @@ test("signoff engine: withheld authority removes the stale forge pr.diff (#F1)",
 // #F2: a failed pinned listing withholds the source tools
 // ---------------------------------------------------------------------------
 
-test("signoff engine: a failed pinned listing puts no tool schemas on the wire and dispatches none (#F2)", async () => {
+test("the review engine: a failed pinned listing puts no tool schemas on the wire and dispatches none (#F2)", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, callIndex, body) => {
     requestBodies.push(body);
@@ -931,7 +931,7 @@ test("signoff engine: a failed pinned listing puts no tool schemas on the wire a
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       pinnedListing: { ok: false },
     });
@@ -950,7 +950,7 @@ test("signoff engine: a failed pinned listing puts no tool schemas on the wire a
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a dirty working-tree file differing at head yields the head bytes (#F2)", async () => {
+test("the review engine: a dirty working-tree file differing at head yields the head bytes (#F2)", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, callIndex, body) => {
     requestBodies.push(body);
@@ -965,7 +965,7 @@ test("signoff engine: a dirty working-tree file differing at head yields the hea
     // in the diff, so its bytes can only reach the conversation through the
     // tool read — which must serve the PINNED tree, never the working tree.
     writeFileSync(join(f.root, "README.md"), "# DIRTY-WORKTREE-MARKER\n");
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
@@ -983,16 +983,16 @@ test("signoff engine: a dirty working-tree file differing at head yields the hea
 // #F3: the fork fetch credential is family-selected
 // ---------------------------------------------------------------------------
 
-test("signoff engine: a github fork run carrying only forgejo-family credentials refuses — no model call, no cross-family fetch (#F3)", async () => {
+test("the review engine: a github fork run carrying only forgejo-family credentials refuses — no model call, no cross-family fetch (#F3)", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       // Fork-shaped: admission derives the fork flag from the head repo
       // (fork-user/r ≠ o/r), so the fork lane would fetch the head with the
       // run's GitHub-family credential.
       headSha: f.headSha,
-      adapter: signoffAdapter(f.headSha, f.baseSha, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r"),
+      adapter: forgeAdapter(f.headSha, f.baseSha, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r"),
       extraInputs: {
         platform: "github",
         // The GitHub token binding carries NOTHING: the only credential in
@@ -1016,7 +1016,7 @@ test("fork head acquisition refuses an empty credential before any network I/O (
     platform: "github",
     repo: "o/r",
     token: "",
-    rootDir: join(tmpdir(), "signoff-f3-empty-token-never-written"),
+    rootDir: join(tmpdir(), "f3-empty-token-never-written"),
     endpoints: { githubServerUrl: "https://github.invalid", forgejoApiUrl: "", gitlabApiUrl: "" },
   });
   assert.ok("refusal" in acquisition, "an empty credential refuses");
@@ -1024,12 +1024,12 @@ test("fork head acquisition refuses an empty credential before any network I/O (
 });
 
 // ---------------------------------------------------------------------------
-// Signoff evidence: declared mandatory legs settle or block the approval
+// Review evidence: declared mandatory legs settle or block the approval
 // ---------------------------------------------------------------------------
 
 const CI_WORKFLOW_FILE = "name: ci\non: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
 
-test("signoff engine: an unsettled declared mandatory requirement makes a clean approval incomplete", async () => {
+test("the review engine: an unsettled declared mandatory requirement makes a clean approval incomplete", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture({
     ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
@@ -1039,7 +1039,7 @@ test("signoff engine: an unsettled declared mandatory requirement makes a clean 
     // The declared leg "ci" never appears in the head's checks: no
     // observation can settle it, so the model's clean approval becomes
     // incomplete at the authoritative re-run — never certified.
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       checks: [[{ name: "other", state: "success" }]],
       // The unsettled leg keeps the wait gate polling; bound the wait so
@@ -1059,7 +1059,7 @@ test("signoff engine: an unsettled declared mandatory requirement makes a clean 
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a pending declared leg ends the wait at the CI deadline with the requirement unsettled", async () => {
+test("the review engine: a pending declared leg ends the wait at the CI deadline with the requirement unsettled", async () => {
   const f = gitFixture({
     ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
     ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
@@ -1071,7 +1071,7 @@ test("signoff engine: a pending declared leg ends the wait at the CI deadline wi
       // own CI deadline can end the wait. The run must finish at that
       // deadline with the requirement unsettled — never an unbounded wait.
       const startedAtMs = Date.now();
-      const result = await runSignoff(f, server.url, {
+      const result = await runEngine(f, server.url, {
         snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
         checks: [[{ name: "ci", state: "pending" }]],
         extraInputs: { "ci-timeout-sec": "3" },
@@ -1096,14 +1096,14 @@ test("signoff engine: a pending declared leg ends the wait at the CI deadline wi
   }
 });
 
-test("signoff engine: a settled exact-head CI pass settles the declared leg and the approval certifies", async () => {
+test("the review engine: a settled exact-head CI pass settles the declared leg and the approval certifies", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture({
     ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
     ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
   });
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       checks: [[{ name: "ci", state: "success" }]],
     });
@@ -1145,7 +1145,7 @@ function priorThreadRecord(threadId: string, body: string = PRIOR_BLOCKER_BODY):
 /** The base adapter with the thread read served: forge-proven automation
  * authorship under the run's login, so roots classify `action`. */
 function priorThreadsAdapter(f: GitFixture, threads: Record<string, unknown>[]): PlatformReadAdapter {
-  const base = signoffAdapter(f.headSha, f.baseSha);
+  const base = forgeAdapter(f.headSha, f.baseSha);
   return {
     ...base,
     authenticatedIdentity: async () => "fixture-bot",
@@ -1161,7 +1161,7 @@ function firstUserMessage(requestBodies: readonly string[]): string {
   return String(user?.content ?? "");
 }
 
-test("signoff engine: an unresolved action blocker thread rides the first user message as bounded fenced recheck data", async () => {
+test("the review engine: an unresolved action blocker thread rides the first user message as bounded fenced recheck data", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, _callIndex, body) => {
     requestBodies.push(body);
@@ -1169,7 +1169,7 @@ test("signoff engine: an unresolved action blocker thread rides the first user m
   });
   const f = gitFixture();
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
@@ -1186,7 +1186,7 @@ test("signoff engine: an unresolved action blocker thread rides the first user m
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: prior-thread render past the 20-thread bound discloses the omitted count", async () => {
+test("the review engine: prior-thread render past the 20-thread bound discloses the omitted count", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, _callIndex, body) => {
     requestBodies.push(body);
@@ -1195,7 +1195,7 @@ test("signoff engine: prior-thread render past the 20-thread bound discloses the
   const f = gitFixture();
   const threads = Array.from({ length: 25 }, (_unused, index) => priorThreadRecord(`PRRT_overflow_${index + 1}`));
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       adapter: priorThreadsAdapter(f, threads),
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
@@ -1207,7 +1207,7 @@ test("signoff engine: prior-thread render past the 20-thread bound discloses the
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("signoff engine: a hostile prior-thread body carrying the fence token itself cannot close its fence", async () => {
+test("the review engine: a hostile prior-thread body carrying the fence token itself cannot close its fence", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, _callIndex, body) => {
     requestBodies.push(body);
@@ -1223,7 +1223,7 @@ test("signoff engine: a hostile prior-thread body carrying the fence token itsel
     "_Automated finding from AI PR review._",
   ].join("\n");
   try {
-    const result = await runSignoff(f, server.url, {
+    const result = await runEngine(f, server.url, {
       adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_hostile_1", hostileBody)]),
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });

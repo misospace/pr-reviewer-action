@@ -66,7 +66,7 @@ ai-primary-response-format: ""            # inherits json_object (default)
 ai-fallback-response-format: json_schema  # fallback lane uses structured output
 ```
 
-Override only the lanes that need it; an empty/unset value never coerces `off` and is never silently translated between modes — the inherited base value is used. Changing an effective lane value changes the request byte sequence, so the unchanged-diff skip will not hide it. Signoff removed the smart lane and its `ai-smart-response-format` override.
+Override only the lanes that need it; an empty/unset value never coerces `off` and is never silently translated between modes — the inherited base value is used. Changing an effective lane value changes the request byte sequence, so the unchanged-diff skip will not hide it. The v4 cutover removed the smart lane and its `ai-smart-response-format` override.
 
 ### Anthropic-format lanes: what `ai-response-format` actually does (#1047)
 
@@ -97,11 +97,11 @@ Primary: parse/validate failures exhausted (Expected JSON object but got NoneTyp
 
 `response_class` is the diagnosis: `zero-output` (nothing came back), `reasoning-only` (the whole budget went to the thinking channel before any text — raise `ai-max-tokens` or the model's reasoning effort), `truncated` (token cap; raise `ai-max-tokens`), `malformed-json` (text arrived but does not decode), `sse-framing-loss` (tokens were billed but the payload frames were lost behind a proxy), `http-error`/`timeout` (transport), or `endpoint-error` (a 200 body carrying an error). The line contains counts, stop reasons, and token figures only — never reply text, reasoning content, or credentials.
 
-When the failure shape shows the token cap destroyed the verdict (a truncation, or a reasoning-only reply), the single retry that follows automatically uses a raised completion budget (4x `ai-max-tokens`, capped at 32768) — no extra model call is spent, and the line reports the raise as `completion_budget_raised_to`. The terminal review loop's verdict turn gets the same bounded treatment; the diagnostics ride the model call's response record. Signoff removed `tool-harness.json`, so the harness-era Native verdict summary row does not render on current runs; tools and evidence already gathered are never re-collected.
+When the failure shape shows the token cap destroyed the verdict (a truncation, or a reasoning-only reply), the single retry that follows automatically uses a raised completion budget (4x `ai-max-tokens`, capped at 32768) — no extra model call is spent, and the line reports the raise as `completion_budget_raised_to`. The terminal review loop's verdict turn gets the same bounded treatment; the diagnostics ride the model call's response record. The v4 cutover removed `tool-harness.json`, so the harness-era Native verdict summary row does not render on current runs; tools and evidence already gathered are never re-collected.
 
 ### Timeouts, streaming, and retries
 
-- **Slow prompt eval** (big corpus, CPU offload): raise `ai-request-timeout-sec` (default 300). The terminal review loop's whole wall clock is `tool-loop-wall-clock-sec` (default 600) — raise it if the full review runs out of time. (`tool-turn-timeout-sec` is inert: Signoff removed the per-turn timeout.)
+- **Slow prompt eval** (big corpus, CPU offload): raise `ai-request-timeout-sec` (default 300). The terminal review loop's whole wall clock is `tool-loop-wall-clock-sec` (default 600) — raise it if the full review runs out of time. (`tool-turn-timeout-sec` is inert: the v4 cutover removed the per-turn timeout.)
 - **Proxies with idle-read timeouts** (e.g. Cloudflare's ~100s edge timer): keep `ai-stream: "true"` (the default) so bytes flow before the timer fires.
 - **Models that reject sampling params**: set `ai-temperature: ""` to omit the field entirely; set `ai-tokens-param: max_completion_tokens` for newer OpenAI reasoning models.
 - **Endpoint not always up** (homelab): configure `ai-fallback-base-url`/`ai-fallback-model` (e.g. a small cloud model), or set `on-model-failure: notice` so the PR gets a visible explanation instead of a bare red check.

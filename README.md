@@ -140,7 +140,7 @@ No Action input controls this: the signatures are a fixed allowlist. Every failu
 | Topic | Page |
 |---|---|
 | Every input and output, with defaults | [Inputs and outputs](docs/inputs.md) |
-| What Signoff changed and how to migrate | [Signoff](docs/signoff.md) |
+| What the v4 cutover changed and how to migrate | [Review pipeline](docs/review-pipeline.md) |
 | What the reviewer sees and how to steer it (standards, prompts, evidence, CI) | [Context and evidence](docs/context-and-evidence.md) |
 | The terminal review loop, its tools and budgets | [Tool loop](docs/tool-loop.md) |
 | Verdict policies, publish modes, re-reviews | [Verdicts and publishing](docs/verdicts-and-publishing.md) |

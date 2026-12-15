@@ -1,4 +1,4 @@
-/** Pinned-head blob evidence index (signoff runtime).
+/** Pinned-head blob evidence index.
  *
  * Citation grounding binds to the reviewed head's COMMITTED objects —
  * never the working tree, which can be dirty, sit at a merge ref, or

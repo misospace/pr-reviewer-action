@@ -273,12 +273,12 @@ is an explicit opt-out, not the default:
 
 | class | name | paths admitted at it |
 |---|---|---|
-| 1 | authoritative | the terminal review loop's model turns on the primary tier (`signoffModelTurn`) |
-| 2 | required pre-pass | no current user — Signoff removed the claim-falsification and derived-obligation pre-passes |
-| 3 | recovery | the fallback tier's terminal-loop turns (`signoffModelTurn`) — the lane that runs only to complete a review the primary could not |
-| 4 | advisory | no current user — Signoff removed the specialist roles and the confidence scorer |
+| 1 | authoritative | the terminal review loop's model turns on the primary tier (`reviewModelTurn`) |
+| 2 | required pre-pass | no current user — the v4 cutover removed the claim-falsification and derived-obligation pre-passes |
+| 3 | recovery | the fallback tier's terminal-loop turns (`reviewModelTurn`) — the lane that runs only to complete a review the primary could not |
+| 4 | advisory | no current user — the v4 cutover removed the specialist roles and the confidence scorer |
 
-The class vocabulary stays for telemetry compatibility; pre-Signoff markers
+The class vocabulary stays for telemetry compatibility; pre-v4 markers
 and records may carry classes 2 and 4.
 
 Scheduling: strict priority — a freed slot goes to the highest-priority
@@ -322,11 +322,11 @@ at pipeline end and logs one bounded line; it is observability only and
 never feeds a verdict, a route, or a retry decision.
 
 Governed paths: the terminal review loop's model turns
-(`signoffModelTurn` in `src/run/stages.ts`) — the primary tier's turns
+(`reviewModelTurn` in `src/run/stages.ts`) — the primary tier's turns
 admit at priority 1 (authoritative), the fallback tier's at priority 3
 (recovery). Every admission carries the run's cancellation scope, so a
 queued request leaves the queue on cancellation and never dispatches
-after it. Pre-Signoff the governed surface also included `callModelTier`,
+after it. Pre-v4 the governed surface also included `callModelTier`,
 the verdict producer, the native-loop transport adapter, the specialist
 role lanes, and the confidence scorer's transport; those lanes are gone.
 NOT governed: controller/follow-up daemon entry points (separate runs own

@@ -9,7 +9,7 @@ import type {
   SnapshotValidation,
 } from "../src/disposition/review-boundary.js";
 
-// Signoff review boundary: the pure accept/reject decision over a parsed
+// Review boundary: the pure accept/reject decision over a parsed
 // semantic review, exact-head citations, applicable mandatory requirements,
 // and prior material findings. No provider, no IO — the snapshot is injected.
 

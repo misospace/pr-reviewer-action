@@ -626,7 +626,7 @@ test("#1080: the transport emits ONE bounded terminal line and returns the failu
 
 // ── Review seam (runReview): fallback lane, on-model-failure, terminal lanes ──
 
-// The Signoff engine composes its review snapshot from a real object
+// The review engine composes its review snapshot from a real object
 // database: a run without a trusted base identity refuses before any model
 // call. These tests therefore drive the engine over a real local git
 // fixture (base + head commits) with an adapter that vouches for both.

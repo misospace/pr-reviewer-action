@@ -1,8 +1,8 @@
 # ADR: Specialist execution shape — `three_call` retained over `combined_scout` / `prime_then_fanout`
 
-> **Note.** Signoff removed the specialist lane entirely, so this ADR is a
+> **Note.** The v4 cutover removed the specialist lane entirely, so this ADR is a
 > historical record of a subsystem that no longer exists. See
-> [`docs/signoff.md`](../signoff.md).
+> [`docs/review-pipeline.md`](../review-pipeline.md).
 
 Status: decided by benchmark under #704 (parent #636; machinery from #635 / PR #691). No production architecture change.
 

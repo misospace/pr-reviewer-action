@@ -4,11 +4,11 @@ Canonical contract for the deterministic `must_check` checklist and its
 structured dispositions. This is the contract #678 (conversation/verdict
 routing) consumes and #680 (enforcement migration) cuts over to.
 
-Signoff moved mandatory-requirement settlement out of the review path: the
+The v4 cutover moved mandatory-requirement settlement out of the review path: the
 deterministic review boundary (`src/disposition/review-boundary.ts`) and the
-signoff evidence feed (`src/disposition/signoff-evidence.ts`, fed by the
+review evidence feed (`src/disposition/review-evidence.ts`, fed by the
 trusted CI test-jobs configuration) now settle what must be settled at the
-exact reviewed head. See [docs/signoff.md](signoff.md). The `must_check`
+exact reviewed head. See [docs/review-pipeline.md](review-pipeline.md). The `must_check`
 ledger, the verdict contract field, and the standalone-publish coverage
 evaluation remain; the review-obligation layer (#1381) was removed.
 
@@ -155,14 +155,14 @@ authoritative.
 
 ## Review-owned obligations (#1381) — removed
 
-Signoff deleted the review-obligation layer
+The v4 cutover deleted the review-obligation layer
 (`src/enforcement/review-obligations.ts`): deterministic `must_check` items
 no longer become review-obligation rows, and no separate obligation gate
 forces or withholds approval. Mandatory-requirement settlement now happens
 in one place: the deterministic review boundary settles proven-unmet
 mandatory requirements as `request_changes`, and an unsettled applicable
 mandatory requirement settles the review `incomplete`. See
-[docs/signoff.md](signoff.md).
+[docs/review-pipeline.md](review-pipeline.md).
 
 The historical semantics (kept for readers of older run artifacts): an
 **`unmet`** row — the check was performed and the requirement confirmed NOT
@@ -187,7 +187,7 @@ conservatively (all checks unresolved).
 
 ## Escalation authority (#721) — removed
 
-Signoff removed smart escalation. There is no post-primary escalation
+The v4 cutover removed smart escalation. There is no post-primary escalation
 trigger: the `smart_review_requested` verdict field is gone, and the
 escalation router (`src/routing/escalation.ts`) was deleted. Required-check
 completeness never triggered a second review either, and it still does not:
@@ -276,7 +276,7 @@ call). `src/enforcement/required-check-ci.ts` reconciles it into the
   `-test-check-not-success`):
   capability, missing-source, transport, budget and timeout shaped failures
   are coverage, never satisfaction.
-- **derived rows are gone**: Signoff deleted the derived-obligation layer
+- **derived rows are gone**: the v4 cutover deleted the derived-obligation layer
   (#1449), so no derived row reaches this fold. The #1505 `unmet` forcing
   semantics belonged to the removed review-obligation layer (#1381);
   mandatory-requirement settlement now happens at the review boundary.
@@ -544,12 +544,12 @@ reconciliation above is unchanged for every repository that does not opt in.
 
 ## Evidence classes and objective provenance (#1657)
 
-> **Signoff status.** Signoff removed the evidence-receipts ledger from the
+> **v4 status.** The v4 cutover removed the evidence-receipts ledger from the
 > engine review path: the engine no longer builds or persists
 > `evidence-receipts.json`, and the receipts gate no longer certifies rows
 > in the main review path. The receipts vocabulary survives in the
 > dependency-scope types (`src/enforcement/evidence-receipts.ts`) and in
-> the loop's evidence-settlement records, which the signoff evidence feed
+> the loop's evidence-settlement records, which the review evidence feed
 > consumes as objective provenance. The standalone `publish` CLI still reads
 > receipt-validated coverage from older run directories. The mechanics
 > below describe that surviving vocabulary.

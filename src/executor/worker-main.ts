@@ -222,7 +222,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Signoff snapshot identity: re-check the envelope's acquisition workspace
+/** Snapshot identity: re-check the envelope's acquisition workspace
  * and hand the engine the commit triple of the LOCAL checkout. The envelope
  * validator guarantees shape only — it never cross-checks the workspace
  * against the run's reviewed head — so a mismatched workspace could
@@ -574,7 +574,7 @@ export async function workerMain(
   };
   const engineDependencies: ReviewDependencies = {
     workspace: request.workspace.rootPath,
-    // Signoff snapshot identity: absent unless the envelope's workspace is
+    // Snapshot identity: absent unless the envelope's workspace is
     // provably this run's reviewed head with a proven merge base — see
     // `workerSnapshotIdentity`.
     ...(snapshotIdentity !== null ? { snapshotIdentity } : {}),

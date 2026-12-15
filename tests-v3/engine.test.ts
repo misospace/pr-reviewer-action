@@ -47,12 +47,12 @@ function verdictBody(): string {
 }
 
 // ---------------------------------------------------------------------------
-// Signoff cutover fixtures: the engine's snapshot authority gate re-verifies
+// Cutover fixtures: the engine's snapshot authority gate re-verifies
 // the reviewed head against the workspace's OWN object database before any
 // model call, so a run expected to reach the model needs a real repo holding
 // that head — a plain tmpdir or a forged SHA refuses authority and settles
 // through the on-model-failure notice path with zero model calls. Mirrors
-// tests-v3/signoff-engine.test.ts. The terminal verdict body matches the
+// tests-v3/engine-terminal-loop.test.ts. The terminal verdict body matches the
 // live loop's contract (decision/summary/findings/unknowns/priorFindingChecks);
 // the legacy verdictBody() shape is malformed to it.
 // ---------------------------------------------------------------------------

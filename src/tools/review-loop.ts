@@ -1,5 +1,5 @@
 /**
- * Signoff replacement review-loop core (docs/audits/signoff-review-contract.md,
+ * Terminal review-loop core (docs/audits/signoff-review-contract.md,
  * docs/audits/signoff-loop-alignment-task.md).
  *
  * One append-only conversation, one injected async model-turn boundary, and

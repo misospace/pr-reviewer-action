@@ -83,7 +83,7 @@ Set `ai-api-key` OR a URL userinfo, never both on one lane. Both at once are two
 
 ## Routing
 
-Signoff removed the smart lane, the specialist profiles, and
+The v4 cutover removed the smart lane, the specialist profiles, and
 `review-routing-mode`. One reviewer lane runs the review: the primary model
 configured by `ai-base-url` / `ai-model`, with the `ai-fallback-*` lane as
 availability recovery only. There is no post-primary escalation and no

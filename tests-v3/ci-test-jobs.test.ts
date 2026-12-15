@@ -705,7 +705,7 @@ test("#1820 engine wiring: the base-ref resolution precedes every consumer of th
   );
   assert.ok(
     engine.indexOf('trustedCiJobs: baseRef !== "" ? ciTestJobs : null') > resolution,
-    "the signoff-evidence seam receives the resolved jobs",
+    "the review-evidence seam receives the resolved jobs",
   );
   assert.ok(
     engine.includes("[...ciTestJobs.jobs.keys()]"),

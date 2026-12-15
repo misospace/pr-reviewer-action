@@ -128,20 +128,20 @@ lists ride the same presence rule as `findings`, so a skipped or failed
 bundle carries neither.
 
 The fields remain in the contract, but a current run records empty lists and
-zero source totals: Signoff removed the obligation folds and the requirement
+zero source totals: the v4 cutover removed the obligation folds and the requirement
 trace, so no enforcement pass remains that could discharge obligations. Only
-pre-Signoff run dirs and bundles carry non-empty lists. The 20-id cap and
+pre-v4 run dirs and bundles carry non-empty lists. The 20-id cap and
 the `*_source_total` counters keep their documented semantics for those
 legacy records: a count larger than the listed length means the cap dropped
 ids; an absent count is unknown, never zero.
 
 ### Blocking review obligations and derived coverage
 
-Signoff removed review obligations from the bundle. The builder, the parser,
+The v4 cutover removed review obligations from the bundle. The builder, the parser,
 and the `ReviewBundle` type no longer carry `unresolved_review_obligations`,
 `unresolved_review_obligations_total`, or
 `unresolved_review_obligations_truncated`, and the published obligations
-document (`review-obligations/v1`) is gone with them. Pre-Signoff documents
+document (`review-obligations/v1`) is gone with them. Pre-v4 documents
 that carry those fields still parse: the parser reads the fields it knows and
 ignores the rest, so a legacy bundle stays consumable without the row list.
 
@@ -153,7 +153,7 @@ derived-coverage state:
 - `unavailable` means the run could not prove coverage.
 - `null` means the run has no derived state.
 
-A current run always publishes `null`: Signoff removed the derived lane, so
+A current run always publishes `null`: the v4 cutover removed the derived lane, so
 no producer sets the state; the publish seam reads it from legacy run dirs
 only. An unknown state is never read as `complete`.
 
@@ -326,7 +326,7 @@ A consumer MUST:
   `*_truncated` flag means that the document discloses no truncation, so the
   list may be short. A count larger than the listed length means the list is
   short, whatever the flag says. A consumer MUST NOT read `null` as `false`.
-- Pre-Signoff documents may carry the obligation members
+- Pre-v4 documents may carry the obligation members
   (`unresolved_review_obligations*` and a non-null `derived_obligation_state`).
   The current contract no longer defines them: the parser reads the fields it
   knows and ignores the obligation rows, and `derived_obligation_state` is
@@ -429,7 +429,7 @@ here for readability, real output has no newlines):
 - `unresolved_requirement_ids` and `unresolved_required_checks` carry the
   same ids as the bundle, on the same presence rule. They name the
   obligations an enforcement pass could not discharge; a current run records
-  empty lists (Signoff removed the obligation folds).
+  empty lists (the v4 cutover removed the obligation folds).
 - `unresolved_requirement_ids_total` and `unresolved_required_checks_total`
   count the ids each list carried before the byte budget shortened it.
   `unresolved_requirement_ids_truncated` and
@@ -453,7 +453,7 @@ here for readability, real output has no newlines):
 
 ### Derived coverage state
 
-The handoff no longer carries blocking obligation rows: Signoff removed
+The handoff no longer carries blocking obligation rows: the v4 cutover removed
 `unresolved_review_obligations` from the handoff with the obligation fold,
 and the published obligations document (`review-obligations/v1`) is gone.
 `derived_obligation_state` remains, with the states listed in the bundle

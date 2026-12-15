@@ -101,7 +101,7 @@ The repository cannot enforce LiteLLM-side scoping from a workflow; what the
 workflow does enforce is that a *missing* secret fails the review job loudly
 (see the pre-flight guard) instead of issuing unauthenticated model calls.
 
-- Primary: `FORK_PRIMARY_MODEL` (`muse-glimmer`, OpenAI format). Signoff removed the smart/escalation tier, so the fork workflow pins one model and passes no escalation input.
+- Primary: `FORK_PRIMARY_MODEL` (`muse-glimmer`, OpenAI format). The v4 cutover removed the smart/escalation tier, so the fork workflow pins one model and passes no escalation input.
 
 A fork cannot alter model names, base URLs, API keys, routing policy, or
 context limits by changing files in its PR: those values live in the trusted
@@ -117,7 +117,7 @@ Repo **variables**:
 | `FORK_PRIMARY_FORMAT` | `openai` |
 | `FORK_PRIMARY_CONTEXT_TOKENS` | `131072` (optional: the primary model's window; unset keeps the `low` context profile) |
 
-Signoff removed the `FORK_SMART_*` variables along with the smart tier.
+The v4 cutover removed the `FORK_SMART_*` variables along with the smart tier.
 
 Repo **secret**:
 
@@ -142,12 +142,12 @@ private credentials is disabled:
 | Repository map | on | **off** | Same worktree dependency |
 | Evidence providers / SARIF | per config | **off** | Operator commands + private config |
 | Linear context | per config | **off** | Private credentials |
-| Post-review confidence scorer | — | **gone** | Signoff removed the confidence lane entirely; there is no scorer to disable for forks |
+| Post-review confidence scorer | — | **gone** | The v4 cutover removed the confidence lane entirely; there is no scorer to disable for forks |
 | Linked-source URL fetching | allowlisted hosts | **off** (`allowed-source-hosts: ""`) | Fork-controlled URLs must not be fetched with review credentials in play. An empty `allowed-source-hosts` denies every host, including the URL-derived GitHub metadata, prewarm, releases, and ghcr fallbacks. The loader keeps the explicit empty value instead of substituting the shipped default list, and the selection fingerprint records the deny-all so a review cached on the default list is not replayed (#1934). `tests/test_fork_review_workflow.py` pins the binding and the loader registration |
 | Linked-issue cross-repository fetching | on | **off** (rule-based refusal before any fetch, #1617) | An `owner/repo#N` reference in the fork's body would point the operator's forge credential — in the review corpus and the selection fingerprint alike — at repositories the contributor cannot see. Same-repository refs (bare `#N`, or a spelling of the base repo) keep working; refusals render in `linked-issues.md` and `github_fork_skips` |
 | PR thread context | on | on | Read-only API data |
 | Image digest provenance | on | on | Public registry metadata, budgeted |
-| Deep review specialists | — | **gone** | Signoff removed the specialist lane; there is no specialist phase to bound |
+| Deep review specialists | — | **gone** | The v4 cutover removed the specialist lane; there is no specialist phase to bound |
 | CI gating | polls Checks API | **off** | CI just completed — that completion triggered the run |
 | Standards/prompt source | PR workspace | trusted base checkout | The fork's `AGENTS.md` edits are reviewed *as diff*, never used to configure the review of their own PR |
 

@@ -1,17 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  assembleSignoffEvidence,
+  assembleReviewEvidence,
   CI_TEST_JOB_REQUIREMENT_PREFIX,
   ciTestJobRequirementId,
-  type SignoffCiObservation,
-  type SignoffEvidenceInput,
-} from "../src/disposition/signoff-evidence.js";
+  type ReviewCiObservation,
+  type ReviewEvidenceInput,
+} from "../src/disposition/review-evidence.js";
 import { decideReviewBoundary, type ParsedSemanticReview, type SnapshotValidation, type TrustedPriorResolution } from "../src/disposition/review-boundary.js";
 import type { TrustedCiJobs, TrustedCiTestScope } from "../src/config/ci-test-jobs.js";
 import type { ReviewThread, ThreadAuthorship } from "../src/context/review-threads.js";
 
-// Signoff engine evidence: trusted producers in, boundary feed out. No
+// Review engine evidence: trusted producers in, boundary feed out. No
 // provider, no IO — every fact is a synthetic fixture. The adversarial cases
 // feed the spoofing vectors themselves: model-shaped extras, stale-head
 // settlements, folded greens, forged markers, ambiguous identities.
@@ -36,8 +36,8 @@ function makeCiJobs(
 }
 
 function makeObservation(
-  overrides: Partial<SignoffCiObservation> = {},
-): SignoffCiObservation {
+  overrides: Partial<ReviewCiObservation> = {},
+): ReviewCiObservation {
   return {
     headSha: HEAD,
     checks: [],
@@ -83,7 +83,7 @@ function makeThread(fixture: ThreadFixture = {}): ReviewThread {
   };
 }
 
-function makeInput(overrides: Partial<SignoffEvidenceInput> = {}): SignoffEvidenceInput {
+function makeInput(overrides: Partial<ReviewEvidenceInput> = {}): ReviewEvidenceInput {
   return {
     reviewedHead: HEAD,
     trustedCiJobs: makeCiJobs(),
@@ -94,14 +94,14 @@ function makeInput(overrides: Partial<SignoffEvidenceInput> = {}): SignoffEviden
   };
 }
 
-function gapCodes(evidence: ReturnType<typeof assembleSignoffEvidence>): string[] {
+function gapCodes(evidence: ReturnType<typeof assembleReviewEvidence>): string[] {
   return evidence.gaps.map((gap) => gap.code);
 }
 
 // ---- Applicability: trusted policy only ----------------------------------
 
 test("declared trusted jobs — honored and refused — are applicable requirements", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]], { refused: [["e2e", "e2e"]] }),
   }));
   assert.deepEqual([...evidence.mandatoryRequirements].map((r) => r.id).sort(), [
@@ -113,7 +113,7 @@ test("declared trusted jobs — honored and refused — are applicable requireme
 });
 
 test("an unresolved trusted config discloses a gap and claims no applicability", () => {
-  const evidence = assembleSignoffEvidence(makeInput({ trustedCiJobs: null }));
+  const evidence = assembleReviewEvidence(makeInput({ trustedCiJobs: null }));
   assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.deepEqual(evidence.mandatoryObservations, []);
   assert.ok(gapCodes(evidence).includes("trusted_ci_config_unresolved"));
@@ -121,7 +121,7 @@ test("an unresolved trusted config discloses a gap and claims no applicability",
 
 test("an empty trusted config claims no requirements and no gap", () => {
   // Nothing declared is a resolved answer, not an unresolved config.
-  const evidence = assembleSignoffEvidence(makeInput());
+  const evidence = assembleReviewEvidence(makeInput());
   assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.deepEqual(evidence.gaps, []);
 });
@@ -129,7 +129,7 @@ test("an empty trusted config claims no requirements and no gap", () => {
 // ---- Observations: same-head forge facts only ----------------------------
 
 test("a settled green check at the reviewed head observes a pass", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       checks: [{ name: "unit", state: "success", conclusion: "success" }],
@@ -142,7 +142,7 @@ test("a settled green check at the reviewed head observes a pass", () => {
 });
 
 test("a red leg at the reviewed head observes a fail — failure first", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"], ["e2e", "e2e"]]),
     ciObservation: makeObservation({
       checks: [
@@ -158,7 +158,7 @@ test("a red leg at the reviewed head observes a fail — failure first", () => {
 });
 
 test("a pending leg is an absence, never a negative finding", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       checks: [{ name: "unit", state: "pending" }],
@@ -171,7 +171,7 @@ test("a pending leg is an absence, never a negative finding", () => {
 test("a live snapshot with terminal and pending legs folds only the terminal ones", () => {
   // The structural input is exactly what `current()` hands over mid-run: no
   // settlement vocabulary, just the head and the latest read.
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"], ["e2e", "e2e"]]),
     ciObservation: {
       headSha: HEAD,
@@ -187,18 +187,18 @@ test("a live snapshot with terminal and pending legs folds only the terminal one
 });
 
 test("a folded success without a raw success does not pass", () => {
-  const skipped = assembleSignoffEvidence(makeInput({
+  const skipped = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [{ name: "unit", state: "success", conclusion: "skipped" }] }),
   }));
   assert.deepEqual(skipped.mandatoryObservations, []);
-  const neutral = assembleSignoffEvidence(makeInput({
+  const neutral = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [{ name: "unit", state: "success", conclusion: "neutral" }] }),
   }));
   assert.deepEqual(neutral.mandatoryObservations, []);
   // No raw conclusion at all: the folded success stands.
-  const bare = assembleSignoffEvidence(makeInput({
+  const bare = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [{ name: "unit", state: "success" }] }),
   }));
@@ -206,7 +206,7 @@ test("a folded success without a raw success does not pass", () => {
 });
 
 test("an observation at another head proves nothing in either direction", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       headSha: OTHER_HEAD,
@@ -219,13 +219,13 @@ test("an observation at another head proves nothing in either direction", () => 
 });
 
 test("an observation without a landed read discloses a gap and observes nothing", () => {
-  const noRead = assembleSignoffEvidence(makeInput({
+  const noRead = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: null }),
   }));
   assert.deepEqual(noRead.mandatoryObservations, []);
   assert.ok(gapCodes(noRead).includes("ci_observation_unresolved"));
-  const missing = assembleSignoffEvidence(makeInput({
+  const missing = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: null,
   }));
@@ -233,7 +233,7 @@ test("an observation without a landed read discloses a gap and observes nothing"
 });
 
 test("an empty check list answers the observation without claiming a gap", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [] }),
   }));
@@ -242,7 +242,7 @@ test("an empty check list answers the observation without claiming a gap", () =>
 });
 
 test("the #1820 masquerade fence settles nothing while the surface is untrusted", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]], { workflowSurfaceTrusted: false }),
     ciObservation: makeObservation({ checks: [{ name: "unit", state: "success", conclusion: "success" }] }),
   }));
@@ -253,7 +253,7 @@ test("the #1820 masquerade fence settles nothing while the surface is untrusted"
 });
 
 test("refused declarations keep the fence armed with no honored identities", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([], {
       refused: [["e2e", "e2e"]],
       identitiesRefused: true,
@@ -267,7 +267,7 @@ test("refused declarations keep the fence armed with no honored identities", () 
 });
 
 test("duplicate identities stay ambiguous — never first-match settled", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       checks: [
@@ -283,7 +283,7 @@ test("duplicate identities stay ambiguous — never first-match settled", () => 
 });
 
 test("non-string check names never match a declared identity", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       checks: [
@@ -298,12 +298,12 @@ test("non-string check names never match a declared identity", () => {
 });
 
 test("the identity grammar trims whitespace but never near-misses", () => {
-  const padded = assembleSignoffEvidence(makeInput({
+  const padded = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [{ name: "  unit  ", state: "success", conclusion: "success" }] }),
   }));
   assert.deepEqual(padded.mandatoryObservations, [{ id: "ci-test-job:unit", head: HEAD, outcome: "pass" }]);
-  const nearMiss = assembleSignoffEvidence(makeInput({
+  const nearMiss = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({ checks: [{ name: "unit-tests-extra", state: "failure" }] }),
   }));
@@ -313,7 +313,7 @@ test("the identity grammar trims whitespace but never near-misses", () => {
 // ---- Prior findings: forge identity with #1663 authorship ----------------
 
 test("an unresolved material action finding is carried with provenance", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({
       threadId: "t-blocker",
       authorship: "action",
@@ -336,7 +336,7 @@ test("an unresolved material action finding is carried with provenance", () => {
 });
 
 test("major findings carry; minor and unlabeled roots stay out", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [
       makeThread({ threadId: "t-major", authorship: "action", severityLabel: "Major" }),
       makeThread({ threadId: "t-minor", authorship: "action", severityLabel: "Minor" }),
@@ -349,7 +349,7 @@ test("major findings carry; minor and unlabeled roots stay out", () => {
 test("a resolved thread is a lead — never a prior finding, never a resolution", () => {
   // #1681: is_resolved is not semantic authority; a physical resolve neither
   // carries the finding nor mints a trusted resolution for it.
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({ threadId: "t-resolved", authorship: "action", severityLabel: "🛑 Blocker", resolved: true })],
   }));
   assert.deepEqual(evidence.priorFindings, []);
@@ -358,7 +358,7 @@ test("a resolved thread is a lead — never a prior finding, never a resolution"
 });
 
 test("a proven human root never resurrects a blocking severity", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({
       threadId: "t-human",
       authorship: "human",
@@ -372,7 +372,7 @@ test("a proven human root never resurrects a blocking severity", () => {
 test("a marker-bearing unproven root stays carried, never dismissed", () => {
   // #1663: a managed marker on a human-typed or untyped account is ambiguous
   // `unproven` — retained as a material question, provenance intact.
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({
       threadId: "t-unproven",
       authorship: "unproven",
@@ -385,7 +385,7 @@ test("a marker-bearing unproven root stays carried, never dismissed", () => {
 });
 
 test("another automation identity's blocker stays a carried bot finding", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({ threadId: "t-otherbot", authorship: "other_bot", severityLabel: "🛑 Blocker" })],
   }));
   assert.deepEqual(evidence.priorFindings, [{ id: "t-otherbot" }]);
@@ -393,13 +393,13 @@ test("another automation identity's blocker stays a carried bot finding", () => 
 });
 
 test("an unavailable thread listing discloses a gap and carries nothing", () => {
-  const evidence = assembleSignoffEvidence(makeInput({ priorThreads: null }));
+  const evidence = assembleReviewEvidence(makeInput({ priorThreads: null }));
   assert.deepEqual(evidence.priorFindings, []);
   assert.ok(gapCodes(evidence).includes("prior_threads_unavailable"));
 });
 
 test("an incomplete listing carries the known roots and discloses the gap (#1645)", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [
       makeThread({ threadId: "t-known", authorship: "action", severityLabel: "🛑 Blocker" }),
       makeThread({ threadId: "t-minor", authorship: "action", severityLabel: "Minor" }),
@@ -414,7 +414,7 @@ test("an incomplete listing carries the known roots and discloses the gap (#1645
 });
 
 test("an incomplete listing with no known material roots still discloses the gap", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({ threadId: "t-plain", authorship: "action", severityLabel: null })],
     priorThreadsComplete: false,
   }));
@@ -425,7 +425,7 @@ test("an incomplete listing with no known material roots still discloses the gap
 // ---- Trusted resolutions: caller-held pass-through only ------------------
 
 test("malformed resolution rows are dropped and disclosed; valid ones pass through", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedResolutions: [
       { id: "t-ok", reason: "settled by the forge-side submission" },
       { id: "", reason: "empty id" },
@@ -442,7 +442,7 @@ test("malformed resolution rows are dropped and disclosed; valid ones pass throu
 // ---- Head binding and spoofing structure ---------------------------------
 
 test("an empty reviewed head binds nothing at all", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     reviewedHead: "   ",
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     priorThreads: [makeThread({ threadId: "t-1", authorship: "action", severityLabel: "🛑 Blocker" })],
@@ -462,8 +462,8 @@ test("model-shaped extras in the input are ignored — nothing self-mints", () =
     findings: [{ citation: "src/cache.ts:42", explanation: "fake" }],
     mandatoryRequirements: [{ id: "ci-test-job:spoofed" }],
     mandatoryObservations: [{ id: "ci-test-job:spoofed", head: HEAD, outcome: "pass" }],
-  } as unknown as SignoffEvidenceInput;
-  const evidence = assembleSignoffEvidence(spoofed);
+  } as unknown as ReviewEvidenceInput;
+  const evidence = assembleReviewEvidence(spoofed);
   assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.deepEqual(evidence.mandatoryObservations, []);
   assert.deepEqual(evidence.trustedResolutions, []);
@@ -488,7 +488,7 @@ function makeReview(overrides: Partial<ParsedSemanticReview> = {}): ParsedSemant
 }
 
 test("an unsettled declared requirement makes a clean approval incomplete", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     // Settled success, but no check carries the declared identity.
     ciObservation: makeObservation({ checks: [{ name: "lint", state: "success", conclusion: "success" }] }),
@@ -508,7 +508,7 @@ test("an unsettled declared requirement makes a clean approval incomplete", () =
 });
 
 test("a same-head fail observation outranks a contradictory approval", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
       checks: [{ name: "unit", state: "failure", conclusion: "failure" }],
@@ -529,7 +529,7 @@ test("a same-head fail observation outranks a contradictory approval", () => {
 });
 
 test("a carried prior finding is incomplete unless the review supports it", () => {
-  const evidence = assembleSignoffEvidence(makeInput({
+  const evidence = assembleReviewEvidence(makeInput({
     priorThreads: [makeThread({ threadId: "t-prior", authorship: "action", severityLabel: "🛑 Blocker" })],
   }));
   const feed = {

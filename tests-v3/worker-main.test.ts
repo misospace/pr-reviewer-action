@@ -7,7 +7,7 @@
  * executor's classification, and the #1496 model-selection mapping
  * (envelope coordinates → engine inputs, #735 projected credential →
  * optional `ai-api-key` input that never reaches the result file), and the
- * signoff snapshot-identity plumbing (envelope workspace commit triple →
+ * snapshot-identity plumbing (envelope workspace commit triple →
  * `ReviewDependencies.snapshotIdentity`, refused when the workspace is not
  * provably this run's reviewed head). The
  * review runner is injected — the worker must not need model calls to be
@@ -265,7 +265,7 @@ test("the engine's verified reviewed head is the result head when the envelope p
 
 // ── model selection (#1496) ─────────────────────────────────────────────
 
-// signoff snapshot identity ──────────────────────────────────────────────
+// snapshot identity ───────────────────────────────────────────────────────
 
 test("a workspace whose head is not the run's reviewed head carries no snapshot identity", async () => {
   const base = makeRequest();

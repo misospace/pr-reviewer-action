@@ -3,8 +3,8 @@
 The review runs in a terminal review loop (`src/tools/review-loop.ts`). One
 reviewer model investigates the pull request through a bounded, read-only
 tool surface, and the loop ends on the first reply that parses as the
-terminal verdict. Signoff retired the old planning-corpus loop that swapped
-in a separate verdict turn. [Signoff](signoff.md) records the cutover.
+terminal verdict. The v4 cutover retired the old planning-corpus loop that swapped
+in a separate verdict turn. [Review pipeline](review-pipeline.md) records the cutover.
 
 The loop is corpus-first. The engine assembles one user message that
 already carries the reviewed head, the trusted base, the PR title and body,
@@ -243,7 +243,7 @@ logs one bounded reason.
 
 ## Removed with the old loop
 
-Signoff retired the old native tool loop (`src/tools/loop.ts`) and the tool
+The v4 cutover retired the old native tool loop (`src/tools/loop.ts`) and the tool
 harness. The full inventory lives in
 [docs/audits/signoff-legacy-deletion.md](audits/signoff-legacy-deletion.md).
 This page no longer describes, and the contract may still carry until the

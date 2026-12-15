@@ -95,7 +95,7 @@ function publishInput(overrides: Partial<Parameters<typeof publishReview>[0]> = 
 const codepoints = (value: string): number => [...value].length;
 
 /** The recorded disposition the engine writes for a grounded blocking run
- * (an open major finding) — post-Signoff that record is the publisher's
+ * (an open major finding) — under the v4 review architecture that record is the publisher's
  * native-event source for `review_verdict`. */
 function recordedRequestChangesDisposition() {
   return computeFinalDisposition({

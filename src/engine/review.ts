@@ -96,7 +96,7 @@ import {
   type PromptWorkspace,
 } from "../prompt/index.js";
 import { reviewArtifactFromParsed } from "../enforcement/artifact.js";
-// Signoff semantic cutover: the production semantic path is the review loop
+// The production semantic path is the review loop
 // plus the deterministic decision boundary (docs/audits/signoff-semantic-cutover.md).
 import { readReviewSnapshot, ReviewSnapshotError, type ReviewSnapshot } from "../acquisition/review-snapshot.js";
 import {
@@ -105,7 +105,7 @@ import {
   type CiObservationFinal,
   type CiObservationSettlement,
 } from "../gates/ci-observation.js";
-import { assembleSignoffEvidence, type SignoffCiObservation, type SignoffEvidenceGap } from "../disposition/signoff-evidence.js";
+import { assembleReviewEvidence, type ReviewCiObservation, type ReviewEvidenceGap } from "../disposition/review-evidence.js";
 import {
   runReviewLoop,
   ReviewLoopAvailabilityError,
@@ -160,8 +160,8 @@ import {
   safeJson,
   safeJsonArray,
   seededFileTotals,
-  signoffModelTurn,
-  signoffProviderUnavailable,
+  reviewModelTurn,
+  providerUnavailable,
 } from "../run/stages.js";
 import { writeStepSummary } from "../run/summary.js";
 import { ReadResult } from "../platform/types.js";
@@ -1099,11 +1099,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // PR-metadata-derived context (context.sh): linked issues + Linear, the
   // requirement ledger, review threads and human reviews. Built exactly once
   // per run — the post-CI rebuild (#812) was considered and deliberately not
-  // restored: Signoff publishes only against the reviewed head, a head move
+  // restored: the review publishes only against the reviewed head, a head move
   // is superseded at the publish boundary, and a thread state that changes
   // mid-run errs toward incomplete, never toward approval.
   // `threadContext` carries the LAST read's parsed threads + listing
-  // completeness for the signoff evidence feed (a truncated listing is a
+  // completeness for the review evidence feed (a truncated listing is a
   // disclosure gap, not proof that unseen threads are absent).
   let threadContext: { threads: ReviewThread[] | null; complete: boolean } = { threads: null, complete: false };
   const buildMetadataContext = async (prRecord: typeof pr, passCutoff: string | null): Promise<Awaited<ReturnType<typeof buildLinkedIssueContext>>> => {
@@ -1155,7 +1155,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ws.write("manifest-context.md", `${ws.readText("manifest-context.md") ?? ""}\n${section}\n`);
   }
 
-  // ── Signoff semantic cutover ───────────────────────────────────────────
+  // ── Terminal review loop ───────────────────────────────────────────────
   // The production semantic path: one review loop over the verified
   // exact-head snapshot, settled by the deterministic decision boundary.
   // No routing, no escalation, no enforcement relaxers — the boundary
@@ -1286,7 +1286,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         platform: context.platform,
         repo,
         token,
-        rootDir: join(runDir, "..", "signoff-mirror-cache"),
+        rootDir: join(runDir, "..", "mirror-cache"),
         endpoints: {
           githubServerUrl: env.GITHUB_SERVER_URL ?? "",
           forgejoApiUrl: context.forgejoApiUrl,
@@ -1297,7 +1297,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       checkpoint();
       if ("refusal" in acquisition) {
         authorityRefusal = acquisition.refusal;
-        errorLog(`signoff authority: ${authorityRefusal}`);
+        errorLog(`review authority: ${authorityRefusal}`);
       } else {
         snapshotRepoPath = acquisition.path;
         snapshotIdentity = { baseSha: pre.base_sha, headSha, mergeBaseSha: "" };
@@ -1316,7 +1316,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       // independently pinned base anchors the range at a different trunk —
       // the head check alone cannot see it.
       authorityRefusal = "snapshot identity base does not match the admission-pinned base";
-      errorLog(`signoff authority: ${authorityRefusal}`);
+      errorLog(`review authority: ${authorityRefusal}`);
     } else {
       try {
         snapshot = await readReviewSnapshot({
@@ -1331,7 +1331,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         authorityRefusal = cause instanceof ReviewSnapshotError
           ? `review snapshot refused (${cause.code})`
           : "review snapshot read failed";
-        errorLog(`signoff authority: ${authorityRefusal}`);
+        errorLog(`review authority: ${authorityRefusal}`);
       }
     }
   }
@@ -1396,9 +1396,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // one-interval window): recorded as "pending or unknown" — never as a
   // clean CI state.
   let ciWindowUnresolved = false;
-  // Signoff evidence gaps disclosed in the review body (closed vocabulary,
+  // Review evidence gaps disclosed in the review body (closed vocabulary,
   // bounded detail — the assembler mints them; nothing here widens them).
-  let signoffEvidenceGaps: readonly SignoffEvidenceGap[] = [];
+  let reviewEvidenceGaps: readonly ReviewEvidenceGap[] = [];
   const toolCallRecords: Array<{ tier: string; tool: string; status: string }> = [];
 
   if (snapshot !== null && snapshot.diff.available && snapshot.files.available) {
@@ -1432,7 +1432,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // (20 threads max, 400-byte excerpts, 8 KB total; overflow disclosed as a
     // count). The pre-loop assembler call is the SAME pure projection the
     // post-loop boundary feed runs, so rendered ids ARE the settled ids.
-    const priorProjection = assembleSignoffEvidence({
+    const priorProjection = assembleReviewEvidence({
       reviewedHead: headSha,
       trustedCiJobs: null,
       ciObservation: null,
@@ -1559,7 +1559,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       }
     }
     if (pinnedListingFailed) {
-      log("signoff tools: pinned head listing failed or truncated; no source tools advertised this run");
+      log("review tools: pinned head listing failed or truncated; no source tools advertised this run");
     }
     const contextLimits = loopContextLimits(env, "primary");
     const toolCtx: ToolContext = {
@@ -1681,18 +1681,18 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         system: env.SYSTEM_PROMPT ?? "",
         user: userMessage,
         budget,
-        modelTurn: signoffModelTurn(env, primaryProfile, "authoritative", cancellation.scope.signal),
+        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", cancellation.scope.signal),
         // ≥8-char floor: a short configured key can legitimately collide
         // with a tool-call id or name, and splicing the mask into it would
         // corrupt a call the loop must replay verbatim. Long keys still
         // mask whole (configuredKnownSecrets sorts longest-first).
         sanitizeReplayText: (text) => maskKnownSecrets(text, configuredKnownSecrets(env, profiles).filter((secret) => secret.length >= 8)),
         recoverModelTurn: (cause) => {
-          if (fallbackProfile === null || !signoffProviderUnavailable(cause)) return undefined;
+          if (fallbackProfile === null || !providerUnavailable(cause)) return undefined;
           laneLabel = "fallback";
           fallbackRelaunched = true;
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
-          return signoffModelTurn(env, fallbackProfile, "recovery", cancellation.scope.signal);
+          return reviewModelTurn(env, fallbackProfile, "recovery", cancellation.scope.signal);
         },
         validateTerminal,
         // The fork lane advertises no tools and executes none: the trusted
@@ -1824,20 +1824,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       ciObservation.stop();
     }
 
-    // ── Signoff evidence: ONE assembler folds the trusted producers ──────
+    // ── Review evidence: ONE assembler folds the trusted producers ───────
     // The in-loop boundary gate settled shape and grounding with EMPTY
     // mandatory feeds (pending CI never forces incomplete); this is the
     // authoritative settle with the full feed: trusted CI config, the
     // head-pinned CI observation, the forge thread read with its listing
     // completeness. Gaps ride the disclosure vocabulary, never silence.
-    const settledObservation: SignoffCiObservation | null =
+    const settledObservation: ReviewCiObservation | null =
       ciSettlement !== null && ciSettlement.outcome === "settled"
         ? { headSha: ciSettlement.headSha, checks: ciSettlement.checks }
         : (() => {
             const live = ciObservation?.current() ?? null;
             return live === null ? null : { headSha: live.headSha, checks: live.checks };
           })();
-    const signoffEvidence = assembleSignoffEvidence({
+    const reviewEvidence = assembleReviewEvidence({
       reviewedHead: headSha,
       trustedCiJobs: baseRef !== "" ? ciTestJobs : null,
       ciObservation: settledObservation,
@@ -1845,7 +1845,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       priorThreadsComplete: threadContext.complete,
       trustedResolutions: [],
     });
-    signoffEvidenceGaps = signoffEvidence.gaps;
+    reviewEvidenceGaps = reviewEvidence.gaps;
     if (accepted !== null && loopVerdict !== null) {
       const materialClaims = loopVerdict.findings
         .filter((finding) => finding.severity === "blocker" || finding.severity === "major")
@@ -1859,17 +1859,17 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           unknowns: loopVerdict.unknowns,
           priorFindingChecks: loopVerdict.priorFindingChecks,
         },
-        mandatoryRequirements: signoffEvidence.mandatoryRequirements,
-        mandatoryObservations: signoffEvidence.mandatoryObservations,
-        priorFindings: signoffEvidence.priorFindings,
-        trustedResolutions: signoffEvidence.trustedResolutions,
+        mandatoryRequirements: reviewEvidence.mandatoryRequirements,
+        mandatoryObservations: reviewEvidence.mandatoryObservations,
+        priorFindings: reviewEvidence.priorFindings,
+        trustedResolutions: reviewEvidence.trustedResolutions,
         snapshot: snapshotValidation,
       });
       if (authoritative.result === "unavailable") {
         // The full feed is monotonically stricter than the empty in-loop
         // feed, so this cannot happen; keep the in-loop decision and
         // disclose the anomaly rather than lose an accepted review.
-        errorLog("signoff authoritative re-run returned unavailable with the full feed; keeping the in-loop boundary decision");
+        errorLog("authoritative re-run returned unavailable with the full feed; keeping the in-loop boundary decision");
       } else {
         accepted = authoritative;
       }
@@ -1934,9 +1934,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // vouched for. An ungrounded claim stays visible but never reads as
     // grounded; the evidence gaps ride the closed disclosure vocabulary.
     const groundedCitations = new Set(accepted.groundedFindings.map((grounded) => grounded.citation));
-    if (signoffEvidenceGaps.length > 0) {
+    if (reviewEvidenceGaps.length > 0) {
       bodyLines.push("## Evidence gaps", "");
-      for (const gap of signoffEvidenceGaps) {
+      for (const gap of reviewEvidenceGaps) {
         bodyLines.push(gap.detail === undefined ? `- ${gap.code}` : `- ${gap.code} (${gap.detail})`);
       }
       bodyLines.push("");
@@ -2084,7 +2084,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     coverage: null,
     budgets,
     route: outputs.reviewRoute,
-    routeReason: "signoff-terminal-loop",
+    routeReason: "terminal-loop",
     analysisEngine,
     fallbackUsed: loopStats?.lane === "fallback",
   });
@@ -2133,7 +2133,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     artifacts: ws.snapshot(),
     reviewArtifact: reviewRecord,
     route: "primary",
-    routeReason: "signoff-terminal-loop",
+    routeReason: "terminal-loop",
     analysisEngine,
     classification: classificationArtifact,
     ciGate: ciFork === null ? NO_GATE_OUTCOME("ci") : await ciFork.join(),

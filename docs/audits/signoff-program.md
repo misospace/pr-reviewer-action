@@ -494,3 +494,37 @@ Canonical pull request: #1994 from `v4/runtime`, draft. Reliability issues #1563
 - QFN: CI duplication and performance audit with measured timings, plus the open code-scanning alerts (`docs/audits/ci-performance-audit.md`).
 - Queued for the first free Qwen4-35B slot: test lifecycle audit and fixes (servers and subprocesses cleaned up through `t.after()` or `finally`, fixtures inside cleanup scopes, bounded waits, `gitea-fork-trust` migrated to the verified snapshot and terminal verdict), explicit per-file timeouts so a hang names its file, then the TypeScript regression inventory from a complete Linux run.
 - Queued after the audit: CI workflow changes as separate commits from runtime fixes; then the repeatable benchmark (refreshed offline numbers first).
+
+## Name retirement: renamed files and identifiers (2026-12-15)
+
+Provisional name retired from production identifiers, file names, and current documentation. The project stays pr-reviewer-action; no new name introduced.
+
+**Files renamed (git mv, all references updated):**
+- `src/disposition/signoff-evidence.ts` → `src/disposition/review-evidence.ts`
+- `docs/signoff.md` → `docs/review-pipeline.md` (README.md and AGENTS.md links fixed; every relative link in docs/ updated)
+- `tests-v3/signoff-review-loop.test.ts` → `tests-v3/review-loop.test.ts`
+- `tests-v3/signoff-review-boundary.test.ts` → `tests-v3/review-boundary.test.ts`
+- `tests-v3/signoff-evidence.test.ts` → `tests-v3/review-evidence.test.ts`
+- `tests-v3/signoff-review-snapshot.test.ts` → `tests-v3/review-snapshot.test.ts`
+- `tests-v3/signoff-ci-observation.test.ts` → `tests-v3/ci-observation.test.ts`
+- `tests-v3/signoff-engine.test.ts` → `tests-v3/engine-terminal-loop.test.ts`
+
+**Identifiers renamed:**
+- `assembleSignoffEvidence` → `assembleReviewEvidence`
+- `SignoffEvidenceInput` / `SignoffBoundaryEvidence` / `SignoffEvidenceGap` / `SignoffEvidenceGapCode` / `SignoffPriorFindingProvenance` / `SignoffCiObservation` → `ReviewEvidenceInput` / `ReviewBoundaryEvidence` / `ReviewEvidenceGap` / `ReviewEvidenceGapCode` / `ReviewPriorFindingProvenance` / `ReviewCiObservation`
+- `SIGNOFF_EVIDENCE_GAP_CODES` → `REVIEW_EVIDENCE_GAP_CODES`
+- `signoffModelTurn` → `reviewModelTurn`
+- `signoffProviderUnavailable` → `providerUnavailable`
+- `MAX_SIGNOFF_WIRE_BYTES` → `MAX_REVIEW_WIRE_BYTES`
+- Test helpers: `runSignoff` → `runEngine`, `signoffAdapter` → `forgeAdapter`, `signoffInputs` → `defaultInputs`, `signoffRequest` → `engineRequest`
+
+**Artifact and log strings renamed:**
+- Route reason `"signoff-terminal-loop"` → `"terminal-loop"` (no consumer asserted the old value)
+- Fork mirror cache directory `signoff-mirror-cache/` → `mirror-cache/`
+- Log strings: `signoff authority:` → `review authority:`, `signoff tools:` → `review tools:`, "signoff authoritative re-run returned unavailable…" → "authoritative re-run returned unavailable…"
+
+**Comments and strings** under src/ and tests-v3/ now describe the behaviour plainly ("the review loop", "the terminal review loop", "review evidence feed", "snapshot identity"); test titles "signoff engine: …" became "the review engine: …". Comments pointing at `docs/audits/signoff-*.md` records keep those paths as historical pointers.
+
+**Kept unchanged:** everything under `docs/audits/` (names and content, including `docs/audits/fixtures/signoff-context-measure/`), `CHANGELOG.md`, and the five `signoff/audit-*` branches. Current documentation says "the v4 review architecture" or "the v4 cutover"; the one allowed historical mention (the internal program was called Signoff) lives in `docs/review-pipeline.md`.
+
+**Verification:** case-insensitive grep for `signoff` is clean under `src/` and `tests-v3/` (only audit-path pointers remain), and across the repo outside `docs/audits/` and `CHANGELOG.md` (the single historical mention in `docs/review-pipeline.md` excepted). No compile or test runs were performed for this package; confirmation needs the next build.

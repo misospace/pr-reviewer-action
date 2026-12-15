@@ -10,7 +10,7 @@
  * a git fixture repo and a mocked GitHub API, without setting
  * `PR_REVIEWER_BASE_REF` itself, and asserts the base ref's AGENTS.md rule
  * — not the PR head's edit of it — reached the requirement ledger (the
- * Signoff path has no corpus stage; standards flow only into the ledger). */
+ * The review path has no corpus stage; standards flow only into the ledger). */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

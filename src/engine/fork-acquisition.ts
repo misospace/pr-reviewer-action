@@ -1,4 +1,4 @@
-/** Fork head acquisition (signoff runtime).
+/** Fork head acquisition.
  *
  * A privileged fork run must never check out or execute fork code, and
  * the trusted base checkout is never the fork's reviewed head. This seam

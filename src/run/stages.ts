@@ -231,7 +231,7 @@ export async function generatedAttributePaths(workspace: string, diffText: strin
 /** Thread-read posture: `threads` null means no parsed thread corpus was
  * produced (read failed or context disabled); `complete` false means the
  * listing itself was truncated/uncertain, so threads NOT present are not
- * proven absent (signoff evidence reads both). */
+ * proven absent (review evidence reads both). */
 export interface ReviewThreadsSectionResult {
   readonly threads: ReviewThread[] | null;
   readonly complete: boolean;
@@ -752,10 +752,10 @@ export function normalizedToOpenAiChat(response: NormalizedModelResponse): Recor
 }
 
 // ---------------------------------------------------------------------------
-// Signoff semantic cutover: the terminal review loop's model turn
+// The terminal review loop's model turn
 // ---------------------------------------------------------------------------
 
-export function signoffProviderUnavailable(cause: unknown): boolean {
+export function providerUnavailable(cause: unknown): boolean {
   if (!(cause instanceof TransportFailure)) return false;
   if (cause.kind === "http_status") {
     return cause.terminalProviderReason !== undefined || (cause.status !== undefined && RETRYABLE_HTTP_STATUSES.has(cause.status));
@@ -769,10 +769,10 @@ export function signoffProviderUnavailable(cause: unknown): boolean {
 }
 
 // Include schemas and JSON framing in the request bound, even without provider usage.
-const MAX_SIGNOFF_WIRE_BYTES = 1024 * 1024;
+const MAX_REVIEW_WIRE_BYTES = 1024 * 1024;
 
 /** Render one model turn and admit its bounded transport attempts. */
-export function signoffModelTurn(
+export function reviewModelTurn(
   env: StageEnv,
   profile: TierProfile,
   priority: "authoritative" | "recovery",
@@ -794,7 +794,7 @@ export function signoffModelTurn(
       reasoningEffort: profile.reasoningEffort,
       anthropicEffortSupported: profile.anthropicEffortSupported,
     });
-    if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_SIGNOFF_WIRE_BYTES) {
+    if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_REVIEW_WIRE_BYTES) {
       throw new RangeError("Review request exceeds the serialized byte limit");
     }
     const outcome = await sharedRunInferenceGovernor().admit(

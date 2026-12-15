@@ -1,6 +1,6 @@
 /**
- * Signoff engine evidence: the ONE assembler that turns trusted producers
- * into the `decideReviewBoundary` feed (signoff semantic cutover).
+ * Review engine evidence: the ONE assembler that turns trusted producers
+ * into the `decideReviewBoundary` feed.
  *
  * Scope:
  * - Pure and IO-free: every fact arrives already resolved by its owner
@@ -58,7 +58,7 @@ export function ciTestJobRequirementId(identity: string): string {
 }
 
 /** Closed gap vocabulary: WHY a fact is absent from the feed. */
-export const SIGNOFF_EVIDENCE_GAP_CODES = [
+export const REVIEW_EVIDENCE_GAP_CODES = [
   /** Reviewed head empty/unusable: nothing can be bound to it. */
   "reviewed_head_unavailable",
   /** Trusted CI config was not resolved this run: applicability unknown. */
@@ -85,17 +85,17 @@ export const SIGNOFF_EVIDENCE_GAP_CODES = [
    * dropped (count in detail). */
   "trusted_resolution_malformed",
 ] as const;
-export type SignoffEvidenceGapCode = (typeof SIGNOFF_EVIDENCE_GAP_CODES)[number];
+export type ReviewEvidenceGapCode = (typeof REVIEW_EVIDENCE_GAP_CODES)[number];
 
-export interface SignoffEvidenceGap {
-  readonly code: SignoffEvidenceGapCode;
+export interface ReviewEvidenceGap {
+  readonly code: ReviewEvidenceGapCode;
   /** Bounded, non-secret discriminator (e.g. the ambiguous identity). */
   readonly detail?: string;
 }
 
 /** #1663/#1681 provenance for one carried prior finding. The boundary
  * consumes the id; the engine discloses or reconciles against this. */
-export interface SignoffPriorFindingProvenance {
+export interface ReviewPriorFindingProvenance {
   readonly threadId: string;
   readonly authorship: ThreadAuthorship;
   readonly path: string | null;
@@ -110,12 +110,12 @@ export interface SignoffPriorFindingProvenance {
  * bounded settlement (`settled()`) and the live snapshot (`current()`)
  * carry. The fold reads terminal per-check state only, so how the
  * observation ended is irrelevant — pending CI simply settles nothing. */
-export interface SignoffCiObservation {
+export interface ReviewCiObservation {
   readonly headSha: string;
   readonly checks: readonly ExternalCheck[] | null;
 }
 
-export interface SignoffEvidenceInput {
+export interface ReviewEvidenceInput {
   /** The exact reviewed head every observation must bind to. */
   readonly reviewedHead: string;
   /** Trusted CI test-jobs config resolved by its owner. `null` means it was
@@ -124,7 +124,7 @@ export interface SignoffEvidenceInput {
   readonly trustedCiJobs: TrustedCiJobs | null;
   /** The head-pinned CI observation (settlement or live snapshot), or
    * `null` when no observation was taken. */
-  readonly ciObservation: SignoffCiObservation | null;
+  readonly ciObservation: ReviewCiObservation | null;
   /** Parsed forge threads, or `null` when the read failed/was unsupported. */
   readonly priorThreads: readonly ReviewThread[] | null;
   /** `false` when the listing was capped or a sub-read failed (#1645). */
@@ -133,13 +133,13 @@ export interface SignoffEvidenceInput {
   readonly trustedResolutions?: readonly TrustedPriorResolution[];
 }
 
-export interface SignoffBoundaryEvidence {
+export interface ReviewBoundaryEvidence {
   readonly mandatoryRequirements: readonly MandatoryRequirement[];
   readonly mandatoryObservations: readonly MandatoryObservation[];
   readonly priorFindings: readonly PriorMaterialFinding[];
   readonly trustedResolutions: readonly TrustedPriorResolution[];
-  readonly priorFindingProvenance: readonly SignoffPriorFindingProvenance[];
-  readonly gaps: readonly SignoffEvidenceGap[];
+  readonly priorFindingProvenance: readonly ReviewPriorFindingProvenance[];
+  readonly gaps: readonly ReviewEvidenceGap[];
 }
 
 /** Material severities the boundary carries as prior findings; minor and
@@ -168,8 +168,8 @@ function declaredLegs(trustedCiJobs: TrustedCiJobs): Map<string, TrustedCiTestSc
 
 /** Fold trusted producers into the boundary feed. Same input, same output;
  * no IO, no clock, no model input. */
-export function assembleSignoffEvidence(input: SignoffEvidenceInput): SignoffBoundaryEvidence {
-  const gaps: SignoffEvidenceGap[] = [];
+export function assembleReviewEvidence(input: ReviewEvidenceInput): ReviewBoundaryEvidence {
+  const gaps: ReviewEvidenceGap[] = [];
   const reviewedHead = typeof input.reviewedHead === "string" ? input.reviewedHead : "";
   if (reviewedHead.trim() === "") {
     return {
@@ -238,7 +238,7 @@ export function assembleSignoffEvidence(input: SignoffEvidenceInput): SignoffBou
 
   // ---- Prior findings: forge identity with #1663 authorship -------------
   const priorFindings: PriorMaterialFinding[] = [];
-  const priorFindingProvenance: SignoffPriorFindingProvenance[] = [];
+  const priorFindingProvenance: ReviewPriorFindingProvenance[] = [];
   const priorThreads = input.priorThreads;
   if (priorThreads === null || priorThreads === undefined) {
     gaps.push({ code: "prior_threads_unavailable" });

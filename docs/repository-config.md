@@ -190,7 +190,7 @@ still also set them as a workflow `with:` input:
 
 `primary-tool-max-requests` is deliberately **not** repo-configurable: its
 contract default is an empty string on purpose (a tier-aware budget resolved
-at loop time, not a fixed number; Signoff removed the `smart-*` siblings),
+at loop time, not a fixed number; the v4 cutover removed the `smart-*` siblings),
 so there is no config-time value to narrow against. Falling back to the
 type's hard 1..50 range as a synthetic ceiling would let a repository config
 file *raise* a budget the operator's workflow never set — the operator's

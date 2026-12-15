@@ -233,7 +233,7 @@ entirely.
 
 ## Evidence providers (removed)
 
-Signoff removed the evidence-provider lane. The action no longer runs
+The v4 cutover removed the evidence-provider lane. The action no longer runs
 provider commands, and it no longer reads pre-generated SARIF files. The
 review no longer carries an evidence-provider section.
 
@@ -363,7 +363,7 @@ allowlist.
 
 ## Published npm package comparison (removed)
 
-Signoff removed the published-package comparison. For an npm version bump
+The v4 cutover removed the published-package comparison. For an npm version bump
 the review no longer gains a `# Published npm Package Comparison` corpus
 section: the action does not read version documents or tarballs from the
 npm registry, and it does not query the registry's advisory endpoint. The
