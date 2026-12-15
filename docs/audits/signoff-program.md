@@ -447,3 +447,7 @@ Limit stated by the triage: 161 of 260 test files never ran on macOS, so Linux C
 ### Inert removal finished
 
 Eight inert evidence inputs removed from the contract, schema, docs groups, the fork workflow and the fingerprint key lists: the contract is at 116 inputs. Deleted: requirement coverage, the negative-evidence chain, the #1629 low-risk envelope, `toolBudgetSizeFromArtifacts`, `dedupeVerdictCorpus`. The tool-result cap follows the configured input, with the old 8 KB constant only as a fallback. Audit: `docs/audits/signoff-inert-removal.md`. Nine test files still import deleted modules; assigned to the tests session. Coordinator residues listed in the audit for later: dead `assembleCorpus`, stale `TOOL_MODE` reads, `gates/env.ts` allowlist entries for retired keys.
+
+### Release decision
+
+The operator confirmed Signoff ships as a v4 major release of the action: 66 inputs and 5 outputs were removed, the review architecture changed, and old run directories need a fresh review. Release notes must say so.
