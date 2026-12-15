@@ -3,7 +3,8 @@
 > **Historical record.** The #706 teardown is complete. The parity/snapshot
 > harness this plan dispositions (`tests/parity_harness.py`) and its fixture
 > goldens were retired in #974; nothing below is a current instruction to run
-> or update them.
+> or update them. The later Signoff cutover removed several more subsystems
+> described below; see [`docs/signoff.md`](signoff.md).
 
 The cutover (#815) made the TypeScript runtime the shipped production path:
 the no-subcommand JavaScript action entry (`src/run/action.ts`, the

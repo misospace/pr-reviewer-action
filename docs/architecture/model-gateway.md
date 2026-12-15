@@ -251,7 +251,7 @@ is an explicit opt-out, not the default:
 - **Unset / empty** → the governor is ENABLED at the conservative default cap
   `DEFAULT_MAX_CONCURRENT_REQUESTS` (2). The unconfigured burst is exactly
   the one the knob exists to bound, so it must not stay unbounded; 2 keeps a
-  lone tier call, a one-shot scorer, or a single specialist behavior
+  lone tier call or single terminal-loop turn behavior
   identical (one request dispatches immediately, nothing queues) while a
   multi-stage burst is capped.
 - **An explicit `0`** → the operator's opt-out: the governor is DISABLED.
@@ -273,10 +273,13 @@ is an explicit opt-out, not the default:
 
 | class | name | paths admitted at it |
 |---|---|---|
-| 1 | authoritative | the primary tier review call (`callModelTier`), the native tool loop's model turns on the primary tier (`harnessTransportAdapter`), verdict production (`produceVerdict`), the requirement-trace repair pass |
-| 2 | required pre-pass | the claim-falsification and derived-obligation pre-passes |
-| 3 | recovery | the fallback and smart tier review calls, the smart escalation's native loop — the lanes that run only when they own the authoritative result |
-| 4 | advisory | specialist roles, the confidence scorer, optional enrichment |
+| 1 | authoritative | the terminal review loop's model turns on the primary tier (`signoffModelTurn`) |
+| 2 | required pre-pass | no current user — Signoff removed the claim-falsification and derived-obligation pre-passes |
+| 3 | recovery | the fallback tier's terminal-loop turns (`signoffModelTurn`) — the lane that runs only to complete a review the primary could not |
+| 4 | advisory | no current user — Signoff removed the specialist roles and the confidence scorer |
+
+The class vocabulary stays for telemetry compatibility; pre-Signoff markers
+and records may carry classes 2 and 4.
 
 Scheduling: strict priority — a freed slot goes to the highest-priority
 waiter; within one class, FIFO by arrival. No starvation per the #1515

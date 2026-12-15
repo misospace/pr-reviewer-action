@@ -413,3 +413,11 @@ After that deletion the chain should reach the test stage for the first time on 
 ### Confidence scorer family fully removed
 
 Deleted with the calibration bridge: `evals/confidence-calibration/` (22 files), `evals/confidence-canary/`, the canary and dogfood reports under `evals/reports/`, `scripts/confidence_dogfood_evidence.py` and its test. No executable surface referenced them. Kept: judge calibration tooling, adjudication confidence in the eval harness, and the dogfood review workflow family. Note for the docs session: `docs/evals.md` currently says the calibration fixtures "remain as historical research data"; that sentence is now false and must go.
+
+### 2026-12-15 00:50 first full-suite stage
+
+The gated chain passed typecheck, the inputs reference and the clean test compile, and reached the test stage for the first time. The test stage hit the one-hour job limit and was stopped. What it showed: the first file only, `acquisition-mirror`, with 29 failures, all with `cache root path component is not a real directory: /var`. That is a macOS artifact: the temp directory lives under `/var`, a symlink to `/private/var`, and the mirror cache refuses symlinked path components. `src/acquisition/mirror.ts` is unchanged from baseline. The engine tests already use the real path for the same reason.
+
+Decision: no code change for it. The test stage is rerun with `TMPDIR` set to its real path. Linux CI stays the authoritative full-suite environment.
+
+QFN now holds the three-tree offline measurement (main, PR #1985, Signoff) with equivalent fixtures, writing `measure-signoff.ts`, raw JSON and `docs/audits/signoff-offline-measurement.md`. One small bundle in a temp directory was allowed for it.

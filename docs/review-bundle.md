@@ -98,18 +98,7 @@ here for readability — real output has no newlines):
   "unresolved_requirement_ids_source_total": 0,
   "unresolved_required_checks": [],
   "unresolved_required_checks_source_total": 0,
-  "unresolved_review_obligations": [
-    {
-      "id": "must-check-1",
-      "source": "must_check",
-      "status": "unmet",
-      "cause": "missing-source-evidence",
-      "text": "verify the changelog entry"
-    }
-  ],
-  "unresolved_review_obligations_total": 1,
-  "unresolved_review_obligations_truncated": false,
-  "derived_obligation_state": "complete"
+  "derived_obligation_state": null
 }
 ```
 
@@ -132,108 +121,41 @@ confused.
 ### Unresolved requirements and checks
 
 `unresolved_requirement_ids` and `unresolved_required_checks` name the
-obligations the deterministic enforcement pass could not discharge. A
-requirement id appears when its trace row is `unmet` or `unverifiable`. A
-required-check id appears when its structured disposition is `unresolved` or
-`unmet`. Both lists ride the same presence rule as `findings`, so a skipped
-or failed bundle carries neither.
+obligations an enforcement pass could not discharge: a requirement id appears
+when its trace row is `unmet` or `unverifiable`, and a required-check id
+appears when its structured disposition is `unresolved` or `unmet`. Both
+lists ride the same presence rule as `findings`, so a skipped or failed
+bundle carries neither.
 
-These ids are enforcement output, not model output. They let a consumer see
-which obligation stayed open instead of only seeing that coverage was
-incomplete. Each list holds at most 20 ids, and each id is at most 64
-characters.
-
-The 20-id cap is a second bound, and it applies before the bundle is
-written. When the cap drops an id, the bundle says so:
-
-- `unresolved_requirement_ids_source_total` counts the distinct requirement
-  ids the enforcement pass produced before the cap shortened the list.
-- `unresolved_required_checks_source_total` counts the required-check ids the
-  same way.
-
-A count larger than the listed length means the shared cap dropped ids.
-Treat the list as incomplete. A count equal to the listed length means the
-cap dropped nothing. An absent count is unknown. Never read an absent count
-as zero, because the cap could have shortened the list without saying so.
+The fields remain in the contract, but a current run records empty lists and
+zero source totals: Signoff removed the obligation folds and the requirement
+trace, so no enforcement pass remains that could discharge obligations. Only
+pre-Signoff run dirs and bundles carry non-empty lists. The 20-id cap and
+the `*_source_total` counters keep their documented semantics for those
+legacy records: a count larger than the listed length means the cap dropped
+ids; an absent count is unknown, never zero.
 
 ### Blocking review obligations and derived coverage
 
-A review obligation is a check the reviewer was expected to perform. A
-blocking review obligation is one that stayed open and stopped the review.
-The bundle names each blocking row in `unresolved_review_obligations`.
+Signoff removed review obligations from the bundle. The builder, the parser,
+and the `ReviewBundle` type no longer carry `unresolved_review_obligations`,
+`unresolved_review_obligations_total`, or
+`unresolved_review_obligations_truncated`, and the published obligations
+document (`review-obligations/v1`) is gone with them. Pre-Signoff documents
+that carry those fields still parse: the parser reads the fields it knows and
+ignores the rest, so a legacy bundle stays consumable without the row list.
 
-```json
-{
-  "id": "must-check-1",
-  "source": "must_check",
-  "status": "unmet",
-  "cause": null,
-  "text": "verify the changelog entry"
-}
-```
+`derived_obligation_state` remains in the document. It carries the run's
+derived-coverage state:
 
-- `id` names the obligation. It is at most 64 codepoints.
-- `source` names the rule that made the row blocking. It is `must_check` for
-  the operator's checklist. It is `trusted_base_guidance` for an ask the
-  trusted base stated. Those two are the only values a row carries.
-- `status` is always `unmet` (#1505): the row was checked, and the
-  requirement did not hold — a confirmed negative. An `unresolved` row is an
-  availability failure: coverage, never a defect, so it never rides here.
-- `cause` explains the block. It is `tool-capability`, `budget-exhausted`,
-  `provider-failure`, `missing-source-evidence` or `derivation-incomplete`,
-  or null when the run knows no cause. The cause never decides a block.
-- `text` is the obligation's own wording. It is at most 300 codepoints.
-
-A derived obligation is a different thing. The reviewer never stated it, so
-the run derived it from the change itself. A derived obligation is discharged
-when evidence proves it. An undischarged derived obligation is a coverage
-statement. It withholds the trusted approval, and it never forces a request
-for changes. A derived row therefore never rides in
-`unresolved_review_obligations`.
-
-The derived coverage rides as a state in `derived_obligation_state`:
-
-- `complete` means every derived obligation was discharged.
+- `complete` means every derived obligation discharged.
 - `unresolved` means at least one derived obligation stayed open.
-- `unavailable` means the run could not prove the coverage.
-- null means the run has no derived state. The feature was off, or the run
-  could not read it. An unknown state is never read as `complete`.
+- `unavailable` means the run could not prove coverage.
+- `null` means the run has no derived state.
 
-`unresolved_review_obligations_total` counts every blocking row the run had
-that the document could list. A row whose id is empty after the bounds, and a
-row whose id repeats an earlier row, are dropped and are not counted.
-`unresolved_review_obligations_truncated` says whether the list is shorter
-than that count. Never read a shortened list as the whole set.
-
-The bundle carries the COMPLETE blocking set: its only row bound is the
-document's own 64 KiB byte budget, and rows are admitted one at a time ahead
-of the findings, because they name what blocked the review (#1521 review: a
-controller must be able to name every blocking row, not only the first ten).
-The rows may claim at most half of that budget
-(`REVIEW_BUNDLE_MAX_OBLIGATION_BYTES`), so a large row set never squeezes
-the findings out of the document. The published handoff keeps a tighter
-listing bound — at most 10 rows, its 8 KiB budget — and discloses its
-shortening, so the handoff's list is always a disclosed PREFIX of the
-bundle's rows, never a different or longer set. The published obligations
-document is the surface that names the rest, for a consumer outside the run.
-
-All four members ride the same presence rule as `findings`. A skipped or
-failed bundle carries none of them. A run that never reviewed blocked
-nothing.
-
-The parser treats the four members as optional. A bundle written before
-#1521 carries none of them, and it stays parseable. A row whose `source`,
-`status` or `cause` is outside the published vocabulary is refused: a
-`derived` row is a coverage statement, a `satisfied` row blocked nothing,
-and an `unresolved` row is an availability failure, never a defect (#1505).
-
-The obligation counters are cross-checked against the rows they carry, and
-not only type-checked. A document that lists more blocking rows than it
-counts is contradictory. So is a document that claims no truncation while
-its total disagrees with the list. The parser refuses both. An absent
-counter defaults to the list's own length (the total) or to `false` (the
-truncation flag), so a bundle that carries the rows without the counters
-still parses. The published handoff's parser refuses the same contradictions.
+A current run always publishes `null`: Signoff removed the derived lane, so
+no producer sets the state; the publish seam reads it from legacy run dirs
+only. An unknown state is never read as `complete`.
 
 ### Freshness and supersession
 
@@ -319,17 +241,13 @@ coverage, required checks complete or unconfigured, and no degraded
 - The two merge-gating id lists are reserved in that budget at their exact
   serialized byte length, so an id made of multi-byte codepoints can never
   push the document over the cap.
-- The blocking obligation rows are admitted one at a time against that
-  budget, each charged at its exact serialized byte length, ahead of the
-  findings; a row the budget cannot carry is disclosed, not hidden, so a
-  long row can never push the document over the cap.
 - The shared-cap counters are reserved in the same budget, so the disclosure
   never pushes the document over the cap either.
 - Every text field passes secret redaction and a length cap before it is
   serialized. The document carries no model transcripts, no raw tool
   output, no rendered Markdown, and no evidence blobs.
-- The document is a single-line JSON string, so hostile finding text and
-  hostile obligation text stay inert string content and cannot forge
+- The document is a single-line JSON string, so hostile finding text stays
+  inert string content and cannot forge
   structure. Quotes, braces, fake headings, and delimiter names are all
   string content. Tests feed those tokens back at the builder
   (`tests-v3/review-bundle.test.ts`).
@@ -346,9 +264,7 @@ The bundle is the local surface. It rides the `review-bundle` step output
 and a run-directory file, so only a workflow inside the same run can read it.
 The handoff is the published surface. It rides the action-owned managed body,
 so any consumer with ordinary pull-request comment or review reads can read
-it. No artifact download and no forge-specific API are needed. The published
-obligations document is a second published surface. It carries the complete
-set of blocking rows, which the handoff's compact list can only prefix.
+it. No artifact download and no forge-specific API are needed.
 
 - Producer: `src/publish/handoff.ts` (`buildReviewHandoff` builds the
   document, `renderReviewHandoffBlock` renders the container), wired in
@@ -410,16 +326,13 @@ A consumer MUST:
   `*_truncated` flag means that the document discloses no truncation, so the
   list may be short. A count larger than the listed length means the list is
   short, whatever the flag says. A consumer MUST NOT read `null` as `false`.
-- Treat the four obligation members as optional. A document published before
-  #1521 carries none of them, so it stays parseable. An absent list parses
-  as empty, and an absent state parses as null. A member that is present is
-  shape-checked, and the obligation counters are cross-checked the same way
-  as the item counters.
-- Refuse a row whose `source`, `status` or `cause` is outside the published
-  vocabulary. A `derived` row is a coverage statement, a `satisfied` row
-  blocked nothing, and an `unresolved` row is an availability failure —
-  coverage, never a defect (#1505). A document that carries any of them as a
-  blocking obligation did not come from this action, so it is refused.
+- Pre-Signoff documents may carry the obligation members
+  (`unresolved_review_obligations*` and a non-null `derived_obligation_state`).
+  The current contract no longer defines them: the parser reads the fields it
+  knows and ignores the obligation rows, and `derived_obligation_state` is
+  optional on parse — an absent state parses as null. A consumer that must
+  classify legacy documents should treat an unknown state as null, never as
+  `complete`.
 - Treat an unknown shared-cap count as an incomplete list. A `null`
   `*_source_total` means that the document discloses no count, so the shared
   20-entry id cap could have shortened that list. A consumer MUST NOT read
@@ -468,18 +381,7 @@ here for readability, real output has no newlines):
   "unresolved_required_checks_total": 1,
   "unresolved_required_checks_truncated": false,
   "unresolved_required_checks_source_total": 1,
-  "unresolved_review_obligations": [
-    {
-      "id": "must-check-1",
-      "source": "must_check",
-      "status": "unmet",
-      "cause": "missing-source-evidence",
-      "text": "verify the changelog entry"
-    }
-  ],
-  "unresolved_review_obligations_total": 1,
-  "unresolved_review_obligations_truncated": false,
-  "derived_obligation_state": "complete"
+  "derived_obligation_state": null
 }
 ```
 
@@ -526,7 +428,8 @@ here for readability, real output has no newlines):
   truncation claim whose total equals the listed length (#1547).
 - `unresolved_requirement_ids` and `unresolved_required_checks` carry the
   same ids as the bundle, on the same presence rule. They name the
-  obligations the deterministic enforcement pass could not discharge.
+  obligations an enforcement pass could not discharge; a current run records
+  empty lists (Signoff removed the obligation folds).
 - `unresolved_requirement_ids_total` and `unresolved_required_checks_total`
   count the ids each list carried before the byte budget shortened it.
   `unresolved_requirement_ids_truncated` and
@@ -548,43 +451,18 @@ here for readability, real output has no newlines):
   zero, and never read as "the list is the whole set", because the shared cap
   could have shortened that list without saying so.
 
-### Blocking review obligations and derived coverage
+### Derived coverage state
 
-The handoff projects the same blocking rows as the bundle. A consumer that
-reads a published body sees what blocked the review, not only an opaque id.
-Per #1505, a row blocks only when it is `unmet` (the check was performed and
-the requirement did NOT hold — a confirmed negative). An `unresolved` row is
-an availability failure (coverage, never a defect): it withholds the trusted
-approval and marks the review partial, but it never rides here as a blocking
-obligation. The `derived` rows are likewise coverage, never blocks.
-The handoff is an 8 KiB document that also carries the items and the two
-merge-gating id lists. Its own list of obligation rows is therefore at most
-10 rows, and that list is a disclosed prefix of the complete set. The
-complete set rides the published obligations document, which the next section
-describes. Both documents report the same honest total, so a consumer can
-always tell that the handoff's list is short.
-
-- `unresolved_review_obligations` holds the blocking rows. Each row carries
-  `id`, `source`, `status`, `cause` and `text`. The row shape and the
-  closed vocabularies are the ones the bundle section above lists.
-- `unresolved_review_obligations_total` counts every blocking row the run
-  had that the document could list. `unresolved_review_obligations_truncated`
-  says whether the list is shorter than that count. At most 10 rows are
-  listed. That is the handoff's own bound, not a bound on the rows
-  themselves.
-- `derived_obligation_state` carries the run's derived coverage as a state.
-  It is `complete`, `unresolved` or `unavailable`, and null when the state
-  is unknown. The states are the ones the bundle section above lists.
-
-A derived obligation is a coverage statement, never a blocking obligation.
-It withholds the trusted approval, and it never forces a request for
-changes. A derived row therefore never rides in
-`unresolved_review_obligations`. It rides only as the derived state.
-
-The four members are always present in a published handoff, so the key set
-of the document stays fixed. The presence of `derived_obligation_state` does
-not mean that the derived feature ran. A null value means the run has no
-derived state.
+The handoff no longer carries blocking obligation rows: Signoff removed
+`unresolved_review_obligations` from the handoff with the obligation fold,
+and the published obligations document (`review-obligations/v1`) is gone.
+`derived_obligation_state` remains, with the states listed in the bundle
+section above. A current run publishes `null`: no producer sets the state,
+and the publish seam reads it from legacy run dirs only. The key stays
+present in every published handoff, so the document's key set stays fixed;
+the presence of `derived_obligation_state` does not mean the derived feature
+ran. A derived obligation is a coverage statement, never a blocking
+obligation: it withholds trusted approval and never forces request changes.
 
 ### Bounds and redaction
 
@@ -598,25 +476,9 @@ derived state.
 - The two id counters ride the base (#1538). The byte budget that shortens
   the lists measures the counters too, so a shortened document still fits the
   cap, and the shortened list is disclosed by its own count and flag.
-- The two id lists give way before the obligation rows. The rows name what
-  blocked the review, so they are the last thing the byte budget takes (and
-  only after both id lists are empty). A shed row sets
-  `unresolved_review_obligations_truncated` to true, and the honest count
-  stays in `unresolved_review_obligations_total`. The zero-item base
-  (metadata plus the two id lists plus the obligation rows) can itself exceed
-  the cap — twenty four-byte-codepoint ids per list is more than the bound —
-  so the base is shrunk first: the last ids of the longer id list are dropped
-  one at a time (requirements first on a tie) until the document fits. The
-  empty-list base is far below the cap, so the bound always holds.
 - The shared-cap counters ride the base too (#1541). The byte budget measures
   them as well, so the disclosure never pushes the document over the cap.
 - At most 25 findings are listed (`REVIEW_HANDOFF_MAX_ITEMS`).
-- At most 10 obligation rows are listed on the PUBLISHED handoff
-  (`REVIEW_HANDOFF_MAX_OBLIGATIONS`) — the complete set lives in the local
-  bundle, and the handoff's list is its disclosed prefix (#1521 review).
-  A row's text is at most 300
-  codepoints (`REVIEW_HANDOFF_MAX_OBLIGATION_TEXT_CHARS`). A row's id is at
-  most 64 codepoints.
 - A suggestion is at most 2000 codepoints
   (`REVIEW_HANDOFF_MAX_SUGGESTION_CHARS`). A longer replacement is omitted
   rather than cut off.
@@ -639,8 +501,8 @@ derived state.
 - Every text field passes secret redaction and a length cap before it is
   serialized. The HTML characters are written as JSON escapes, so the
   published body never carries a raw tag out of the payload.
-- The document is a single-line JSON string, so hostile finding text and
-  hostile obligation text stay inert string content and cannot forge
+- The document is a single-line JSON string, so hostile finding text stays
+  inert string content and cannot forge
   structure.
 
 ### A read-only surface
@@ -649,142 +511,3 @@ The handoff is an added read surface. It never feeds the verdict, a gate or
 the published verdict text. It carries no model transcript, no raw tool
 output and no evidence blob.
 
-## Published obligations (`review-obligations/v1`)
-
-The handoff is compact by design. It shares its 8 KiB budget with the items
-and the two merge-gating id lists, so it can carry only a prefix of the
-blocking rows. The local bundle rides a step output, so only a workflow in
-the same run can read it. A controller that stands outside the run needs a
-third surface, and this is it: a second published document that carries the
-COMPLETE set of blocking rows.
-
-- Producer: `src/publish/obligations.ts` (`buildReviewObligations` builds the
-  document, `renderReviewObligationsBlock` renders the container), wired in
-  `src/publish/publish.ts`.
-- Consumer-side parser: `parseReviewObligationsBlock` reads the first
-  anchored block, `parseReviewObligations` parses the document and fails
-  closed.
-- Issue: #1521.
-
-### Container format
-
-The action renders the container into the managed body, right after the
-handoff container. Both sit in the action-owned marker preamble, before every
-model-authored surface. The format is the same as the handoff's: the anchor
-line, then the fence, then the payload on one line, then the closing fence.
-
-````text
-<!-- ai-pr-reviewer-obligations:v1 -->
-```json
-{"schema":"review-obligations/v1", ...}
-```
-````
-
-### Document shape
-
-The document is one line of JSON with a fixed key order:
-
-```json
-{
-  "schema": "review-obligations/v1",
-  "review_id": "9f3c2a1b7d04e5c6",
-  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "unresolved_review_obligations": [
-    {
-      "id": "must-check-1",
-      "source": "must_check",
-      "status": "unmet",
-      "cause": "missing-source-evidence",
-      "text": "verify the changelog entry"
-    }
-  ],
-  "unresolved_review_obligations_total": 1,
-  "unresolved_review_obligations_truncated": false,
-  "unresolved_review_obligations_text_chars": 300
-}
-```
-
-- The rows are the same rows the bundle and the handoff carry. One projection
-  serves all three documents, so they never disagree about what a blocking
-  row says.
-- The row shape and the closed vocabularies are the ones the bundle section
-  above lists.
-- `unresolved_review_obligations_total` counts every blocking row the run
-  had. `unresolved_review_obligations_truncated` says whether the list is
-  shorter than that count — it can only be true when the row-count
-  publication bound binds.
-- `unresolved_review_obligations_text_chars` is the EFFECTIVE per-row text
-  cap in codepoints (`0..300`): every row's text is at most that long. It is
-  the full 300 whenever the byte budget is not binding, and smaller when the
-  budget made the action shorten the row texts.
-- The list this document carries is the COMPLETE set of qualifying blocking
-  rows. It is never a prefix of it: the byte budget is met by shortening the
-  row texts, never by dropping a row.
-- The action publishes no document at all when the run has no blocking row.
-  There is nothing to name, so the published body stays the same as the body
-  of a run that never had a blocking obligation.
-
-### Trust rules
-
-A consumer MUST:
-
-- Select the action-owned managed body by the forge-reported author, exactly
-  as the handoff section above requires.
-- Take the first anchored block that carries the obligations anchor. The
-  anchor is reserved against model markdown, so model prose can never emit
-  it. A later copy can never pass for the action's block.
-- Compare `head_sha` with the pull request's current head before acting.
-- Refuse a document whose `schema` is not exactly `review-obligations/v1`,
-  and treat anything `parseReviewObligations` refuses as absent. The parser
-  refuses an empty `review_id`, a row outside the published vocabulary, a
-  disclosure that contradicts itself, and a document that lies about its own
-  text bound. The counters read the same rule as the handoff's counters and
-  the bundle's counters.
-- Read the complete set from this document, not from the handoff's list. The
-  handoff's list is a disclosed prefix.
-
-### Bounds and redaction
-
-- The whole document is at most 24 KiB (`REVIEW_OBLIGATIONS_MAX_BYTES`),
-  checked on the exact serialized string. The budget is met by SHORTENING
-  every row's text uniformly — the action picks the largest per-row text cap
-  that still fits and discloses it in
-  `unresolved_review_obligations_text_chars`. A row is never dropped to make
-  room for another row, so the list is never a prefix.
-- The row count has a publication bound of 64
-  (`REVIEW_OBLIGATIONS_MAX_ROWS`), which never binds for a real run: the
-  run's blocking rows come from two deterministic sources — the classifier's
-  `must_check` checklist (at most 38 distinct static items: `KIND_CHECKS`,
-  `FLAG_CHECKS`, the shared `*_EVIDENCE_CHECKS` tables and the #1595 scoped
-  `LOCKFILE_REFRESH_LOW_RISK_CHECKS` table in
-  `src/classification/classify.ts`) and the trusted base's guidance asks (at
-  most 5, `MAX_APPROVAL_PREREQUISITES` in
-  `src/enforcement/review-obligations.ts`) — so a run holds at most 43
-  qualifying rows. When the bound does bind, the total and the truncation
-  flag say so.
-- The container is RESERVED ahead of the model-authored review prose. It
-  renders at its own byte budget (`REVIEW_OBLIGATIONS_MAX_BYTES`, 24 KiB)
-  and never competes with the prose for room: when the published body would
-  grow past the forge's comment ceiling (`MAX_PUBLISHED_BODY_BYTES`), the
-  aggregate publish-boundary guard trims ONLY the model-authored review
-  prose (#1554, disclosed in the body's final line) — never the container
-  and never its rows. A verbose review can therefore no longer starve the
-  complete obligations document out of the published body. The document
-  still shortens row texts inside its own budget when its own bound binds,
-  and discloses the effective cap. When the document's own budget cannot
-  hold the complete list at all — not even with empty row texts — no
-  container is published: a partial list would tell a controller less than
-  no list.
-- The handoff's 8 KiB document and this 24 KiB document ride the same
-  published body, so both stay well inside a forge comment body's limit.
-- Every text field passes secret redaction and a length cap before it is
-  serialized, exactly as the handoff does. The row text is at most 300
-  codepoints and the row id is at most 64 codepoints.
-- The document is a single-line JSON string, so hostile obligation text stays
-  inert string content and cannot forge structure.
-
-### A read-only surface
-
-This document is an added read surface. It never feeds the verdict, a gate or
-the published verdict text. It carries no model transcript, no raw tool
-output and no evidence blob.

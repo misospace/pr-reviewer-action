@@ -1235,8 +1235,9 @@ Signoff removed the production confidence scorer (`src/confidence/`). The
 calibration tooling that measured it is deleted from the tree as well:
 `scripts/confidence_bridge.ts` and `.mjs`, `scripts/confidence_calibration.py`,
 its test, and the report directory `evals/reports/confidence-calibration/`.
-The pilot cannot be re-run. The plan and fixtures under
-`evals/confidence-calibration/` remain as historical research data.
+The pilot cannot be re-run, and the plan and fixtures under
+`evals/confidence-calibration/` are deleted from the tree with the rest of
+the family.
 
 Historical note. The pilot was a bounded, offline-first measurement of how the
 production confidence scorer ranked real review outcomes. A Node bridge
@@ -1256,18 +1257,18 @@ budgets/reasoning controls, #1369 independent verifier semantics) works
 through its actual production request path before advisory dogfood. The canary
 cannot be re-run: Signoff removed the verifier, and the driver's `canary`
 subcommand is deleted with the calibration tooling. The record below is
-retained as history. The
-driver's `canary` subcommand reuses RETAINED primary artifacts (no primary
-re-runs), resolves the declared `ai-confidence-*` config through the
-production profile resolver, and dispatches `runConfidenceScorer` via the
-bridge's `live-scorer` subcommand — no request-shape override exists, so
+retained as history. Its `canary` subcommand reused RETAINED primary
+artifacts (no primary re-runs), resolved the declared `ai-confidence-*`
+config through the production profile resolver, and dispatched
+`runConfidenceScorer` via the bridge's `live-scorer` subcommand — no request-shape override exists, so
 effort, budgets, structured output, and timeouts are whatever the declared
 config resolves to. Verdict: **pass for advisory dogfood** (2/2 rows scored
 on the declared inherited MiniMax arm; the #1286 same-model 32/32
 `malformed_answer` viability failure is resolved by the #1368 shape; n=2,
-no gate-calibration claim, #1075 stays blocked). Plan, results, and the
-owning report: `evals/confidence-canary/plan.json`,
-`evals/reports/confidence-canary/README.md`.
+no gate-calibration claim, #1075 stays blocked). The canary plan
+(`evals/confidence-canary/plan.json`) and its fixtures are deleted from the
+tree; the owning report `evals/reports/confidence-canary/README.md` is a
+historical record.
 
 ## Verifier advisory dogfood evidence (#1452) — historical
 
@@ -1284,8 +1285,8 @@ unscored (99.76%; only 2 published causes, both `http_403`), 0 live catches,
 Recommendation recorded 2026-11-03: **remain advisory — do not proceed to
 gate design (#1075 stays blocked); do not remove from the critical path**,
 with re-evaluation conditions in the owning report. The per-run collection
-script was `scripts/confidence_dogfood_evidence.py` (PR #1454); it now has no
-live verifier to collect for.
+script was `scripts/confidence_dogfood_evidence.py` (PR #1454); it is deleted
+from the tree with the rest of the family.
 
 ## Confidence verifier status after trusted-approval simplification (#1447) — historical
 
@@ -1301,24 +1302,22 @@ machinery with it. Historical confidence reports remain retained as research
 evidence. No new manual canary, operator smoke test, or incremental confidence
 dataset is required for the trusted-approval contract.
 
-## Verifier dogfood evidence collector (#1452) — historical tooling
+## Verifier dogfood evidence collector (#1452) — removed tooling
 
-Signoff removed the merge-safety verifier this collector reads from, so new
-collection has no live subject. The script survives for historical records.
+Signoff removed the merge-safety verifier this collector reads from, and the
+collector itself (`scripts/confidence_dogfood_evidence.py` and
+`tests/test_confidence_dogfood_evidence.py`) is deleted from the tree with the
+rest of the confidence family. The description below is retained as a
+historical record of what it did.
 
-`scripts/confidence_dogfood_evidence.py` assembles what the merge-safety
+`scripts/confidence_dogfood_evidence.py` assembled what the merge-safety
 verifier (#1369) actually PUBLISHED for one or more dogfood pull requests into
-a single bounded, redacted evidence file, so the adjudication pass reads the
+a single bounded, redacted evidence file, so the adjudication pass read the
 published record instead of the run directory (which dies with the runner). It
-reads the forge only through the configured forge capability
+read the forge only through the configured forge capability
 (`pr_reviewer.forge` — never a raw HTTP client, never a forge CLI), never
-re-runs the verifier, never recomputes a score, and never touches a verdict,
+re-ran the verifier, never recomputed a score, and never touched a verdict,
 a marker, or a comment.
-
-```bash
-mise exec python@3.14 -- python3 scripts/confidence_dogfood_evidence.py \
-    --repo OWNER/NAME --pr 123 --pr 124 --out /tmp/verifier-evidence.json
-```
 
 The evidence file (`verifier-dogfood-evidence/v1`) carries, per pull request:
 the published pins (`head_sha`, `base_sha`), the primary verdict

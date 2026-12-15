@@ -4,46 +4,42 @@ How the final verdict is decided, what gets published, and how re-reviews work.
 
 ## Verdict policy
 
-`verdict-policy` controls how the model's raw verdict becomes the published one.
+The published verdict is no longer derived by a policy layer. Signoff moved
+the decision to two deterministic pieces: the review boundary
+(`src/disposition/review-boundary.ts`) and the authoritative final
+disposition (`src/disposition/final.ts`).
 
-| Policy | Behavior |
-| --- | --- |
-| `strict` (default, v3) | Deterministic: the published verdict is derived from the still-open findings and required-check coverage, not just copied from the model. |
-| `model` | v2 passthrough — the model's own `approve`/`request_changes` stands as-is. |
-| `findings_severity_gated` | One-way escalation on top of the model's verdict: `request_changes` is preserved; `approve` escalates to `request_changes` when any blocker-severity finding exists. Non-blocker findings never weaken a model rejection. |
+- The boundary accepts or rejects the parsed review against the exact-head
+  snapshot and objective facts, and returns one closed verdict: `approve`,
+  `request_changes`, or `incomplete`. A material finding needs a grounded
+  citation plus its failure condition and effect. The boundary never drops a
+  claimed blocker to preserve an approval, and a verdict it cannot ground
+  never certifies anything.
+- The final disposition maps that verdict plus objective inputs (exact head,
+  grounded blocking findings, proven-unmet mandatory requirements, material
+  unknowns) to the published conclusion and the native review event. See
+  [final disposition](architecture/final-disposition.md) and
+  [Signoff](signoff.md).
 
-Enforcement settings (`evidence-blocker-enforcement`, tool-failure enforcement) run after whichever policy applies and can still force `request_changes`.
+The `verdict-policy` input still exists, but no policy relaxer runs on the
+accepted result (the cutover rule). Its one remaining effect is on the
+marker's `review_result` output: under `strict` (the default), a completed
+review with open blocker/major findings reads `findings`; under any other
+policy the v2 binary vocabulary holds, and the disposition decides
+`issues`/`partial` either way.
 
-### `strict` in detail
-
-Under `strict`, the model's verdict is an input, not the final answer. The rule:
-
-- `request_changes` only when at least one still-open finding is `blocker` or `major` severity.
-- `approve` otherwise.
-
-"Still-open" means after carry-forward resolution of any findings the settlement pass re-emitted — it's the one open-findings set, not something reconciled separately. When the mapping overrides the model's own verdict, the published review adds a one-line note explaining why (e.g. `N blocker/major finding(s) out of M open`), and `verdict-source` records how.
-
-A fail-closed enforcement layer (evidence blocker, tool-harness failure, `required-check-validation-mode: fail`, `min-successful-requests`) can still force `request_changes` even with zero open blocking findings; that forced verdict is never relaxed back to `approve`, even if the model also asked for changes independently.
-
-The tool-harness failure overlay covers three states. The harness fails to plan its tool calls. The harness reports an error. Or the harness runs tool calls and every call fails. The overlay reads two counters in the harness artifact. `executed_request_count` counts the calls that reached the executor. `successful_request_count` counts the calls that succeeded. A run that dispatches no call to an executor is not a failed run. The `min-successful-requests` overlay covers that case. A call that failed only because the tool loop's own deadline stopped it is not a failed call either (#1464): the shared marker predicate decides it for the fallback trigger and for the every-call-failed state of this overlay, and an artifact without the per-call error trace keeps the fail-closed counter reading. The `min-successful-requests` threshold is separate: it asks how much evidence the run gathered, and a deadline-clamped run gathered none, so a configured threshold still applies to it.
-
-### `findings_severity_gated` and non-blocking categories
-
-`non-blocking-finding-categories` (comma-separated: `tests`, `docs`, `style`, `question`, `performance`, `bug`, `other` — `security` is never eligible) lets a repo declare categories that can't request changes on their own. Under `findings_severity_gated`:
-
-- Blocker/major findings in those categories are capped to `minor` (recorded with their original severity for audit).
-- If capping leaves nothing blocking, no required check is unresolved, and the model itself asked for `request_changes`, the verdict is relaxed to `approve` — the only downgrade this policy makes.
-- A PR carrying a security risk flag (`auth_changes`, `public_route_changes`, `file_serving_changes`, `path_handling_changes`, `secret_handling_changes`, `db_or_migration_changes`, `linked_security_issue`) is exempt from capping, even in a nominally non-blocking category.
-
-```yaml
-- uses: misospace/pr-reviewer-action@v3
-  with:
-    github-token: ${{ secrets.GITHUB_TOKEN }}
-    ai-base-url: http://llama-server.internal:8080/v1
-    ai-model: qwen3-32b
-    verdict-policy: findings_severity_gated
-    non-blocking-finding-categories: tests,docs,style
-```
+What Signoff removed from this layer: the `strict` verdict mapping
+(deriving the verdict from open findings and required-check coverage), the
+`findings_severity_gated` escalation, the `non-blocking-finding-categories`
+cap, and the fail-closed enforcement chain (evidence blocker, tool-harness
+failure, `min-successful-requests`, `required-check-validation-mode: fail`).
+A tool-harness failure was already non-forcing before the cutover (#1656: a
+capability failure answers with an abstention, never a fabricated blocker),
+and the current run records no harness artifact for the enforcement readers
+to consult. The mandatory-requirement escalation survives inside the
+disposition: a proven-unmet mandatory requirement — assembled from trusted
+CI test-job configuration, see [Signoff](signoff.md) — makes the
+disposition `request_changes`.
 
 ## `review-result` states
 
@@ -58,7 +54,7 @@ The metadata marker's `review-result` output distinguishes four states, in prece
 
 `verdict: approve` with `review-result: partial` is **not an approval**. Under #1447 the two outputs remain independent facts, but `review_verdict` certifies a native `APPROVE` only when deterministic review coverage is complete and known. A partial approve candidate keeps `verdict: approve` as the review conclusion while publishing a non-blocking `COMMENT` abstention with an explicit approval-withheld reason. `clean`/`issues` keep their v2 meaning because unchanged-diff carry-forward reads them; `findings` may approve when coverage is complete, while `partial` never certifies approval.
 
-The published review surfaces the same inputs: open findings and any coverage gap render at the top of the review body, and an override note (`_Verdict set from open findings (verdict-policy=strict): ..._`) explains any mismatch with the model's own verdict.
+The published review body renders from the settled result: a review summary, the findings (each marked grounded or not by the boundary), any unresolved questions, and any evidence gaps. There is no policy override note — the cutover runs no verdict mapping.
 
 ## Trusted-review attestation (#1576)
 
@@ -112,12 +108,12 @@ With `publish-mode: review_verdict`, `request_changes` publishes a native `REQUE
 
 - `allow-approve` is **deprecated and ignored**. It is still accepted — existing workflows keep loading — but it gates nothing: absent, `false` and `true` all produce the same published event. Setting it to anything other than the default logs a deprecation warning pointing at `publish-mode: review_verdict` / `publish-mode: review_blockers`. (The runner merges the contract default into every input, so an input explicitly set to `false` is indistinguishable from an unset one — the same limitation the repository-config narrowing has.) This restores the documented `review_verdict` contract; a workflow that wanted blockers-only behavior (request changes on blockers, never approve) should select `publish-mode: review_blockers` instead.
 - `approve-forks` defaults to `false` — cross-repository (fork) PRs are never approved unless this is explicitly `true`. It is the separate, explicit cross-repository approval opt-in. Fork-ness that cannot be determined is treated as a fork (fail closed). When the scope policy withholds the approval, the review says **"Approval withheld by scope policy"** and publishes as an advisory `COMMENT` review.
-- Evidence-provider or tool-failure enforcement that forced `request_changes` always blocks approval.
+- A disposition of `request_changes` — a proven defect or a proven-unmet mandatory requirement — always blocks approval. The old enforcement layers that could force the verdict no longer run.
 - The review body must be non-empty for an approval to publish — an empty model body fails verdict parsing, so there is no approval to publish.
-- **Trusted APPROVE is fail-closed on review completeness (#1447).** A valid final `approve` is necessary but not sufficient for a native `APPROVE`: the review must also have complete, known execution/required-check/requirement-trace coverage, no degraded bypass, and no existing scope/derived-obligation guardrail. A shortfall keeps `verdict: approve` as the review's conclusion but publishes a non-blocking `COMMENT` with `review-result: partial` and an explicit "Approval withheld by incomplete review coverage" note. `REQUEST_CHANGES` remains reserved for concrete blocker/major findings or an enforcement layer that actually forces that verdict.
-- **Confirmed-unmet requirements escalate to `request_changes` (#1145).** Where the requirement-trace validator positively refutes an in-scope requirement by re-deriving the requirement's truth from the checkout at head — the #985 `structural-proof-unconfirmed` case — the action synthesizes a concrete blocker finding per refuted requirement (capped) and escalates the final verdict to `request_changes` (recorded as `verdict-source: enforcement` under the non-strict policies; under `strict` the mapping derives the same `request_changes` from the synthesized open blockers, so the source reads as findings-derived). This is the only synthesis the trace layer performs: a model-*claimed* `unmet` with no deterministic refutation stays disclosure-only (#1095), an unproven gap goes to the bounded evidence-repair continuation first ([Tool loop](tool-loop.md#evidence-repair-continuation-1145)), and a genuinely unverifiable row never forces a verdict — it just keeps the run from reading as clean.
-- **The #854 `enforcement-location-copies-without-comparing` note is NOT a confirmed-unmet refutation.** Its predicate searched only the locations the reviewer cited, so it proves that *those* locations contain no comparison — it cannot prove the requirement is unenforced anywhere else in the implementation. A reviewer who cited the copy/assignment while the real comparison lives in another implementation location would otherwise be blocked on a false premise. The row therefore stays a repairable coverage gap: it keeps the trace incomplete (the run never reads as clean) and is offered to the bounded evidence-repair continuation ([Tool loop](tool-loop.md#evidence-repair-continuation-1145)) when that continuation runs — native tool loop, primary tier, default prompt, requirement-trace with a non-empty scope, budget left over; otherwise the gap stays disclosed as partial coverage. It never synthesizes a blocker and never flips the verdict.
-- A valid `approve` publishes as a non-blocking `COMMENT` whenever trusted approval cannot be certified: incomplete/unknown review coverage, an unresolved/unavailable derived obligation, a fork PR without `approve-forks: true`, or unknown fork-ness. (`allow-approve` is deprecated and inert.) Withholding is an abstention and never turns itself into a blocking `request_changes`.
+- **Trusted APPROVE is fail-closed (#1447, carried by the disposition).** A valid final `approve` is necessary but not sufficient for a native `APPROVE`: the disposition certifies approval only on the exact reviewed head, with materially adequate investigation, no grounded blocker/major finding, no material unknown, and the objective approval gates satisfied (fork scope, publication head binding). A shortfall publishes a non-blocking `COMMENT` abstention naming the withheld reason. `REQUEST_CHANGES` remains reserved for a proven defect or a proven-unmet mandatory requirement.
+- **Proven-unmet mandatory requirements make the disposition `request_changes`.** Signoff replaced the requirement-trace validator with a trusted evidence feed (`src/disposition/signoff-evidence.ts`): applicable requirements come only from trusted CI test-job configuration, and every applicable requirement must settle at the exact reviewed head. A missing, stale, or non-pass/fail observation is an unsettled absence — it never drops the requirement and never invents a negative finding. A model-*claimed* `unmet` with no deterministic proof stays disclosure-only. The old trace-layer synthesis (the #1145/#985/#1095 machinery and its evidence-repair continuation) was removed.
+Signoff removed the #854 `enforcement-location-copies-without-comparing` note along with the requirement-trace layer. Its historical rationale (the predicate proved only that the cited locations contained no comparison, never that the requirement was unenforced anywhere) is preserved in git history.
+- A valid `approve` publishes as a non-blocking `COMMENT` whenever the disposition cannot certify approval: a material unknown (an unsettled applicable mandatory requirement or prior material finding, or a merge-critical question), a fork PR without `approve-forks: true`, or unknown fork-ness. (`allow-approve` is deprecated and inert.) Withholding is an abstention and never turns itself into a blocking `request_changes`.
 - A run that reaches `review_verdict` publication with **no valid final verdict** fails the action explicitly — `COMMENTED` is not an alternate failure state for verdict mode. In the blockers-only mode, where the published output is an advisory comment by design, a missing or invalid verdict publishes neither `APPROVE` nor `REQUEST_CHANGES`: the review says "No review verdict" and publishes as an advisory `COMMENT`.
 
 `publish-mode: review_blockers` is the blockers-only mode: a review whose verdict is `request_changes` publishes a native `REQUEST_CHANGES` review, and a review whose verdict is `approve` publishes an advisory native `COMMENT` review. It never publishes an approval — under any verdict, input, or pull-request scope.
@@ -166,18 +162,17 @@ Findings that can't be anchored to a diff line stay in the review body only.
     ai-base-url: http://llama-server.internal:8080/v1
     ai-model: qwen3-32b
     publish-mode: review_verdict
-    verdict-policy: findings_severity_gated
     inline-findings: "true"
 ```
 
 ## `fail-on-request-changes` without a GitHub App
 
-`fail-on-request-changes` (default `false`) fails the action step itself when the final verdict is `request_changes`, so a plain `GITHUB_TOKEN` workflow can use the step's own exit code as a merge gate without standing up a GitHub App for native approvals.
+`fail-on-request-changes` (default `false`) fails the action step when the run's final disposition is `request_changes`, so a plain `GITHUB_TOKEN` workflow can use the step's own exit code as a merge gate without standing up a GitHub App for native approvals. Only a `request_changes` disposition blocks: an `incomplete` or `unavailable` review never fails the step merely because the model's verdict said so. The carried-skip path (no disposition exists) keeps the verdict-based reading.
 
 - Runs **after** publishing — the review comment and inline findings still land on the PR either way.
-- Reads the same final verdict the `verdict` output reports: post-`verdict-policy`, post-evidence-blocker and tool-failure enforcement — not the model's raw verdict.
+- Reads the final disposition (`final-disposition.json`), not the model's raw verdict and not any policy mapping: the disposition's kind is the gate's authority.
 - `on-model-failure: notice` still passes the step: a model outage produces no verdict and must never wedge merges.
-- A **degraded** review warns and passes — but only in two narrow cases: the verdict is the `on-model-failure: notice`, or the review ran on the **fallback** model with no evidence gathered and its own verdict was `request_changes`. A **primary** review that gathered no evidence still fails, and a `request_changes` forced by a deterministic layer (evidence blocker, tool-failure enforcement, required-check `mode: fail`, an incomplete requirement trace, or a verdict-policy escalation) always fails — degradation never outranks fail-closed policy. Set `fail-on-degraded-review: "true"` to fail on the two degraded cases as well.
+- A **degraded** review warns and passes in the `on-model-failure: notice` case: a model outage produces no verdict and must never wedge merges. A `request_changes` disposition built on a grounded blocker or a proven-unmet mandatory requirement always fails the step — degradation never outranks a proven defect. Set `fail-on-degraded-review: "true"` to fail degraded reviews as well.
 
 ## Re-reviews
 
@@ -229,12 +224,14 @@ Set `rereview-command` to an empty string to disable comment-triggered re-review
 
 ## Dependency-upgrade coverage accounting (#1337)
 
-Dependency-upgrade PRs (classification kinds `dependency_upgrade`, `k8s_manifest`, `renovate_chart_update`, `renovate_image_update`, plus the #1379 vendor-agnostic kinds `image_update`, `chart_update`, `platform_version_update`, `action_update`) whose diff carries detected dependency changes (image digest changes or plain tag/version bumps) get two bounded, deterministic surfaces — coverage **accounting**, never a vulnerability-scan verdict:
+Dependency-upgrade PRs (classification kinds `dependency_upgrade`, `k8s_manifest`, `renovate_chart_update`, `renovate_image_update`, plus the #1379 vendor-agnostic kinds `image_update`, `chart_update`, `platform_version_update`, `action_update`) carried a bounded, deterministic accounting surface — coverage **accounting**, never a vulnerability-scan verdict. Signoff removed most of that surface; what remains:
 
-- A deterministic corpus section, `# Dependency Upgrade Coverage Accounting`, states per aspect what the harness itself established versus what is explicitly not checked. A missing advisory lookup is `not_checked`, never "no known vulnerabilities"; signature verification is never grounded in a successful image pull or a cosign example in release notes (especially one naming a different image than the one deployed).
-- The reviewer answers with a structured `dependency_coverage` array — one object per aspect (`source_mapping`, `release_notes`, `advisories`, `signature_verification`, `relevance`), each with a closed-vocabulary `status` (`checked_no_match`, `finding_present`, `unavailable`, `not_checked`, `skipped`) and an optional bounded note. Normalization is fail-closed: an unknown status word is preserved as `invalid` and the rollup counts it as not checked; an aspect the answer never mentions renders as `not_checked`, so silence can never read as a completed negative check.
+- The structured `dependency_coverage` answer is still parsed if a run emits one — one object per aspect (`source_mapping`, `release_notes`, `advisories`, `signature_verification`, `relevance`), each with a closed-vocabulary `status` (`checked_no_match`, `finding_present`, `unavailable`, `not_checked`, `skipped`) and an optional bounded note. Normalization is fail-closed: an unknown status word is preserved as `invalid` and the rollup counts it as not checked; an aspect the answer never mentions renders as `not_checked`, so silence can never read as a completed negative check.
+- A deterministic rollup (`complete` / `partial` / `unavailable`) over the five aspects is written to the review artifact as `dependency_coverage_status` when an answer was emitted, and the metadata marker carries `dependency_coverage` on the same rule.
 
-A deterministic rollup (`complete` / `partial` / `unavailable`) over the five aspects is written to the review artifact as `dependency_coverage_status`, carried in the published metadata marker (`dependency_coverage`, present only when the answer was emitted), the step-summary table, and an appended "Dependency Upgrade Coverage Accounting" section in the published review body. The accounting is purely informational: an evidence gap never creates a finding, never changes the verdict, and provenance or signature claims are never fabricated from unrelated release metadata.
+What Signoff removed: the deterministic `# Dependency Upgrade Coverage Accounting` corpus section that stated per aspect what the harness established (it is no longer part of the review message), the coverage-accounting prompt guidance that solicited the answer (its presence gate is a file the current engine never writes), and the appended accounting section in the published review body. Nothing asks the current reviewer for a `dependency_coverage` answer; a volunteered one is recorded, never required.
+
+The accounting stays purely informational where it exists: an evidence gap never creates a finding, never changes the verdict, and provenance or signature claims are never fabricated from unrelated release metadata.
 
 ## Declared material unknowns (#1835/#1973)
 
@@ -242,15 +239,21 @@ The verdict contract carries an optional `material_unknowns` array — the struc
 
 Normalization is fail-closed in the same direction as every model-authored structured key: key absence is "no declaration", an explicit null or empty array is a clean "none", and a present-but-unusable serialization collapses to one generic bounded subject — never to "no unknowns". A malformed `affects` citation drops only the association, never the subject.
 
-The authoritative final disposition consumes the declarations as `reviewer_declared_unknown` evidence ruled by the reviewer. #1973 narrowed the review-wide veto: a genuine declaration under a completed verdict rides the ADVISORY projection — the question stays observable and never withholds or certifies on its own, because the model's explicit whole-review `incomplete` verdict is the semantic withholding decision (the disposition synthesizes one material abstention entry for it, and the published abstention still names each declared question). Only the fail-closed sentinel — a declaration the run cannot read — stays a MATERIAL entry. Round 4 adds one more: when enforcement relaxes the reviewer's `request_changes` into an `approve` (no defect survived), that approval is not the reviewer's completed decision, so their declared question stays MATERIAL and the relaxed review publishes INCOMPLETE/COMMENT. A relaxation with nothing declared still certifies. A declaration whose `affects` names the location of an open blocker/major finding that the deterministic verification boundary never positively grounded (`grounding_status` recorded per classified claim since #1835; "grounded", a capping path, or an evidence-provider signal is immune) undermines **that finding's** categorical authority — the disposition withholds as `incomplete`/COMMENT instead of `request_changes`, the finding keeps its severity and stays listed, and the matching finding is disclosed as `unverified_blocking_claim`. The undermining is per finding: an unrelated declared unknown never touches another finding's standing authority, and a declaration without an association never touches any finding. An association must resolve to exactly one suppressible candidate — a bare path over several undecided majors in one file, or a line shared by several findings, is ambiguous and suppresses nothing (every candidate keeps its standing authority; the fail-safe side is the surviving authority, never a wrongful block), and an explicit line never reaches a line-less finding. No subject-text matching exists anywhere in this path — the association is the reviewer's own structured answer, matched structurally by file and line.
+The authoritative final disposition consumes the declarations as `reviewer_declared_unknown` evidence ruled by the reviewer. #1973 narrowed the review-wide veto: a genuine declaration under a completed verdict rides the ADVISORY projection — the question stays observable and never withholds or certifies on its own, because the model's explicit whole-review `incomplete` verdict is the semantic withholding decision (the disposition synthesizes one material abstention entry for it, and the published abstention still names each declared question). Only the fail-closed sentinel — a declaration the run cannot read — stays a MATERIAL entry. Round 4's enforcement-relaxation reading (an `approve` that enforcement relaxed out of the reviewer's `request_changes` staying MATERIAL) no longer applies: Signoff runs no enforcement relaxation, and every accepted review's verdict is the reviewer's own. A declaration whose `affects` names the location of an open blocker/major finding that the review boundary never grounded against the exact-head snapshot undermines **that finding's** categorical authority — the disposition withholds as `incomplete`/COMMENT instead of `request_changes`, the finding keeps its severity and stays listed, and the matching finding is disclosed as `unverified_blocking_claim`. The undermining is per finding: an unrelated declared unknown never touches another finding's standing authority, and a declaration without an association never touches any finding. An association must resolve to exactly one suppressible candidate — a bare path over several undecided majors in one file, or a line shared by several findings, is ambiguous and suppresses nothing (every candidate keeps its standing authority; the fail-safe side is the surviving authority, never a wrongful block), and an explicit line never reaches a line-less finding. No subject-text matching exists anywhere in this path — the association is the reviewer's own structured answer, matched structurally by file and line.
 
-## Demoted unverified claims (#1973)
-The deterministic blocker-verification boundary checks each blocker/major claim against the source at the reviewed head. When it cannot check a claim (the file is unreadable, the read budget runs out, the cited evidence sits outside the window), it demotes the finding to minor and records `capped_from` with `grounding_status: unverified`. That status means "could not check", not "wrong".
-The authoritative disposition reads the claim together with the reviewer's own verdict:
-- The reviewer approved on their own: the claim is an ADVISORY `unverified_blocking_claim` disclosure beside the demoted finding. A discarded suspicion cannot veto a review the reviewer finished.
-- Any other reviewer verdict, or a run whose provenance is missing: the claim stays a MATERIAL unknown and the review publishes INCOMPLETE/COMMENT, so an approve never certifies a claim the verifier never confirmed (#1016 through #1656).
-- Enforcement relaxed the reviewer's `request_changes` into an `approve`: still MATERIAL — the relaxation is not the reviewer's decision.
-Objective floors are unchanged: an open blocker/major the reviewer's own declaration leaves unresolved, a carried bot thread never reassessed (#1663), an unresolved mandatory requirement, unread material paths, failing exact-head CI, and unusable execution all stay material.
+Current wiring note: the engine does not feed these declarations into the disposition's evidence seam on the Signoff path. The reviewer's explicit `incomplete` verdict remains the whole-review abstention (the disposition synthesizes one material `reviewer_declared_unknown` entry for it), and the material unknowns the disposition actually carries come from the boundary's unsettled mandatory requirements and prior findings. The ADVISORY projection and the `affects`-undermines wiring live in `src/disposition/engine-evidence.ts` but have no production caller on current runs.
+
+## Unverified blocking claims (#1973, rewired by the boundary)
+
+The Signoff review boundary grounds every blocker/major claim against the exact-head snapshot: a canonical citation-grammar parse plus the injected snapshot validator vouching that the cited location exists at the reviewed head (`src/disposition/review-boundary.ts`). A claim the snapshot cannot ground never reads as established: the boundary rejects the inconsistent review (`review_inconsistent`) and the loop performs bounded recovery, and the boundary never drops a claimed blocker to preserve an approval. Accepted findings carry a `grounded` flag, and the disposition counts only grounded findings as proven defects.
+
+The old deterministic source-verification pass (#1973's `capped_from` / `grounding_status` demotion of an unverifiable claim to minor) was removed with the policy layer. The `unverified_blocking_claim` evidence code survives in a narrower form:
+
+- Carried prior findings the current review does not support with a grounded current-head citation ride the code as a material unknown (#1663).
+- A reviewer-declared question whose `affects` citation names an open blocker/major finding discloses that finding as an unverified blocking claim (see the section above; the engine-side wiring is currently dormant).
+- A `request_changes` verdict with no grounded defect behind it synthesizes one material `unverified_blocking_claim` entry and settles INCOMPLETE/COMMENT — never a fabricated block, never a silent approve.
+
+Objective floors are unchanged: a carried bot thread never reassessed (#1663), an unresolved mandatory requirement, failing exact-head CI, and unusable execution all stay material.
 
 ## On model failure
 

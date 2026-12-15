@@ -1,5 +1,10 @@
 # Requirement proof shapes (#985)
 
+> **Note.** Signoff removed the requirement-trace machinery: no trace rows
+> are recorded and no validator runs, so this proof contract has no producer
+> on current runs. `src/enforcement/requirement-trace.ts` survives only as
+> helpers. See [`docs/signoff.md`](../signoff.md).
+
 Status: **pinned proof contract** — implemented by `src/enforcement/requirement-trace.ts`.
 
 ## Problem

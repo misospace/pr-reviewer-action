@@ -344,10 +344,9 @@ than reporting them as "not verifiable". The reviewer never runs your test
 suite itself — it consumes results your CI already produced in its own
 sandbox.
 
-With `deep-review` also enabled, the specialist passes run **concurrently**
-with the CI wait rather than after it, so wall clock composes near `max(CI,
-specialists)` instead of their sum. A CI timeout or failure never blocks the
-review.
+A CI timeout or failure never blocks the review: the wait composes inside
+the review's own wall clock, and the review proceeds with the CI state the
+window settled on (or "pending or unknown").
 
 With `ci-skip-on-timeout: true` (the default), the action proceeds with the
 review after `ci-timeout-sec` even if checks are still running; set it to

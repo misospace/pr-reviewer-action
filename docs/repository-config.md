@@ -195,9 +195,9 @@ still also set them as a workflow `with:` input:
 | `deep-review-corpus-max-bytes` | integer | ceiling |
 | `tool-max-response-bytes` | integer | ceiling |
 
-`primary-tool-max-requests` and `smart-tool-max-requests` are deliberately
-**not** repo-configurable: their contract default is an empty string on
-purpose (a tier-aware budget resolved at harness time, not a fixed number),
+`primary-tool-max-requests` is deliberately **not** repo-configurable: its
+contract default is an empty string on purpose (a tier-aware budget resolved
+at loop time, not a fixed number; Signoff removed the `smart-*` siblings),
 so there is no config-time value to narrow against. Falling back to the
 type's hard 1..50 range as a synthetic ceiling would let a repository config
 file *raise* a budget the operator's workflow never set — the operator's

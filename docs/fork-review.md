@@ -90,21 +90,18 @@ The fork reviewer is pinned to the self-hosted LiteLLM endpoint and must
 
 | Layer | Mechanism |
 |---|---|
-| Workflow inputs | `ai-model` / `ai-smart-model` read **only** the `FORK_PRIMARY_*` / `FORK_SMART_*` repo variables — never the org-level `PRIMARY_*` / `SMART_*` / `FALLBACK_*` dogfood variables, which are not local-only and drift over time |
+| Workflow inputs | `ai-model` reads **only** the `FORK_PRIMARY_*` repo variables — never the org-level `PRIMARY_*` / `FALLBACK_*` dogfood variables, which are not local-only and drift over time |
 | No fallback | The workflow passes no `ai-fallback-*` inputs; with `ai-fallback-model` empty the pipeline never attempts a fallback call. An unavailable local model degrades via `on-model-failure: notice` — a visible `request_changes` notice on the PR — and stops |
-| Credential scope | `FORK_LITELLM_API_KEY` is a LiteLLM virtual key scoped to exactly the two fork models, so even a routing mistake cannot bill or reach another model |
+| Credential scope | `FORK_LITELLM_API_KEY` is a LiteLLM virtual key scoped to exactly the fork model, so even a routing mistake cannot bill or reach another model |
 
 The credential-scope row is an **operational** requirement: create the key
-with model scope limited to the two fork models at the LiteLLM side and
+with model scope limited to the fork model at the LiteLLM side and
 verify it there (e.g. confirm a request for any other model is rejected).
 The repository cannot enforce LiteLLM-side scoping from a workflow; what the
 workflow does enforce is that a *missing* secret fails the review job loudly
 (see the pre-flight guard) instead of issuing unauthenticated model calls.
 
-- Primary: `FORK_PRIMARY_MODEL` (`muse-glimmer`, OpenAI format)
-- Smart/escalation: `FORK_SMART_MODEL` (`qwen3.8-flash-next`, OpenAI format),
-  reachable only through the reviewer-requested post-primary escalation
-  (#721) — one smart call at most, never recursive.
+- Primary: `FORK_PRIMARY_MODEL` (`muse-glimmer`, OpenAI format). Signoff removed the smart/escalation tier, so the fork workflow pins one model and passes no escalation input.
 
 A fork cannot alter model names, base URLs, API keys, routing policy, or
 context limits by changing files in its PR: those values live in the trusted
@@ -118,16 +115,15 @@ Repo **variables**:
 |---|---|
 | `FORK_PRIMARY_MODEL` | `muse-glimmer` |
 | `FORK_PRIMARY_FORMAT` | `openai` |
-| `FORK_SMART_MODEL` | `qwen3.8-flash-next` |
-| `FORK_SMART_FORMAT` | `openai` |
 | `FORK_PRIMARY_CONTEXT_TOKENS` | `131072` (optional: the primary model's window; unset keeps the `low` context profile) |
-| `FORK_SMART_CONTEXT_TOKENS` | `262144` (optional: the smart model's window) |
+
+Signoff removed the `FORK_SMART_*` variables along with the smart tier.
 
 Repo **secret**:
 
 | Name | Value |
 |---|---|
-| `FORK_LITELLM_API_KEY` | LiteLLM virtual key scoped to `muse-glimmer` + `qwen3.8-flash-next` only |
+| `FORK_LITELLM_API_KEY` | LiteLLM virtual key scoped to `muse-glimmer` only |
 
 The org-level `LITELLM_URL` variable provides the base URL. If any pin is
 missing, the review job fails loudly with an explicit error — it never
@@ -141,17 +137,17 @@ private credentials is disabled:
 
 | Feature | Trusted PR | Fork PR | Why |
 |---|---|---|---|
-| Native tool calling (`native_loop`) | on | **off** | The tool surface reads a checked-out workspace; here that workspace is the trusted base checkout, not the fork head, so tool results could only mislead — and read-only-ness of the whole surface is not provable today |
+| Tool surface | the terminal review loop runs with its read-only tools | **off, unconditionally** | The tool surface reads a checked-out workspace; here that workspace is the trusted base checkout, not the fork head, so tool results could only mislead. The engine disables fork tool execution unconditionally, regardless of any `tool-mode` input |
 | Related-code context | on | **off** | Scans the local worktree (wrong tree here) |
 | Repository map | on | **off** | Same worktree dependency |
 | Evidence providers / SARIF | per config | **off** | Operator commands + private config |
 | Linear context | per config | **off** | Private credentials |
-| Post-review confidence scorer | per config | **off** (`ai-confidence-enable-for-forks: "false"`) | The scorer's prompt is built from privileged review output (final findings, summary, coverage account, `review_result`, required checks) and sent to the scorer endpoint under a privileged credential — on a fork PR that crosses the trust boundary. Skipped with a `WARNING:` line naming the override |
+| Post-review confidence scorer | — | **gone** | Signoff removed the confidence lane entirely; there is no scorer to disable for forks |
 | Linked-source URL fetching | allowlisted hosts | **off** (`allowed-source-hosts: ""`) | Fork-controlled URLs must not be fetched with review credentials in play. An empty `allowed-source-hosts` denies every host, including the URL-derived GitHub metadata, prewarm, releases, and ghcr fallbacks. The loader keeps the explicit empty value instead of substituting the shipped default list, and the selection fingerprint records the deny-all so a review cached on the default list is not replayed (#1934). `tests/test_fork_review_workflow.py` pins the binding and the loader registration |
 | Linked-issue cross-repository fetching | on | **off** (rule-based refusal before any fetch, #1617) | An `owner/repo#N` reference in the fork's body would point the operator's forge credential — in the review corpus and the selection fingerprint alike — at repositories the contributor cannot see. Same-repository refs (bare `#N`, or a spelling of the base repo) keep working; refusals render in `linked-issues.md` and `github_fork_skips` |
 | PR thread context | on | on | Read-only API data |
 | Image digest provenance | on | on | Public registry metadata, budgeted |
-| Deep review specialists | all roles | `auto` (classifier-selected, bounded) | Compute bound |
+| Deep review specialists | — | **gone** | Signoff removed the specialist lane; there is no specialist phase to bound |
 | CI gating | polls Checks API | **off** | CI just completed — that completion triggered the run |
 | Standards/prompt source | PR workspace | trusted base checkout | The fork's `AGENTS.md` edits are reviewed *as diff*, never used to configure the review of their own PR |
 
@@ -195,8 +191,7 @@ model-compute denial of service. Hard limits, and why:
 | Model timeout | job `timeout-minutes: 30` | Hard wall-clock bound on the whole review |
 | Completion budget | `ai-max-tokens: 16384` | Bounds per-review token spend |
 | Context budget | `context-limit-mode: low` | Bounds prompt size |
-| Smart escalation | reviewer-requested only, single shot | No repeated or recursive escalation |
-| Specialist phase | `auto` selection, 300 s budget | Possibly zero roles; never unbounded |
+| No tool surface | fork runs get no tool execution, unconditionally | No fork-controlled workspace reads; no tool-loop budget to bound |
 | Duplicate suppression | the action's unchanged-diff fingerprint skip | An unchanged head re-runs CI but costs zero model tokens |
 
 Not built here (deliberately): a general external rate-limiting service. The

@@ -1,5 +1,8 @@
 # Partitioned large-PR review
 
+> **Note.** Signoff removed the partition subsystem, so this design document
+> is a historical record. See [`docs/signoff.md`](../signoff.md).
+
 ## Problem and intent (#1026)
 
 A single conversation reviewing a large pull request can skim or lose focus as
