@@ -587,3 +587,13 @@ Decisions per capability:
 Guard rule: the audit names the surviving TypeScript test for every fork-authorization, credential and evaluation-integrity guard, and marks four that must be written first (fork review gate and workflow, transport credentials, semantic eval, organic regressions). One structural consequence: the fork gate runs today before any `dist/` build, so the port needs a build before that gate in the fork workflow.
 
 Removal follows the audit's nine steps, test first, each leaving the repository consistent, ending with no `.py`, no requirements files, no pytest, no Python job and no interpreter setup. Implementation is queued for Qwen4-35B in this order: (1) write the four guard tests and the semantic gate in TypeScript, (2) port the fork gate and forge CLI, (3) move the workflow and docs structural tests, (4) delete Python and its CI steps, (5) reassess CI topology and performance.
+
+### Operator decisions on the Python retirement (approved)
+
+- Delete all three optional capabilities (live sweep, harvest mining, #1602 metrics); do not port them.
+- Benchmarking stays lightweight and version-to-version; do not migrate the legacy live evaluation framework to achieve it. The existing small measurement script and a manual workflow or command are the mechanism.
+- The TypeScript fork authorization gate must be built exclusively from trusted source and locked dependencies before it runs.
+- Duplicate YAML key detection must be preserved when yamllint is replaced.
+- No additional frameworks, unnecessary abstractions or compatibility layers.
+
+QFN is writing the port specification for the fork gate (behavioural contract, decision table, credential handling, every existing test vector restated for node:test, the smallest TypeScript shape reusing existing modules, the workflow reorder that builds before the gate runs) and the duplicate-key check that replaces yamllint: `docs/audits/fork-gate-port.md`. Implementation waits for a Qwen4-35B slot.
