@@ -476,3 +476,21 @@ On the first commit: CodeQL analyses, validate-static, validate-bash and both pu
 validate-python failed ten tests, all expectations of removed inputs or old artifacts: the AGENTS.md durable-rule marker list (the docs pass rewrote the authority section), two dogfood workflow tests (`requirement-trace`, default claim falsification), two fork workflow tests (`tool-mode` pinned, `deep-review` auto), and five eval-harness tests that still pass removed inputs, expect old artifacts, or need a real git workspace for the engine. Assigned to one Qwen4-35B session (Python tests, eval harness and its workflows) with the rule: update the expectation only where the guarded behaviour is retired or renamed, never weaken a gate.
 
 The other Qwen4-35B session is retiring the provisional name in production identifiers, file names and current documentation.
+
+## Work package: integration, CI optimization, qualification (opened 2026-12-15)
+
+Canonical pull request: #1994 from `v4/runtime`, draft. Reliability issues #1563 and #1636 stay open. No merge, release, repository rename or live inference without approval.
+
+### Reconciliation
+
+- Pushes are held until the hang fix and the name retirement are in the tree: every push starts two TypeScript jobs that hang, and one push (cef129c4) landed mid-rename and failed typecheck on a moved file. That failure is noise, not a regression.
+- Confirmed by the job log of run 49624490469 (job 152829236480): 2,480 tests passed in about two minutes, the last line is the gateway file's final test, and the job then stalled. The next file in order is `tests-v3/gitea-fork-trust.test.ts`, matching the operator's hypothesis (mock model server closed outside `finally`, synthetic SHAs, retired artifact assertions). That run was cancelled by the coordinator. The whole TypeScript suite is therefore about two to three minutes when nothing hangs; the 3 to 5 minute target is reachable by removing redundant work.
+- First full Linux run (49624714143): validate-python 1,815 passed, 10 failed (all listed by the operator), coverage 90.48 percent; static and bash green; both TypeScript jobs cancelled after about 22 minutes.
+
+### Assignments at opening
+
+- Qwen4-35B, session A: Python tests and eval harness migration to v4 (the ten failures).
+- Qwen4-35B, session B: retiring the provisional name in production identifiers, files and current documentation.
+- QFN: CI duplication and performance audit with measured timings, plus the open code-scanning alerts (`docs/audits/ci-performance-audit.md`).
+- Queued for the first free Qwen4-35B slot: test lifecycle audit and fixes (servers and subprocesses cleaned up through `t.after()` or `finally`, fixtures inside cleanup scopes, bounded waits, `gitea-fork-trust` migrated to the verified snapshot and terminal verdict), explicit per-file timeouts so a hang names its file, then the TypeScript regression inventory from a complete Linux run.
+- Queued after the audit: CI workflow changes as separate commits from runtime fixes; then the repeatable benchmark (refreshed offline numbers first).
