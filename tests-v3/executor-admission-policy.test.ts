@@ -682,6 +682,45 @@ test("the example parameter ConfigMap carries exactly the pinned parameter keys"
   assert.ok((data.workerServiceAccount ?? "").length > 0);
 });
 
+test("the example parameter namespace is consistent across both bindings and the ConfigMap (#1988)", () => {
+  // The deployment doc settles ONE worker namespace and requires it in
+  // three places (the instance-config executor profile, both bindings'
+  // paramRef.namespace, and the ConfigMap's metadata.namespace). The
+  // shipped examples must model that self-consistency, or copying them
+  // reproduces the fail-closed mismatch the doc warns about.
+  const [paramsDoc] = paramsDocuments;
+  const configMapNamespace = field(paramsDoc!, "metadata", "namespace");
+  assert.ok(typeof configMapNamespace === "string" && configMapNamespace.length > 0);
+  for (const documents of [jobDocuments, secretDocuments]) {
+    const binding = documents.find((doc) => field(doc!, "kind") === "ValidatingAdmissionPolicyBinding");
+    assert.ok(binding !== undefined, "the manifest pair must carry a binding");
+    assert.equal(
+      field(binding!, "spec", "paramRef", "namespace"),
+      configMapNamespace,
+      "the binding paramRef.namespace must match the example ConfigMap namespace",
+    );
+  }
+});
+
+test("#1988: the deployment doc aligns the worker namespace before labeling and drops the stale #738 deferral", () => {
+  const doc = readFileSync(
+    path.resolve("docs/architecture/executor-admission-guardrails.md"),
+    "utf8",
+  );
+  const deployment = doc.split("## Deployment")[1]?.split("## Drift control")[0] ?? "";
+  assert.ok(deployment.length > 0, "the Deployment section must exist");
+  assert.ok(!deployment.includes("#738 is open"), "#738 landed; the doc must not call it open");
+  assert.ok(!deployment.includes("deferred to issue #738"), "the doc must not defer chart work to #738");
+  assert.ok(deployment.includes("paramRef.namespace"), "the doc must tell the operator to align paramRef.namespace");
+  assert.ok(deployment.includes("metadata.namespace"), "the doc must tell the operator to align the ConfigMap namespace");
+  assert.ok(deployment.includes("worker namespace"), "the doc must name the worker namespace as the alignment target");
+  // The alignment paragraph must precede the labeling step: settle the
+  // namespace, then label it — the reverse reproduces the mismatch.
+  const alignmentAt = deployment.indexOf("paramRef.namespace");
+  const labelingAt = deployment.indexOf("admission=enforce");
+  assert.ok(alignmentAt !== -1 && labelingAt !== -1 && alignmentAt < labelingAt);
+});
+
 test("the normal builder manifest is unchanged by the guardrail layer (no behavior change)", () => {
   // The #1423 module is pure observation: the shipped manifest still
   // carries exactly the #734 contract fields.
