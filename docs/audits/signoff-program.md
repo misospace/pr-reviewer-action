@@ -381,3 +381,9 @@ Production code reduction against the original main baseline `e4fc0784` (TypeScr
 - Public contract: 182 inputs to 145; 5 confidence outputs removed.
 
 The engine file is about 2,580 lines and the routing tiers module about 475. Further reduction is possible in `src/engine/review.ts`, which still carries the precheck, classification and context stages around the loop.
+
+### Old tool loop retired too
+
+The `telemetryLoop` fix showed something larger: the eleven cases pinned per-round telemetry of `driveToolLoop`, whose only production consumer was the deleted harness. Coordinator check: `driveToolLoop(` has no caller in `src/` outside `src/tools/loop.ts`. So `src/tools/loop.ts` and what serves only it (`stream-attempt.ts`, `dependency-evidence.ts`, the old-loop parts of `coverage.ts`, the barrel exports) are retired production code. The deletion session was told to delete that chain with its tests (tools-loop, settlement, dependency-evidence-settlement, tools-coverage, and the old-loop cases in run-env and classification), stopping only at a named live consumer. `tools-loop.test.ts` had already shrunk from 3,999 to 3,582 lines; it now goes entirely.
+
+Waiting on that and on the docs session before the next gated validation run.
