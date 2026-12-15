@@ -451,3 +451,11 @@ Eight inert evidence inputs removed from the contract, schema, docs groups, the 
 ### Release decision
 
 The operator confirmed Signoff ships as a v4 major release of the action: 66 inputs and 5 outputs were removed, the review architecture changed, and old run directories need a fresh review. Release notes must say so.
+
+### Pull request opened; validation moves to Linux CI
+
+The operator's direction: stop spending the laptop on validation; rely on GitHub runners. The local focused test run was stopped. Draft pull request #1993 (`signoff/runtime` against `main`) is open: https://github.com/misospace/pr-reviewer-action/pull/1993 . A background `gh pr checks --watch` reports when its checks finish.
+
+Final measured reduction against `e4fc0784` at the time of the pull request: `src/` 170,865 to 143,080 lines (399 to 351 files); diff 4,751 insertions and 32,533 deletions under `src/`, 6,098 and 52,249 in tests; 132 files deleted in total. Contract: 182 to 116 inputs, 5 outputs removed.
+
+From here: fix fallout on the pull request from CI results, with local workers editing and CI validating. No more full-suite runs on macOS.
