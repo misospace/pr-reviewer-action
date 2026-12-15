@@ -468,3 +468,11 @@ Operator direction: the name "Signoff" is retired; the project stays pr-reviewer
 - One Qwen4-35B worker renames the new production identifiers, file names and test files to functional names (`review-evidence.ts`, `reviewModelTurn`, `providerUnavailable`, `docs/review-pipeline.md` and so on) and rewrites comments and current documentation. Everything under docs/audits/ keeps its name and content as history. This file keeps its name.
 
 Linux CI is running on the first commit; a background watch on #1994 reports when its checks finish.
+
+### First Linux CI results (2026-12-15)
+
+On the first commit: CodeQL analyses, validate-static, validate-bash and both publish jobs passed. The TypeScript suite job was cancelled at 22 minutes when #1993 closed, so its result is unknown; the run for #1994 (run 49624490469) is in progress and a background watch reports its end.
+
+validate-python failed ten tests, all expectations of removed inputs or old artifacts: the AGENTS.md durable-rule marker list (the docs pass rewrote the authority section), two dogfood workflow tests (`requirement-trace`, default claim falsification), two fork workflow tests (`tool-mode` pinned, `deep-review` auto), and five eval-harness tests that still pass removed inputs, expect old artifacts, or need a real git workspace for the engine. Assigned to one Qwen4-35B session (Python tests, eval harness and its workflows) with the rule: update the expectation only where the guarded behaviour is retired or renamed, never weaken a gate.
+
+The other Qwen4-35B session is retiring the provisional name in production identifiers, file names and current documentation.
