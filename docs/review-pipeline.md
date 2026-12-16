@@ -74,8 +74,8 @@ upgrades quality, and there is no post-primary escalation lane.
   `src/enforcement/evidence-receipts.ts` keeps the dependency-scope entry
   and result types that the dependency evidence surface reads.
 - **The risk modules** (`src/risk/`).
-- **42 contract knobs.** See the configuration deletion inventory above for
-  the full list.
+- **72 contract ids removed** (inputs and outputs combined, 210 → 138).
+  The full inventory lives in the [v3 → v4 migration guide](v4-migration.md).
 
 The unchanged-diff skip stays. An unchanged diff skips the model entirely
 and carries the prior verdict forward.
@@ -88,9 +88,9 @@ and carries the prior verdict forward.
    when the diff did not change. This is deliberate and one-time.
 2. **Removed inputs and outputs.** Remove every `ai-specialist-*`,
    `ai-smart-*`, `smart-*`, `ai-confidence-*` input and every `confidence-*`
-   output from your workflows. The 42 knobs are listed in the configuration
-   deletion inventory. The action no longer reads these keys, so a leftover
-   reference has no effect on the review.
+   output from your workflows. The full inventory of removed ids lives in
+   the [v3 → v4 migration guide](v4-migration.md). The action no longer
+   reads these keys, so a leftover reference has no effect on the review.
 3. **GitLab native verdicts are refused.** A GitLab instance that declares
    `review-delivery-mode: review_verdict` is rejected at configuration
    validation, and the daemon fails closed at startup. `sticky_comment`

@@ -20,6 +20,7 @@ Start with the [quick start](../README.md#-quick-start); the defaults are the re
 | [Fork reviews](fork-review.md) | Privilege-separated reviews of fork pull requests |
 | [Tangled](tangled.md) | Experimental Tangled support: setup, configuration and the support matrix |
 | [v2 → v3 migration](v3-migration.md) | Upgrading from v2 |
+| [v3 → v4 migration](v4-migration.md) | Upgrading from v3: removed ids, behavior changes |
 
 ## Contributing
 

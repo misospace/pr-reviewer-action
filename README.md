@@ -153,6 +153,7 @@ No Action input controls this: the signatures are a fixed allowlist. Every failu
 | Reviewing on GitLab (the controller daemon serves it) | [GitLab](docs/gitlab.md) |
 | Reviewing pull requests from forks | [Fork reviews](docs/fork-review.md) |
 | Upgrading from v2 | [v2 → v3 migration](docs/v3-migration.md) |
+| Upgrading from v3 | [v3 → v4 migration](docs/v4-migration.md) |
 
 Copyable workflows: [`examples/workflow-self-hosted.yml`](examples/workflow-self-hosted.yml) and [`examples/workflow-cloud.yml`](examples/workflow-cloud.yml).
 
