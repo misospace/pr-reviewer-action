@@ -181,10 +181,15 @@ jobs:
           # just the PR merge ref of a shallow checkout.
           fetch-depth: 0
 
-      - name: Install lint dependencies
-        # Same pinned set as validate-python; this job only needs yamllint
-        # from it. Keeping one requirements file means one supply-chain pin.
-        run: pip install --require-hashes -r requirements.txt
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install YAML check dependency
+        run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Validate action metadata YAML
         run: ruby -e 'require "yaml"; YAML.load_file("action.yml")'
@@ -196,15 +201,10 @@ jobs:
       # time ("'X' is already defined") — but ruby/python YAML loaders silently
       # keep the last value, so the loads above pass on a manifest the runner
       # would reject. This shipped the broken v1.2.10 (duplicate PLATFORM in
-      # three env: blocks, #255). yamllint's key-duplicates rule catches the
-      # whole class at any nesting depth, across the manifest and every workflow.
+      # three env: blocks, #255). The yaml package's uniqueKeys check catches
+      # the whole class at any nesting depth, across the manifest and workflows.
       - name: Lint for duplicate YAML keys
-        run: |
-          yamllint -d "{rules: {key-duplicates: enable}}" \
-            action.yml \
-            contracts/action-v3.yml \
-            .github/workflows/*.yaml \
-            examples/*.yml
+        run: node scripts/check-yaml-keys.mjs action.yml contracts/action-v3.yml .github/workflows/*.yaml .github/workflows/*.yml examples/*.yml
 
       - name: Lint GitHub Actions workflows
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
