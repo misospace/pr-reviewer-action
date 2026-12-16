@@ -1615,7 +1615,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // unknown", never a clean state. The unavailable path stops the
     // observation without waiting.
     let ciSettlement: CiObservationSettlement | null = null;
-    if (accepted !== null && ciObservation !== null) {
+    if (accepted !== null) {
       const declaredIdentities: string[] = [...ciTestJobs.jobs.keys()];
       for (const identity of ciTestJobs.refusedJobs.keys()) {
         if (!ciTestJobs.jobs.has(identity)) declaredIdentities.push(identity);

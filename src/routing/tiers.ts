@@ -126,7 +126,7 @@ export function reasoningEffortWarning(key: string): string {
  * recovery still wants a per-lane effort so an operator can tune the
  * fallback lane separately, and the empty-or-rejected value then falls
  * back to the base `AI_REASONING_EFFORT`. */
-function tierReasoningEffortKey(tier: "primary" | "fallback"): string | null {
+function tierReasoningEffortKey(tier: "primary" | "fallback"): string {
   if (tier === "fallback") return "AI_FALLBACK_REASONING_EFFORT";
   return "AI_PRIMARY_REASONING_EFFORT";
 }
@@ -168,8 +168,7 @@ export function tierReasoningEffort(
     if (onWarning !== undefined) onWarning(warning);
     else process.emitWarning(`WARNING: ${warning}`, "PrReviewerConfigWarning");
   };
-  const key = tierReasoningEffortKey(tier);
-  const lane = key === null ? { value: "", warning: null } : effortFrom(env, key);
+  const lane = effortFrom(env, tierReasoningEffortKey(tier));
   emit(lane.warning);
   if (lane.value !== "") return lane.value;
   const base = effortFrom(env, "AI_REASONING_EFFORT");
