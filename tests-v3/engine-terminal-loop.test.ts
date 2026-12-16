@@ -134,7 +134,11 @@ function forgeAdapter(
 // per request from the parsed wire body (model lane + call index).
 // ---------------------------------------------------------------------------
 
-function openAiBody(content: string, toolCalls?: Array<{ id: string; name: string; arguments: string }>): string {
+function openAiBody(
+  content: string,
+  toolCalls?: Array<{ id: string; name: string; arguments: string }>,
+  usage?: { promptTokens: number; completionTokens: number },
+): string {
   const message: Record<string, unknown> = { role: "assistant", content };
   if (toolCalls !== undefined) {
     message.tool_calls = toolCalls.map((call) => ({
@@ -146,12 +150,33 @@ function openAiBody(content: string, toolCalls?: Array<{ id: string; name: strin
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message, finish_reason: toolCalls !== undefined ? "tool_calls" : "stop" }],
-    usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
+    usage: usage !== undefined
+      ? {
+          prompt_tokens: usage.promptTokens,
+          completion_tokens: usage.completionTokens,
+          total_tokens: usage.promptTokens + usage.completionTokens,
+        }
+      : { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
   });
 }
 
 function terminalVerdictBody(verdict: Record<string, unknown>): string {
   return openAiBody(JSON.stringify(verdict));
+}
+
+/** Non-streaming Anthropic messages response: content blocks plus the
+ * input_tokens/output_tokens usage the anthropic wire normalization reads. */
+function anthropicBody(
+  content: Array<Record<string, unknown>>,
+  inputTokens: number,
+  outputTokens: number,
+  stopReason: string,
+): string {
+  return JSON.stringify({
+    id: "msg_sustained", type: "message", role: "assistant", model: "m",
+    content, stop_reason: stopReason,
+    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+  });
 }
 
 const CLEAN_APPROVE = {
@@ -735,7 +760,7 @@ test("the review engine: classified quota exhaustion retires the primary lane; t
     assert.equal(outcome.lane, "fallback");
     assert.equal(outcome.stop_reason, "verdict");
     const outcomeBudget = outcome.budget as { max_turns?: unknown } | undefined;
-    assert.equal(outcomeBudget?.max_turns, 4);
+    assert.equal(outcomeBudget?.max_turns, 12, "the shared default allowance (the recovery lane uses the same keys, #1598)");
     assert.equal(outcome.turns, 2, "the failed primary turn counts against the same allowance");
     // One failed primary turn + one accepted fallback turn = two calls.
     assert.equal(server.requests.length, 2);
@@ -1243,5 +1268,216 @@ test("the review engine: a hostile prior-thread body carrying the fence token it
       const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
       assert.ok(longest < opener.length, `no backtick run (${longest}) may reach the fence length (${opener.length})`);
     }
+  } finally { await server.close(); f.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
+// Sustained integration: the production entry under a long real conversation.
+// The conversation watermark bounds the CURRENT request (the provider-reported
+// prompt size of the latest request, which already carries the serialized
+// prompt, tool schemas, and framing); cumulative usage/cache spend stays
+// independent telemetry and never binds the loop. Per-turn completion stays
+// bounded by the per-turn token cap, so admission = watermark(prompt) +
+// completion cap, with the turn/dispatch/wall-clock limits beside it.
+// ---------------------------------------------------------------------------
+
+const SUSTAINED_TOOL = "read_file";
+
+function sustainedToolCall(turn: number, slot: number): { id: string; name: string; arguments: string } {
+  return {
+    id: `call_${turn}_${slot}`,
+    name: SUSTAINED_TOOL,
+    arguments: JSON.stringify({ path: slot % 2 === 0 ? "app.py" : "README.md" }),
+  };
+}
+
+interface LoopOutcomeJson {
+  stop_reason: string;
+  turns: number;
+  tool_calls_issued: number;
+  tool_calls_executed: number;
+  tool_calls_refused: number;
+  usage: { promptTokens: number; completionTokens: number; totalTokens: number };
+  budget: { max_turns: number; max_tool_calls: number };
+}
+
+function readLoopOutcome(f: GitFixture): LoopOutcomeJson {
+  return readRunJson(f, "review-loop-outcome.json") as unknown as LoopOutcomeJson;
+}
+
+test("the review engine: a sustained 30-turn review with 40 tool calls and cumulative usage past the conversation watermark settles an accepted verdict", async () => {
+  // 29 investigation turns (18 single-call + 11 double-call = 40 benign
+  // read_file dispatches), then the verdict turn. Reported prompt size grows
+  // 500 -> 8900 per request: every request fits the 24k watermark
+  // individually while cumulative spend passes ~145k prompt tokens. The
+  // watermark must NOT bind on the sum (the sustained-integration regression:
+  // cumulative usage consumed the conversation allowance and cut the run at
+  // budget_exhausted with no verdict).
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex < 29) {
+      const slots = callIndex < 18 ? 1 : 2;
+      const calls = Array.from({ length: slots }, (_, slot) => sustainedToolCall(callIndex, slot));
+      return { body: openAiBody("", calls, { promptTokens: 500 + callIndex * 300, completionTokens: 40 }) };
+    }
+    return { body: openAiBody(JSON.stringify(CLEAN_APPROVE), undefined, { promptTokens: 9000, completionTokens: 60 }) };
+  });
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "tool-max-rounds": "32", "tool-max-requests": "40" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(result.finalDisposition?.kind, "approve");
+    assert.equal(server.requests.length, 30, "29 investigation turns + the verdict turn");
+    const toolCalls = JSON.parse(result.outputs.toolCalls ?? "[]") as Array<{ tier: string; tool: string; status: string }>;
+    assert.equal(toolCalls.filter((record) => record.tool === SUSTAINED_TOOL && record.status === "ok").length, 40, "all 40 benign calls dispatched through the real executors");
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.stop_reason, "verdict");
+    assert.equal(outcome.turns, 30);
+    assert.equal(outcome.tool_calls_executed, 40);
+    assert.equal(outcome.tool_calls_refused, 0);
+    assert.equal(outcome.budget.max_turns, 32);
+    assert.equal(outcome.budget.max_tool_calls, 40);
+    // Cumulative usage is recorded as telemetry, well past the watermark.
+    assert.ok(outcome.usage.totalTokens > 24000, `cumulative ${outcome.usage.totalTokens} tokens recorded as telemetry`);
+    // The verdict request carries the real accumulated conversation: file
+    // bytes read on early turns still ride the final request.
+    const lastBody = server.requests[29]?.body ?? "";
+    assert.match(lastBody, /import os/, "early tool results ride the accumulated conversation");
+    assert.ok(lastBody.length > 4000, "the verdict request carries the accumulated conversation");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: a request whose provider-reported prompt crosses the conversation watermark fails closed with no verdict", async () => {
+  // The watermark is the per-request admission bound: one oversized request
+  // stops the loop at the next turn boundary. Fail closed — no verdict, but
+  // the exact-head handoff still holds.
+  const server = await responderServer(() => ({
+    body: openAiBody("", [sustainedToolCall(0, 0)], { promptTokens: 25000, completionTokens: 40 }),
+  }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.notEqual(result.outputs.verdict, "approve", "no model verdict is accepted past the watermark");
+    assert.equal(result.finalDisposition?.kind, "unavailable");
+    assert.equal(server.requests.length, 1, "the loop stops at the next turn boundary — no second request");
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.stop_reason, "budget_exhausted");
+    assert.equal(result.reviewedHeadSha, f.headSha, "the exact-head handoff holds on the fail-closed path");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: tool-cap exhaustion refuses the overflow, the closing note rides the transcript, and the next verdict is accepted", async () => {
+  // Dispatch allowance 4: turns 0-1 execute 2+2, turns 2-5 issue 8 calls that
+  // are refused up front, and the loop tells the model to close. The closing
+  // note rides the transcript (a later request body carries it) and the
+  // follow-up verdict is accepted — exhaustion does not kill the run.
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex < 6) {
+      const calls = [0, 1].map((slot) => sustainedToolCall(callIndex, slot));
+      return { body: openAiBody("", calls) };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "tool-max-requests": "4", "tool-max-rounds": "10" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve", "the model closes after exhaustion and the verdict is accepted");
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.tool_calls_executed, 4, "the dispatch allowance binds at 4");
+    assert.equal(outcome.tool_calls_issued, 12);
+    assert.equal(outcome.tool_calls_refused, 8, "the overflow issued calls are refused");
+    assert.equal(outcome.turns, 7);
+    assert.match(server.requests[3]?.body ?? "", /Tool-call budget exhausted/, "the closing note rides the transcript");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: the explicit turn ceiling stops a never-verdict model fail-closed", async () => {
+  const server = await responderServer(() => ({
+    body: openAiBody("", [sustainedToolCall(99, 0)]),
+  }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "tool-max-rounds": "2" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 2, "exactly the turn allowance is spent");
+    assert.notEqual(result.outputs.verdict, "approve");
+    assert.equal(result.finalDisposition?.kind, "unavailable");
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.stop_reason, "budget_exhausted");
+    assert.equal(outcome.turns, 2);
+    assert.equal(outcome.budget.max_turns, 2);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: a transient retryable 503 is retried within the transport bound and the run still settles", async () => {
+  // The transport's bounded same-request retry ({429,500,502,503,504},
+  // HTTP_RETRY_ATTEMPTS) is transparent through the production entry: the
+  // discarded attempt plus the retried turn settle without engine intervention.
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) return { status: 503, body: JSON.stringify({ error: { message: "upstream busy" } }) };
+    if (callIndex === 1) return { body: openAiBody("", [sustainedToolCall(1, 0)]) };
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 3, "one discarded 503, the retried investigation turn, the verdict turn");
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.stop_reason, "verdict");
+    assert.equal(outcome.tool_calls_executed, 1);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: the anthropic wire dispatches tool_use, normalizes input_tokens usage, and carries the effort opt-in on every request", async () => {
+  // Reasoning continuity on the actual wire is stateless per-request effort:
+  // with the lane's effort-support opt-in, EVERY anthropic request carries
+  // output_config.effort (no thinking-block replay exists by design). The
+  // anthropic usage shape normalizes input_tokens into promptTokens.
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) {
+      return { body: anthropicBody([{ type: "tool_use", id: "tu_1", name: SUSTAINED_TOOL, input: { path: "app.py" } }], 100, 20, "tool_use") };
+    }
+    return { body: anthropicBody([{ type: "text", text: JSON.stringify(CLEAN_APPROVE) }], 120, 30, "end_turn") };
+  });
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: {
+        "ai-api-format": "anthropic",
+        "ai-reasoning-effort": "medium",
+        "ai-anthropic-effort-support": "true",
+        "tool-max-rounds": "10",
+        "tool-max-requests": "10",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 2);
+    for (const [index, req] of server.requests.entries()) {
+      const parsed: unknown = JSON.parse(req.body);
+      const outputConfig = (parsed as { output_config?: { effort?: unknown } }).output_config;
+      assert.equal(outputConfig?.effort, "medium", `request ${index}: effort continuity on every anthropic request`);
+    }
+    const outcome = readLoopOutcome(f);
+    assert.equal(outcome.tool_calls_executed, 1, "the anthropic tool_use block dispatched through the real executor");
+    assert.equal(outcome.usage.promptTokens, 220, "anthropic input_tokens normalize into promptTokens");
   } finally { await server.close(); f.cleanup(); }
 });

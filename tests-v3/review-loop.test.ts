@@ -529,7 +529,9 @@ test("the context allowance stops recovery before another request", async () => 
   const { turn } = scriptedTurn([
     modelResponse({
       content: "not json",
-      usage: { promptTokens: 30, completionTokens: 25, totalTokens: 55 },
+      // The CURRENT request's provider-reported prompt size crosses the
+      // watermark — per-request admission, not the cumulative sum.
+      usage: { promptTokens: 55, completionTokens: 25, totalTokens: 80 },
     }),
   ]);
   const outcome = await runReviewLoop(
@@ -540,6 +542,36 @@ test("the context allowance stops recovery before another request", async () => 
   assert.equal(outcome.reason, "budget_exhausted");
   assert.equal(turnNotes(outcome.conversation).length, 0);
   assert.equal(outcome.counters.turns, 1);
+});
+
+test("cumulative usage past the context watermark is telemetry, not a stop — the current request binds", async () => {
+  const { turn } = scriptedTurn([
+    modelResponse({
+      content: "",
+      calls: [{ id: "c1", name: "read_file", arguments: "{}" }],
+      usage: { promptTokens: 2000, completionTokens: 100, totalTokens: 2100 },
+    }),
+    modelResponse({
+      content: "",
+      calls: [{ id: "c2", name: "read_file", arguments: "{}" }],
+      usage: { promptTokens: 2000, completionTokens: 100, totalTokens: 2100 },
+    }),
+    modelResponse({
+      content: verdictContent("approve"),
+      usage: { promptTokens: 2000, completionTokens: 50, totalTokens: 2050 },
+    }),
+  ]);
+  const outcome = await runReviewLoop(
+    baseInput({ modelTurn: turn, budget: { maxTurns: 6, maxToolCalls: 8, maxContextTokens: 3000 } }),
+  );
+  // Cumulative 6250 tokens is well past the 3000 watermark by the third
+  // request, yet every individual request fits it: the watermark bounds the
+  // CURRENT request, cumulative spend stays telemetry, and the verdict
+  // settles. Under the old cumulative semantics the loop stopped at the
+  // second request boundary with budget_exhausted and no verdict.
+  if (outcome.status !== "verdict") throw new Error(`expected verdict, got ${outcome.status}`);
+  assert.equal(outcome.verdict.decision, "approve");
+  assert.ok(outcome.usage.totalTokens > 3000, "cumulative usage is recorded as telemetry");
 });
 
 test("a valid verdict is returned even when the context allowance is reached", async () => {
