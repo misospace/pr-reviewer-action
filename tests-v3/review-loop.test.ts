@@ -2,6 +2,7 @@ import test from "node:test";
 import { normalizeNonStreamedResponse } from "../src/transport/transport.js";
 import assert from "node:assert/strict";
 import {
+  ContextLimitRefusedError,
   parseTerminalReviewVerdict,
   runReviewLoop,
   ReviewLoopAvailabilityError,
@@ -525,26 +526,34 @@ test("the shared tool-result byte cap truncates appended results", async () => {
   assert.ok(outcome.counters.toolResultBytes <= 40);
 });
 
-test("the context allowance stops recovery before another request", async () => {
-  const { turn } = scriptedTurn([
-    modelResponse({
-      content: "not json",
-      // The CURRENT request's provider-reported prompt size crosses the
-      // watermark — per-request admission, not the cumulative sum.
-      usage: { promptTokens: 55, completionTokens: 25, totalTokens: 80 },
-    }),
-  ]);
+test("a local context refusal ends the run explicitly — no recovery, no second turn", async () => {
+  // The payload seam refuses an over-budget rendered request BEFORE sending;
+  // the loop maps the typed refusal to an explicit unavailable ending — never
+  // a format recovery, provider retry, or fallback relaunch.
+  let calls = 0;
+  let recoveryConsulted = 0;
+  const turn: ReviewModelTurn = async () => {
+    calls += 1;
+    throw new ContextLimitRefusedError(30000, 24000);
+  };
   const outcome = await runReviewLoop(
-    baseInput({ modelTurn: turn, budget: { maxTurns: 6, maxToolCalls: 8, maxContextTokens: 50 } }),
+    baseInput({
+      modelTurn: turn,
+      budget: { maxTurns: 6, maxToolCalls: 8 },
+      recoverModelTurn: () => { recoveryConsulted += 1; return undefined; },
+    }),
   );
   if (outcome.status !== "unavailable") throw new Error(`expected unavailable, got ${outcome.status}`);
-  // Exhaustion outranks the format reason: no recovery note, no second turn.
-  assert.equal(outcome.reason, "budget_exhausted");
+  assert.equal(outcome.reason, "context_limit_exceeded");
   assert.equal(turnNotes(outcome.conversation).length, 0);
   assert.equal(outcome.counters.turns, 1);
+  assert.equal(calls, 1, "the refused turn was not retried");
+  assert.equal(recoveryConsulted, 0, "provider recovery was never consulted for a local refusal");
 });
 
-test("cumulative usage past the context watermark is telemetry, not a stop — the current request binds", async () => {
+test("usage is recorded as telemetry and never gates the loop", async () => {
+  // Request-size admission lives at the production payload seam now; the loop
+  // records usage/cache telemetry without letting it stop or shorten anything.
   const { turn } = scriptedTurn([
     modelResponse({
       content: "",
@@ -562,31 +571,11 @@ test("cumulative usage past the context watermark is telemetry, not a stop — t
     }),
   ]);
   const outcome = await runReviewLoop(
-    baseInput({ modelTurn: turn, budget: { maxTurns: 6, maxToolCalls: 8, maxContextTokens: 3000 } }),
+    baseInput({ modelTurn: turn, budget: { maxTurns: 6, maxToolCalls: 8 } }),
   );
-  // Cumulative 6250 tokens is well past the 3000 watermark by the third
-  // request, yet every individual request fits it: the watermark bounds the
-  // CURRENT request, cumulative spend stays telemetry, and the verdict
-  // settles. Under the old cumulative semantics the loop stopped at the
-  // second request boundary with budget_exhausted and no verdict.
   if (outcome.status !== "verdict") throw new Error(`expected verdict, got ${outcome.status}`);
   assert.equal(outcome.verdict.decision, "approve");
   assert.ok(outcome.usage.totalTokens > 3000, "cumulative usage is recorded as telemetry");
-});
-
-test("a valid verdict is returned even when the context allowance is reached", async () => {
-  const { turn } = scriptedTurn([
-    modelResponse({
-      content: verdictContent("approve"),
-      usage: { promptTokens: 30, completionTokens: 25, totalTokens: 55 },
-    }),
-  ]);
-  const outcome = await runReviewLoop(
-    baseInput({ modelTurn: turn, budget: { maxTurns: 6, maxToolCalls: 8, maxContextTokens: 50 } }),
-  );
-  // No further request will issue, so the cap never bars the verdict in hand.
-  if (outcome.status !== "verdict") throw new Error(`expected verdict, got ${outcome.status}`);
-  assert.equal(outcome.verdict.decision, "approve");
 });
 
 test("tool dispatch fan-out respects the concurrency bound and issue order", async () => {
@@ -969,10 +958,6 @@ test("invalid input fails closed with TypeError", async () => {
   );
   await assert.rejects(
     runReviewLoop({ ...baseInput({ modelTurn: turn }), dispatch: 42 as unknown as ReviewToolDispatcher }),
-    TypeError,
-  );
-  await assert.rejects(
-    runReviewLoop(baseInput({ modelTurn: turn, budget: { maxTurns: 1, maxToolCalls: 1, maxContextTokens: 0 } })),
     TypeError,
   );
   await assert.rejects(

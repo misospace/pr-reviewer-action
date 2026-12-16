@@ -107,11 +107,12 @@ test("default effective allowance is 12 model turns", () => {
   assert.equal(explicit, false);
 });
 
-test("explicit allowance is honored verbatim within the 1..32 bound", () => {
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "32" }, "primary")[0], 32);
+test("explicit allowance is honored verbatim within the 1..40 bound", () => {
+  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "40" }, "primary")[0], 40);
+  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "33" }, "primary")[0], 33, "past the legacy 32 is honored");
   assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "21" }, "primary")[0], 21, "above the legacy 20 is honored");
   assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "3" }, "primary")[0], 3);
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "33" }, "primary")[0], 32, "above ceiling clamps");
+  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "41" }, "primary")[0], 40, "above ceiling clamps");
   assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "0" }, "primary")[0], 1, "floor clamps");
   assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "-3" }, "primary")[0], 1, "negative clamps");
   assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "abc" }, "primary")[0], 12, "malformed falls back to default");
