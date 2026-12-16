@@ -20,7 +20,7 @@
  * today's corpus byte-for-byte.
  */
 
-import { pySplitLines } from "../requirements/ledger.js";
+import { pySplitLines } from "../platform/py.js";
 import { parseDiff } from "./image-provenance.js";
 import { DEPENDENCY_COVERAGE_ASPECTS } from "../model/dependency-coverage.js";
 

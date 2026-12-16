@@ -179,16 +179,148 @@ The semantic-eval gate runs its own single-file `node --test` without the per-te
 flag (`scripts/run_semantic_eval_ci.py`, argv built at line 91). It is outside this
 package's scope. The `validate-python` job's 10-minute bound covers it.
 
-## Lifecycle audit (pending)
+## Second stall: run 49655080081 on `4d1f552f`
 
-Not started. Plan: scan `tests-v3/*.test.ts` and `tests/harness/*.test.ts` for HTTP
-servers, subprocesses, timers, listeners, and sockets opened outside cleanup scope,
-and for unbounded waits. Fix each with `t.after()` or try/finally. Report the count
-fixed per file.
+The first bounded run cleared the `gitea-fork-trust` hang and ran further, then
+stalled again. The TypeScript job reported 5,357 test results (5,166 pass, 191
+fail) between 21:46:01 and 21:47:10 UTC, printed no summary, and sat silent for
+13.5 minutes until the 15-minute job timeout cancelled it. Zero per-test
+timeouts fired (`grep -c "timed out"` = 0), so no test was stuck; every failure
+was a fast assertion failure.
 
-## Source-binding inventory (pending)
+### Measured mechanism
 
-Not started. Plan: list, alphabetically after `gitea-fork-trust`, the test files that
-drive `runReviewEngine` or `actionMain` with inputs the verified source-binding
-contract cannot satisfy (synthetic SHAs, plain temp-dir workspaces). Migrate the files
-that protect live behavior; delete only the files that protect retired behavior.
+Log forensics (per-file test-name matching against the log, 250 files):
+
+1. Every file alphabetically up to and including `run.test.js` reported its
+   complete test list. The last reported test overall was `run.test.ts`'s
+   `#1681 r7` at 21:47:10.33.
+2. The 51 files from `runtime.test.js` to `workflow-inputs.test.js` plus
+   `tests/harness/kubernetes-route.test.js` reported zero tests: they never
+   started. The runner queues files as worker slots free; the queue froze with
+   51 files unlaunched.
+3. Since no test timed out and every launched file finished its list, the
+   processes holding the slots had completed their tests and then refused to
+   exit — open handles keep a file process (and its slot) alive after the last
+   result. This is the same handle-leak class the first hang had, now without
+   the `gitea-fork-trust` defect.
+
+The exact lingering process cannot be named from the log alone (the runner
+prints no per-process exit events). Source audits of the final active cohort
+(`review-boundary` … `run`, the last 16 files to finish) found no unbalanced
+server cleanup: `run.test.ts` carries 118 `startMockServer` creations against
+119 closes, every creation followed by a close, all git usage synchronous
+(`execFileSync`), no intervals, spawns, workers, or pools anywhere in the file.
+The keep-alive class is bounded and self-healing: `server.keepAliveTimeout`
+defaults to 5000 ms, and a probe that fetches then closes in `t.after` exited
+the file process in 0.29 s. The remaining unbounded-handle candidates are
+production-side (the inference governor's per-waiter deadline timers in
+`src/model/governor.ts:215` are cleared only on cancel/dispatch; an orphaned
+waiter would hold its file process until the deadline fires) — reported, not
+fixed, since `src/` is out of package scope.
+
+### Runner semantics probed on Node 26 (CI's version)
+
+CI's TypeScript job runs `node-version: '26'` (`.github/workflows/ci.yaml`),
+matching the local probe runtime. Probes ran as throwaway micro-files outside
+the suite (never the suite itself):
+
+| Probe | Result |
+|---|---|
+| `--test-timeout` vs a file leaking a server handle after a fast passing test | Timeout does NOT bound the file: it bounds tests (and `t.after` hooks — a hanging after hook fails at the timeout), but a file whose process lingers after its tests finish hangs the runner indefinitely. |
+| `--test-force-exit` vs the same leak | Runner exits cleanly (144 ms single-file; 270 ms with a queued healthy file behind the zombie at `--test-concurrency=1`). Queued files are NOT abandoned: the healthy file still ran and reported. No orphan processes remained after exit. |
+| `--test-force-exit` vs a registered-but-stuck test (no timeout) | Force-exit waits: a pending test is not "finished", so only `--test-timeout` can fail it. |
+| `--test-force-exit` vs a module-load hang (top-level `await` that never settles) | Runner fails the file fast (121 ms) and exits. |
+| Default isolation | Process isolation: a healthy file completed while another leaked. |
+
+`--test-force-exit` is stable since Node v22.0.0 (v20.14.0 backport), so every
+runner this repo uses (CI: 26 and 24; `engines`: >=22) supports it.
+
+### Fix
+
+`--test-force-exit` added to the `package.json` `test` script next to the
+existing `--test-timeout 60000`. Together they bound every hang class: stuck
+tests fail at 60 s, hanging after-hooks fail at 60 s, module-load hangs and
+lingering handles cannot keep the run alive. Per-file wall-clock bounds are not
+a native runner capability — there is no per-file timeout flag, and a wrapper
+loop around each file would be new infrastructure, so none was added; the
+job-level `timeout-minutes: 15` remains the outer backstop.
+
+### Measured suite shape
+
+Per-file totals from the log's own per-test durations (matched by test name;
+template-named tests excluded):
+
+| File | Total test time | Tests |
+|---|---:|---:|
+| `controller-daemon-checkpoints` | 33.1 s | 12 |
+| `controller-daemon` | 13.6 s | 78 |
+| `engine-terminal-loop` | 11.5 s | 31 |
+| `controller-main` | 10.6 s | 64 |
+| `executor-local` | 10.3 s | 63 |
+| `acquisition-mirror` | 9.3 s | 38 |
+| `acquisition-workspace` | 7.6 s | 25 |
+| `gates` | 6.4 s | 14 |
+| `run` | 5.9 s | 133 |
+| `engine` | 5.1 s | 38 |
+
+The suite is not too slow: ~70 s of test wall time at the runner's default
+concurrency (`ncpu - 1`; 4-core hosted runner → 3). The 15-minute job bound has
+ample headroom once the stall class is fixed. The 51 unlaunched files carry the
+remaining ~1,000 tests and will run for the first time on the next CI run.
+
+## Lifecycle audit
+
+Completed across the package. One fix was required:
+
+| File | Resource | Fix |
+|---|---|---|
+| `tests-v3/runtime.test.ts` | detached descendant process that escapes the runner's process group ("descendant that escapes the process group is swept by the snapshot" test) | `t.after()` registered right after the pid-file read, SIGKILLing the escaped pid if still alive; no-op once the sweep reaped it |
+
+Verified clean without change (cleanup registered at acquisition or in
+`finally`/`t.after`, or waits bounded by design): `ingress-gitea-events`,
+`safe-fetch`, `gateway`, `golden-replay`, `executor-kubernetes-credential-store`,
+`system-prompt-file-ref`, `admin-oidc`, `action-follow-up`,
+`action-publish-env`, `action-publish-status`, `action-rereview-comment`,
+`action-rereview-label`, `action-standards-base-ref`, `rereview-evidence`,
+`review-handoff`, `run`, `controller-main`, `gate-workloads`,
+`github-ancillary`, `ingress-github-webhook`, `controller-daemon`,
+`controller-daemon-checkpoints`, `transport`, `config`, `executor-local`
+(bounded sleeps; detached-fixture helpers all register their `stop()`),
+`followup-durable-rate-limit` (spawns awaited via `Promise.all`),
+`kubernetes-route`, `classification` (the `spawn` hit is a fixture string),
+`admin-dashboard`, `admin-server`, `review-triage`, `standards-base-ref`,
+`verdict-contract-corpus`, `rereview-scope`, `engine`, `mcp-host`,
+`syntax-context-provider` (deadline-raced waits via `withDeadline`),
+`ci-observation`, `controller-publication`, `queue-scheduler`.
+
+Known non-fixes, recorded deliberately: `tests-v3/helpers.ts` `close()` is
+`server.close(cb)` only (no `closeAllConnections`); changing it would touch ~37
+consumers, and the keep-alive class is bounded at 5 s plus the new
+`--test-force-exit` backstop. `execFileSync` fixture commands and short bounded
+`setTimeout` sleeps are not the documented hang class. `runtime.test.ts` tree
+tests rely on `runProcess` terminating their self-terminating 60 s `sleep`
+fixtures (documented in-file).
+
+## Failing-test inventory: v4 cutover (run 49655080081)
+
+191 tests failed. `src/run/review.ts` is now a shim over `runReviewEngine`, so
+every legacy test drives the v4 engine with retired fixtures: synthetic SHAs
+(`"a".repeat(40)`) meet the snapshot authority gate (`review snapshot refused
+(commit_not_found)` in the job log) and retired verdict shapes meet the terminal
+contract. Policy applied per test: retired subject → delete (whole file when
+nothing live remains); live invariant (exact-head publication, attestation
+agreement, superseded head at publication, secret masking, run-dir trust, fork
+separation, commit-bound native writes, verdict never reconstructed from
+scalars) → migrate to the v4 shape; generated-asset failures → verified against
+the tree, fixed or reported. No `any`/casts added anywhere. Table follows, built
+as the edits land.
+
+### Production defect reported (not fixed; `src/` and generated assets out of scope)
+
+`action.yml` on this commit is stale, contradicting the assumption that it is
+current: 179 inputs vs the contract's 116 (63 retired inputs still declared,
+matching `docs/audits/v4-residues.md` §2.1 exactly), and 28 outputs vs 23 (the
+five retired `confidence-*` outputs). Regeneration via
+`scripts/generate-action-yml.mjs` is the fix; the two `action-yml.test.ts`
+failures are legitimate detections of it and were left untouched.

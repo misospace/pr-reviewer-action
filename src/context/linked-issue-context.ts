@@ -66,7 +66,7 @@ import { pyOr, pyStr, pyStrip } from "../platform/py.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
 import { collectFromPr, linearIssueToV2, parsePrefixes, renderLinearMarkdown, type CollectResult } from "../precheck/linear.js";
 import { acceptedLinkedIssues, canonicalChildRef, childRefsInText, extractLinkedIssueRefs, isPullRequestPayload, linkedIssueFetchAllowed, LINKED_AS_CLOSING_LINE, LINKED_AS_CONTEXT_LINE, LINKED_AS_NON_CLOSING_LINE, MAX_ATTESTATION_CRITERIA_PER_BODY, MAX_ATTESTED_CHILD_BODY_BYTES, MAX_DECOMPOSITION_CHILDREN_PER_ISSUE, MAX_DECOMPOSITION_LINES_PER_ISSUE, MAX_DECOMPOSITION_REFS_PER_CRITERION, parseDecompositionLine, renderDecompositionLine, requirementIdentityAttests, type LinkedIssueFetchResult, type LinkedIssueRef } from "../precheck/linked-issues.js";
-import { pySplitLines } from "../requirements/ledger.js";
+import { pySplitLines } from "../platform/py.js";
 import { normalizeRequirementText, requirementIdOfText } from "../requirements/requirement-id.js";
 import { pyJsonDump, pyJsonDumpsLine } from "./py-json.js";
 import { redactPrTextLines } from "./redact.js";

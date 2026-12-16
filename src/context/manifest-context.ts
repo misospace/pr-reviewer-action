@@ -48,7 +48,8 @@
 
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { jqEach, jqField } from "../platform/jq.js";
-import { MAX_HEAD_FILE_BYTES } from "./change-anchors.js";
+// Moved out of the removed change-anchors module: the manifest head-file cap.
+export const MAX_HEAD_FILE_BYTES = 2_000_000;
 import { endsWithNewline, fenceDelimiterFor } from "./fence.js";
 import { workspaceFsPath, workspacePathExists, workspaceRegularFile } from "./workspace-path.js";
 

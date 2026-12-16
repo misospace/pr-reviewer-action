@@ -10,7 +10,7 @@
  * curl (registry Bearer token + manifest Accept list, compare Accept +
  * User-Agent). */
 
-import { pySplitLines } from "../requirements/ledger.js";
+import { pySplitLines } from "../platform/py.js";
 import { USER_AGENT } from "../platform/user-agent.js";
 import { pyStr, pyTruthy } from "../evidence/pyjson.js";
 

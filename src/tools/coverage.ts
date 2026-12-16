@@ -18,7 +18,9 @@
  *   (`corpusDiffPayload` in corpus/assemble.ts, persisted as
  *   `pr.diff(.smart).corpus-section.txt`), and the file's full per-file
  *   chunk from the RAW `pr.diff` must appear byte-exact inside that payload.
- *   A truncated or omitted diff never earns the credit. Repository-controlled
+ *   A truncated or omitted diff never earns the credit. (The certified-payload
+ *   producer was retired with the corpus assembler; the rule itself stays for
+ *   the persisted-artifact readers.) Repository-controlled
  *   sections can forge a `# PR Diff` heading with a planted copy of any
  *   file's diff, so only the certified payload is searched (#252
  *   trust-boundary class).
@@ -44,8 +46,6 @@ function isBudgetStopReason(stopReason: string): boolean {
 
 /** The gap record `resolvePartialCoverage` synthesizes when the loop ran but
  * its artifact cannot be read back. */
-export const STOP_HARNESS_UNREADABLE = "harness-unreadable";
-
 /**
  * A coverage gap whose stop withholds approval by itself (#1636). Only the
  * KNOWN budget stops are disclosure — the reviewer still reached its own

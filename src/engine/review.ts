@@ -22,8 +22,6 @@ import {
   redactText,
 } from "../context/redact.js";
 import { pythonJsonStringify } from "../precheck/metadata.js";
-import { buildHarnessObligations } from "../requirements/obligations.js";
-import { readStandardsFileAtRef, StandardsFileRefError } from "../context/standards-file-ref.js";
 import {
   discoverRepositorySkills,
   readRepositorySkill,
@@ -32,7 +30,6 @@ import {
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
 import { envIntBounded, loopContextLimits, resolveLoopLimits } from "../tools/loop-limits.js";
-import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import { endpointUrlCredentialOrEmpty, redactEndpointUrlCredential } from "../transport/http.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
 import { withCancellationSignal } from "../platform/http.js";
@@ -49,20 +46,13 @@ import {
   type StageEnv,
 } from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
-import { trustFramingOverhead } from "../context/repo-map.js";
-import { generateRepoMap, renderRepoMapJson, renderRepoMapMarkdown } from "../context/repo-map.js";
-import { buildReReviewScopeMd, computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
+import { computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
 import { buildReReviewEvidenceMd, computeReReviewEvidencePlan, renderReReviewEvidenceJson } from "../context/rereview-evidence.js";
 import {
   buildLinkedIssueContext,
-  buildManifestContext,
   parseAllowedHosts,
   parseAllowedRepos,
 } from "../context/index.js";
-import { extractRequirementLedger, ledgerToArtifact, renderRequirementLedgerMarkdown } from "../requirements/ledger.js";
-import { requirementLedgerPresence } from "../requirements/presence.js";
-// #1678 hardening: one owner for the closing-verdict requirement-decision
-// contract (artifact, closing block, pre-acceptance validator, correction).
 import { classifyPr, classificationToArtifact, parseDependencyScope } from "../classification/classify.js";
 import { resolveTierProfiles, tierRequestShape, type TierProfiles } from "../routing/tiers.js";
 import {
@@ -134,23 +124,15 @@ import { runProcess } from "../runtime/subprocess.js";
 import { gitEnv } from "../acquisition/git-env.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition } from "../disposition/final.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
-import { STOP_HARNESS_UNREADABLE, type PartialCoverage } from "../tools/coverage.js";
-import { failClosedEnforcementFired, type EnforcementInputs } from "../enforcement/enforce.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { enforcementView, listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
-import { parseLoopSettlementsReport, reconcileSettlements, type LoopEvidenceSettlement } from "../enforcement/settlement.js";
-import { changedSubjectText } from "../enforcement/requirement-trace.js";
-import { prContractIssueRefIdentities } from "../precheck/linked-issues.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
 import { buildRunMetadataMarker } from "../metadata/markers.js";
 import { ACTION_VERSION } from "../version.js";
 import { formatOutputAssignment, formatReviewStepOutputs, type ReviewStepOutputs } from "../publish/outputs.js";
 import {
-  buildEquivalentPathsSection,
   buildHumanReviewsSection,
-  buildRelatedCodeSection,
   buildReviewThreadsSection,
-  buildSyntaxContextSection,
   deriveFork,
   filesProjection,
   generatedAttributePaths,
@@ -212,7 +194,6 @@ export interface RunReviewResult {
   /** The resolved verdict policy, plus the #810 coverage record and the #812
    * CI conclusion the publish step needs for the marker and body. */
   verdictPolicy: string;
-  partialCoverage?: PartialCoverage;
   ciState?: string;
   /** #1656: the run's authoritative final disposition — the ONE post-
    * validation object the published recommendation, the machine handoff,
@@ -251,10 +232,6 @@ export interface RunReviewResult {
   /** #847: measurement follow-up: the tool loop's stop reason for the route
    * the marker was built from; undefined when no harness reported one. */
   toolStopReason?: string;
-  /** #1073: the scorer's bounded advisory concerns, present only when the
-   * scorer produced a scored answer; the publish step renders them as
-   * advisory bullets. */
-  confidenceConcerns?: Array<{ file: string; line: number | null; evidence: string }>;
   /** #1518: the requirement ids the deterministic enforcement pass could not
    * discharge (unmet or unverifiable). These are the merge-gating ids of
    * the enforcement pass, not model claims. */
@@ -391,10 +368,10 @@ interface RunCancellation {
  *   cancelled run.
  * `dispose()` removes the caller's abort listener on both exit paths.
  *
- * Exported for the cancellation-contract tests (#1183): the launch-suspension
- * seam for the process path is a controlled launch handed to `claimFork`.
+ * The launch-suspension seam for the process path is a controlled launch
+ * handed to `claimFork` (cancellation-contract tests #1183).
  */
-export function createRunCancellation(request: ReviewRequest): RunCancellation {
+function createRunCancellation(request: ReviewRequest): RunCancellation {
   const scope = createCancellationScope();
   const forks = new Set<ForkedGate>();
   const cuttings = new Set<Promise<void>>();
@@ -496,37 +473,6 @@ export function createRunCancellation(request: ReviewRequest): RunCancellation {
  * completion throws `RunReviewError`, so a verdict reached after the caller
  * cancelled cannot reach a later publisher. Nothing about this changes when
  * `request.signal` is absent (the Action adapter path). */
-/** #1238: fold a second boundary pass (run after thread settlement
- * re-emitted prior findings) into the recorded verification result so the
- * artifact and the demotion note reflect every pass. Findings the first
- * pass processed are skipped inside the boundary itself, so the second
- * pass only reports newly settled findings. */
-/** #1659: the persisted loop EVIDENCE record — read from the harness
- * artifact's telemetry budget block (`tool_loop_telemetry.budget`) with the
- * strict fail-closed reader. The raw `tool_loop_meta` is consumed at write
- * time, so the telemetry block is the persisted surface. An ABSENT telemetry
- * block, budget block or field is the legacy/non-native shape: no rows and no
- * drops (the byte-identical pre-#1659 behavior). A PRESENT but structurally
- * invalid one (a telemetry/budget value that is not an object, a settlement
- * field that is not an array) is corruption and reports a drop, so the
- * disposition discloses it as a material unknown instead of reading it as
- * "no gaps". Malformed entries are dropped AND counted for the same reason.
- * The caller reconciles the rows against the fold's semantic outcomes
- * (`reconcileSettlements`) before the disposition consumes them. Exported
- * for the integration test of the harness → engine join. */
-export function persistedLoopSettlements(harness: unknown): { settlements: LoopEvidenceSettlement[]; dropped: number } {
-  if (harness === null || typeof harness !== "object" || Array.isArray(harness)) return { settlements: [], dropped: 0 };
-  const record = (harness as Record<string, unknown>).tool_loop_telemetry;
-  // Absent telemetry is the legacy/non-native shape: no record, no gap.
-  if (record === undefined || record === null) return { settlements: [], dropped: 0 };
-  if (typeof record !== "object" || Array.isArray(record)) return { settlements: [], dropped: 1 };
-  const budget = (record as Record<string, unknown>).budget;
-  if (budget === undefined || budget === null) return { settlements: [], dropped: 0 };
-  if (typeof budget !== "object" || Array.isArray(budget)) return { settlements: [], dropped: 1 };
-  const report = parseLoopSettlementsReport((budget as Record<string, unknown>).required_evidence_settlements);
-  return { settlements: report.rows, dropped: report.dropped };
-}
-
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {
   if (request.signal !== undefined && request.signal.aborted) throw new RunReviewError("review request cancelled before start", 1);
   const cancellation = createRunCancellation(request);
@@ -753,12 +699,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // lane's own window, so a fallback window too small for the loop fails
   // up front too — before the failover would ever need it.
   if ((env.AI_FALLBACK_MODEL ?? "") !== "") loopContextLimits(env, "fallback");
-  env.MAX_CORPUS = String(budgets.primary.maxCorpus);
-  env.MAX_DIFF = String(budgets.primary.maxDiff);
-  env.MAX_FILES = String(budgets.primary.maxFiles);
-  env.PRIMARY_MAX_CORPUS = String(budgets.primary.maxCorpus);
-  env.PRIMARY_MAX_DIFF = String(budgets.primary.maxDiff);
-  env.PRIMARY_MAX_FILES = String(budgets.primary.maxFiles);
 
   // Every ws.write below persists forge/model-read data as run artifacts —
   // untrusted data on disk is the pipeline's design (CodeQL
@@ -797,8 +737,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   for (const warning of profiles.warnings) log(`WARNING: ${warning}`);
   const streamBool = (env.AI_STREAM ?? "true").toLowerCase() === "true";
 
-  // Standards resolution + initial system prompt (config.sh).
-  const standards = resolveStandards(env, workspace, baseRef, errorLog);
+  // Initial system prompt (config.sh).
   let promptState = resolveSystemPrompt(
     {
       ...(env.SYSTEM_PROMPT !== undefined ? { systemPrompt: env.SYSTEM_PROMPT } : {}),
@@ -987,70 +926,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
   ws.write("pr-body.txt", String(pr.body ?? ""));
 
-  // ── Re-review scope section (#1426) ──────────────────────────────────
-  // Two scopes, stated explicitly: the authoritative current PR
-  // (base→head) the verdict and summary describe, and the prior-head delta
-  // (previous-reviewed-head→current-head) that only prioritizes inspection.
-  // Written unconditionally — possibly empty — so a reused run directory
-  // never carries a previous run's section (the unconditional-reset pattern
-  // above). The delta probe is fail-soft: a shallow checkout that no longer
+  // Re-review delta probe (#1426): the previous-reviewed-head→current-head
+  // delta prioritizes inspection and seeds the evidence-reuse plan below.
+  // The delta probe is fail-soft: a shallow checkout that no longer
   // holds the force-pushed-away prior head still gets the identities-only
-  // section, never a guessed delta.
-  ws.write("re-review-scope.md", new Uint8Array(0));
-  // #1516: the evidence-reuse artifacts follow the same unconditional-empty
+  // delta, never a guessed delta.
+  const priorReviewedHead = typeof pre.prior_head_sha === "string" ? pre.prior_head_sha : "";
+  // #1516: the evidence-reuse artifacts follow the unconditional-empty
   // pattern — a reused run directory never carries a previous run's section.
   ws.write("re-review-evidence.md", new Uint8Array(0));
   ws.write("re-review-evidence.json", new Uint8Array(0));
-  const priorReviewedHead = typeof pre.prior_head_sha === "string" ? pre.prior_head_sha : "";
   const priorHeadUsable = SHA_SHAPE.test(priorReviewedHead) && priorReviewedHead.toLowerCase() !== headSha.toLowerCase();
   let delta: ReReviewScopeDelta | null = null;
   if (priorHeadUsable) {
     delta = await computeReReviewDelta(workspace, priorReviewedHead, headSha);
-    const section = buildReReviewScopeMd(delta, { priorHeadSha: priorReviewedHead, headSha, baseSha: pre.base_sha });
-    if (section !== "") {
-      ws.write("re-review-scope.md", section);
-      log(`Re-review scope recorded: prior reviewed head ${priorReviewedHead.toLowerCase()} → current head ${headSha.toLowerCase()}`);
-    }
   }
-
-  // #885: the corpus note that this PR edits its own (base-ref-resolved)
-  // standards file — its changes appear only in the diff under review, never
-  // as a live rewrite of the rules the review enforces.
-  if (standards.resolved !== null) {
-    standards.changedInPr = rawFilesList.some((raw) => {
-      const filename = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>).filename : undefined;
-      return typeof filename === "string" && filename === standards.resolved;
-    });
-  }
-
-  // Repository map (context.sh).
-  if ((env.REPO_MAP_CONTEXT ?? "true").toLowerCase() === "true") {
-    const bodyBudget = Number(env.REPO_MAP_MAX_BYTES || "12000") - trustFramingOverhead();
-    if (bodyBudget >= 23) {
-      try {
-        const map = generateRepoMap(workspace);
-        ws.write("repo-map.json", renderRepoMapJson(map));
-        ws.write("repo-map.md", renderRepoMapMarkdown(map, bodyBudget));
-      } catch (cause) {
-        errorLog(`Repository map generation failed; continuing without repository map context: ${cause instanceof Error ? cause.message : String(cause)}`);
-        ws.write("repo-map.json", "");
-        ws.write("repo-map.md", "");
-      }
-    } else {
-      log(`Skipping repository map: REPO_MAP_MAX_BYTES=${env.REPO_MAP_MAX_BYTES} cannot contain the trust framing plus the smallest safe body`);
-      ws.write("repo-map.json", "");
-      ws.write("repo-map.md", "");
-    }
-  } else {
-    ws.write("repo-map.json", "");
-    ws.write("repo-map.md", "");
-  }
-
-  // Related-code context (corpus.sh). Built before the requirement ledger:
-  // its anchors and related context are the #796 obligation inputs. It
-  // reads only the diff, the file list and the checkout.
-  const relatedInputs = await buildRelatedCodeSection(ws, env, workspace, rawDiffText);
-  checkpoint();
 
   // ── Re-review evidence reuse (#1516) ─────────────────────────────────
   // Advisory only: seed prior evidence candidates for paths proven
@@ -1061,13 +951,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // plans, so the reason reuse was refused is recorded), while the corpus
   // section is written only when there is something to say.
   if (priorHeadUsable && delta !== null) {
-    const evidencePlan = await computeReReviewEvidencePlan(
-      workspace,
-      delta,
-      relatedInputs === null
-        ? null
-        : { context: relatedInputs.related, anchorsTruncated: relatedInputs.anchors.truncated === true },
-    );
+    const evidencePlan = await computeReReviewEvidencePlan(workspace, delta);
     const evidenceSection = buildReReviewEvidenceMd(evidencePlan, { priorHeadSha: priorReviewedHead, headSha });
     if (evidenceSection !== "") {
       ws.write("re-review-evidence.md", evidenceSection);
@@ -1077,27 +961,8 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     if (evidenceJson !== "") ws.write("re-review-evidence.json", evidenceJson);
   }
 
-  const obligationsOn = (env.HARNESS_OBLIGATIONS ?? "false").toLowerCase() === "true";
-  const harnessObligations = relatedInputs === null || !obligationsOn ? [] : buildHarnessObligations(relatedInputs);
-
-  // #875: bounded equivalent-implementation-path detection, from the same
-  // anchors. Off by default; a lead-generation hint, not a ledger entry.
-  buildEquivalentPathsSection(ws, env, workspace, relatedInputs === null ? null : relatedInputs.anchors);
-
-  // #764: the optional syntax-aware context stage, from the same anchors.
-  // Off by default; it complements the lexical related-code context above
-  // (never replaces it) and emits evidence only — no findings, no severity,
-  // no obligations, no verdict.
-  await buildSyntaxContextSection(
-    ws,
-    env,
-    workspace,
-    relatedInputs === null ? null : relatedInputs.anchors,
-    context.headSha !== "" ? context.headSha : String(pr.headRefOid ?? ""),
-  );
-
-  // PR-metadata-derived context (context.sh): linked issues + Linear, the
-  // requirement ledger, review threads and human reviews. Built exactly once
+  // PR-metadata-derived context (context.sh): linked issues + Linear, review
+  // threads and human reviews. Built exactly once
   // per run — the post-CI rebuild (#812) was considered and deliberately not
   // restored: the review publishes only against the reviewed head, a head move
   // is superseded at the publish boundary, and a thread state that changes
@@ -1124,20 +989,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     });
     for (const [name, data] of linkedResult.artifacts) ws.write(name, data);
 
-    // Requirement ledger (context.sh): before the fragment gate that reads it.
-    const ledger = extractRequirementLedger({
-      prJson: prRecord,
-      linkedIssuesMarkdown: ws.readText("linked-issues.md"),
-      standardsText: standards.content === null ? null : Buffer.from(standards.content).toString("utf8"),
-      standardsRef: standards.resolved === null ? null : standards.resolved.split("/").pop() ?? standards.resolved,
-      harnessObligations,
-    });
-    const ledgerArtifact = ledgerToArtifact(ledger);
-    const ledgerJson = Buffer.from(`${pyJsonDumps(ledgerArtifact)}\n`, "utf8");
-    const ledgerMd = Buffer.from(renderRequirementLedgerMarkdown(ledgerArtifact), "utf8");
-    const ledgerPresence = requirementLedgerPresence(ledgerMd, ledgerJson, budgets.primary.maxCorpus);
-    for (const [name, data] of ledgerPresence.artifacts) ws.write(name, data);
-
     // Review threads + human reviews (context.sh).
     threadContext = await buildReviewThreadsSection(ws, adapter, env, passCutoff);
     await buildHumanReviewsSection(ws, adapter, String(prRecord.headRefOid ?? ""), env);
@@ -1146,14 +997,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const linked = await buildMetadataContext(pr, supersededCutoff);
   checkpoint();
 
-  // Manifest context (context.sh tail).
-  const manifest = buildManifestContext(rawFilesList, workspace);
-  for (const [name, data] of manifest.artifacts) ws.write(name, data);
   const npmInventory = await npmReviewInventory({ workspace, baseSha: pre.base_sha, headSha, files: rawFilesList.map(canonicalChangedFile), total: totalChangedFiles, diffScope: parseDependencyScope(diffText) });
-  if (npmInventory !== null && npmInventory.context !== "") {
-    const section = fenced("Exact npm snapshot inventory (untrusted repository data):", redactText(npmInventory.context));
-    ws.write("manifest-context.md", `${ws.readText("manifest-context.md") ?? ""}\n${section}\n`);
-  }
 
   // ── Terminal review loop ───────────────────────────────────────────────
   // The production semantic path: one review loop over the verified
@@ -1194,15 +1038,10 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ? (classificationArtifact.risk_flags as string[]).join(",")
     : "none";
   log(`PR classification complete: ${String(classificationArtifact.pr_kind ?? "unknown")} (risk_flags=${classificationFlags})`);
-  // #871: substantialCodeChange isn't part of the persisted classification
-  // artifact; it rides the stage env for any downstream consumer. The
-  // specialists gate that once read it has no producer on this path.
-  env.SUBSTANTIAL_CODE_CHANGE = classification.substantialCodeChange ? "true" : "false";
 
   // System prompt: the fragments the retained context stages can set (the
   // PR-thread fragment has no producer on this path and stays unset).
   promptState = applySystemPromptFragments(promptState, {
-    ...(env.RELATED_CODE_CONTEXT !== undefined ? { relatedCodeContext: env.RELATED_CODE_CONTEXT } : {}),
     ...(env.PR_THREAD_CONTEXT !== undefined ? { prThreadContext: env.PR_THREAD_CONTEXT } : {}),
     ...(env.REVIEW_VERBOSITY !== undefined ? { reviewVerbosity: env.REVIEW_VERBOSITY } : {}),
   }, ws);
@@ -2054,7 +1893,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     }),
     incompleteReason: "none",
     reviewRoute: "primary",
-    escalationReason: "",
     // Triage and reviewer routing have no producer on this path yet; ""
     // means "did not run", distinct from the fail-closed `unknown`.
     reviewTriageDecision: "",
@@ -2181,7 +2019,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
  * cancelled-before-dispatch / max queue wait, by priority class). Observability
  * only: never a verdict, route, or retry input. A run with no enabled governor
  * (the default posture) logs nothing and gains no field. */
-export function logInferenceGovernorTelemetry(
+function logInferenceGovernorTelemetry(
   dependencies: Pick<ReviewDependencies, "log" | "quiet">,
 ): void {
   const summary = drainSharedRunInferenceGovernor();
@@ -2208,7 +2046,6 @@ function admissionSkipResult(
     reviewResult: "",
     incompleteReason: "none",
     reviewRoute: "legacy",
-    escalationReason: "",
     reviewTriageDecision: "",
     reviewTriageReason: "",
     reviewTriageRouting: "",
@@ -2247,213 +2084,7 @@ function cachedProjectNumber(bytes: Uint8Array): number | null {
   return typeof number === "number" ? number : null;
 }
 
-/** #978: whether a deterministic, rule-based layer owns the final verdict.
- * A fail-closed enforcement layer, a required-check fail mode, incomplete
- * requirement-trace coverage, or any verdict policy/enforcement escalation
- * (`verdict_source !== "model"`) outranks the degraded gate exemption — an
- * operator who enabled one of those meant it. `requirement_trace_incomplete`
- * is authoritative for both `unmet` and `unverifiable` rows (#1095: the trace
- * no longer synthesizes findings, so incompleteness is the pass's own
- * signal). A model-originated `request_changes` keeps
- * `verdict_source === "model"` and stays eligible. */
-export function computeDeterministicBlock(input: {
-  enforcementInputs: EnforcementInputs;
-  completeness: { status: string; mode: string } | null;
-  requirementTraceIncomplete: boolean;
-  finalVerdict: string;
-  verdictSource: string;
-}): boolean {
-  return failClosedEnforcementFired(input.enforcementInputs)
-    || (input.completeness !== null && input.completeness.status === "incomplete" && input.completeness.mode === "fail")
-    || input.requirementTraceIncomplete
-    // verdict_source records whether policy/enforcement forced the final
-    // verdict; a model-originated request_changes remains eligible for #978.
-    || (input.finalVerdict === "request_changes" && input.verdictSource !== "model");
-}
 
-/** #978: whether a final request_changes may bypass fail-on-request-changes.
- * Only a block the degraded MODEL produced is eligible: a deterministic
- * fail-closed layer outranks the exemption, and the no-evidence case is
- * deliberately fallback-only (#978 asked for the fallback with no gathered
- * evidence, not a primary corpus review after zero tool calls). */
-export function resolveDegradedGateBypass(input: {
-  notice: boolean;
-  fromFallback: boolean;
-  noEvidenceGathered: boolean;
-  deterministicBlock: boolean;
-}): boolean {
-  return input.notice || (input.fromFallback && input.noEvidenceGathered && !input.deterministicBlock);
-}
-
-/** #873: exported so the standalone `publish` CLI entrypoint (a separate
- * process from `run`, reading the run's persisted artifacts rather than
- * holding the harness in memory) can derive the same coverage-gap record
- * from the tool-harness artifact on disk. */
-/** #899: a loop that ran but left an unreadable harness artifact has unknown
- * coverage, which must never publish as complete. */
-export function resolvePartialCoverage(
-  harness: Record<string, unknown> | null,
-  loopRan: boolean,
-  harnessWritten: boolean,
-): PartialCoverage | undefined {
-  const recorded = partialCoverageOf(harness);
-  if (recorded !== undefined || !loopRan || harness !== null || !harnessWritten) return recorded;
-  return { stop_reason: STOP_HARNESS_UNREADABLE, changed_files_total: 0, unread_files: [], leads_total: 0, unresolved_leads: [] };
-}
-
-export function partialCoverageOf(harness: Record<string, unknown> | null): PartialCoverage | undefined {
-  const value = harness?.partial_coverage;
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    && typeof (value as { stop_reason?: unknown }).stop_reason === "string"
-    ? value as PartialCoverage
-    : undefined;
-}
-
-/**
- * #847: the tool loop's #810/#702 budget-resolution telemetry
- * (`tool_request_budget` / `tool_budget_source` / `executed_request_count`),
- * lifted for the run marker. Every field is independently optional: a loop
- * that aborted before the budget was resolved (or never ran) contributes
- * nothing, and the marker then omits `tool_budget`/`tool_budget_source`/
- * `tool_calls` exactly as it did before #847.
- *
- * #1597: `calls` is the loop's EXECUTED count — every call the loop
- * attempted on the executor, executor status irrelevant (the population of
- * the outcome log line and the `tool_calls` trace), so a budget stop reads
- * `tool_calls == tool_budget` instead of the old successful-only number.
- * The distinct machine counts ride alongside whenever the artifact carries
- * them: `issued` (everything the model asked for), `successful` (the ok
- * subset), `refused` and `deduplicated` (the non-executed dispositions),
- * under the invariant `issued = executed + refused + deduplicated` and
- * `successful <= executed`. An artifact written before #1597 keeps its
- * old bytes: the new fields are simply absent and the new marker keys are
- * omitted, never synthesized.
- */
-export function toolBudgetTelemetryOf(harness: Record<string, unknown> | null): {
-  budget?: number;
-  source?: string;
-  calls?: number;
-  issued?: number;
-  successful?: number;
-  refused?: number;
-  deduplicated?: number;
-  rounds?: number;
-  maxRounds?: number;
-  contextBudget?: number;
-  contextPeak?: number;
-  stopReason?: string;
-} {
-  if (harness === null) return {};
-  const out: {
-    budget?: number;
-    source?: string;
-    calls?: number;
-    issued?: number;
-    successful?: number;
-    refused?: number;
-    deduplicated?: number;
-    rounds?: number;
-    maxRounds?: number;
-    contextBudget?: number;
-    contextPeak?: number;
-    stopReason?: string;
-  } = {};
-  if (typeof harness.tool_request_budget === "number") out.budget = harness.tool_request_budget;
-  if (typeof harness.tool_budget_source === "string" && harness.tool_budget_source !== "") {
-    out.source = harness.tool_budget_source;
-  }
-  // #847 measurement follow-up: the loop's own stop reason (written by
-  // runToolHarness on every path that ran the loop). A pre-loop abort has no
-  // top-level stop_reason; its `harness-abort` lives only in the #702
-  // telemetry object (buildToolLoopTelemetry's `phase: "pre-loop"` shape),
-  // so fall back to it there — the loop-shape nested value is the same
-  // constant, never new information. Recorded regardless of coverage so a
-  // budget stop that left nothing unread is still measurable from published
-  // markers.
-  if (typeof harness.stop_reason === "string" && harness.stop_reason !== "") {
-    out.stopReason = harness.stop_reason;
-  } else if (
-    harness.tool_loop_telemetry !== null
-    && typeof harness.tool_loop_telemetry === "object"
-    && typeof (harness.tool_loop_telemetry as Record<string, unknown>).stop_reason === "string"
-    && (harness.tool_loop_telemetry as Record<string, unknown>).stop_reason !== ""
-  ) {
-    out.stopReason = (harness.tool_loop_telemetry as Record<string, unknown>).stop_reason as string;
-  }
-  if (typeof harness.executed_request_count === "number") out.calls = harness.executed_request_count;
-  // #1597: the remaining partitions, lifted independently — an artifact
-  // missing any of them omits that marker key rather than synthesizing a
-  // count (no derivation from message counts or model text).
-  if (typeof harness.planned_request_count === "number") out.issued = harness.planned_request_count;
-  if (typeof harness.successful_request_count === "number") out.successful = harness.successful_request_count;
-  if (typeof harness.refused_request_count === "number") out.refused = harness.refused_request_count;
-  if (typeof harness.deduplicated_request_count === "number") out.deduplicated = harness.deduplicated_request_count;
-  // #895: the rounds actually used and the resolved round cap the loop ran
-  // against, lifted from the #702 telemetry object (`usage.rounds_used` /
-  // `budget.max_rounds`) so the marker can show whether the round cap (not
-  // just the call budget) is what stopped the loop.
-  const telemetry = harness.tool_loop_telemetry;
-  if (telemetry !== null && typeof telemetry === "object") {
-    const usage = (telemetry as Record<string, unknown>).usage;
-    if (usage !== null && typeof usage === "object" && typeof (usage as Record<string, unknown>).rounds_used === "number") {
-      out.rounds = (usage as Record<string, unknown>).rounds_used as number;
-    }
-    const budget = (telemetry as Record<string, unknown>).budget;
-    if (budget !== null && typeof budget === "object" && typeof (budget as Record<string, unknown>).max_rounds === "number") {
-      out.maxRounds = (budget as Record<string, unknown>).max_rounds as number;
-    }
-    // #922: the conversation budget the loop compacted against and its peak.
-    if (budget !== null && typeof budget === "object" && typeof (budget as Record<string, unknown>).max_conversation_tokens === "number") {
-      out.contextBudget = (budget as Record<string, unknown>).max_conversation_tokens as number;
-    }
-    if (usage !== null && typeof usage === "object" && typeof (usage as Record<string, unknown>).peak_conversation_tokens === "number") {
-      out.contextPeak = (usage as Record<string, unknown>).peak_conversation_tokens as number;
-    }
-  }
-  return out;
-}
-
-/** #935: what the change touches, from the FULL raw diff (the budgeted
- * `pr.diff.truncated` may drop the very hunk that touches a requirement's
- * subject). Undefined when the raw diff is unavailable, so the trace keeps
- * every requirement in scope instead of treating missing evidence as an
- * empty change. */
-export function traceChangedText(ws: Pick<RunWorkspace, "readText" | "read">): string | undefined {
-  const diff = ws.readText("pr.diff");
-  if (diff === null || diff === undefined || diff === "") return undefined;
-  return changedSubjectText(diff, changedFilePaths(safeJsonArray(ws.read("pr-files.json"))));
-}
-
-/** #958: the changed file paths (current and previous names), lowercased, for
- * owner-glob matching. Undefined when the raw diff is unavailable, mirroring
- * `traceChangedText`'s fail-closed rule (missing evidence keeps every
- * requirement in scope rather than treating it as an empty change). */
-export function traceChangedFilePaths(ws: Pick<RunWorkspace, "readText" | "read">): string[] | undefined {
-  const diff = ws.readText("pr.diff");
-  if (diff === null || diff === undefined || diff === "") return undefined;
-  return changedFilePaths(safeJsonArray(ws.read("pr-files.json"))).map((path) => path.toLowerCase());
-}
-
-/** Changed file paths (current and previous names) from `pr-files.json`. */
-function changedFilePaths(files: unknown[] | null): string[] {
-  const out: string[] = [];
-  for (const file of files ?? []) {
-    if (!file || typeof file !== "object") continue;
-    for (const key of ["filename", "previous_filename"]) {
-      const value = (file as Record<string, unknown>)[key];
-      if (typeof value === "string" && value !== "") out.push(value);
-    }
-  }
-  return out;
-}
-
-/** #885: standards must be read from the trusted base ref, never the PR
- * head — a PR must not be able to rewrite the rules its own review enforces
- * by editing AGENTS.md (or adding a higher-priority candidate) on its own
- * branch. Mirrors `resolveRepositoryConfig`'s degrade path exactly: with no
- * base ref, or when the base-ref read fails for an infrastructure reason
- * (git missing, timeout), the result is no standards plus a warning — never
- * a fallback to the checked-out working tree. */
 /** #904: `SYSTEM_PROMPT_FILE` is a repository path, read from the trusted base
  * ref like the standards file (#885) so a PR can't rewrite the prompt that
  * reviews it. An absolute operator path is read from disk; with no base ref
@@ -2482,27 +2113,7 @@ function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspac
   };
 }
 
-function resolveStandards(
-  env: StageEnv,
-  workspace: string,
-  baseRef: string,
-  errorLog: (line: string) => void,
-): { resolved: string | null; content: Uint8Array | null; changedInPr: boolean } {
-  try {
-    const { resolved, content } = readStandardsFileAtRef({
-      standardsFile: env.STANDARDS_FILE ?? "",
-      candidates: env.STANDARDS_FILE_CANDIDATES || DEFAULT_STANDARDS_FILE_CANDIDATES,
-      ref: baseRef,
-      workspace,
-    });
-    return { resolved, content, changedInPr: false };
-  } catch (error) {
-    errorLog(`standards file could not be read from the base ref: ${error instanceof StandardsFileRefError ? error.message : "unknown error"}; ignoring it.`);
-    return { resolved: null, content: null, changedInPr: false };
-  }
-}
-
-export function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", env: StageEnv): TierProfile {
+function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", env: StageEnv): TierProfile {
   const resolved = tier === "fallback" ? profiles.fallback : profiles.primary;
   // #1251: the raw-env default is the contract's, not a second literal —
   // non-finite or non-positive values fall back to it, same coercion the
@@ -2615,15 +2226,3 @@ function noticeResult(
 
 // ---------------------------------------------------------------------------
 
-/** #1750 (operator correction): engine-side derivation of the PR's own
- * CONTRACT issue references consumed by the umbrella-parent scope-out veto.
- * A thin delegation to the recognized-relationship grammar linked-issue
- * intake itself uses (`prContractIssueRefIdentities`): closing keywords,
- * `Implements`/`Part of`/`Addresses` and the title `(#N)` convention count;
- * plain `Refs`/`Ref` context links, incidental bare `#N` prose mentions and
- * forge issue URLs do NOT — discussing or merely referencing a child is not
- * implementing it. Exported so the wiring is pinned by tests: reverting the
- * call site to a different grammar fails them. */
-export function tracePrIssueRefs(title: string, body: string, repo: string): string[] {
-  return prContractIssueRefIdentities(title, body, repo);
-}
