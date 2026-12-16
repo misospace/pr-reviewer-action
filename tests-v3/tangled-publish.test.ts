@@ -12,6 +12,7 @@ import type { ManagedInlineCommentRef, NativeReviewRequest, PublishReviewRef, Th
 import { publishReview, type PublishInput } from "../src/publish/publish.js";
 import { REVIEW_HANDOFF_ANCHOR } from "../src/publish/handoff.js";
 import { longestBacktickRun } from "../src/context/fence.js";
+import { computeFinalDisposition } from "../src/disposition/final.js";
 
 /**
  * Tangled publish adapter (#588), exercised through a hand-rolled AT-Proto
@@ -857,7 +858,7 @@ function makePublishApi(
 }
 
 function publishInput(over: Partial<PublishInput> = {}): PublishInput {
-  return {
+  const input: PublishInput = {
     mode: "review_verdict",
     reviewMarkdown: "The change looks reasonable overall.",
     verdict: "request_changes",
@@ -885,6 +886,29 @@ function publishInput(over: Partial<PublishInput> = {}): PublishInput {
     },
     forgejoPositions: false,
     ...over,
+  };
+  // #1656: native verdict modes require a recorded disposition. Record the
+  // one the engine records for this verdict: `review_verdict` is the only
+  // verdict-bearing mode, a clean approve on it certifies, an open blocker
+  // proves request_changes.
+  const verdict = input.verdict === "approve" ? "approve" : "request_changes";
+  const certificationMode = input.mode === "review_verdict";
+  return {
+    ...input,
+    finalDisposition: input.finalDisposition ?? computeFinalDisposition({
+      reviewProduced: true,
+      validVerdict: true,
+      verdict,
+      degraded: false,
+      exactHead: true,
+      publicationHeadBound: certificationMode,
+      blockingFindingOpen: verdict === "request_changes",
+      evidenceProviderBlocker: false,
+      provenUnmetRequirement: false,
+      verdictBearing: certificationMode,
+      approvalScopeAllowed: true,
+      evidence: [],
+    }),
   };
 }
 
@@ -931,8 +955,8 @@ test("#588: review_verdict publishes the managed record, never a native review",
   assert.ok(body.includes(MARKER), "the managed record carries the comment marker");
   assert.ok(body.includes("<!-- ai-pr-reviewer:"), "the managed record carries the metadata marker");
   assert.ok(body.includes("Automated recommendation: REQUEST CHANGES"), "the verdict is stated in the body");
-  assert.ok(body.includes("advisory only:"), "the degradation is stated explicitly");
-  assert.ok(body.includes("no native approval, blocking request, or inline comment was submitted"), "the body states what was NOT submitted");
+  assert.ok(body.includes("Native reviews are unavailable on this platform"), "the degradation is stated explicitly");
+  assert.ok(body.includes("no native review was submitted"), "the body states the record is not a native submission");
 });
 
 test("#588: review_verdict with an approve publishes the managed record as an advisory approval", async () => {
@@ -948,8 +972,8 @@ test("#588: review_verdict with an approve publishes the managed record as an ad
 
   const body = createdBody(calls);
   assert.ok(body.includes("Automated recommendation: APPROVE"), "the verdict is stated in the body");
-  assert.ok(body.includes("advisory only:"), "the degradation is stated explicitly");
-  assert.ok(body.includes("managed top-level review record"), "the body states the managed-record publication");
+  assert.ok(body.includes("Native reviews are unavailable on this platform"), "the degradation is stated explicitly");
+  assert.ok(body.includes("managed review record"), "the body states the managed-record publication");
 });
 
 test("#588: review_comment publishes the findings in the body, never as native comments", async () => {
@@ -1099,7 +1123,7 @@ test("#588: review_blockers publishes the managed record, never a native review"
 
   const body = createdBody(calls);
   assert.ok(body.includes("Automated recommendation: REQUEST CHANGES"), "the recommendation is published as advisory text");
-  assert.ok(body.includes("no native approval, blocking request, or inline comment was submitted"), "the body states what was NOT submitted");
+  assert.ok(body.includes("no native review was submitted"), "the body states the record is not a native submission");
   assert.ok(!result.messages.some((m) => m.includes("Submitted native review")), "no native submission message");
 });
 
