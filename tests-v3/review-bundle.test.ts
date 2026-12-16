@@ -15,7 +15,8 @@
  * reads the `review-bundle` step output back through `parseReviewBundle`. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -29,8 +30,45 @@ import {
 import { findingIdentity } from "../src/outcomes/identity.js";
 import { MAX_ID_LIST_CHARS, MAX_ID_LIST_ENTRIES } from "../src/context/id-lists.js";
 import { actionMain, reviewBundleState } from "../src/run/action.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import { buildReviewHandoff, parseReviewHandoff, REVIEW_HANDOFF_ANCHOR } from "../src/publish/handoff.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
+
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...gitEnv(), ...FIXTURE_IDENTITY },
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as string;
+}
+
+/** The integration half's workspace: a REAL git repository whose base
+ * commit holds `README.md` ("hello\n") and whose head commit appends
+ * "world", so the snapshot's verified range and the cited lines agree.
+ * The tmpdir is realpath'd: macOS tmpdir() sits under the /var symlink
+ * and the snapshot's fail-closed chain check refuses symlinked path
+ * components. */
+function reviewFixture(): { root: string; baseSha: string; headSha: string; cleanup: () => void } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "review-bundle-fixture-")));
+  gitIn(root, ["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(root, "README.md"), "hello\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(root, "README.md"), "hello\nworld\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "head"]);
+  const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  return { root, baseSha, headSha, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
 
 function baseHandoffInput(overrides: Partial<Parameters<typeof buildReviewHandoff>[0]> = {}): Parameters<typeof buildReviewHandoff>[0] {
   return {
@@ -492,12 +530,14 @@ test("#1542: the builder's own document always satisfies the counter cross-check
 
 // ── Integration: the real action entry emits exactly one bundle per run ──
 
+/** The v4 terminal verdict contract: decision/summary/findings/unknowns/
+ * priorFindingChecks. `extra` carries fields OUTSIDE the contract — the
+ * parser ignores them, which is exactly what the forgery test exercises. */
 function verdictBody(findings: unknown[], extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings, requirement_coverage: null, required_check_dispositions: [],
+      decision: "approve", summary: "Reviewed the change.", findings, unknowns: [], priorFindingChecks: [],
       ...extra,
     }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
@@ -513,14 +553,20 @@ function readOutputs(file: string): Record<string, string> {
   return outputs;
 }
 
-async function startGithubMock(): Promise<{
+async function startGithubMock(overrides?: {
+  /** The fixture repository's real head/base commits: the snapshot
+   * authority gate re-verifies both against the workspace object
+   * database, so a synthetic SHA refuses before any model call. */
+  headSha?: string;
+  baseSha?: string;
+}): Promise<{
   url: string;
   requests: CapturedRequest[];
   commentPosts: string[];
   flipHead: (sha: string) => void;
   close: () => Promise<void>;
 }> {
-  let headSha = "a".repeat(40);
+  let headSha = overrides?.headSha ?? "a".repeat(40);
   const commentPosts: string[] = [];
   const server = await startMockServer((req, body, res) => {
     const url = req.url ?? "";
@@ -552,7 +598,7 @@ async function startGithubMock(): Promise<{
       res.end(JSON.stringify({
         number: 7, state: "open", draft: false, title: "Update README", body: "",
         head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
-        base: { sha: "b".repeat(40), ref: "main", repo: { full_name: "o/r" } },
+        base: { sha: overrides?.baseSha ?? "b".repeat(40), ref: "main", repo: { full_name: "o/r" } },
         user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 0,
         html_url: "https://github.com/o/r/pull/7",
       }));
@@ -634,19 +680,19 @@ function runDirBundle(runnerTemp: string): string {
 }
 
 test("#1425: a published review run emits a complete bundle with anchors and redacted findings", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "review-bundle-pub-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "review-bundle-pub-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody([{
-      severity: "MINOR", category: "security", file: "README.md", line: 2,
-      message: `Leaked key ghp_${"A".repeat(36)} in the diff","extra":1`,
+      citation: "README.md:2", severity: "minor",
+      explanation: `Leaked key ghp_${"A".repeat(36)} in the diff","extra":1`,
     }]));
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0);
@@ -656,8 +702,8 @@ test("#1425: a published review run emits a complete bundle with anchors and red
     assert.equal(bundle!.state, "complete");
     assert.equal(bundle!.repository, "o/r");
     assert.equal(bundle!.pr_number, 7);
-    assert.equal(bundle!.head_sha, "a".repeat(40));
-    assert.equal(bundle!.base_sha, "b".repeat(40));
+    assert.equal(bundle!.head_sha, fixture.headSha);
+    assert.equal(bundle!.base_sha, fixture.baseSha);
     assert.equal((bundle!.disposition as Record<string, unknown>).verdict, "approve");
     assert.equal(bundle!.publication?.status, "published");
     assert.equal(bundle!.findings?.length, 1);
@@ -684,15 +730,15 @@ test("#1425: a published review run emits a complete bundle with anchors and red
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1425: a superseded publication produces the superseded state pinned to the reviewed head", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "review-bundle-sup-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "review-bundle-sup-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   const model = await startMockServer((_req, _body, res) => {
@@ -700,7 +746,7 @@ test("#1425: a superseded publication produces the superseded state pinned to th
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody([]));
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0);
@@ -710,13 +756,13 @@ test("#1425: a superseded publication produces the superseded state pinned to th
     assert.equal(bundle!.publication?.status, "superseded");
     // Exact-head freshness: the bundle names the head that WAS reviewed,
     // never the newer head that superseded it.
-    assert.equal(bundle!.head_sha, "a".repeat(40));
+    assert.equal(bundle!.head_sha, fixture.headSha);
     assert.equal(bundle!.findings?.length, 0);
     assert.equal(bundle!.findings_truncated, false);
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
@@ -781,16 +827,18 @@ test("#1425: the plain-issue no-op emits a skipped bundle through the same contr
 });
 
 test("#1425: a request_changes run blocked by the gate still carries its complete bundle first", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "review-bundle-gate-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "review-bundle-gate-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody([{ severity: "blocker", category: "security", file: "README.md", line: 2, message: "Do not merge this" }]));
+    // The grounded blocker outranks the approve label at the decision
+    // boundary: the run settles request_changes and the gate fails it.
+    res.end(verdictBody([{ citation: "README.md:2", severity: "blocker", explanation: "Do not merge this" }]));
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url });
   env["INPUT_FAIL-ON-REQUEST-CHANGES"] = "true";
   // Swallow the gate's workflow-command annotations (the gate's own
   // behavior is covered in action.test.ts; here we only need its exit).
@@ -808,22 +856,24 @@ test("#1425: a request_changes run blocked by the gate still carries its complet
     process.stdout.write = originalWrite;
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1425: the model cannot forge the partial state; the deterministic rails own it", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "review-bundle-partial-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "review-bundle-partial-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
+    // The self-declared gap field rides OUTSIDE the terminal contract; the
+    // parser ignores it, exactly as the forgery test demands.
     res.end(verdictBody([], { requirement_trace_incomplete: true }));
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0);
@@ -837,7 +887,7 @@ test("#1425: the model cannot forge the partial state; the deterministic rails o
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });

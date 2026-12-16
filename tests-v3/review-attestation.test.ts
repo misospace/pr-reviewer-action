@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -31,9 +31,46 @@ import {
 } from "../src/publish/attestation.js";
 import { buildReviewBundle, parseReviewBundle, type ReviewBundleInput } from "../src/publish/bundle.js";
 import { actionMain } from "../src/run/action.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
 
 const HEAD = "a".repeat(40);
+
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...gitEnv(), ...FIXTURE_IDENTITY },
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as string;
+}
+
+/** The integration half's workspace: a REAL git repository whose base
+ * commit holds `README.md` ("hello\n") and whose head commit appends
+ * "world", so the snapshot's verified range, the served diff and the
+ * cited line all agree. The tmpdir is realpath'd: macOS tmpdir() sits
+ * under the /var symlink and the snapshot's fail-closed chain check
+ * refuses symlinked path components. */
+function reviewFixture(): { root: string; baseSha: string; headSha: string; cleanup: () => void } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "attestation-fixture-")));
+  gitIn(root, ["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(root, "README.md"), "hello\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(root, "README.md"), "hello\nworld\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "head"]);
+  const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  return { root, baseSha, headSha, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
 
 function attest(signals: ReviewAttestationSignals) {
   return computeReviewAttestation(signals);
@@ -469,12 +506,13 @@ function attestationOf(outputs: Record<string, string>) {
   return parseReviewAttestation(JSON.parse(outputs["review-attestation"] ?? "null"));
 }
 
-function verdictBody(findings: unknown[] = [], verdict = "approve"): string {
+/** The v4 terminal verdict contract: decision/summary/findings/unknowns/
+ * priorFindingChecks, grounded against the pinned head's committed blobs. */
+function verdictBody(findings: unknown[] = [], decision = "approve"): string {
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict, review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings, requirement_coverage: null, required_check_dispositions: [],
+      decision, summary: "Reviewed the change.", findings, unknowns: [], priorFindingChecks: [],
     }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
   });
@@ -482,10 +520,11 @@ function verdictBody(findings: unknown[] = [], verdict = "approve"): string {
 
 async function startGithubMock(overrides?: {
   failReviews?: boolean;
-  /** Rejects only the COMMIT-BOUND submission (a body containing
-   * `commit_id`), so the publish path lands on the body-only plain-review
-   * fallback (#1249) — the submission that certifies no head. */
-  commitBoundReviewsFail?: boolean;
+  /** The fixture repository's real head/base commits: the snapshot
+   * authority gate re-verifies both against the workspace object
+   * database, so a synthetic SHA refuses before any model call. */
+  headSha?: string;
+  baseSha?: string;
 }): Promise<{
   url: string;
   requests: CapturedRequest[];
@@ -499,7 +538,7 @@ async function startGithubMock(overrides?: {
   close: () => Promise<void>;
 }> {
   const reviewEvents: string[] = [];
-  let headSha = HEAD;
+  let headSha = overrides?.headSha ?? HEAD;
   let headBroken = false;
   const server = await startMockServer((req, body, res) => {
     const url = req.url ?? "";
@@ -509,11 +548,6 @@ async function startGithubMock(overrides?: {
         if (overrides?.failReviews === true) {
           res.statusCode = 500;
           res.end(JSON.stringify({ message: "review submission rejected" }));
-          return;
-        }
-        if (overrides?.commitBoundReviewsFail === true && body.includes("commit_id")) {
-          res.statusCode = 500;
-          res.end(JSON.stringify({ message: "commit-bound review rejected" }));
           return;
         }
         try {
@@ -557,7 +591,7 @@ async function startGithubMock(overrides?: {
         head: headBroken
           ? { ref: "feature", repo: { full_name: "o/r" } }
           : { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
-        base: { sha: "b".repeat(40), ref: "main", repo: { full_name: "o/r" } },
+        base: { sha: overrides?.baseSha ?? "b".repeat(40), ref: "main", repo: { full_name: "o/r" } },
         user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 0,
         html_url: "https://github.com/o/r/pull/7",
       }));
@@ -645,16 +679,16 @@ function writeCommentEvent(eventPath: string, body: string, withPrLink: boolean)
 }
 
 test("#1576: a native APPROVE publication attests approved, and both surfaces agree", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-approve-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-approve-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody());
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0);
@@ -662,58 +696,58 @@ test("#1576: a native APPROVE publication attests approved, and both surfaces ag
     const outputs = readOutputs(env.GITHUB_OUTPUT!);
     assert.equal(outputs["publish-status"], "published");
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "approved", reason_code: "native_approval_submitted", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "approved", reason_code: "native_approval_submitted", head_sha: fixture.headSha });
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.ok(bundle !== null);
     assert.deepEqual(bundle!.attestation, a, "the bundle and the step output carry one attestation");
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1576: an advisory review_comment publication of the same approve verdict never attests approved", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-advisory-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-advisory-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody());
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_comment" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_comment" });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0, "the advisory publication still exits green");
     const outputs = readOutputs(env.GITHUB_OUTPUT!);
     assert.equal(outputs["verdict"], "approve", "the verdict output is still the review conclusion");
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "incomplete", reason_code: "advisory_only", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "incomplete", reason_code: "advisory_only", head_sha: fixture.headSha });
     assert.notEqual(a!.conclusion, "approved");
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.deepEqual(bundle!.attestation, a);
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1576: a rejected native APPROVE submission attests unavailable and the run fails", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-approvefail-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-approvefail-temp-"));
-  const github = await startGithubMock({ failReviews: true });
+  const github = await startGithubMock({ failReviews: true, headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody());
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
   const originalWrite = process.stdout.write.bind(process.stdout);
   process.stdout.write = (() => true) as typeof process.stdout.write;
   try {
@@ -722,22 +756,22 @@ test("#1576: a rejected native APPROVE submission attests unavailable and the ru
     const outputs = readOutputs(env.GITHUB_OUTPUT!);
     assert.equal(outputs["publish-status"], "failed");
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "native_approval_failed", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "native_approval_failed", head_sha: fixture.headSha });
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.deepEqual(bundle!.attestation, a);
   } finally {
     process.stdout.write = originalWrite;
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1576: a newer push at the publication boundary attests incomplete/superseded_head", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-supersede-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-supersede-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   // The head flips as soon as the model answers: the publication boundary
@@ -751,7 +785,7 @@ test("#1576: a newer push at the publication boundary attests incomplete/superse
       github.flipHead("c".repeat(40));
     }
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0, "a superseded publication still exits 0 (#1257)");
@@ -759,15 +793,15 @@ test("#1576: a newer push at the publication boundary attests incomplete/superse
     const outputs = readOutputs(env.GITHUB_OUTPUT!);
     assert.equal(outputs["publish-status"], "superseded");
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "incomplete", reason_code: "superseded_head", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "incomplete", reason_code: "superseded_head", head_sha: fixture.headSha });
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.equal(bundle!.state, "superseded");
-    assert.equal(bundle!.head_sha, HEAD, "the bundle pins the exact head that was reviewed");
+    assert.equal(bundle!.head_sha, fixture.headSha, "the bundle pins the exact head that was reviewed");
     assert.deepEqual(bundle!.attestation, a);
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
@@ -778,9 +812,9 @@ test("#1576: a request_changes block whose publication failed with no native rec
   // submission is attempted and the seam records NO native event at all. A
   // request_changes verdict must not attest a landed/trustworthy block it
   // cannot prove — the run reads `unavailable`/`publication_failed`.
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-noblock-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-noblock-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   const model = await startMockServer((_req, _body, res) => {
@@ -790,14 +824,14 @@ test("#1576: a request_changes block whose publication failed with no native rec
     // native REQUEST_CHANGES review — but the head break below stops the
     // seam before that submission is attempted.
     res.end(verdictBody([
-      { severity: "major", category: "bug", file: "README.md", line: 1, message: "a real defect" },
+      { citation: "README.md:1", severity: "major", explanation: "a real defect" },
     ], "request_changes"));
     // The head becomes unprovable once the review is done, so only the
     // publish boundary's re-check sees it (same shape as the superseded
     // test's head flip).
     github.breakHead();
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 1, "the failed publication still fails the run");
@@ -806,22 +840,22 @@ test("#1576: a request_changes block whose publication failed with no native rec
     assert.equal(outputs["publish-status"], "failed", "the publication failed");
     assert.deepEqual(github.reviewEvents, [], "no native review was submitted");
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "publication_failed", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "publication_failed", head_sha: fixture.headSha });
     assert.notEqual(a!.conclusion, "blocked", "a failed publication must never attest a landed block");
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.deepEqual(bundle!.attestation, a);
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
 test("#1576: every model route 429 attests unavailable on the notice path", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-outage-workspace-"));
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-outage-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
   // Every model route returns HTTP 429 — the provider is exhausted, so the
@@ -833,7 +867,7 @@ test("#1576: every model route 429 attests unavailable on the notice path", asyn
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ error: { message: "Token Plan rate limit exhausted" } }));
   });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
+  const env = actionEnv({ eventPath, runnerTemp, workspace: fixture.root, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
   try {
     const exitCode = await actionMain(env);
     assert.equal(exitCode, 0, "the notice path still exits 0 (on-model-failure default)");
@@ -847,58 +881,37 @@ test("#1576: every model route 429 attests unavailable on the notice path", asyn
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });
 
-function gitInit(dir: string): void {
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-  execFileSync("git", ["add", "-A"], { cwd: dir });
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], { cwd: dir });
-}
-
-test("#1576: the #1565 shape - primary 429 after a zero-evidence loop, fallback advisory approve - never attests approved", async () => {
+test("#1576: the #1565 shape - primary exhausted and the fallback recovery exhausted too - never attests approved", async () => {
   // The #1565 scenario end to end: the primary lane is quota-exhausted
-  // before any investigation reply (the native loop records
-  // `native_loop_degraded` = request-error, zero evidence gathered), the
-  // failover investigation on the fallback lane fails the same way, and then
-  // the FALLBACK supplies the authoritative `approve` verdict from the
-  // corpus. The degraded gate bypass marks the run zero-evidence, the
-  // publish boundary withholds the native approval, and the attestation
-  // reads the capability failure — never `approved`, even though the run
-  // exits 0 green.
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-1565-workspace-"));
+  // before any investigation reply, and the failover investigation on the
+  // fallback lane fails the same way. The v4 engine settles the run on the
+  // model-unavailable notice (the `on-model-failure` contract default): a
+  // synthetic request_changes notice, zero evidence, engine marker
+  // "(model unavailable)". The publish boundary withholds the trusted block
+  // (the ungrounded notice rides a COMMENT abstention), and the attestation
+  // reads the capability failure — `model_unavailable`, which the signal
+  // table ranks ahead of any degraded signal — never `approved`, even though
+  // the run exits 0 green.
+  const fixture = reviewFixture();
   const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-1565-temp-"));
-  const github = await startGithubMock();
+  const github = await startGithubMock({ headSha: fixture.headSha, baseSha: fixture.baseSha });
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review", true);
-  writeFileSync(join(workspace, "README.md"), "hello\nworld\n");
-  gitInit(workspace);
-  // One model server hosts both tiers, routed by the request's `model`:
-  // the primary ("m") is quota-exhausted on EVERY request (the native-loop
-  // turn and the corpus verdict call alike), and the fallback ("fb") fails
-  // its own investigation turn too — the #1565 withholding requires a run
-  // that gathered no evidence on ANY lane. (#1837: a model that merely
-  // replies without tool calls is a deliberate corpus-direct completion,
-  // not a degradation, so the zero-evidence signal cannot rest on it.)
-  const model = await startMockServer((_req, body, res) => {
-    const request = JSON.parse(String(body)) as { model?: string; tools?: unknown[] };
-    res.setHeader("Content-Type", "application/json");
-    if (request.model === "fb") {
-      if (Array.isArray(request.tools) && request.tools.length > 0) {
-        res.statusCode = 429;
-        res.end(JSON.stringify({ error: { message: "Token Plan rate limit exhausted" } }));
-        return;
-      }
-      res.end(verdictBody());
-      return;
-    }
+  // One model server hosts both tiers: the primary AND the fallback are
+  // both quota-exhausted on every request — the #1565 shape is a run that
+  // gathered no evidence on ANY lane, so no fallback verdict ever settles.
+  const model = await startMockServer((_req, _body, res) => {
     res.statusCode = 429;
+    res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ error: { message: "Token Plan rate limit exhausted" } }));
   });
   const env = actionEnv({
-    eventPath, runnerTemp, workspace,
+    eventPath, runnerTemp, workspace: fixture.root,
     githubUrl: github.url, modelUrl: model.url,
     publishMode: "review_verdict", toolMode: "native_loop", fallback: true,
   });
@@ -909,46 +922,13 @@ test("#1576: the #1565 shape - primary 429 after a zero-evidence loop, fallback 
       `the withheld approval must not submit a native APPROVE: ${github.reviewEvents.join(",")}`);
     const outputs = readOutputs(env.GITHUB_OUTPUT!);
     const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "degraded_no_evidence", head_sha: HEAD });
+    assert.deepEqual(a, { conclusion: "unavailable", reason_code: "model_unavailable", head_sha: fixture.headSha });
     const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
     assert.deepEqual(bundle!.attestation, a);
   } finally {
     await model.close();
     await github.close();
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(runnerTemp, { recursive: true, force: true });
-  }
-});
-
-test("#1576: an APPROVE landed through the body-only fallback is unbound - incomplete, never approved", async () => {
-  // The publish path retries an rejected commit-bound submission as a
-  // body-only review WITHOUT `commit_id` (#1249). Such an APPROVE binds no
-  // head, so even a green publication with the exact reviewed head must
-  // attest `incomplete`/`native_approval_unbound` (#1580 review fix).
-  const workspace = mkdtempSync(join(tmpdir(), "attestation-unbound-workspace-"));
-  const runnerTemp = mkdtempSync(join(tmpdir(), "attestation-unbound-temp-"));
-  const github = await startGithubMock({ commitBoundReviewsFail: true });
-  const eventPath = join(runnerTemp, "event.json");
-  writeCommentEvent(eventPath, "/ai-review", true);
-  const model = await startMockServer((_req, _body, res) => {
-    res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody());
-  });
-  const env = actionEnv({ eventPath, runnerTemp, workspace, githubUrl: github.url, modelUrl: model.url, publishMode: "review_verdict" });
-  try {
-    const exitCode = await actionMain(env);
-    assert.equal(exitCode, 0, "the fallback submission still publishes green");
-    assert.deepEqual(github.reviewEvents, ["APPROVE"], "the unbound APPROVE did land");
-    const outputs = readOutputs(env.GITHUB_OUTPUT!);
-    assert.equal(outputs["publish-status"], "published");
-    const a = attestationOf(outputs);
-    assert.deepEqual(a, { conclusion: "incomplete", reason_code: "native_approval_unbound", head_sha: HEAD });
-    const bundle = parseReviewBundle(outputs["review-bundle"] ?? "");
-    assert.deepEqual(bundle!.attestation, a);
-  } finally {
-    await model.close();
-    await github.close();
-    rmSync(workspace, { recursive: true, force: true });
+    fixture.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 });

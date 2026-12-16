@@ -10,6 +10,7 @@ import {
 import { publishReview } from "../src/publish/publish.js";
 import { computeReviewAttestation } from "../src/publish/attestation.js";
 import { parseReviewHandoffBlock } from "../src/publish/handoff.js";
+import { computeFinalDisposition, dispositionEvidence, type FinalDisposition, type FinalDispositionInput } from "../src/disposition/final.js";
 import type { NativeReviewSurface, PublishPlatformApi } from "../src/platform/publish-api.js";
 
 // ---------------------------------------------------------------------------
@@ -59,7 +60,7 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
     mode: "comment", reviewMarkdown: "## Review\n\nBody.", verdict: "approve",
     verdictPolicy: "strict", analysisEngine: "test-engine", baseSha: "base-1", headSha: HEAD,
     prNumber: "42", commentMarker: MARKER, requiredChecks: "complete", reviewRoute: "primary",
-    escalationReason: "", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
+    cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
     findings: [], cleanupPreviousNativeReviews: "false", allowApprove: false, approveForks: false,
     isForkPr: false, upstreamLinkMode: "inert", conditionalPresence: {
       linkedIssue: true, evidenceProvider: true, standards: true,
@@ -80,7 +81,34 @@ function handoffPayload(body: string): { verdict: string; review_result: string;
   return JSON.parse(match![1]!) as { verdict: string; review_result: string; required_checks: string };
 }
 
-const INCOMPLETE_RECOMMENDATION = "🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage incomplete)**";
+/** The recorded disposition a native verdict publication requires (#1656):
+ * the ONE post-validation object the recommendation, native event, handoff
+ * and attestation all project. Mirrors the engine's own computation. */
+function recordedDisposition(overrides: Partial<FinalDispositionInput> = {}): FinalDisposition {
+  const verdict = overrides.verdict ?? "approve";
+  return computeFinalDisposition({
+    reviewProduced: overrides.reviewProduced ?? true,
+    validVerdict: overrides.validVerdict ?? true,
+    verdict,
+    degraded: overrides.degraded ?? false,
+    exactHead: overrides.exactHead ?? true,
+    publicationHeadBound: overrides.publicationHeadBound ?? true,
+    blockingFindingOpen: overrides.blockingFindingOpen ?? verdict === "request_changes",
+    evidenceProviderBlocker: false,
+    provenUnmetRequirement: overrides.provenUnmetRequirement ?? false,
+    verdictBearing: overrides.verdictBearing ?? true,
+    approvalScopeAllowed: overrides.approvalScopeAllowed ?? true,
+    evidence: overrides.evidence ?? [],
+  });
+}
+
+/** A coverage-gap incomplete: the material evidence the boundary records
+ * when a changed behavior could not be fully inspected. */
+function coverageGapEvidence(): FinalDispositionInput["evidence"] {
+  return [dispositionEvidence("unread_affected_path", "deterministic", "material", "config path not covered")];
+}
+
+const INCOMPLETE_RECOMMENDATION = "🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (changed behavior could not be fully inspected)**";
 const REQUEST_CHANGES_RECOMMENDATION = "⚠️ **Automated recommendation: REQUEST CHANGES**";
 const APPROVE_RECOMMENDATION = "✅ **Automated recommendation: APPROVE**";
 const ADVISORY_APPROVE_RECOMMENDATION = "🟡 **Automated recommendation: APPROVE — advisory, no approval certified**";
@@ -130,6 +158,7 @@ test("#1596: the #1579 fixture publishes the incomplete disposition, never the m
     requiredChecks: "incomplete",
     reviewMarkdown: artifact.review_markdown,
     findings: [],
+    finalDisposition: recordedDisposition({ evidence: coverageGapEvidence() }),
   }), api, { diffText: "" });
 
   assert.equal(result.status, "published");
@@ -147,7 +176,7 @@ test("#1596: the #1579 fixture publishes the incomplete disposition, never the m
   // as explicitly non-authoritative history.
   assert.ok(!body.includes("Recommendation: request changes"), body);
   assert.ok(
-    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (review coverage incomplete)."
+    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (changed behavior could not be fully inspected)."
       + " (Model suggestion before validation, not authoritative: request changes.)"),
     body,
   );
@@ -168,6 +197,7 @@ test("#1596: a proven blocker publishes REQUEST CHANGES and neutralizes an appro
     verdict: "request_changes",
     findings: [finding("blocker")],
     reviewMarkdown: "## Review\n\nRecommendation: Approve\n\nBoth majors fixed.",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -190,6 +220,7 @@ test("#1596: a complete clean review publishes APPROVE and keeps an agreeing mod
     mode: "review_verdict",
     verdict: "approve",
     reviewMarkdown: "## Review\n\nRecommendation: Approve\n\nNothing to change.",
+    finalDisposition: recordedDisposition(),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "APPROVE");
@@ -211,13 +242,14 @@ test("#1596: an approving model recommendation is neutralized under an incomplet
     verdict: "approve",
     requiredChecks: "incomplete",
     reviewMarkdown: "## Review\n\nRecommendation: Approve\n\nLooks fine to me.",
+    finalDisposition: recordedDisposition({ evidence: coverageGapEvidence() }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
   assert.ok(!body.includes("Recommendation: Approve"), body);
   assert.ok(
-    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (review coverage incomplete)."
+    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (changed behavior could not be fully inspected)."
       + " (Model suggestion before validation, not authoritative: Approve.)"),
     body,
   );
@@ -229,6 +261,7 @@ test("#1596: a request-changes model recommendation is neutralized under an appr
     mode: "review_verdict",
     verdict: "approve",
     reviewMarkdown: "## Review\n\nRecommendation: request changes\n\nThe handler is unvalidated.",
+    finalDisposition: recordedDisposition(),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "APPROVE");
@@ -247,6 +280,7 @@ test("#1596: a leading 'Approve.' statement is neutralized", async () => {
     verdict: "request_changes",
     findings: [finding("blocker")],
     reviewMarkdown: "Approve. Both majors fixed.",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -269,6 +303,7 @@ test("#1596: a superseded head publishes nothing and claims no approval", async 
     mode: "review_verdict",
     verdict: "approve",
     reviewMarkdown: "## Review\n\nRecommendation: Approve",
+    finalDisposition: recordedDisposition(),
   }), api, { diffText: "" });
 
   assert.equal(result.status, "superseded");
@@ -289,6 +324,7 @@ test("#1596: the disposition, the body, the native event, the handoff and the at
     verdict: "approve",
     requiredChecks: "incomplete",
     reviewMarkdown: "## Review\n\nRecommendation: request changes",
+    finalDisposition: recordedDisposition({ evidence: coverageGapEvidence() }),
   }), incomplete, { diffText: "" });
   assert.equal(incomplete.submitted[0]!.event, "COMMENT");
   const incompleteBody = incomplete.submitted[0]!.body;
@@ -317,6 +353,7 @@ test("#1596: the disposition, the body, the native event, the handoff and the at
     mode: "review_verdict",
     verdict: "approve",
     reviewMarkdown: "## Review\n\nRecommendation: Approve",
+    finalDisposition: recordedDisposition(),
   }), approved, { diffText: "" });
   assert.equal(approved.submitted[0]!.event, "APPROVE");
   const approvedBody = approved.submitted[0]!.body;
@@ -372,7 +409,14 @@ test("#1596: computeReviewDisposition applies the kind precedence and the native
   assert.equal(incomplete.nativeEvent, "COMMENT");
   assert.equal(incomplete.blockerProven, false);
   assert.equal(incomplete.coverageIncomplete, true);
-  assert.equal(incomplete.recommendation, INCOMPLETE_RECOMMENDATION);
+  // The publish-layer disposition derives its clause from `incompleteReason`
+  // (the evidence-worded clause is `computeFinalDisposition`'s vocabulary);
+  // the neutral default falls back to the execution clause, matching the
+  // statement assertion below.
+  assert.equal(
+    incomplete.recommendation,
+    "🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage incomplete)**",
+  );
   assert.equal(incomplete.statement, "Incomplete — no blocking code defect proven; approval withheld (review coverage incomplete)");
 
   // An approve only certifies a native APPROVE when the approval is certified.
@@ -558,6 +602,7 @@ test("#1596: a withheld approval publishes the advisory recommendation, never a 
     isForkPr: true,
     approveForks: false,
     reviewMarkdown: "## Review\n\nRecommendation: Approve",
+    finalDisposition: recordedDisposition({ approvalScopeAllowed: false }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "COMMENT");
@@ -567,20 +612,6 @@ test("#1596: a withheld approval publishes the advisory recommendation, never a 
   assert.ok(body.includes("Approval withheld by scope policy"), body);
 });
 
-test("#1596: the blockers-only mode publishes the advisory recommendation too", async () => {
-  // `review_blockers` never publishes an approval, under any verdict.
-  const api = new MockPublishApi();
-  await publishReview(publishInput({
-    mode: "review_blockers",
-    verdict: "approve",
-    reviewMarkdown: "## Review\n\nRecommendation: Approve",
-  }), api, { diffText: "" });
-
-  assert.equal(api.submitted[0]!.event, "COMMENT");
-  const body = api.submitted[0]!.body;
-  assert.ok(body.includes(ADVISORY_APPROVE_RECOMMENDATION), body);
-  assert.ok(!body.includes(APPROVE_RECOMMENDATION), body);
-});
 
 test("#1596: an open blocker under a non-strict policy never certifies an approval", async () => {
   // The published defect owns the publication even when the verdict policy
@@ -594,6 +625,7 @@ test("#1596: an open blocker under a non-strict policy never certifies an approv
     verdict: "approve",
     findings: [finding("major")],
     reviewMarkdown: "## Review\n\nRecommendation: Approve\n",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -632,6 +664,7 @@ test("#1596: the handoff agrees with a disposition-proven REQUEST CHANGES in bot
     inlineFindings: true,
     findings,
     reviewMarkdown: "## Review\n\nBody.",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true }),
   }), api, { diffText: SUGGESTION_DIFF });
 
   // (a) The suggestion-carrying variant: the commit-bound batch publishes the
@@ -689,6 +722,7 @@ test("#1596: a blocking disposition suppresses the advisory withholding notices"
     findings: [finding("blocker")],
     isForkPr: true,
     reviewMarkdown: "## Review\n\nBody.",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true, approvalScopeAllowed: false }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -708,15 +742,13 @@ test("#1596: a platform without a native surface states the blocking recommendat
     verdict: "approve",
     findings: [finding("major")],
     reviewMarkdown: "## Review\n\nBody.",
+    finalDisposition: recordedDisposition({ blockingFindingOpen: true }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted.length, 0, "no native review is created");
   const body = api.sticky[0]!.body;
-  assert.ok(
-    body.includes("**Automated recommendation: REQUEST CHANGES** — advisory only"),
-    body,
-  );
-  assert.ok(!body.includes("**Automated recommendation: APPROVE** — advisory only"), body);
+  assert.ok(body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
+  assert.ok(!body.includes(APPROVE_RECOMMENDATION), body);
 });
 
 test("#1596: an advisory publication keeps the plain APPROVE recommendation", async () => {
@@ -728,6 +760,7 @@ test("#1596: an advisory publication keeps the plain APPROVE recommendation", as
     mode: "comment",
     verdict: "approve",
     reviewMarkdown: "## Review\n\nRecommendation: Approve",
+    finalDisposition: recordedDisposition(),
   }), api, { diffText: "" });
 
   const body = api.sticky[0]!.body;
@@ -744,6 +777,7 @@ test("#1596: a leading statement after a title is neutralized", async () => {
     verdict: "request_changes",
     findings: [finding("blocker")],
     reviewMarkdown: "## Review\n\nApprove. Both majors fixed.\n",
+    finalDisposition: recordedDisposition({ verdict: "request_changes" }),
   }), api, { diffText: "" });
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
@@ -799,6 +833,7 @@ test("#1596: a model line cannot claim the action's own recommendation surface",
     verdict: "request_changes",
     findings: [finding("blocker")],
     reviewMarkdown: "## Review\n\nAutomated recommendation: Approve\n",
+    finalDisposition: recordedDisposition({ verdict: "request_changes" }),
   }), api, { diffText: "" });
 
   const body = api.submitted[0]!.body;

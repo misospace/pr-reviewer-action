@@ -63,10 +63,12 @@ test("current canonical contract validates and maps every input once", () => {
     assert.ok(Object.hasOwn(config, toCamelCase(input.id)), input.id);
     assert.equal(toCamelCase(input.id).includes("_"), false);
   }
-  // The v4 cutover removed the pre-pass family and the inert-removal cleanup
+  // The v4 cutover removed the pre-pass family, the inert-removal cleanup
   // dropped the 18 inputs no live consumer reads (tool-mode, the
-  // deep-review family, phase budget knobs, and friends): 124 remain.
-  assert.equal(contract.inputs.length, 124);
+  // deep-review family, phase budget knobs, and friends), and the
+  // evidence-provider retirement dropped the sarif and evidence-provider
+  // config family: 116 remain.
+  assert.equal(contract.inputs.length, 116);
   assert.equal(Object.hasOwn(config, "ai_base_url"), false);
 });
 

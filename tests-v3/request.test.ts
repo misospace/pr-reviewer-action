@@ -474,7 +474,16 @@ test("the strict verdict schema matches the frozen v2 bash literal plus only the
   // OTHER drift in the v2 shape.
   const verdict = schema.properties.verdict as { enum: string[] };
   verdict.enum = verdict.enum.filter((value) => value !== "incomplete");
-  assert.deepEqual(live, JSON.parse(V2_RF_JSON_SCHEMA_LITERAL));
+  // The smart-lane removal also emptied the LIVE schema of the two request
+  // fields, so the frozen snapshot side carries them as the known delta too.
+  const frozen = JSON.parse(V2_RF_JSON_SCHEMA_LITERAL) as {
+    json_schema: { schema: { properties: Record<string, unknown>; required: string[] } };
+  };
+  const frozenSchema = frozen.json_schema.schema;
+  delete frozenSchema.properties.smart_review_requested;
+  delete frozenSchema.properties.smart_review_reason;
+  frozenSchema.required = frozenSchema.required.filter((name) => name !== "smart_review_requested" && name !== "smart_review_reason");
+  assert.deepEqual(live, frozen);
 });
 
 test("the strict verdict schema requires every property (OpenAI strict mode)", () => {
