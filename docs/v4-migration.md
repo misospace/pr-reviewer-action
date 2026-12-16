@@ -9,19 +9,9 @@ migration only.
 
 ## Before you upgrade
 
-1. **Remove dead inputs from your workflow.** The action no longer reads
-   72 contract ids (inputs and outputs combined; 210 → 138). A leftover
-   reference has no effect on a review — the action ignores unknown keys —
-   but remove them so your workflow reflects the real surface. The full
-   inventory below is the source of truth; `contracts/action-v3.yml` and
-   the generated [docs/inputs.md](inputs.md) are authoritative.
-2. **Use a full-history checkout.** A `fetch-depth: 1` checkout fails the
-   run with `commit_not_found` instead of reviewing an unanchored range;
-   the quick start shows `fetch-depth: 0`.
-3. **Expect one fresh review per installation.** The selection-signature
-   fingerprint key lists changed, so every cached selection signature
-   rotates once: the first push after upgrading gets one fresh review even
-   when the diff did not change. This is deliberate and one-time.
+1. Remove the 66 retired inputs and six retired outputs from workflows and downstream consumers. See the [generated reference](inputs.md) for the current contract.
+2. Make sure that the checkout has the exact base and head commits. Use `fetch-depth: 0` as shown in the quick start. If either commit is unavailable, the review refuses the snapshot.
+3. Run a fresh review before publishing from old artifacts. v4 requires an authoritative disposition tied to the reviewed commit. The selection signature also changes on upgrade, so an unchanged diff can receive a fresh review.
 
 ## Removed inputs
 
@@ -35,12 +25,15 @@ migration only.
 | Evidence providers | `evidence-providers-file`, `evidence-enable-for-forks`, `evidence-provider-max-output-bytes`, `evidence-provider-parallelism`, `evidence-provider-timeout-sec`, `evidence-blocker-enforcement` |
 | SARIF / budgets | `sarif-files`, `sarif-max-findings`, `npm-package-budget-sec`, `image-digest-budget-sec` |
 
-## Removed outputs and verdict fields
+## Other removed inputs
+
+Remove `claim-falsification`, `derived-obligations`, `risk-obligations`,
+`requirement-trace`, and `non-blocking-finding-categories` from workflow inputs.
+
+## Removed outputs
 
 `confidence-model`, `confidence-reason`, `confidence-risk`,
-`confidence-score`, `confidence-status`, `escalation-reason`,
-`claim-falsification`, `derived-obligations`, `risk-obligations`,
-`requirement-trace`, `non-blocking-finding-categories`. Downstream
+`confidence-score`, `confidence-status`, and `escalation-reason`. Downstream
 consumers of these fields (dashboards, badges, gates) must stop reading
 them; the review result is now carried by the disposition and the
 verdict alone.
@@ -69,7 +62,11 @@ verdict alone.
   `sticky_comment` remains the GitLab delivery mode
   ([docs/gitlab.md](gitlab.md)).
 
-## Release tooling
+## Runtime and release requirements
+
+The GitHub Action still uses Node 24. For self-hosted runner requirements, see the [quick start](../README.md). Python is no longer needed for the repository checks or release tools.
+
+After merge and green CI on `main`, use the [Manual Release workflow](../.github/workflows/manual-release.yml) for the major release. The workflow builds and smokes `dist/` before packaging it on the release tag commit. Do not add `dist/` to `main`.
 
 The release workflow no longer depends on a pinned Python interpreter:
 `scripts/forge_cli.py` steps run through the built action
