@@ -140,13 +140,27 @@ export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits
   };
 }
 
+/** Effective model-turn allowance for the native review loop. One number, one
+ * meaning: every model call the loop makes draws from it — investigation/tool
+ * turns, the terminal verdict turn, the one bounded format-repair turn, and
+ * any provider-recovery replacement turn. Default 12; explicit values clamp
+ * to 1..20; a malformed value falls back to the default. The fallback tier's
+ * loop uses the same keys (#1598); its single availability-recovery call is
+ * not a loop turn and is not counted here. */
+export const LOOP_MAX_TURNS_DEFAULT = 12;
+export const LOOP_MAX_TURNS_FLOOR = 1;
+export const LOOP_MAX_TURNS_CEILING = 20;
+
 /** [maxRounds, wallClockSec, roundsExplicit] for a native-loop tier, from
- * env with defaults. `roundsExplicit` is true when TOOL_MAX_ROUNDS was
- * explicitly set (#895). #1598: the fallback tier has no loop-limit keys of
- * its own — it uses the exact primary keys above (explicit branch, not an
- * implicit fall-through). */
+ * env with defaults. `roundsExplicit` is true when TOOL_MAX_ROUNDS holds a
+ * parseable int the user set, distinguishing an override from the implicit
+ * default. #1598: the fallback tier has no loop-limit keys of its own — it
+ * uses the exact primary keys above (explicit branch, not an implicit
+ * fall-through). */
 export function resolveLoopLimits(env: EnvLike, tier: string): [number, number, boolean] {
-  const maxRounds = envIntBounded(env, "TOOL_MAX_ROUNDS", 4, 1, 6);
+  const maxRounds = envIntBounded(
+    env, "TOOL_MAX_ROUNDS", LOOP_MAX_TURNS_DEFAULT, LOOP_MAX_TURNS_FLOOR, LOOP_MAX_TURNS_CEILING,
+  );
   const wallClock = envIntBounded(env, "TOOL_LOOP_WALL_CLOCK_SEC", 600, 10, 900);
   const roundsExplicit = envIntIsSet(env, "TOOL_MAX_ROUNDS");
   return [maxRounds, wallClock, roundsExplicit];

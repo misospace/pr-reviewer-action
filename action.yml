@@ -358,7 +358,7 @@ inputs:
     required: false
     default: ""
   tool-max-rounds:
-    description: "Round budget for the tool loop, where a round is a single model turn. Empty (the default) resolves to 4, and the effective round cap also scales with the resolved tool-max-requests budget (#895) — one round per tool call, so a model that reads one file per turn can spend the whole size-scaled or tiered call budget; it is bounded at 32 rounds, and the wall clock is the real bound. Set this explicitly to opt back out of that scaling: the loop then allows up to twice the configured value (capped at 12), exactly as before #895, to leave room for one-call-per-turn chains and repair turns."
+    description: "Effective model-turn allowance for the single v4 native review loop: the maximum number of model calls the loop may make. One turn is counted per model call — investigation/tool turns, the terminal verdict turn, the one bounded format-repair turn, and any provider-recovery replacement turn all draw from the same allowance. Empty (the default) resolves to 12; explicit values clamp to 1..20 and a malformed value falls back to the default. The fallback tier's loop uses these same keys (#1598); the fallback lane's single availability-recovery call is not part of the loop and is not counted here. The wall-clock (tool-loop-wall-clock-sec) and tool-call budgets still bind independently."
     required: false
     default: ""
   tool-corpus-max-bytes:

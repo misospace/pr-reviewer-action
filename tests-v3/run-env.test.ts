@@ -231,7 +231,7 @@ test("#1020: smart-tier round and wall-clock inputs reach resolveLoopLimits from
     {
       name: "runner default: loop limits exported empty",
       inputs: {},
-      primary: [4, 600, false],
+      primary: [12, 600, false],
     },
     {
       name: "an explicit primary pair is honored",
