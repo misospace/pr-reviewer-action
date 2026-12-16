@@ -87,7 +87,8 @@ jobs:
             echo "::error::PostgreSQL did not become ready within 30s"
             exit 1
           fi
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -qc "CREATE ROLE pr_reviewer LOGIN PASSWORD 'pr_reviewer'"
+          # The migration conformance test creates two scratch databases.
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -qc "CREATE ROLE pr_reviewer LOGIN CREATEDB NOSUPERUSER PASSWORD 'pr_reviewer'"
           sudo -u postgres psql -v ON_ERROR_STOP=1 -qc "CREATE DATABASE pr_reviewer_test OWNER pr_reviewer"
 
       - name: Set up Node.js
