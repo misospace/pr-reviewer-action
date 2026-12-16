@@ -861,27 +861,32 @@ test("#873/#838 regression: a partial primary harness is never hidden by an omit
   }
 });
 
-test("#873/#838 regression: a complete primary harness never hides a partial smart harness behind an omitted or stale ambient REVIEW_ROUTE", async () => {
-  // The other maintainer-flagged bug: the escalated run's artifact names
-  // the SMART harness as its enforcement_harness (and, belt-and-braces,
-  // the smart file on disk reports the real gap); a stray complete
-  // PRIMARY harness sits alongside it, and ambient REVIEW_ROUTE — no
-  // longer consulted at all — is omitted in one case and actively lies
-  // ("primary") in the other.
+test("#873/#838 regression: harness files on disk never settle coverage — only the authoritative artifact does, and an unsettled run never reads clean", async () => {
+  // #873's core stays: coverage truth comes from the run's own published
+  // `review-coverage.json`, never ambient stage env or files the run dir
+  // happens to carry. Retired with the smart lane: the harness re-derivation
+  // — v4 writes no harness artifact that could settle coverage — so a
+  // tool-loop run whose artifact records no confirmed gap resolves UNKNOWN
+  // (fail closed), whatever harness bytes sit on disk (a complete primary
+  // harness beside a partial smart one, with the artifact naming the smart
+  // file). The ambient REVIEW_ROUTE — still never consulted — is omitted in
+  // one case and actively lies ("primary") in the other; neither may flip
+  // the resolution.
   for (const routeOverride of [{}, { REVIEW_ROUTE: "primary" }]) {
     await withRunDirAsync(async (dir) => {
       writeFileSync(join(dir, "tool-harness.json"), COMPLETE_HARNESS);
       writeFileSync(join(dir, "tool-harness.smart.json"), PARTIAL_COVERAGE_HARNESS);
-      // The artifact's own partial_coverage field is left null here on
-      // purpose, to prove the belt-and-braces re-derivation from the
-      // named harness — not just the artifact's own field — closes the gap.
+      // The artifact's own partial_coverage field is left null on purpose:
+      // with no recorded gap the run must resolve UNKNOWN rather than read
+      // as clean — a harness file on disk cannot settle the question.
       writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.smart.json", route: "escalated" });
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
       ]), "a".repeat(40));
       writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...routeOverride }), "github");
-      assert.ok(input.partialCoverage, JSON.stringify(routeOverride));
+      assert.equal(input.partialCoverage, undefined, JSON.stringify(routeOverride));
+      assert.equal(input.coverageUnknown, true, JSON.stringify(routeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(routeOverride));
@@ -1288,11 +1293,14 @@ test("readEvent degrades a junky issue_comment payload gracefully (never throws)
 
 // ---------------------------------------------------------------------------
 // #1537: the standalone `publish` path must carry the merge-gating members
-// the Action path derives in memory — the blocking obligation rows, the open
-// requirement ids, and the unresolved required-check ids — read back from the
-// run's own artifacts. A run the obligation gate blocked with request_changes
-// must never publish a handoff whose empty lists read as "nothing blocked the
-// review", and an unreadable member stays absent rather than becoming a guess.
+// the Action path derives in memory — the blocking obligation rows and the
+// unresolved required-check ids — read back from the run's own artifacts.
+// A run the obligation gate blocked with request_changes must never publish
+// a handoff whose empty lists read as "nothing blocked the review", and an
+// unreadable member stays absent rather than becoming a guess. (The open
+// requirement-ids read-back was retired with the requirement-trace surface;
+// the in-memory Action path still carries them, covered by the bundle and
+// handoff suites.)
 // ---------------------------------------------------------------------------
 
 const ENGINE_OK = "openai:review-model (primary)";
@@ -1302,39 +1310,6 @@ const ENGINE_OK = "openai:review-model (primary)";
 function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
   writeFileSync(join(dir, "analysis_engine.txt"), `${engine}\n`);
 }
-
-test("#1537: publishInputFromEnv reads the open requirement ids back from the trace artifact", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({
-      version: 1,
-      rows: [
-        { requirement_id: "req-a", disposition: "unmet", proof: "", enforcement: [], test: [], reason: "no proof", notes: [] },
-        { requirement_id: "req-b", disposition: "met", proof: "src/a.ts", enforcement: [], test: [], reason: "", notes: [] },
-        { requirement_id: "req-c", disposition: "unverifiable", proof: "", enforcement: [], test: [], reason: "unreadable", notes: [] },
-      ],
-      incomplete: true,
-      errors: [],
-    }));
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.deepEqual(input.unresolvedRequirementIds, ["req-a", "req-c"]);
-  });
-});
-
-test("#1537: an absent, empty, or malformed trace artifact publishes no requirement ids", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    const absent = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(absent.unresolvedRequirementIds, undefined);
-    // The engine writes the file zero bytes when the trace never applied.
-    writeFileSync(join(dir, "requirement-trace.json"), "");
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedRequirementIds, undefined);
-    // A non-object row would make `unresolvedTraceRequirementIds` throw on a
-    // property read: the read-back shape-checks rows and yields nothing.
-    writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [null], incomplete: false, errors: [] }));
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedRequirementIds, undefined);
-  });
-});
 
 test("#1537: required-check ids are recomputed from the run's own fold inputs", () => {
   withRunDir((dir) => {
