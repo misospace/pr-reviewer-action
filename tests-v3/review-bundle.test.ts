@@ -843,19 +843,17 @@ test("#1425: the model cannot forge the partial state; the deterministic rails o
 });
 
 test("#1425: bundle state selection is deterministic across the lifecycle levers", () => {
-  // Supersession outranks everything a completed review could report...
-  assert.equal(reviewBundleState("superseded", "none", "clean", false), "superseded");
-  assert.equal(reviewBundleState("superseded", "execution", "partial", true), "superseded");
-  // ...then any coverage gap (execution, trace, marker state, or the #810
-  // partial-coverage notice) makes the run partial...
-  assert.equal(reviewBundleState("published", "execution", "partial", false), "partial");
-  assert.equal(reviewBundleState("published", "requirement_trace", "clean", false), "partial");
-  assert.equal(reviewBundleState(undefined, "none", "partial", false), "partial");
-  assert.equal(reviewBundleState(undefined, "none", "clean", true), "partial");
-  // ...and a publication FAILURE never changes the review's own state.
-  assert.equal(reviewBundleState("failed", "none", "clean", false), "complete");
-  assert.equal(reviewBundleState("published", "none", "clean", false), "complete");
-  assert.equal(reviewBundleState(undefined, "none", "findings", false), "complete");
+  // Supersession outranks everything a completed review could report.
+  assert.equal(reviewBundleState("superseded", "none", "clean"), "superseded");
+  assert.equal(reviewBundleState("superseded", "execution", "partial"), "superseded");
+  // Then any coverage gap makes the run partial.
+  assert.equal(reviewBundleState("published", "execution", "partial"), "partial");
+  assert.equal(reviewBundleState("published", "requirement_trace", "clean"), "partial");
+  assert.equal(reviewBundleState(undefined, "none", "partial"), "partial");
+  // A publication failure never changes the review's own state.
+  assert.equal(reviewBundleState("failed", "none", "clean"), "complete");
+  assert.equal(reviewBundleState("published", "none", "clean"), "complete");
+  assert.equal(reviewBundleState(undefined, "none", "findings"), "complete");
 });
 
 test("#1425: a crash before any review still leaves a failed bundle and the error propagates", async () => {
