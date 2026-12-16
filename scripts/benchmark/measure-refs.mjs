@@ -42,6 +42,18 @@ function fail(message) {
   process.exit(1);
 }
 
+/** One report file, created exclusively: mode 0600, and an existing path is
+ * refused rather than overwritten (wx is the race-safe guard; the startup
+ * pre-check just refuses before spending a measurement run). */
+function writeReportExclusive(reportPath, data) {
+  try {
+    fs.writeFileSync(reportPath, data, { flag: "wx", mode: 0o600 });
+  } catch (err) {
+    if (err?.code === "EEXIST") fail(`refusing to overwrite existing report: ${reportPath}`);
+    fail(`cannot write report ${reportPath}: ${err?.message ?? String(err)}`);
+  }
+}
+
 function git(args, opts = {}) {
   return execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...opts }).trim();
 }
@@ -276,10 +288,19 @@ function main() {
 
   const stamp = new Date().toISOString().replace(/[:]/g, "-").slice(0, 19);
   const slug = (ref) => ref.replace(/[^\w.-]+/g, "_");
-  const outDir = args.out !== null
-    ? path.resolve(args.out)
-    : path.join(os.tmpdir(), `pr-benchmark-${stamp}-${slug(args.released)}-${slug(args.candidate)}`);
-  fs.mkdirSync(outDir, { recursive: true });
+  let outDir;
+  if (args.out !== null) {
+    outDir = path.resolve(args.out);
+    fs.mkdirSync(outDir, { recursive: true });
+  } else {
+    // Exclusive creation: a private, unpredictable directory, never a
+    // guessable stamp/slug path under the temp dir.
+    outDir = fs.mkdtempSync(path.join(os.tmpdir(), `pr-benchmark-${stamp}-${slug(args.released)}-${slug(args.candidate)}-`));
+  }
+  for (const name of ["report.json", "released.json", "candidate.json"]) {
+    const existing = path.join(outDir, name);
+    if (fs.existsSync(existing)) fail(`refusing to overwrite existing report: ${existing}`);
+  }
   const treesDir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-benchmark-trees-"));
 
   const report = {
@@ -318,10 +339,10 @@ function main() {
 
   const reportPath = path.join(outDir, "report.json");
   report.reportPath = reportPath;
-  fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n");
+  writeReportExclusive(reportPath, JSON.stringify(report, null, 2) + "\n");
   for (const key of ["released", "candidate"]) {
     if (runs[key]?.document !== undefined) {
-      fs.writeFileSync(path.join(outDir, `${key}.json`), JSON.stringify(runs[key].document, null, 2) + "\n");
+      writeReportExclusive(path.join(outDir, `${key}.json`), JSON.stringify(runs[key].document, null, 2) + "\n");
     }
   }
 
