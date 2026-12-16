@@ -280,8 +280,7 @@ function bodyDecompositionLines(body: string, ownerRepo: string): string[] {
 // fetches, never to unsafe ownership.
 // ---------------------------------------------------------------------------
 
-/** The umbrella-label vocabulary of the consumer's per-ref gate
- * (`UMBRELLA_ISSUE_LABELS` in src/enforcement/requirement-trace.ts). The
+/** The umbrella-label vocabulary of the consumer's per-ref gate. The
  * pre-gate below only saves bounded fetches on issues the consumer could
  * never consume evidence for; a drift here degrades to inert work or to a
  * criterion staying in scope (fail closed), never to unsafe ownership. */

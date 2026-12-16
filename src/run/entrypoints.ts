@@ -29,7 +29,6 @@ import type { PublishPlatformApi } from "../platform/publish-api.js";
 import type { UpstreamLinkMode } from "../publish/sanitize.js";
 import { nonEmpty } from "./run-dir.js";
 import { buildPlatformReadAdapter } from "./platform.js";
-import { partialCoverageOf } from "./review.js";
 import type { RunReviewResult } from "./review.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import { formatOutputAssignment, isIncompleteReason, type IncompleteReason } from "../publish/outputs.js";
@@ -38,7 +37,6 @@ import { isHumanReviewRoutingStatus, type HumanReviewRoutingPlan } from "../rout
 import { structuredCoverage } from "../enforcement/completeness.js";
 import { checkEvidenceTagsFromArtifact, evidenceLedgerFromArtifact, rowEvidenceStateFromArtifact, type EvidenceLedger, type RequiredEvidenceRowClass } from "../enforcement/evidence-receipts.js";
 import { isMergeAffectingRowClass } from "../enforcement/required-checks.js";
-import { unresolvedTraceRequirementIds } from "../enforcement/requirement-trace.js";
 import { boundedIdList } from "../context/id-lists.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { parseFinalDisposition } from "../disposition/final.js";
@@ -302,9 +300,8 @@ interface CoverageResolution {
 }
 
 /** Validates one field of #873's authoritative `review-coverage.json`
- * artifact (see the write site in `review.ts`) — the same shape check
- * `partialCoverageOf` applies to a raw harness's `partial_coverage` field,
- * reused here since the artifact stores the identical structure directly. */
+ * artifact (see the write site in `review.ts`): the artifact stores the
+ * partial-coverage structure directly, so this is the shape check itself. */
 function parsePartialCoverageField(value: unknown): PartialCoverage | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && typeof (value as { stop_reason?: unknown }).stop_reason === "string"
@@ -326,15 +323,6 @@ function validateRequiredChecks(value: unknown): string | undefined {
   return typeof value === "string" && REQUIRED_CHECKS_VALUES.has(value) ? value : undefined;
 }
 
-/** The only harness filenames `review.ts` ever records as
- * `enforcement_harness` (see its write site) — #1598 adds the fallback
- * tier's evidence-failover artifact. An allowlist, not a
- * traversal check: `readJsonObject` is only ever called with one of these
- * literal strings joined to the run dir, so a forged value like
- * `"../x.json"` is simply never a member and is never read at all — it
- * fails the resolution below exactly like `null` or any other stray
- * string would. */
-const ENFORCEMENT_HARNESS_NAMES: ReadonlySet<string> = new Set(["tool-harness.json", "tool-harness.smart.json", "tool-harness.fallback.json"]);
 
 /** #873 maintainer follow-up: the `publish` CLI subcommand is a separate
  * process from `run`, so it cannot hold `toolMode`/`enforcementHarness`/
@@ -357,16 +345,10 @@ const ENFORCEMENT_HARNESS_NAMES: ReadonlySet<string> = new Set(["tool-harness.js
  *   was ever expected, so there is no gap — a tools-off review can still
  *   approve.
  * - `tool_loop_ran: true`: the artifact's own recorded `partial_coverage`
- *   is authoritative on its own when it's a well-formed confirmed gap —
- *   no need to also read the harness. Otherwise (no confirmed gap
- *   recorded), the ONLY way to confirm the run was actually complete is to
- *   read the exact harness `enforcement_harness` names: that name must be
- *   exactly `tool-harness.json`, `tool-harness.smart.json`, or — since
- *   #1598 — `tool-harness.fallback.json` (anything
- *   else, including `null`, is never read and resolves UNKNOWN), and the
- *   named file must exist and parse (missing/unparseable also resolves
- *   UNKNOWN, never "must have been clean"). Only a harness that reads
- *   cleanly settles the question, either way. */
+ *   is authoritative on its own when it's a well-formed confirmed gap.
+ *   Otherwise (no confirmed gap recorded) the run resolves UNKNOWN — v4
+ *   writes no harness artifact that could settle the question, and UNKNOWN
+ *   never reads as "must have been clean". */
 function partialCoverageFromRunDir(
   env: NodeJS.ProcessEnv,
   reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
@@ -397,13 +379,9 @@ function partialCoverageFromRunDir(
 
   if (recordedGap !== undefined) return { partialCoverage: recordedGap, unknown: false, requiredChecks, incompleteReason };
 
-  const harnessName = typeof artifact.enforcement_harness === "string" && ENFORCEMENT_HARNESS_NAMES.has(artifact.enforcement_harness)
-    ? artifact.enforcement_harness
-    : undefined;
-  if (harnessName === undefined) return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
-  const harness = reader.readJson(join(runDir, harnessName));
-  if (harness === null) return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
-  return { partialCoverage: partialCoverageOf(harness), unknown: false, requiredChecks, incompleteReason };
+  // v4 writes no harness artifact and no recorded gap: the run resolves
+  // UNKNOWN (fail closed) — disclosure, never a guess that the run was clean.
+  return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
 }
 
 /**
@@ -548,14 +526,6 @@ const REQUIRED_CHECK_ROW_CLASSES: ReadonlySet<string> = new Set(["attention", "o
  * policy branch reads these lists — they are disclosure).
  *
  * Per-member sources and their fail-closed rules:
- * - `requirement-trace.json` — the trace artifact, always created at the
- *   review tail and left zero-byte when the trace did not apply
- *   (`src/engine/review.ts`); the strict object reader refuses a file it
- *   cannot parse, so an unapplied trace stays absent — the review path's
- *   own empty list. Rows are shape-checked here rather than
- *   trusted: `unresolvedTraceRequirementIds` reads a property of every row
- *   directly, and a run-dir artifact is a file any earlier tool could have
- *   written — a non-object row must yield no ids, never an exception.
  * - the required-check ids are NOT persisted on their own, but since #1594
  *   the engine persists its RECONCILED coverage result
  *   (`required-check-coverage.json`, version-tagged) whenever the fold ran:
@@ -601,16 +571,6 @@ function mergeGatingFieldsFromRunDir(
   if (engine === null) return {};
   if (engine.trim() === MODEL_UNAVAILABLE_ENGINE) return {};
   const fields: Partial<PublishInput> = {};
-
-  const trace = reader.readJson(join(runDir, "requirement-trace.json"));
-  if (trace !== null && Array.isArray(trace.rows)
-    && trace.rows.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))) {
-    // #1541: this path publishes the ids WITHOUT a shared-cap count: the
-    // count is a producer's statement about its own pass, and this
-    // recomputation is not that pass. An absent count is read downstream as
-    // UNKNOWN — never zero, never "the list is the whole set".
-    fields.unresolvedRequirementIds = unresolvedTraceRequirementIds(trace as never).ids;
-  }
 
   const coverageRecord = reader.readJson(join(runDir, "review-coverage.json"));
   const requiredChecks = coverageRecord === null ? undefined : validateRequiredChecks(coverageRecord.required_checks);
@@ -1003,7 +963,6 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
     commentMarker: env.COMMENT_MARKER ?? "",
     ...(env.BROAD_FINGERPRINT !== undefined ? { broadFingerprint: env.BROAD_FINGERPRINT } : {}),
     reviewRoute: env.REVIEW_ROUTE ?? "",
-    escalationReason: env.ESCALATION_REASON ?? "",
     cacheHitRatio: env.CACHE_HIT_RATIO ?? "",
     inlineFindings: boolInput(env.INLINE_FINDINGS),
     // #1250: the contract default (`inline-findings-max`) is the fallback
@@ -1066,20 +1025,6 @@ export function publishInputFromEnv(env: NodeJS.ProcessEnv, platform: string): P
       }
       : {}),
     ...(env.VERDICT_POLICY ? { verdictPolicy: env.VERDICT_POLICY } : {}),
-    // #1073: the confidence scorer's result, present only when the scorer ran
-    // (confidence-status is "" when disabled). Advisory only.
-    ...(env.CONFIDENCE_STATUS
-      ? {
-        confidence: {
-          status: env.CONFIDENCE_STATUS,
-          score: env.CONFIDENCE_SCORE ?? "",
-          risk: env.CONFIDENCE_RISK ?? "",
-          reason: env.CONFIDENCE_REASON ?? "",
-          model: env.CONFIDENCE_MODEL ?? "",
-          ...(confidenceConcernsFromEnv(env.CONFIDENCE_CONCERNS ?? "")),
-        },
-      }
-      : {}),
     degradedGateBypass: env.DEGRADED_GATE_BYPASS === "true",
     // #1005: the deterministic reviewer-routing plan the review step persisted
     // (read from the run dir, never cwd). Absent when routing did not run.
@@ -1221,43 +1166,6 @@ function parseJsonish(raw: string): unknown {
   }
 }
 
-/** #1073: bounded confidence concerns from the review step, serialized as
- * JSON. #1369: verifier concerns carry their closed-vocabulary `type` and
- * `severity` tokens through with the file/line/evidence bound; an entry
- * whose tokens are not in the verifier vocabulary degrades to untyped
- * rendering, never a garbage bullet. Absent or malformed means none render. */
-function confidenceConcernsFromEnv(raw: string): {
-  concerns: Array<{
-    file: string;
-    line: number | null;
-    evidence: string;
-    type?: string;
-    severity?: string;
-  }>;
-} | Record<string, never> {
-  if (raw.trim() === "") return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return {};
-    const CONCERN_TYPES = new Set(["missed_issue", "unsupported_finding"]);
-    const CONCERN_SEVERITIES = new Set(["blocker", "major"]);
-    const concerns = parsed
-      .filter((entry): entry is Record<string, unknown> =>
-        typeof entry === "object" && entry !== null && !Array.isArray(entry))
-      .slice(0, 8)
-      .map((entry) => ({
-        file: typeof entry.file === "string" ? entry.file.slice(0, 300) : "",
-        line: typeof entry.line === "number" && Number.isInteger(entry.line) && entry.line >= 0 ? entry.line : null,
-        evidence: typeof entry.evidence === "string" ? entry.evidence.slice(0, 400) : "",
-        ...(typeof entry.type === "string" && CONCERN_TYPES.has(entry.type) ? { type: entry.type } : {}),
-        ...(typeof entry.severity === "string" && CONCERN_SEVERITIES.has(entry.severity) ? { severity: entry.severity } : {}),
-      }))
-      .filter((concern) => concern.file !== "" || concern.evidence !== "");
-    return concerns.length > 0 ? { concerns } : {};
-  } catch {
-    return {};
-  }
-}
 
 /**
  * #590: the review-result → publish-environment mapping the Action entry and
@@ -1287,7 +1195,6 @@ export function publishEnvFromReview(
     VERDICT: review.outputs.verdict,
     REQUIRED_CHECKS: review.outputs.requiredChecks,
     REVIEW_ROUTE: review.outputs.reviewRoute,
-    ESCALATION_REASON: review.outputs.escalationReason,
     // #1003: both empty when review-triage is disabled ("did not run"),
     // distinct from the fail-closed "unknown" answer.
     REVIEW_TRIAGE_DECISION: review.outputs.reviewTriageDecision,
@@ -1298,9 +1205,6 @@ export function publishEnvFromReview(
     CACHE_HIT_RATIO: review.outputs.cacheHitRatio,
     DEGRADED_GATE_BYPASS: review.outputs.degradedGateBypass ? "true" : "false",
     VERDICT_POLICY: review.verdictPolicy,
-    ...(review.confidenceConcerns !== undefined
-      ? { CONFIDENCE_CONCERNS: JSON.stringify(review.confidenceConcerns) }
-      : {}),
   };
 }
 

@@ -90,6 +90,5 @@ availability recovery only. There is no post-primary escalation and no
 deterministic route to a second model.
 
 The `review-route` output still exists and reports the model route used for
-the review. The `escalation-reason` output is kept for contract
-compatibility and is always empty. Both remain part of the step summary and
-the managed metadata marker.
+the review. It remains part of the step summary and the managed metadata
+marker.

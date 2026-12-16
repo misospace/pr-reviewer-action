@@ -598,9 +598,7 @@ function canonicalContractRefIdentity(token: string, defaultRepo: string): strin
  * mixed `Refs` + `Implements` PR counts the stronger claim exactly once —
  * and the scan is exhaustive over the input: no volume of context links
  * can evict a contract claim (see the header note above for why intake's
- * `MAX_LINKED_ISSUE_CANDIDATES` fetch budget must not apply). Consumed by
- * the #1750 umbrella-parent veto in `requirementTraceScope`
- * (`prLinkedRefs`). */
+ * `MAX_LINKED_ISSUE_CANDIDATES` fetch budget must not apply). */
 export function prContractIssueRefIdentities(title: string, body: string, repo: string): string[] {
   const identities: string[] = [];
   const seen = new Set<string>();

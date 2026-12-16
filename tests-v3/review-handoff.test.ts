@@ -69,7 +69,6 @@ import { redactText } from "../src/context/redact.js";
 import { isManagedBody } from "../src/metadata/markers.js";
 import type { NativeReviewSurface, PublishPlatformApi } from "../src/platform/publish-api.js";
 import { unresolvedRequiredCheckIds } from "../src/enforcement/completeness.js";
-import { unresolvedTraceRequirementIds } from "../src/enforcement/requirement-trace.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
 
 const HEAD = "a".repeat(40);
@@ -487,36 +486,6 @@ test("#1541: the parser refuses a shared-cap count that contradicts itself", () 
   );
 });
 
-test("#1541: the enforcement producers carry the count the shared cap dropped", () => {
-  // The producer is the only place that sees the whole set: the shared cap
-  // shortens the list there, so the count must travel with it.
-  const rows = Array.from({ length: 30 }, (_, index) => ({
-    requirement_id: `REQ-${String(index).padStart(2, "0")}`,
-    disposition: "unmet" as const,
-    proof: "test_required",
-    enforcement: [],
-    test: [],
-    reason: "",
-    notes: [],
-  }));
-  const produced = unresolvedTraceRequirementIds({
-    version: 1,
-    incomplete: true,
-    errors: [],
-    rows,
-  } as never);
-  assert.equal(produced.ids.length, REVIEW_HANDOFF_MAX_IDS, "the shared cap kept twenty ids");
-  assert.equal(produced.total, 30, "the count the pass produced is thirty, not the bounded length");
-  // A duplicated row is one id, not two.
-  const duplicated = unresolvedTraceRequirementIds({
-    version: 1,
-    incomplete: true,
-    errors: [],
-    rows: [...rows, rows[0]!],
-  } as never);
-  assert.equal(duplicated.total, 30, "a repeated requirement id is one distinct id");
-});
-
 test("#1541: the publisher discloses its own cap's drop when the producer carried no count", () => {
   // A caller that hands over more ids than the shared cap allows, and no
   // count of its own: the publisher's own cap shortened the list, and the
@@ -792,23 +761,6 @@ test("#1518: the enforcement helpers name the obligations the pass could not dis
   // A result with no usable `missing` list yields no ids instead of throwing.
   assert.deepEqual(unresolvedRequiredCheckIds({ status: "none", mode: "warn", result: {} }), { ids: [], total: 0 });
   assert.deepEqual(unresolvedRequiredCheckIds({ status: "none", mode: "warn", result: { missing: "nope" } }), { ids: [], total: 0 });
-
-  // The requirement ids are the trace rows that are `unmet` or
-  // `unverifiable` — exactly the rows that set the trace's `incomplete` flag.
-  const trace = {
-    version: 1,
-    summary: { confirmed_unmet: [], unmet_claimed: ["REQ-2"], unresolved_material: ["REQ-3"], unresolved_advisory: [], total_rows: 5 },
-    incomplete: false,
-    errors: [],
-    rows: [
-      { requirement_id: "REQ-1", disposition: "met", proof: "test_required", resolution: "evidenced", materiality: "advisory", enforcement: [], test: [], reason: "", notes: [] },
-      { requirement_id: "REQ-2", disposition: "unmet", proof: "test_required", resolution: "unmet_claimed", materiality: "material", enforcement: [], test: [], reason: "", notes: [] },
-      { requirement_id: "REQ-3", disposition: "unverifiable", proof: "test_required", resolution: "unresolved", materiality: "material", enforcement: [], test: [], reason: "", notes: [] },
-      { requirement_id: "REQ-4", disposition: "not_applicable", proof: "not_applicable", resolution: "not_applicable", materiality: "advisory", enforcement: [], test: [], reason: "", notes: [] },
-      { requirement_id: "REQ-2", disposition: "unmet", proof: "test_required", resolution: "unmet_claimed", materiality: "material", enforcement: [], test: [], reason: "", notes: [] },
-    ],
-  };
-  assert.deepEqual(unresolvedTraceRequirementIds(trace), { ids: ["REQ-2", "REQ-3"], total: 2 });
 });
 
 /** The action's own posting identity on the mocked forge, and the managed

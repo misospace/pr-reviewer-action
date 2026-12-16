@@ -368,10 +368,9 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   const requirementIds = incomingRequirements.ids;
   const checkIds = incomingChecks.ids;
   // #1538: the honest count of the ids each list could carry BEFORE the byte
-  // budget shortens it. The lists arrive already bounded by their producers
-  // (`unresolvedTraceRequirementIds`, `unresolvedRequiredCheckIds`), so the
-  // received length IS the whole set this document knows about; the byte
-  // budget is the only thing that shortens it here.
+  // budget shortens it. The lists arrive already bounded by their producers,
+  // so the received length IS the whole set this document knows about; the
+  // byte budget is the only thing that shortens it here.
   const requirementTotal = requirementIds.length;
   const checkTotal = checkIds.length;
   // #1541: the count the enforcement pass produced BEFORE the shared cap

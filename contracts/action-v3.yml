@@ -622,9 +622,6 @@ outputs:
   - id: review-route
     v2_id: review_route
     description: "Model route used for this review ('primary' or 'legacy'); empty when unset"
-  - id: escalation-reason
-    v2_id: escalation_reason
-    description: "Always empty: the post-primary smart escalation route is retired; the output is kept for contract compatibility."
   # #1003: v3-only outputs (no v2 counterpart; the v2_id is the mechanical
   # kebab->snake mapping the contract validator requires). Empty string means
   # triage did not run (review-triage disabled) — distinct from the fail-closed

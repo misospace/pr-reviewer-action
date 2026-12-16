@@ -192,8 +192,7 @@ trigger: the `smart_review_requested` verdict field is gone, and the
 escalation router (`src/routing/escalation.ts`) was deleted. Required-check
 completeness never triggered a second review either, and it still does not:
 a completeness outcome settles the review through the boundary and the
-disposition, never through a second model lane. The `escalation-reason`
-output remains in the contract for compatibility and is always empty.
+disposition, never through a second model lane.
 
 ## What #678 consumes
 

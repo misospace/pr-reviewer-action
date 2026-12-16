@@ -5,7 +5,6 @@ import { resolveRepositoryConfig } from "./config/repository-config.js";
 import { assertSupportedNode } from "./runtime/node-version.js";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { runPromptAssemblyFixture } from "./prompt/fixture.js";
-import { runStripSourceTextFixture } from "./context/linked-sources-fixture.js";
 import { CI_GATE_SUBMODE, ciGateMain, exitAfterFlush } from "./gates/workloads.js";
 import { runReview, RunReviewError } from "./run/index.js";
 import { engineMain } from "./engine/cli.js";
@@ -14,14 +13,6 @@ import { controllerMain } from "./controller/main.js";
 import { publishMain } from "./run/entrypoints.js";
 import { actionMain } from "./run/action.js";
 import { platformActionMain } from "./run/platform-action.js";
-
-// The syntax-provider worker entry (#764). The shipped runtime is a
-// single-file bundle, so the provider's worker thread loads THIS file and
-// calls the exported worker. Requiring the bundle inside a worker does not
-// run the action: the entry at the bottom of this file is guarded by
-// `require.main === module`, and `require.main` is undefined in a worker
-// thread.
-export { syntaxProviderWorker } from "./context/syntax/provider-main.js";
 
 export function main(): void {
   assertSupportedNode(process.versions.node);
@@ -137,9 +128,6 @@ if (require.main === module) {
       process.stderr.write(`v3 ${firstArg} error: ${error instanceof Error ? error.message : "unknown error"}\n`);
       exitAfterFlush(2);
     });
-  } else if (firstArg === "strip-source-text-fixture") {
-    assertSupportedNode(process.versions.node);
-    process.stdout.write(`${JSON.stringify(runStripSourceTextFixture(argv[1] ?? ""))}\n`);
   } else if (firstArg === "prompt-assembly-fixture") {
     assertSupportedNode(process.versions.node);
     process.stdout.write(`${JSON.stringify(runPromptAssemblyFixture(argv[1] ?? ""))}\n`);

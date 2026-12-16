@@ -19,7 +19,11 @@
 // implementation does not contain its marker FAILS the build: a gate the
 // source does not implement must never be embedded, because embedding it
 // would let the boundary refute a claim with a file that proves nothing.
-import { mkdirSync, readFileSync } from "node:fs";
+//
+// That registry belonged to the gate-absence witness boundary (#1238/#1240),
+// retired with it. While it is absent the generator emits an EMPTY witness
+// map — the Python #1456 canary suite still requires the asset to exist.
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -39,6 +43,9 @@ const MAX_EMBEDDED_BYTES = 1024 * 1024;
  * registry actually exports — a literal's VALUE, never the raw file text.
  */
 async function readRegistry() {
+  if (!existsSync(REGISTRY)) {
+    return [];
+  }
   const bundled = await build({
     entryPoints: [REGISTRY],
     bundle: true,

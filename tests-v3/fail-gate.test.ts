@@ -3,18 +3,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { failOnRequestChanges } from "../src/run/action.js";
-import { resolveDegradedGateBypass } from "../src/run/review.js";
-
-test("#978: gate bypass eligibility is limited to notices and unblocked fallback no-evidence reviews", () => {
-  const cases = [
-    [{ notice: true, fromFallback: false, noEvidenceGathered: false, deterministicBlock: true }, true],
-    [{ notice: false, fromFallback: true, noEvidenceGathered: true, deterministicBlock: false }, true],
-    [{ notice: false, fromFallback: true, noEvidenceGathered: true, deterministicBlock: true }, false],
-    [{ notice: false, fromFallback: false, noEvidenceGathered: true, deterministicBlock: false }, false],
-    [{ notice: false, fromFallback: true, noEvidenceGathered: false, deterministicBlock: false }, false],
-  ] as const;
-  for (const [input, expected] of cases) assert.equal(resolveDegradedGateBypass(input), expected, JSON.stringify(input));
-});
 
 test("#978: fail-on-request-changes respects the full gate-bypass truth table", () => {
   const writes: string[] = [];

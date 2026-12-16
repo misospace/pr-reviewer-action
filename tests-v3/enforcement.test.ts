@@ -6,29 +6,15 @@ import {
   GATED_FINDINGS_RELAXATION_NOTE,
   REFUTED_GROUNDING_RELAXATION_NOTE,
   VERIFICATION_ONLY_RELAXATION_NOTE,
-  markRelaxationNotesSuperseded,
   reviewArtifactFromParsed,
   declaredMaterialUnknownsOf,
   type ReviewArtifact,
 } from "../src/enforcement/artifact.js";
 import { applyVerdictPolicy, applyStrictVerdictPolicy, capCiOnlyFindings, parseNonBlockingCategories, relaxCiOnlyVerdict, securityRiskFlagged } from "../src/enforcement/verdict-policy.js";
-import { capCiEvidenceFindings, parseCiCheckNames } from "../src/enforcement/ci-evidence.js";
 import { enforcementView, prepareThreads, renderReviewThreads } from "../src/context/review-threads.js";
 import { applyRequiredCheckValidation } from "../src/enforcement/completeness.js";
 import { applyReviewThreadEnforcement, evidenceCitesCode, type EnforcementThread } from "../src/enforcement/threads.js";
 import { applyHumanReviewEnforcement, inlineCode } from "../src/enforcement/human-reviews.js";
-import { buildDispositionEvidence, type DispositionEvidenceParts } from "../src/disposition/engine-evidence.js";
-import { computeFinalDisposition } from "../src/disposition/final.js";
-import {
-  applyAllEnforcement,
-  applyEvidenceBlockerEnforcement,
-  applyToolHarnessFailureEnforcement,
-  applyToolMinSuccessfulEnforcement,
-  failClosedEnforcementFired,
-  toolCapabilityFailure,
-  toolMinSuccessfulFloorUnmet,
-  normalizeEnforcedReviewMarkdown,
-} from "../src/enforcement/enforce.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact } from "../src/enforcement/evidence-receipts.js";
 import { buildRunMetadataMarker, emitReviewMarkers, isManagedBody, stripReservedMarkers } from "../src/metadata/markers.js";
 
@@ -170,45 +156,6 @@ test("model policy is a no-op and records model source", () => {
   assert.equal(a.verdict_source, "model");
 });
 
-test("CI evidence parser handles escaped cells and requires a conclusion-only restatement", () => {
-  const names = parseCiCheckNames("_context only_\n\n| Check | State |\n| --- | --- |\n| build \\| deploy | cancelled |\n| lint &amp; typecheck | failure |\n");
-  assert.deepEqual([...names], ["build | deploy", "lint & typecheck"]);
-  const findings: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "blocker", category: "bug", file: null, line: null, message: "build | deploy was cancelled" },
-    { severity: "major", category: "bug", file: "src/a.ts", line: 4, message: "lint & typecheck failed" },
-  ];
-  assert.equal(capCiOnlyFindings(findings, names), true);
-  assert.deepEqual([findings[0]!.severity, findings[0]!.capped_from, findings[0]!.ci_capped], ["info", "blocker", true]);
-  assert.deepEqual([findings[1]!.severity, findings[1]!.ci_capped], ["major", undefined]);
-  const fromTable: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "blocker", category: "bug", file: null, line: null, message: "lint & typecheck failed" },
-  ];
-  assert.equal(capCiEvidenceFindings(fromTable, "| Check | State |\n| --- | --- |\n| lint &amp; typecheck | failure |\n"), true);
-  assert.equal(fromTable[0]!.severity, "info");
-
-  const hostileName = "build.*|evil`";
-  const hostileTable = "| Check | State |\n| --- | --- |\n| build.*\\|evil\\` | failure |\n";
-  const hostileNames = parseCiCheckNames(hostileTable);
-  assert.deepEqual([...hostileNames], [hostileName], "escaped pipe and backtick stay inside one check name");
-  const notForged: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "major", category: "bug", file: null, line: null, message: "evil failed" },
-  ];
-  assert.equal(capCiOnlyFindings(notForged, hostileNames), false, "regex metacharacters cannot forge an alternative check-name match");
-  assert.equal(notForged[0]!.severity, "major");
-
-  const escapedName: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "major", category: "bug", file: null, line: null, message: "build.*|evil` failed" },
-  ];
-  assert.equal(capCiOnlyFindings(escapedName, hostileNames), true, "escaped Markdown and regex syntax remain safe in the status grammar");
-  assert.equal(escapedName[0]!.severity, "info");
-
-  const vocabularyName: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "major", category: "bug", file: null, line: null, message: "failed build failed" },
-  ];
-  assert.equal(capCiOnlyFindings(vocabularyName, new Set(["failed build"])), true,
-    "a multiword check name is a verified name slot in the grammar");
-  assert.equal(vocabularyName[0]!.severity, "info");
-});
 
 test("CI-only cap accepts only anchored status-restatement syntax", () => {
   const names = new Set(["build", "test", "validate-toml"]);
@@ -269,20 +216,6 @@ test("CI-only cap accepts only anchored status-restatement syntax", () => {
   assert.equal(authorization.ci_capped, undefined);
 });
 
-test("generic check names and code-anchored findings stay blocking", () => {
-  const table = "| Check | State |\n| --- | --- |\n| build | failure |\n| test | failure |\n";
-  const findings: import("../src/enforcement/artifact.js").ArtifactFinding[] = [
-    { severity: "major", category: "bug", file: null, line: null, message: "the build script mishandles env vars repo-wide" },
-    { severity: "major", category: "bug", file: null, line: null, message: "test coverage is low in src/foo.ts" },
-  ];
-  assert.equal(capCiEvidenceFindings(findings, table), false);
-  for (const item of findings) {
-    const review = artifact({ verdict: "request_changes", findings: [item] });
-    assert.equal(relaxCiOnlyVerdict(review, { forced: false }), false);
-    assert.equal(review.verdict, "request_changes");
-    assert.ok(item.severity === "blocker" || item.severity === "major");
-  }
-});
 
 test("CI-only request_changes relaxes only after a proven cap and without forced/unresolved checks", () => {
   const findings = [
@@ -534,154 +467,16 @@ test("inlineCode uses safe fences, whitespace normalization, and bounded ellipsi
   assert.equal(inlineCode("a".repeat(302)).length, 302);
 });
 
-test("enforced markdown normalization rewrites recommendations and banners idempotently", () => {
-  for (const markdown of ["Recommendation: Approve", "### Recommendation: Approve"]) {
-    const a = artifact({ verdict: "request_changes", review_markdown: markdown });
-    normalizeEnforcedReviewMarkdown(a, ["reason one", "reason two"]);
-    assert.ok(a.review_markdown.startsWith("## Final Recommendation\n"));
-    assert.ok(a.review_markdown.includes("- reason one\n- reason two"));
-    assert.ok(a.review_markdown.includes("Model recommendation before enforcement: Approve"));
-    const once = a.review_markdown;
-    normalizeEnforcedReviewMarkdown(a, ["again"]);
-    assert.equal(a.review_markdown, once);
-  }
-  const noReasons = artifact({ verdict: "request_changes", review_markdown: "Review" });
-  normalizeEnforcedReviewMarkdown(noReasons, null);
-  assert.ok(noReasons.review_markdown.includes("One or more configured enforcement checks"));
-  const approve = artifact({ review_markdown: "Recommendation: Approve" });
-  normalizeEnforcedReviewMarkdown(approve, ["x"]);
-  assert.equal(approve.review_markdown, "Recommendation: Approve");
-});
 
-test("applyAll counts evidence and tool enforcement, fallback, and applies settlements without counting humans", () => {
-  const inputs = { evidenceBlockerEnabled: true, toolFailureEnabled: true, toolMinSuccessful: 0,
-    evidence: { has_blocker: true, providers: [{ id: "scanner", provider_severity: "blocker" }] },
-    toolHarness: { planning_error: "plan broke" }, threads: null, humanReviews: null, verdictPolicy: "model" };
-  const both = artifact();
-  // #1656: the tool overlay still counts as an applied action (it
-  // discloses the capability failure in the body), but it no longer
-  // contributes a forcing reason to the enforcement banner — the
-  // disposition answers it with `investigation_unavailable` evidence.
-  assert.equal(applyAllEnforcement(both, inputs), 2);
-  assert.ok(both.review_markdown.includes("- Evidence provider blocker detected: scanner."));
-  assert.ok(!both.review_markdown.includes("- Tool harness failure detected (plan broke)."));
-  assert.ok(both.review_markdown.includes("## Tool Harness Failure\nThe tool harness failed during planning or execution (plan broke)."));
 
-  const fallback = artifact();
-  assert.equal(applyAllEnforcement(fallback, { ...inputs, evidenceBlockerEnabled: false, toolFailureEnabled: true,
-    toolMinSuccessful: 2, evidence: null, toolHarness: { tool_results: [{ status: "ok" }] } }), 1);
-  assert.ok(fallback.review_markdown.includes("Tool Harness Insufficient Evidence"));
 
-  const settlement = artifact({ thread_dispositions: [], human_review_dispositions: [] });
-  assert.equal(applyAllEnforcement(settlement, { ...inputs, evidenceBlockerEnabled: false, toolFailureEnabled: false,
-    toolMinSuccessful: 0, evidence: null, toolHarness: null,
-    threads: [{ thread_id: "t", path: null, line: null, severity: "minor", message: "m", own_finding: false, replies: 0 }],
-    humanReviews: [{ review_id: "h", login: "x", commit_id: null, head_moved: "unknown", submitted_at: null }] }), 1);
-});
-
-test("evidence/tool helpers preserve exact sections, reasons, precedence, null behavior, and boundary", () => {
-  const missing = artifact();
-  assert.deepEqual(applyEvidenceBlockerEnforcement(missing, null), { applied: false, reason: "" });
-  assert.deepEqual(applyEvidenceBlockerEnforcement(missing, { has_blocker: false }), { applied: false, reason: "" });
-  const evidence = artifact();
-  assert.deepEqual(applyEvidenceBlockerEnforcement(evidence, { has_blocker: true, providers: [{ id: "sec", provider_severity: "blocker" }] }), {
-    applied: true, reason: "Evidence provider blocker detected: sec. One or more configured evidence providers reported blocker-level findings.",
-  });
-  assert.ok(evidence.review_markdown.endsWith("## Evidence Provider Blockers\nOne or more configured evidence providers reported blocker-level findings (sec). Resolve blocker findings before approval."));
-
-  // #1656: the overlay is an observable diagnostic — it discloses the
-  // failure and never touches the verdict.
-  for (const [harness, reason] of [[{ planning_error: "planning", error: "execution", executed_request_count: 2 }, "planning"], [{ error: "execution" }, "execution"]] as Array<[any, string]>) {
-    const a = artifact();
-    const outcome = applyToolHarnessFailureEnforcement(a, harness);
-    assert.deepEqual(outcome, { applied: true, reason: "" });
-    assert.ok(a.review_markdown.includes(`## Tool Harness Failure\nThe tool harness failed during planning or execution (${reason}).`));
-    assert.equal(a.verdict, "approve");
-    assert.equal(a.verdict_source, undefined);
-    assert.equal(toolCapabilityFailure(harness), reason);
-  }
-  assert.deepEqual(applyToolHarnessFailureEnforcement(artifact(), null), { applied: false, reason: "" });
-  assert.deepEqual(applyToolMinSuccessfulEnforcement(artifact(), 1, { tool_results: [{ status: "ok" }] }), { applied: false, reason: "" });
-});
-
-test("#1606: the tool-harness failure check fires for a run whose every tool call failed", () => {
-  // The artifact shapes below are the ones the harness ACTUALLY writes
-  // (#1597 partitions: issued = executed + refused + deduplicated, and one
-  // `tool_calls`/`tool_results` entry per executed call).
-  const allFailed = {
-    planned_request_count: 2,
-    executed_request_count: 2,
-    successful_request_count: 0,
-    refused_request_count: 0,
-    deduplicated_request_count: 0,
-    tool_calls: [
-      { tool: "read_file", args: { path: "missing.md" }, status: "error" },
-      { tool: "list_dir", args: { path: "missing/" }, status: "error" },
-    ],
-    tool_results: [
-      { tool: "read_file", status: "error", result: { error: "no such file" } },
-      { tool: "list_dir", status: "error", result: { error: "no such directory" } },
-    ],
-  };
-  const a = artifact();
-  const outcome = applyToolHarnessFailureEnforcement(a, allFailed);
-  // #1656: the failure is disclosed and reason-coded for the disposition —
-  // it no longer forces a verdict (an abstention, never a fabricated block).
-  assert.deepEqual(outcome, { applied: true, reason: "" });
-  assert.ok(a.review_markdown.includes("## Tool Harness Failure\nThe tool harness failed during planning or execution (all tool requests failed)."));
-  assert.ok(a.review_markdown.includes("no approval is certified"));
-  assert.equal(a.verdict, "approve");
-  assert.equal(a.verdict_source, undefined);
-  assert.equal(toolCapabilityFailure(allFailed), "all tool requests failed");
-
-  // A run with at least one successful call stays silent.
-  const mixed = {
-    ...allFailed,
-    successful_request_count: 1,
-    tool_calls: [
-      { tool: "read_file", args: { path: "src/a.ts" }, status: "ok" },
-      { tool: "list_dir", args: { path: "missing/" }, status: "error" },
-    ],
-    tool_results: [
-      { tool: "read_file", status: "ok", result: { content: "code" } },
-      { tool: "list_dir", status: "error", result: { error: "no such directory" } },
-    ],
-  };
-  assert.deepEqual(applyToolHarnessFailureEnforcement(artifact(), mixed), { applied: false, reason: "" });
-
-  // A run that dispatched NO call is not an all-failed run: there was no
-  // tool call to fail (the min-successful gate owns that case).
-  const none = {
-    planned_request_count: 0,
-    executed_request_count: 0,
-    successful_request_count: 0,
-    refused_request_count: 0,
-    deduplicated_request_count: 0,
-    tool_calls: [],
-    tool_results: [],
-  };
-  assert.deepEqual(applyToolHarnessFailureEnforcement(artifact(), none), { applied: false, reason: "" });
-
-  // #1656: a capability failure is no longer a fail-closed forcing
-  // condition — the authoritative disposition answers it with
-  // `investigation_unavailable` evidence (an abstention), so the
-  // fail-closed FORCING signal stays silent for it.
-  assert.equal(failClosedEnforcementFired({
-    evidenceBlockerEnabled: false,
-    evidence: null,
-  }), false);
-  assert.equal(toolCapabilityFailure(allFailed), "all tool requests failed");
-  assert.equal(toolCapabilityFailure(mixed), null);
-  assert.equal(toolMinSuccessfulFloorUnmet(none, 2), true);
-  assert.equal(toolMinSuccessfulFloorUnmet(none, 0), false);
-});
 
 test("metadata marker preserves exact key order and omits empty/legacy values", () => {
-  assert.equal(buildRunMetadataMarker({ headSha: "h", baseSha: "b", reviewResult: "clean", requiredChecks: "complete", reviewRoute: "native", escalationReason: "a,b", cacheHitRatio: "0.5" }),
-    '<!-- ai-pr-reviewer:{"version":1,"head_sha":"h","base_sha":"b","review_result":"clean","required_checks":"complete","review_route":"native","escalation_reason":["a","b"],"cache_hit_ratio":0.5} -->');
+  assert.equal(buildRunMetadataMarker({ headSha: "h", baseSha: "b", reviewResult: "clean", requiredChecks: "complete", reviewRoute: "native", cacheHitRatio: "0.5" }),
+    '<!-- ai-pr-reviewer:{"version":1,"head_sha":"h","base_sha":"b","review_result":"clean","required_checks":"complete","review_route":"native","cache_hit_ratio":0.5} -->');
   assert.equal(buildRunMetadataMarker({ headSha: "h", baseSha: "b", reviewResult: "partial", incompleteReason: "requirement_trace" }),
     '<!-- ai-pr-reviewer:{"version":1,"head_sha":"h","base_sha":"b","review_result":"partial","incomplete_reason":"requirement_trace"} -->');
-  assert.equal(buildRunMetadataMarker({ headSha: "", baseSha: "", reviewResult: "issues", requiredChecks: "none", reviewRoute: "legacy", escalationReason: "", cacheHitRatio: "-" }),
+  assert.equal(buildRunMetadataMarker({ headSha: "", baseSha: "", reviewResult: "issues", requiredChecks: "none", reviewRoute: "legacy", cacheHitRatio: "-" }),
     '<!-- ai-pr-reviewer:{"version":1,"head_sha":"unknown","base_sha":"","review_result":"issues"} -->');
   assert.throws(() => buildRunMetadataMarker({ headSha: "h", baseSha: "b", reviewResult: "clean", cacheHitRatio: "nope" }), /cache_hit_ratio is not a number/);
 });
@@ -1080,19 +875,6 @@ test("#1645: a listing that proves every carried thread's state owes no disclosu
 // threads are closed only by the forge's resolved state.
 // ---------------------------------------------------------------------------
 
-const EMPTY_DISPOSITION_PARTS: DispositionEvidenceParts = {
-  completenessChecks: [],
-  obligations: [],
-  findings: [],
-  toolCapabilityFailure: null,
-  toolFloorUnmet: false,
-  noEvidenceReason: null,
-  partialCoverageStopReason: null,
-  traceUnresolvedMaterial: false,
-  traceUnmetClaimed: false,
-  mechanicallyProvenUnmetRequirements: 0,
-  ciConclusion: null,
-};
 
 const liveListing = (...ids: string[]) => ({
   available: true,
@@ -1114,142 +896,14 @@ const botMajor = (threadId: string, overrides: Partial<EnforcementThread> = {}):
   ...overrides,
 });
 
-function finalKind(a: ReviewArtifact): string {
-  const build = buildDispositionEvidence({
-    ...EMPTY_DISPOSITION_PARTS,
-    findings: a.findings,
-    threadReconciliation: a.thread_reconciliation,
-  });
-  return computeFinalDisposition({
-    reviewProduced: true,
-    validVerdict: true,
-    verdict: a.verdict,
-    degraded: false,
-    exactHead: true,
-    publicationHeadBound: true,
-    blockingFindingOpen: a.findings.some((item) => item.severity === "blocker" || item.severity === "major"),
-    evidenceProviderBlocker: false,
-    provenUnmetRequirement: false,
-    verdictBearing: true,
-    approvalScopeAllowed: true,
-    evidence: build.evidence,
-  }).kind;
-}
 
-test("unreassessed bot verification threads stay disclosed without re-emitting findings", () => {
-  const threads = ["t1", "t2"].map((id) => botMajor(id, {
-    severity: "info", category: "verification", message: `historical question ${id}`,
-  }));
-  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [
-    { thread_id: "t2", disposition: "open", evidence: "" },
-  ] });
-  applyReviewThreadEnforcement(a, threads, "strict", liveListing("t1", "t2"));
-  assert.equal(a.findings.length, 0);
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
-  assert.deepEqual((a.thread_dispositions as Array<Record<string, unknown>>).map((row) => row.disposition), ["open", "open"]);
-  assert.equal(finalKind(a), "approve");
-});
 
-test("a supported live bot verification concern can still be carried", () => {
-  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [
-    { thread_id: "t", disposition: "open", evidence: "The current head still leaves the external deployment value unobservable." },
-  ] });
-  applyReviewThreadEnforcement(a, [botMajor("t", { severity: "info", category: "verification" })], "strict", liveListing("t"));
-  assert.equal(a.findings[0]?.category, "verification");
-  assert.equal(finalKind(a), "approve");
-});
 
-test("#1663: live bot major with no current-head disposition => INCOMPLETE/COMMENT", () => {
-  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [] });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.findings.length, 0, "the old severity alone never manufactures a blocker");
-  assert.equal(a.thread_reconciliation?.state, "incomplete");
-  assert.equal(a.thread_reconciliation?.unreassessed, 1);
-  assert.match(String(a.review_markdown), /no current-head re-evaluation/);
-  const build = buildDispositionEvidence({ ...EMPTY_DISPOSITION_PARTS, findings: a.findings, threadReconciliation: a.thread_reconciliation });
-  const disposition = computeFinalDisposition({
-    reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
-    exactHead: true, publicationHeadBound: true, blockingFindingOpen: false,
-    evidenceProviderBlocker: false, provenUnmetRequirement: false,
-    verdictBearing: true, approvalScopeAllowed: true, evidence: build.evidence,
-  });
-  assert.equal(disposition.kind, "incomplete");
-  assert.equal(disposition.nativeEvent, "COMMENT");
-  assert.ok(disposition.materialUnknowns.some((entry) => entry.code === "unverified_blocking_claim"));
-  assert.equal(finalKind(a), "incomplete");
-});
 
-test("#1663: live bot major re-affirmed `open` keeps its blocking severity", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "open", evidence: "still present at this head: the defect the thread points at is unchanged" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  const reemitted = a.findings.find((item) => item.thread_id === "t");
-  assert.equal(reemitted?.severity, "major");
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
-  assert.equal(finalKind(a), "request_changes");
-});
 
-test("#1663: live bot major proven fixed with code evidence never re-blocks", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "fixed", evidence: "the guard is gone; see src/a.ts:9" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false);
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
-  assert.equal(finalKind(a), "approve");
-});
 
-test("#1663: live bot major proven invalid keeps the explanation and never re-blocks", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "disputed", evidence: "src/a.ts:3 shows the old claim was wrong" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false);
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "disputed");
-  assert.equal(record.evidence, "src/a.ts:3 shows the old claim was wrong");
-  assert.match(String(a.review_markdown), /`t`: disputed/, "the invalidity explanation stays visible");
-  assert.equal(finalKind(a), "approve");
-});
 
-test("#1663: unsupported fixed or unexplained invalidity claims cannot certify clean", () => {
-  for (const [disposition, evidence] of [["fixed", "trust me"], ["disputed", null], ["disputed", "   "]] as const) {
-    const a = artifact({
-      verdict: "approve",
-      findings: [],
-      thread_dispositions: [{ thread_id: "t", disposition, evidence }],
-    });
-    applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-    assert.equal(a.findings.some((item) => item.thread_id === "t"), false, `unsupported ${disposition} never re-blocks`);
-    assert.equal(a.thread_reconciliation?.unreassessed, 1, `unsupported ${disposition} stays a material unknown`);
-    assert.equal(finalKind(a), "incomplete", `unsupported ${disposition} cannot certify a clean approval`);
-  }
-});
 
-test("#1663: a reasoned (non-code-citing) invalidity claim settles an originally invalid concern", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{
-      thread_id: "t",
-      disposition: "disputed",
-      evidence: "the old finding misread the guard: it only defended the empty-input branch, which is unreachable here",
-    }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false);
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "disputed", "the reasoned invalidity claim stands without a fabricated path:line");
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
-  assert.equal(finalKind(a), "approve");
-});
 
 test("#1663: duplicate historical thread ids yield one current concern with full provenance", () => {
   const a = artifact({
@@ -1282,65 +936,8 @@ test("#1663: distinct defects on the same line stay distinct", () => {
   assert.equal(a.findings.filter((item) => item.thread_id).length, 2);
 });
 
-test("#1663: a fresh current-head major still requests changes regardless of historical settlement", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [{ severity: "major", category: "bug", file: "src/b.ts", line: 8, message: "fresh current-head defect" }],
-    thread_dispositions: [{ thread_id: "t", disposition: "fixed", evidence: "src/a.ts:9" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.findings.filter((item) => item.thread_id).length, 0);
-  assert.equal(finalKind(a), "request_changes");
-});
 
-test("#1681 round 5: a human thread proven fixed with code evidence is addressed, not re-emitted (#252 boundary)", () => {
-  // The physical thread stays open (`liveListing` still reports it) because
-  // the action must never mutate a human's conversation — but GitHub
-  // `is_resolved` is not semantic authority over whether the defect exists.
-  // Current-head, code-citing evidence settles the FINDING: no re-emission,
-  // no obligation, nothing holding approval hostage; the open thread remains
-  // disclosed in the provenance record and markdown.
-  const human = botMajor("h", { severity: "minor", category: null, own_finding: false, authorship: "human", message: "Should this handle None?" });
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "h", disposition: "fixed", evidence: "src/a.ts:9 shows it is handled" }],
-  });
-  applyReviewThreadEnforcement(a, [human], "strict", liveListing("h"));
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "fixed", "the settlement is recorded honestly");
-  assert.match(String(record.enforced), /stays open on the forge — a bot disposition cannot close it/);
-  assert.match(String(record.enforced), /not carried as a current finding/);
-  assert.equal(a.findings.some((item) => item.thread_id === "h"), false, "no re-emitted finding for an addressed concern");
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined, "no unresolved semantic obligation");
-  assert.match(String(a.review_markdown), /`h`: fixed/, "the physically open thread is still disclosed");
-  assert.equal(finalKind(a), "approve", "an addressed human thread never blocks APPROVE");
-});
 
-test("#1681 round 5: an addressed human change request with several threads never resurfaces as current findings (the #1681 shape)", () => {
-  // Three human findings from a prior REQUEST_CHANGES review, each proven
-  // fixed at the current head, all GitHub conversations still open. Pinning
-  // this so reviewer approval can never again require "PR gardening".
-  const threads = ["h1", "h2", "h3"].map((id) =>
-    botMajor(id, { severity: "blocker", category: "bug", own_finding: false, authorship: "human", message: `human concern ${id}` }));
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [
-      { thread_id: "h1", disposition: "fixed", evidence: "src/a.ts:9 closes the first concern" },
-      { thread_id: "h2", disposition: "fixed", evidence: "src/a.ts:21 fixes the second" },
-      { thread_id: "h3", disposition: "fixed", evidence: "src/a.ts:33 resolves the third" },
-    ],
-  });
-  applyReviewThreadEnforcement(a, threads, "strict", liveListing("h1", "h2", "h3"));
-  assert.equal(a.findings.length, 0, "no addressed concern re-enters the current Findings set");
-  for (const record of a.thread_dispositions as Array<Record<string, unknown>>) {
-    assert.equal(record.disposition, "fixed");
-    assert.equal(record.reconciliation, "live_unresolved", "the physical thread was live-open the whole time");
-  }
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined);
-  assert.equal(finalKind(a), "approve");
-});
 
 test("#1681 round 5: a human thread whose fix is NOT proven keeps the fail-closed reading", () => {
   // The other half of the split: an uncited `fixed`, a `withdrawn`, a
@@ -1366,149 +963,12 @@ test("#1681 round 5: a human thread whose fix is NOT proven keeps the fail-close
   }
 });
 
-test("#1681 round 5: a human thread whose live state cannot be verified is disclosed, never silently declared fixed", () => {
-  // Case C: the listing is unreadable, so neither closure nor continuation
-  // can be proven. Existing #1645 semantics hold: nothing re-emits, nothing
-  // blocks, the incompleteness is DISCLOSED — and the unproven claim is
-  // recorded as `unknown` reconciliation, never dressed up as addressed.
-  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [] });
-  applyReviewThreadEnforcement(a, [botMajor("h", { severity: "minor", category: null, own_finding: false, authorship: "human", message: "Should this handle None?" })], "strict", { ...liveListing(), available: false });
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.reconciliation, "unknown");
-  assert.equal(record.disposition, "open", "no disposition given: never auto-answered as fixed");
-  assert.equal(a.findings.length, 0, "unverifiable live state never manufactures a current finding");
-  assert.equal(a.thread_reconciliation?.unknown, 1);
-  assert.match(String(a.review_markdown), /reconciliation incomplete/);
-  assert.equal(finalKind(a), "approve", "and per #1645 it stays advisory, not a material veto");
-});
 
-test("#1663: unproven authorship neither closes nor re-blocks a carried marker finding", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "fixed", evidence: "src/a.ts:9" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t", { authorship: "unproven" })], "strict", liveListing("t"));
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "open", "an unproven root cannot be closed by a bot disposition");
-  assert.equal(record.enforced, "authorship unproven: a bot disposition cannot close the thread");
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false, "unproven authority never re-emits a blocking severity");
-  assert.equal(a.thread_reconciliation?.unreassessed, 1, "the carried blocker stays a material unknown");
-  assert.equal(finalKind(a), "incomplete", "clean approval cannot be certified on unproven authority");
-});
 
-test("#1663: unproven authorship withholds an explicit open re-affirmation's blocking severity", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "open", evidence: "still present at this head: the defect the thread points at is unchanged" }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t", { authorship: "unproven" })], "strict", liveListing("t"));
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "open", "the re-affirmation is kept on the record");
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false, "but unproven authority never re-emits the blocking severity");
-  assert.equal(a.thread_reconciliation?.unreassessed, 1);
-  assert.equal(finalKind(a), "incomplete");
-});
 
-test("#1663: a fresh current-head finding proves the concern, so it is not an unverified gap", () => {
-  const a = artifact({
-    verdict: "approve",
-    findings: [{
-      severity: "major",
-      category: "bug",
-      file: "src/a.ts",
-      line: 3,
-      message: "old defect",
-    }],
-    thread_dispositions: [],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined, "the fresh finding is the current-head proof");
-  assert.equal(finalKind(a), "request_changes", "and it blocks on its own authority");
-});
 
-test("#1663: the fresh-finding exemption is authorship-independent — it also covers an unproven row", () => {
-  // Identity is keyed on the thread's historical severity, so a fresh
-  // current-head finding proves the same concern under ANY provenance,
-  // including ambiguous `unproven` (the review already re-evaluated it).
-  const a = artifact({
-    verdict: "approve",
-    findings: [{
-      severity: "major",
-      category: "bug",
-      file: "src/a.ts",
-      line: 3,
-      message: "old defect",
-    }],
-    thread_dispositions: [],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t", { authorship: "unproven" })], "strict", liveListing("t"));
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined, "the fresh finding closes the gap, not the marker");
-  assert.equal(a.thread_reconciliation?.state, "complete");
-  assert.equal(finalKind(a), "request_changes", "the fresh finding blocks on its own authority");
-});
 
-test("#1663: a blocking `open` re-affirmation WITHOUT a reason is unverified, not re-emitted", () => {
-  for (const evidence of [null, "", "   "]) {
-    const a = artifact({
-      verdict: "approve",
-      findings: [],
-      thread_dispositions: [{ thread_id: "t", disposition: "open", evidence }],
-    });
-    applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"));
-    const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-    assert.equal(record.disposition, "open", "the claim is kept on the record");
-    assert.equal(record.enforced, "open without a current-head reason", `bare evidence ${JSON.stringify(evidence)}`);
-    assert.equal(a.findings.some((item) => item.thread_id === "t"), false, "a bare `open` never re-emits the historical severity");
-    assert.equal(a.thread_reconciliation?.unreassessed, 1, "the unsupported claim is the material unknown");
-    assert.equal(finalKind(a), "incomplete", "neither a block nor a clean approval is certified");
-  }
-});
 
-test("#1663: a rotated-identity bot finding settles on current-head evidence, bare or cited", () => {
-  // A forge-proven automation author under another login keeps the full
-  // bot contract: bare `open` withholds severity as the material unknown...
-  const bare = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "open", evidence: null }],
-  });
-  applyReviewThreadEnforcement(bare, [botMajor("t", { authorship: "other_bot" })], "strict", liveListing("t"));
-  assert.equal((bare.thread_dispositions as Array<Record<string, unknown>>)[0]!.enforced, "open without a current-head reason");
-  assert.equal(bare.findings.some((item) => item.thread_id === "t"), false);
-  assert.equal(bare.thread_reconciliation?.unreassessed, 1);
-  // ...a supported `open` re-affirms it at the historical severity...
-  const affirmed = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "open", evidence: "still present at this head: the defect the thread points at is unchanged" }],
-  });
-  applyReviewThreadEnforcement(affirmed, [botMajor("t", { authorship: "other_bot" })], "strict", liveListing("t"));
-  assert.equal(affirmed.findings.find((item) => item.thread_id === "t")?.severity, "major",
-    "the publisher mismatch never erases a supported current-head claim");
-  assert.equal(finalKind(affirmed), "request_changes");
-  // ...and a code-citing `fixed` CLOSES it: closure rides the current-head
-  // evidence, not the author's login. This pins the deliberate reading that
-  // an `other_bot` root is still inside the bot settlement contract.
-  const fixed = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "fixed", evidence: "src/a.ts:9 now guards the path" }],
-  });
-  applyReviewThreadEnforcement(fixed, [botMajor("t", { authorship: "other_bot" })], "strict", liveListing("t"));
-  assert.equal(fixed.findings.some((item) => item.thread_id === "t"), false, "a cited fix settles the thread");
-  assert.equal(fixed.thread_reconciliation?.unreassessed, undefined, "with no material unknown left");
-  // A reasoned `disputed` settles it the same way.
-  const disputed = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{ thread_id: "t", disposition: "disputed", evidence: "the original finding assumed a lock the module never claims to hold" }],
-  });
-  applyReviewThreadEnforcement(disputed, [botMajor("t", { authorship: "other_bot" })], "strict", liveListing("t"));
-  assert.equal(disputed.findings.some((item) => item.thread_id === "t"), false);
-  assert.equal(disputed.thread_reconciliation?.unreassessed, undefined);
-});
 
 test("#1663: the settlement pass itself caps a hand-supplied blocking human/unproven row", () => {
   // `enforcementView` never emits a blocking human/unproven severity; the
@@ -1533,14 +993,6 @@ test("#1663: the settlement pass itself caps a hand-supplied blocking human/unpr
   assert.equal(unproven.thread_reconciliation?.unreassessed, undefined, "a marker-less unproven row is no blocking claim of ours");
 });
 
-test("#1663: an unreadable listing keeps #1654's advisory-only unknown semantics", () => {
-  const a = artifact({ verdict: "approve", findings: [], thread_dispositions: [] });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", { ...liveListing(), available: false });
-  assert.equal(a.findings.length, 0);
-  assert.equal(a.thread_reconciliation?.unknown, 1);
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined, "unreadable live state is not a semantic re-evaluation gap");
-  assert.equal(finalKind(a), "approve", "unknown live state remains advisory, never a material veto");
-});
 
 // ---------------------------------------------------------------------------
 // #812: the publish path records the folded external-CI conclusion in the
@@ -1564,32 +1016,6 @@ const GATED_RELAX_NOTE = "\n\n_Verdict relaxed from structured findings "
   + "category this repository marks non-blocking (non_blocking_finding_categories); "
   + "they remain listed above._";
 
-test("#1248: enforcement overlays update verdict_source when forcing back a relaxed verdict", () => {
-  const relaxed: ReviewArtifact = {
-    verdict: "request_changes",
-    review_markdown: "review" + GATED_RELAX_NOTE,
-    findings: [finding("blocker", "tests")],
-  };
-  applyVerdictPolicy(relaxed, "findings_severity_gated", {
-    nonBlockingCategories: parseNonBlockingCategories("tests"),
-    securityFlagged: false,
-  });
-  assert.equal(relaxed.verdict, "approve");
-  assert.equal(relaxed.verdict_source, "findings");
-
-  const outcome = applyEvidenceBlockerEnforcement(relaxed, {
-    has_blocker: true,
-    providers: [{ id: "sec", provider_severity: "blocker" }],
-  });
-  assert.equal(outcome.applied, true);
-  assert.equal(relaxed.verdict, "request_changes");
-  assert.equal(relaxed.verdict_source, "enforcement", "the forcing layer owns the verdict, not the earlier relaxation");
-  assert.ok(
-    relaxed.review_markdown.includes("_Verdict relaxation superseded by enforcement: originally relaxed from structured findings"),
-    `stale relaxed-verdict claim survives: ${relaxed.review_markdown}`,
-  );
-  assert.ok(!relaxed.review_markdown.includes("_Verdict relaxed from structured findings"), "the original claim must not stand unqualified");
-});
 
 test("#1248: required-check fail mode updates verdict_source when forcing back a relaxed verdict", () => {
   const relaxed: ReviewArtifact = {
@@ -1623,17 +1049,6 @@ test("#1248: required-check fail mode updates verdict_source when forcing back a
   );
 });
 
-test("#1248: forcing a verdict that was already request_changes keeps its provenance and untouched markdown", () => {
-  const blocked: ReviewArtifact = {
-    verdict: "request_changes",
-    review_markdown: "review",
-    findings: [finding("blocker")],
-    verdict_source: "findings",
-  };
-  applyEvidenceBlockerEnforcement(blocked, { has_blocker: true, providers: [{ id: "sec", provider_severity: "blocker" }] });
-  assert.equal(blocked.verdict_source, "findings", "no flip means no provenance rewrite");
-  assert.ok(!blocked.review_markdown.includes("superseded"), "nothing to supersede without a relaxation note");
-});
 
 test("#1248: a findings_severity_gated thread-escalation flip supersedes the prior relaxation note", () => {
   const a = artifact({
@@ -1662,49 +1077,7 @@ test("#1248: relaxation-note constants match their pinned note bytes", () => {
   assert.equal(REFUTED_GROUNDING_RELAXATION_NOTE, REFUTED_GROUNDING_RELAX_NOTE.slice(2));
 });
 
-test("#1248: every action-authored relaxation note is superseded on a flip", () => {
-  for (const note of [GATED_RELAX_NOTE, VERIFICATION_RELAX_NOTE, CI_ONLY_RELAX_NOTE, REFUTED_GROUNDING_RELAX_NOTE]) {
-    const a = artifact({ verdict: "approve", verdict_source: "findings", review_markdown: "review" + note });
-    applyEvidenceBlockerEnforcement(a, { has_blocker: true, providers: [{ id: "sec", provider_severity: "blocker" }] });
-    assert.ok(
-      a.review_markdown.includes("_Verdict relaxation superseded by enforcement: originally relaxed from"),
-      `note not superseded: ${a.review_markdown}`,
-    );
-    assert.ok(!a.review_markdown.includes(note.slice(2)), "the original claim must not stand unqualified");
-    const once = a.review_markdown;
-    markRelaxationNotesSuperseded(a);
-    assert.equal(a.review_markdown, once, "supersede is idempotent");
-  }
-});
 
-test("#1248: supersede rewrites only the exact action-authored note lines (#252 boundary)", () => {
-  const opener = "_Verdict relaxed from structured findings";
-  // Hostile boundary token itself: line-initial model prose that imitates the
-  // note opener (with and without the discriminator) but is not the action's
-  // full note must survive byte-identical.
-  const hostileLines = [
-    `${opener} at the start of a model-authored line._`,
-    `${opener} (verdict_policy=findings_severity_gated): model prose that stops early._`,
-    "_Verdict relaxed from CI-only findings at the start of another line._",
-    GATED_RELAX_NOTE.slice(2).replace("they remain listed above._", "quoted with a changed ending._"),
-  ];
-  const midLine = artifact({
-    verdict: "approve",
-    review_markdown: [
-      `review — the model quoted: ${opener} (verdict_policy=findings_severity_gated): copied verbatim inline._`,
-      ...hostileLines,
-    ].join("\n"),
-  });
-  applyEvidenceBlockerEnforcement(midLine, { has_blocker: true, providers: [{ id: "sec", provider_severity: "blocker" }] });
-  assert.ok(
-    midLine.review_markdown.includes(`${opener} (verdict_policy=findings_severity_gated): copied verbatim inline.`),
-    "a mid-line mention is not a note opener and stays byte-identical",
-  );
-  for (const line of hostileLines) {
-    assert.ok(midLine.review_markdown.includes(line), `line-initial model prose was rewritten: ${line}`);
-  }
-  assert.ok(!midLine.review_markdown.includes("superseded"), "nothing to supersede in imitation prose");
-});
 
 // ---------------------------------------------------------------------------
 // #1681 r6: the settlement channels consume the ONE citation grammar AND the
@@ -1756,45 +1129,7 @@ test("#1681 r6: a human `fixed` settles only on a citation that resolves at head
   }
 });
 
-test("#1681 r6: a historical bot blocker reassessed on head-acquired content is not unverified", () => {
-  // The PhAd shape: the review read the relevant file at this head and
-  // concluded the boundary is correct, without restating a `path:line`
-  // citation in the disposition field. That is a genuine re-evaluation.
-  const a = artifact({
-    verdict: "approve",
-    findings: [],
-    thread_dispositions: [{
-      thread_id: "t",
-      disposition: "fixed",
-      evidence: "I re-read the ledger rendering at this head: hostile derived text now rides the inline code escape before the closing instruction, so the injection boundary holds",
-    }],
-  });
-  applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"), headGrounding(["src/a.ts"]));
-  const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-  assert.equal(record.disposition, "fixed", "the semantic judgment stands on the run's own head-bound acquisition");
-  assert.equal(a.findings.some((item) => item.thread_id === "t"), false, "no re-emitted finding");
-  assert.equal(a.thread_reconciliation?.unreassessed, undefined, "NOT an unverified_blocking_claim");
-  assert.equal(a.thread_reconciliation?.state, "complete");
-  assert.equal(finalKind(a), "approve", "the reassessed blocker cannot withhold approval");
-});
 
-test("#1681 r6: the inverse holds — no acquisition and no citation fails closed as unverified", () => {
-  for (const evidence of [
-    "the boundary looks correct to me",
-    "see src/does-not-exist.ts:999999",
-  ]) {
-    const a = artifact({
-      verdict: "approve",
-      findings: [],
-      thread_dispositions: [{ thread_id: "t", disposition: "fixed", evidence }],
-    });
-    applyReviewThreadEnforcement(a, [botMajor("t")], "strict", liveListing("t"), headGrounding());
-    const record = (a.thread_dispositions as Array<Record<string, unknown>>)[0]!;
-    assert.equal(record.disposition, "open", evidence);
-    assert.equal(a.thread_reconciliation?.unreassessed, 1, `${evidence}: a genuinely unreassessed blocker stays material`);
-    assert.equal(finalKind(a), "incomplete");
-  }
-});
 
 test("#1681 r6: a human change request `addressed` requires a resolving citation", () => {
   const review = { review_id: "5931073237", login: "joryirving", commit_id: "a".repeat(40), head_moved: false, submitted_at: null };

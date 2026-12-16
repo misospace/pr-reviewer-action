@@ -10,7 +10,6 @@ import {
   resolveHumanReviewRouting,
 } from "../src/routing/human-review-routing.js";
 import type { ReviewerRoutingTarget } from "../src/config/reviewer-routing.js";
-import { applyReviewTriageFragment, renderReviewTriageRoutingFragment } from "../src/prompt/system-prompt.js";
 import { GitHubPublishApi, ForgejoPublishApi } from "../src/platform/publish-api.js";
 import type {
   NativeReviewRequest,
@@ -123,21 +122,6 @@ test("#1005: a configured target resolving to no identities is invalid", () => {
 // ---------------------------------------------------------------------------
 // Prompt fragment
 // ---------------------------------------------------------------------------
-
-const BASE_STATE = { systemPrompt: "BASE", isDefault: true, addendum: "" };
-
-test("#1005: routing addendum is appended only when targets are configured", () => {
-  const off = applyReviewTriageFragment(BASE_STATE, true);
-  const on = applyReviewTriageFragment(BASE_STATE, true, ["security", "platform", "platform"]);
-  assert.ok(on.systemPrompt.startsWith(off.systemPrompt));
-  assert.match(on.systemPrompt, /platform, security/);
-  assert.match(on.systemPrompt, /review_triage_targets/);
-  // Empty target list is byte-identical to the pre-#1005 fragment.
-  assert.equal(applyReviewTriageFragment(BASE_STATE, true, []).systemPrompt, off.systemPrompt);
-  // Idempotent.
-  assert.equal(applyReviewTriageFragment(on, true, ["platform", "security"]).systemPrompt, on.systemPrompt);
-  assert.equal(renderReviewTriageRoutingFragment([]), "");
-});
 
 // ---------------------------------------------------------------------------
 // Platform write seam

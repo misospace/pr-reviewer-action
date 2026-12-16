@@ -1918,7 +1918,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ws,
     reviewRecord,
     primaryHarness: null,
-    smartHarness: null,
     coverage: null,
     budgets,
     route: outputs.reviewRoute,

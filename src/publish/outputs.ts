@@ -36,39 +36,6 @@ import { isHumanReviewRoutingStatus } from "../routing/human-review-routing.js";
  * bug), so the published bytes are bounded at roughly twice this. */
 export const MAX_REVIEW_TRIAGE_REASON_CHARS = 300;
 
-/**
- * #1230: the confidence reason as it is published on a public surface (the
- * published review body and the step summary).
- *
- * The canonical reason arrives from the confidence module ALREADY bounded
- * (600 chars) and reveal-stripped, and the canonical reason's own trailing
- * note is the ACTION-OWNED one (`confidenceCapNote`, rebuilt from the
- * structured `caps` field), so a reason that FITS this surface's 300-char
- * budget is published whole and keeps that note verbatim.
- *
- * This surface's cap is TIGHTER than the confidence module's bound, so the
- * cut can drag an INTERIOR look-alike onto the trailing edge. A CUT reason
- * therefore takes the same reveal strip the confidence module uses (#1166):
- * a cut reason can never END in a model-authored `[deterministic cap: …]` —
- * complete, or truncated into an unterminated fragment. The cost is that a
- * cut reason DROPS the action-owned note instead of publishing it truncated;
- * the structured caps remain in `confidence-score.json`.
- *
- * The precondition this helper relies on is the confidence module's own
- * contract: the canonical reason it hands over is strip-clean, and only its
- * trailing note is the action-owned one. This helper does not re-derive that
- * property, and it is not a defence against a note-shaped span the CANONICAL
- * reason already ends in.
- *
- * The input is the reason AFTER the caller's own redaction / link
- * sanitization — this helper owns only the whitespace flattening, the
- * length cap, and the reveal strip.
- */
-export function publishedConfidenceReason(reason: string): string {
-  const text = reason.replace(/\s+/g, " ").trim();
-  if (text.length <= MAX_REVIEW_TRIAGE_REASON_CHARS) return text;
-  return stripRevealedCapNoteTails(text.slice(0, MAX_REVIEW_TRIAGE_REASON_CHARS));
-}
 
 // ---------------------------------------------------------------------------
 // Findings summary (moved from publish.ts, #975): the per-finding table a
@@ -353,7 +320,6 @@ export const REVIEW_STEP_OUTPUT_IDS = [
   "review-result",
   "incomplete-reason",
   "review-route",
-  "escalation-reason",
   "review-triage-decision",
   "review-triage-reason",
   "review-triage-routing",
@@ -388,7 +354,6 @@ export interface ReviewStepOutputs {
   /** #954: why coverage is incomplete; "none" when complete. */
   incompleteReason: string;
   reviewRoute: string;
-  escalationReason: string;
   /** #1003: the human-review triage decision — one of "not_required",
    * "required", "unknown" — or "" when `review-triage` is disabled. "" means
    * "did not run", which is deliberately distinct from the fail-closed
@@ -467,7 +432,6 @@ export function formatReviewStepOutputs(
     ["review-result", outputs.reviewResult],
     ["incomplete-reason", outputs.incompleteReason],
     ["review-route", outputs.reviewRoute],
-    ["escalation-reason", outputs.escalationReason],
     // #1003: triage telemetry. The decision is re-resolved above, and the
     // reason is model-authored text, so it takes the same redaction as
     // review-markdown/findings — a public step output must never carry raw
@@ -693,7 +657,7 @@ export function renderStepSummary(telemetry: StepSummaryTelemetry): string {
     // table's message cell). Capped at the same 300 characters as the
     // published-body section so one answer reads identically on both.
     // #1269: the triage reason never carries an action-owned cap note, so the
-    // confidence module's reveal strip runs UNCONDITIONALLY after this cut —
+    // reveal strip runs UNCONDITIONALLY after this cut —
     // the row never ends in a model-authored `[deterministic cap: …]`
     // look-alike the cut revealed.
     const stripped = stripRevealedCapNoteTails(

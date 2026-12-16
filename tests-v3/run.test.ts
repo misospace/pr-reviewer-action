@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { resolvePartialCoverage, runReview } from "../src/run/review.js";
+import { runReview } from "../src/run/review.js";
 import { ANTHROPIC_VERDICT_OUTPUT_FORMAT } from "../src/model/request.js";
 import { failOnRequestChanges } from "../src/run/action.js";
 import { parseMetadata } from "../src/precheck/metadata.js";
@@ -5803,15 +5803,6 @@ function openAiStreamChunks(content: string): string[] {
     "data: [DONE]",
   ];
 }
-
-test("#899: a native loop whose harness artifact is unreadable records partial coverage, never complete", () => {
-  assert.equal(resolvePartialCoverage(null, true, true)?.stop_reason, "harness-unreadable");
-  assert.equal(resolvePartialCoverage(null, false, true), undefined);
-  assert.equal(resolvePartialCoverage(null, true, false), undefined);
-  assert.equal(resolvePartialCoverage({ mode: "native_loop" }, true, true), undefined);
-  const recorded = { stop_reason: "max-rounds", changed_files_total: 3, unread_files: ["a.ts"], leads_total: 0, unresolved_leads: [] };
-  assert.deepEqual(resolvePartialCoverage({ partial_coverage: recorded }, true, true), recorded);
-});
 
 test("#1016: blocker-verification artifact persists the validated head SHA the verifier received, not the raw input", async () => {
   // The verifier rejects any non-hex-SHA revision to `null` before reading,

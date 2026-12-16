@@ -69,9 +69,8 @@ export interface RepositoryConfigFile {
  * surface a bounded diagnostic"; the same rule `standards-file-ref.ts`
  * established per #885). `git cat-file -e <ref>^{commit}` is a silent
  * existence check (no stdout) — cheaper than `ls-tree` and unambiguous
- * about what is being tested. Exported for the shared use of
- * `src/config/instructions.ts`, which reads from the same trusted base
- * ref. */
+ * about what is being tested. Exported for the shared use of the config
+ * readers that resolve the same trusted base ref. */
 export function verifyBaseRef(ref: string, cwd: string, timeoutSec: number): void {
   try {
     execFileSync("git", ["cat-file", "-e", `${ref}^{commit}`], {

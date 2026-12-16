@@ -1,0 +1,35 @@
+scripts/export-review-diagnostics.ts:23: error TS2305: Module '"../src/tools/coverage.js"' has no exported member 'STOP_HARNESS_UNREADABLE'.
+src/engine/review.ts:2099: error TS2304: Cannot find name 'readStandardsFileAtRef'.
+src/run/action.ts:543: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+src/run/action.ts:544: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+src/run/entrypoints.ts:1225: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+src/run/entrypoints.ts:1225: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+src/run/summary.ts:4: error TS2307: Cannot find module '../tools/execution-counts.js' or its corresponding type declarations.
+tests-v3/engine.test.ts:1374: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'PublishIn
+tests-v3/engine.test.ts:1374: error TS2339: Property 'escalationReason' does not exist on type 'ReviewStepOutputs'.
+tests-v3/final-disposition.test.ts:17: error TS2307: Cannot find module '../src/disposition/engine-evidence.js' or its corresponding type declarations
+tests-v3/final-disposition.test.ts:26: error TS2307: Cannot find module '../src/enforcement/enforce.js' or its corresponding type declarations.
+tests-v3/final-disposition.test.ts:802: error TS2307: Cannot find module '../src/enforcement/blocker-verification.js' or its corresponding type declar
+tests-v3/final-disposition.test.ts:850: error TS2304: Cannot find name 'productionReview'.
+tests-v3/final-disposition.test.ts:851: error TS2552: Cannot find name 'dispositionInput'. Did you mean 'dispositionIn'?
+tests-v3/fixtures/syntax-provider-blocking.ts:13: error TS2307: Cannot find module '../../src/context/syntax/types.js' or its corresponding type decla
+tests-v3/fixtures/syntax-provider-expiring.ts:10: error TS2307: Cannot find module '../../src/context/syntax/providers/structural.js' or its correspon
+tests-v3/fixtures/syntax-provider-expiring.ts:11: error TS2307: Cannot find module '../../src/context/syntax/types.js' or its corresponding type decla
+tests-v3/fixtures/syntax-provider-slow.ts:8: error TS2307: Cannot find module '../../src/context/syntax/providers/structural.js' or its corresponding 
+tests-v3/fixtures/syntax-provider-slow.ts:9: error TS2307: Cannot find module '../../src/context/syntax/types.js' or its corresponding type declaratio
+tests-v3/fixtures/syntax-provider-throwing.ts:8: error TS2307: Cannot find module '../../src/context/syntax/providers/structural.js' or its correspond
+tests-v3/fixtures/syntax-provider-throwing.ts:9: error TS2307: Cannot find module '../../src/context/syntax/types.js' or its corresponding type declar
+tests-v3/outcomes.test.ts:989: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'PublishI
+tests-v3/publish-body-bound.test.ts:83: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 
+tests-v3/publish.test.ts:185: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'PublishIn
+tests-v3/review-handoff.test.ts:838: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'Pu
+tests-v3/review-triage-routing.test.ts:279: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in t
+tests-v3/review-triage.test.ts:82: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'Publ
+tests-v3/run.test.ts:703: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'PublishInput'
+tests-v3/run.test.ts:703: error TS2339: Property 'escalationReason' does not exist on type 'ReviewStepOutputs'.
+tests-v3/run.test.ts:724: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+tests-v3/run.test.ts:724: error TS2339: Property 'partialCoverage' does not exist on type 'RunReviewResult'.
+tests-v3/run.test.ts:2158: error TS2339: Property 'escalationReason' does not exist on type 'ReviewStepOutputs'.
+tests-v3/run.test.ts:2224: error TS2339: Property 'escalationReason' does not exist on type 'ReviewStepOutputs'.
+tests-v3/run.test.ts:2409: error TS2339: Property 'escalationReason' does not exist on type 'ReviewStepOutputs'.
+tests-v3/tangled-publish.test.ts:871: error TS2353: Object literal may only specify known properties, and 'escalationReason' does not exist in type 'P

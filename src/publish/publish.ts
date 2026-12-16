@@ -37,7 +37,7 @@ import { ownerMatchesIdentity, type TrustedOwnerIdentity } from "../platform/own
 import { strictReviewResult } from "../enforcement/verdict-policy.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
 import { isUnusableExecutionStopReason, renderCoverageGapLines, type PartialCoverage } from "../tools/coverage.js";
-import { isIncompleteReason, renderFindingsSummary, severityCountsLabel, MAX_REVIEW_TRIAGE_REASON_CHARS, publishedConfidenceReason, type IncompleteReason } from "./outputs.js";
+import { isIncompleteReason, renderFindingsSummary, severityCountsLabel, MAX_REVIEW_TRIAGE_REASON_CHARS, type IncompleteReason } from "./outputs.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
 import type { HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
 import { MAX_FEEDBACK_COMMENT_IDS } from "../platform/publish-api.js";
@@ -83,7 +83,6 @@ export interface PublishInput {
   /** #954: why coverage is incomplete (see IncompleteReason). Absent means derive from requiredChecks/partialCoverage (legacy callers). */
   incompleteReason?: string;
   reviewRoute: string;
-  escalationReason: string;
   cacheHitRatio: string;
   inlineFindings: boolean;
   inlineFindingsMax: number;
@@ -205,21 +204,6 @@ export interface PublishInput {
    * trusted base-ref configuration. The publish step performs the reviewer
    * request only for `status: "request"`. */
   reviewRouting?: HumanReviewRoutingPlan;
-  /** #1073: the independent confidence verifier's result, present ONLY when
-   * the scorer ran (`ai-confidence-model` set). Purely advisory — it renders
-   * a section and marker keys and changes nothing else. */
-  confidence?: {
-    status: string;
-    score: string;
-    risk: string;
-    reason: string;
-    model: string;
-    /** Bounded advisory concerns (scored answers only); never findings.
-     * #1369: `type`/`severity` are closed-vocabulary audit tokens the run
-     * step carries on the canonical concerns; optional because the
-     * standalone publish CLI's env round-trip predates them. */
-    concerns?: Array<{ file: string; line: number | null; evidence: string; type?: string; severity?: string }>;
-  };
 }
 
 export interface PublishResult {
@@ -699,9 +683,6 @@ export function buildPublishedBody(options: {
   /** #1005: rendered reviewer-routing section (only when routing ran and the
    * status carries a decision). */
   routingBlock?: string | undefined;
-  /** #1073: rendered independent-confidence section (only when the scorer
-   * ran). */
-  confidenceBlock?: string | undefined;
   /** #1554: raw suffix appended VERBATIM after the review prose — the exact
    * string a caller used to `body += …` after the build (leading and trailing
    * newlines included), never trimmed or transformed. Counts toward the
@@ -740,9 +721,6 @@ export function buildPublishedBody(options: {
   if (options.routingBlock) {
     lines.push(options.routingBlock, "");
   }
-  if (options.confidenceBlock) {
-    lines.push(options.confidenceBlock, "");
-  }
   lines.push(options.sanitizedMarkdown);
   // #1554: raw-concatenation tail — the prefix above is exactly the body the
   // unguarded build returned (`lines.join("\n") + "\n"`), so appending the
@@ -755,8 +733,8 @@ export function buildPublishedBody(options: {
   if (untrimmedBytes <= MAX_PUBLISHED_BODY_BYTES) return untrimmed;
   // #1554: overflow — trim ONLY the model-authored prose. The byte cost of
   // everything else is fixed: the prefix (marker preamble, handoff container,
-  // header, note, engine line, coverage notice, state/triage/routing/
-  // confidence blocks), the two newlines that wrap the prose, the tail
+  // header, note, engine line, coverage notice, state/triage/routing
+  // blocks), the two newlines that wrap the prose, the tail
   // block, and the disclosure note itself (reserved at its worst-case size,
   // so the note can never push the body back past the ceiling it just
   // enforced). The +1 covers the final newline after the note. The prose is
@@ -833,7 +811,7 @@ const REVIEW_TRIAGE_LABELS: Record<string, string> = {
  * none of which can break out of the blockquote line.
  *
  * #1269: the triage reason never carries an action-owned cap note, so the
- * confidence module's reveal strip runs UNCONDITIONALLY after this cut — a
+ * reveal strip runs UNCONDITIONALLY after this cut — a
  * published reason never ends in a model-authored `[deterministic cap: …]`
  * look-alike, whether it sat at the trailing edge already or the cut dragged
  * an interior one (complete, or truncated into an unterminated fragment)
@@ -907,87 +885,6 @@ export function renderReviewRoutingBlock(routing: HumanReviewRoutingPlan): strin
   return lines.join("\n");
 }
 
-/** #1073: labels for the confidence verifier's outcome. `disabled` never
- * reaches this renderer (absent input = disabled = no section). */
-const CONFIDENCE_STATUS_LABELS: Record<string, string> = {
-  scored: "scored",
-  unscored: "unscored — the verifier did not produce a usable result",
-};
-
-/**
- * #1073: the compact independent-confidence section. Rendered only when the
- * verifier ran. The score/risk/status values are closed-vocabulary or
- * validated integers; the reason and the concern bullets carry
- * model-authored text, so every one takes the full untrusted-text
- * discipline (redaction, link neutralization, whitespace flattening, a
- * length cap, fence-safe code spans for locations). Purely advisory: the
- * section states so itself, and nothing downstream reads it as a finding.
- */
-export function renderIndependentConfidenceBlock(
-  confidence: {
-    status: string;
-    score: string;
-    risk: string;
-    reason: string;
-    model: string;
-    concerns?: Array<{ file: string; line: number | null; evidence: string; type?: string; severity?: string }>;
-  },
-  linkMode: UpstreamLinkMode,
-): string {
-  const status = CONFIDENCE_STATUS_LABELS[confidence.status];
-  if (status === undefined) return "";
-  const scored = confidence.status === "scored" && /^[0-5]$/.test(confidence.score);
-  const head = scored
-    ? `**Independent confidence: ${confidence.score}/5, risk: ${escapeCodeSpan(confidence.risk || "unknown", 40)}**`
-    : `**Independent confidence: ${status}**`;
-  const modelNote = confidence.model !== "" ? ` (model: ${escapeCodeSpan(confidence.model, 120)})` : "";
-  const lines = ["## Independent Confidence", "", `> ${head}${modelNote}`];
-  const reason = escapeTableCell(
-    publishedConfidenceReason(sanitizeMarkdown(redactText(String(confidence.reason ?? "")), linkMode)),
-  );
-  if (reason !== "") {
-    lines.push(">", `> ${reason}`);
-  }
-  // Advisory concern bullets: explicitly NOT findings — bounded, sanitized,
-  // locations rendered as inert code spans, and the bullet text says so.
-  for (const concern of (confidence.concerns ?? []).slice(0, 8)) {
-    const file = escapeTableCell(
-      sanitizeMarkdown(redactText(escapeCodeSpan(String(concern.file ?? ""), 300)), linkMode),
-    );
-    const line = typeof concern.line === "number" && Number.isInteger(concern.line) && concern.line >= 0
-      ? `:${concern.line}`
-      : "";
-    // #1369: `type`/`severity` are closed-vocabulary audit tokens. They are
-    // rendered as plain words ONLY when they match the enum exactly — any
-    // other value (e.g. from the env round-trip) renders nothing, so free
-    // text can never ride the closed vocabulary into the comment.
-    const concernType = concern.type === "missed_issue" || concern.type === "unsupported_finding"
-      ? concern.type
-      : "";
-    const concernSeverity = concern.severity === "blocker" || concern.severity === "major"
-      ? concern.severity
-      : "";
-    const kind = [concernType, concernSeverity].filter((value) => value !== "").join(", ");
-    // #1230: the concern evidence NEVER carries an action-owned note — only
-    // the confidence REASON does — so a note-shaped span at its trailing edge
-    // is always model-authored. The strip is therefore UNCONDITIONAL (unlike
-    // the reason's `publishedConfidenceReason`, which must keep a
-    // reason-fitted action-owned note): the same reveal strip the confidence
-    // module uses (#1166), applied AFTER the cut so a look-alike the cut
-    // reveals — complete, or truncated into an unterminated fragment — cannot
-    // survive at the published trailing edge.
-    const evidence = escapeTableCell(
-      stripRevealedCapNoteTails(
-        sanitizeMarkdown(redactText(String(concern.evidence ?? "")), linkMode).replace(/\s+/g, " ").trim().slice(0, MAX_REVIEW_TRIAGE_REASON_CHARS),
-      ),
-    );
-    const location = file !== "" || line !== "" ? `${file}${line}` : "";
-    const body = evidence !== "" ? ` — ${evidence}` : "";
-    lines.push(">", `> - Advisory concern${kind !== "" ? ` (${kind})` : ""}${location !== "" ? ` at ${location}` : ""}${body}`);
-  }
-  lines.push(">", "_Advisory only: this independent merge-safety verifier audits the completed review against the pull-request diff — it is telemetry from a second model call; it does not change the review's verdict, findings, or approval, and its concerns are not findings._");
-  return lines.join("\n");
-}
 
 /**
  * #588: the platform's native-review degradation reason, flattened to one
@@ -2187,22 +2084,12 @@ export async function publishReview(
   const triageBlock = input.reviewTriage ? renderReviewTriageBlock(input.reviewTriage, input.upstreamLinkMode) : "";
   // #1005: rendered only when routing ran and the status carries a decision.
   const routingBlock = reviewRouting ? renderReviewRoutingBlock(reviewRouting) : "";
-  // #1073: rendered only when the scorer ran; the whole block passes
-  // sanitizeForPublication before it can touch the body.
-  const confidenceBlock = input.confidence
-    ? sanitizeForPublication(
-      renderIndependentConfidenceBlock(input.confidence, input.upstreamLinkMode),
-      input.upstreamLinkMode,
-      input.conditionalPresence,
-    )
-    : "";
   const markerContext: RunMarkerContext = {
     headSha: input.headSha,
     baseSha: input.baseSha,
     reviewResult,
     requiredChecks: input.requiredChecks,
     reviewRoute: input.reviewRoute,
-    escalationReason: input.escalationReason,
     cacheHitRatio: input.cacheHitRatio,
     ...(incompleteReason !== "none" ? { incompleteReason } : {}),
     ...(input.ciState !== undefined && input.ciState !== "" ? { ciState: input.ciState } : {}),
@@ -2498,7 +2385,6 @@ export async function publishReview(
         stateBlock: stateSection("", false),
         triageBlock: triageBlock || undefined,
         routingBlock: routingBlock || undefined,
-        confidenceBlock: confidenceBlock || undefined,
       });
       const result = await api.upsertStickyComment(input.commentMarker, body);
       if (!result.ok) {
@@ -2526,7 +2412,6 @@ export async function publishReview(
         stateBlock: stateSection(platformNotice),
         triageBlock: triageBlock || undefined,
         routingBlock: routingBlock || undefined,
-        confidenceBlock: confidenceBlock || undefined,
       });
       const result = await api.upsertStickyComment(input.commentMarker, body);
       if (!result.ok) {
@@ -2607,7 +2492,6 @@ export async function publishReview(
               stateBlock: stateSection(platformNotice),
               triageBlock: triageBlock || undefined,
               routingBlock: routingBlock || undefined,
-              confidenceBlock: confidenceBlock || undefined,
               tailBlock: compensated ? renderFindingsSummary(input.findings, input.upstreamLinkMode) : "",
             });
             if (recoveryBody !== body) {
@@ -2673,7 +2557,6 @@ export async function publishReview(
         stateBlock: stateSection(platformNotice),
         triageBlock: triageBlock || undefined,
         routingBlock: routingBlock || undefined,
-        confidenceBlock: confidenceBlock || undefined,
         // #1554: the withheld notice (exactly the string the append used,
         // leading and trailing newlines included) rides the guarded build, so
         // a prose trim can never push it past the forge's comment ceiling.
@@ -2742,7 +2625,6 @@ export async function publishReview(
           stateBlock: stateSection(platformNotice),
           triageBlock: triageBlock || undefined,
           routingBlock: routingBlock || undefined,
-          confidenceBlock: confidenceBlock || undefined,
           tailBlock: strict ? withheldNotice : withheldNotice + renderFindingsSummary(input.findings, input.upstreamLinkMode),
         });
         // #1596: the messages follow the EVENT the disposition chose, not

@@ -548,7 +548,6 @@ surprising.
 | `verdict_source` | `verdict-source` |
 | `required_checks` | `required-checks` |
 | `review_route` | `review-route` |
-| `escalation_reason` | `escalation-reason` |
 | `findings` | `findings` |
 | `review_markdown` | `review-markdown` |
 | `analysis_engine` | `analysis-engine` |

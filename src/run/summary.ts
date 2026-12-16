@@ -1,5 +1,4 @@
 import { appendFileSync } from "node:fs";
-import { formatResponseDiagnosticsLine } from "../model/response-diagnostics.js";
 import { renderStepSummary, type ReviewStepOutputs } from "../publish/outputs.js";
 import { aspectStatusLookup, describeDependencyCoverageRollup, type DependencyCoverageRollup } from "../model/dependency-coverage.js";
 import { harnessExecutionCounts } from "../tools/execution-counts.js";
@@ -23,13 +22,6 @@ export interface SummaryInput {
   ws: Pick<RunWorkspace, "read" | "isFile">;
   reviewRecord: Record<string, unknown>;
   primaryHarness: Record<string, unknown> | null;
-  /** Vestigial: the engine still passes the (always-null) smart-harness
-   * record; the smart summary row is gone with the smart lane. */
-  smartHarness?: Record<string, unknown> | null;
-  /** #1598: the fallback tier's evidence-failover harness record — supplied
-   * only when `tool-harness.fallback.json` exists, so an untriggered
-   * fallback gains no summary row. */
-  fallbackHarness?: Record<string, unknown> | null;
   coverage: Record<string, unknown> | null;
   budgets: ReturnType<typeof resolveTierBudgets>;
   route: string;
@@ -45,8 +37,6 @@ export interface SummaryInput {
 export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): void {
   if (stepSummaryPath === "") return;
   const { env, ws, reviewRecord, primaryHarness } = input;
-  const fallbackHarness = input.fallbackHarness ?? null;
-  const toolMode = (env.TOOL_MODE ?? "off").toLowerCase();
   const findings = Array.isArray(reviewRecord.findings) ? reviewRecord.findings as unknown[] : [];
   // #1606: one shared reader for the execution counters, so the summary row
   // and the enforcement overlay can never read the same artifact differently.
@@ -64,9 +54,6 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
     ? "ai-response.fallback.json"
     : "ai-response.primary.json";
   const usage = (safeJson(ws.read(usageFile))?.usage ?? {}) as Record<string, unknown>;
-
-  const nativeStatus = String(primaryHarness?.native_loop_verdict_status ?? "");
-  const deepReview = ws.isFile("specialists.json") ? safeJson(ws.read("specialists.json")) : null;
 
   const table = renderStepSummary({
     analysisEngine: publicAnalysisEngine(input.analysisEngine),
@@ -118,72 +105,10 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
       executedRequestCount: primaryCounts.attempted ?? 0,
       successfulToolCalls: primaryCounts.succeeded ?? 0,
       rounds: typeof primaryHarness?.rounds === "number" ? primaryHarness.rounds : 0,
-      stopReason: String(primaryHarness?.stop_reason ?? primaryHarness?.skip_reason ?? (toolMode === "native_loop" ? "unknown" : "disabled")),
+      stopReason: String(primaryHarness?.stop_reason ?? primaryHarness?.skip_reason ?? "disabled"),
     },
-    // #1598: present only when the fallback evidence harness wrote its
-    // artifact (the evidence failover ran); an untriggered fallback gains no
-    // row.
-    ...(fallbackHarness !== null && toolMode === "native_loop"
-      ? {
-        fallbackTools: {
-          issuedToolCalls: Array.isArray(fallbackHarness.tool_calls) ? (fallbackHarness.tool_calls as unknown[]).length : 0,
-          rounds: typeof fallbackHarness.rounds === "number" ? fallbackHarness.rounds : 0,
-          requests: numberAt(fallbackHarness.usage, "requests") ?? numberAt(fallbackHarness.native_loop_usage, "requests") ?? 0,
-          stopReason: String(fallbackHarness.stop_reason ?? fallbackHarness.native_loop_degraded ?? fallbackHarness.skip_reason ?? fallbackHarness.error ?? "unknown"),
-          verdictStatus: String(fallbackHarness.native_loop_verdict_status ?? "corpus"),
-        },
-      }
-      : {}),
-    ...(nativeStatus !== ""
-      ? {
-        nativeVerdict: {
-          status: nativeStatus,
-          ...(primaryHarness?.native_loop_verdict_transport !== undefined && primaryHarness.native_loop_verdict_transport !== null
-            ? { transport: String(primaryHarness.native_loop_verdict_transport) }
-            : {}),
-          attempts: typeof primaryHarness?.native_loop_verdict_attempts === "number" ? primaryHarness.native_loop_verdict_attempts : 0,
-          retried: primaryHarness?.native_loop_verdict_retried === true,
-          // #1687: WHICH recovery `retried` says — a closed-set re-read of
-          // the harness token, so a transport retry is never read as the
-          // streamed fallback in this artifact. Omitted when no retry ran
-          // or a foreign artifact carries anything else.
-          ...(primaryHarness?.native_loop_verdict_retry_kind === "stream"
-            || primaryHarness?.native_loop_verdict_retry_kind === "transport"
-            ? { retryKind: String(primaryHarness.native_loop_verdict_retry_kind) }
-            : {}),
-          ...(primaryHarness?.native_loop_verdict_reason !== undefined && primaryHarness.native_loop_verdict_reason !== null
-            ? { reason: String(primaryHarness.native_loop_verdict_reason) }
-            : {}),
-          // #1047: content-free failure shape + budget raise, when the
-          // verdict turn recorded them.
-          ...(primaryHarness?.native_loop_verdict_diagnostics !== undefined && primaryHarness.native_loop_verdict_diagnostics !== null
-            && typeof primaryHarness.native_loop_verdict_diagnostics === "object"
-            ? { diagnostics: formatResponseDiagnosticsLine(primaryHarness.native_loop_verdict_diagnostics as Record<string, unknown>) }
-            : {}),
-          ...(typeof primaryHarness?.native_loop_verdict_budget_raised_to === "number"
-            ? { budgetRaisedTo: primaryHarness.native_loop_verdict_budget_raised_to }
-            : {}),
-        },
-      }
-      : {}),
     route: input.route,
     ...(input.routeReason !== "" ? { routeReason: input.routeReason } : {}),
-    ...(deepReview !== null
-      ? {
-        deepReview: {
-          leads: String(deepReview.total_leads ?? 0),
-          errors: deepReview.any_errors === true,
-          ...(deepReview.deep_review_mode === "auto" && typeof deepReview.selection === "object" && deepReview.selection !== null
-            ? {
-              autoSelection: {
-                selected: arrayLength((deepReview.selection as Record<string, unknown>).selected_roles),
-                skipped: arrayLength((deepReview.selection as Record<string, unknown>).skipped_roles),
-              },
-            }
-            : {}),
-        },
-      }
-      : {}),
     budget: /^\d+$/.test(env.MODEL_CONTEXT_TOKENS ?? "") ? `model_context_tokens=${env.MODEL_CONTEXT_TOKENS}` : `context_limit_mode=${env.CONTEXT_LIMIT_MODE ?? "normal"}`,
     finalContext: `tier=primary; model_context_tokens=${contextCapacity(env)}; corpus_budget=${budget.maxCorpus}B; corpus_actual=${corpusBytes}B; diff_budget=${budget.maxDiff}B; diff_actual=${diffBytes}B; request_shape=${env.PRIMARY_REQUEST_SHAPE ?? "default"}`,
     diffBytes: { actual: `${diffBytes}B`, truncated: diffBytes > budget.maxDiff ? `yes (cap ${budget.maxDiff})` : "no" },
@@ -203,22 +128,12 @@ function byteLength(bytes: Uint8Array | null | undefined): number {
   return bytes === null || bytes === undefined ? 0 : bytes.length;
 }
 
-function arrayLength(value: unknown): number {
-  return Array.isArray(value) ? value.length : 0;
-}
-
 /** #975: mirror of `entrypoints.ts`' upstream-link-mode normalization — the
  * step-summary findings table neutralizes links exactly like the published
  * body does. */
 function upstreamLinkModeFromEnv(env: StageEnv): "inert" | "togithub" {
   const value = (env.UPSTREAM_LINK_MODE ?? "").trim().toLowerCase();
   return value === "togithub" ? "togithub" : "inert";
-}
-
-function numberAt(record: unknown, key: string): number | null {
-  if (record === null || typeof record !== "object") return null;
-  const value = (record as Record<string, unknown>)[key];
-  return typeof value === "number" ? value : null;
 }
 
 function stringAt(record: Record<string, unknown>, key: string): string {

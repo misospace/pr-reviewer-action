@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   OPENAI_VERDICT_JSON_SCHEMA,
   TOOL_SCHEMAS,
-  VERDICT_USER_INSTRUCTION,
   WEB_SEARCH_SCHEMA,
   Conversation,
   truncateText,
@@ -81,7 +80,7 @@ test("malformed arguments survive as opaque strings (round-trip property)", () =
   assert.equal(msg.tool_calls[0]!.function.arguments, '{"path": "x", trunc');
 });
 
-test("#1222: turn notes are append-only history and survive full-history verdict rendering", () => {
+test("#1222: turn notes are append-only history and survive rendering", () => {
   const c = new Conversation();
   c.addAssistantToolCalls([{ id: "t1", name: "read_file", arguments: "{}" }]);
   c.addToolResult("t1", "ok");
@@ -103,108 +102,22 @@ test("#1222: turn notes are append-only history and survive full-history verdict
   assert.deepEqual(last.content.map((b) => b.type), ["tool_result", "text", "text"]);
   assert.equal(last.content[1]!.text, "note one");
   assert.equal(last.content[2]!.text, "note two");
-
-  const fullVerdict = c.toRequestPayload("openai", "m", { verdictTurn: true, keepFullHistoryOnVerdict: true });
-  const fullMessages = fullVerdict.messages as Array<{ role: string; content: unknown }>;
-  assert.ok(fullMessages.some((m) => m.role === "user" && m.content === "note one"));
-  assert.ok(fullMessages.some((m) => m.role === "user" && m.content === "note two"));
-
-  const collapsedVerdict = c.toRequestPayload("openai", "m", { verdictTurn: true });
-  const collapsedMessages = collapsedVerdict.messages as Array<{ role: string; content: unknown }>;
-  assert.ok(!collapsedMessages.some((m) => m.content === "note one" || m.content === "note two"));
 });
 
-test("OpenAI verdict turn drops tools, Anthropic keeps the cached tools prefix (#1790), response_format applies", () => {
+test("loop turns carry the full tool catalogue on both wire formats", () => {
   const c = new Conversation();
   c.addUser("hello");
-  const plain = c.toRequestPayload("openai", "m", { verdictTurn: true });
-  assert.equal(plain.tools, undefined);
-  assert.equal(plain.response_format, undefined);
-  const jo = c.toRequestPayload("openai", "m", { verdictTurn: true, responseFormat: "json_object" });
-  assert.deepEqual(jo.response_format, { type: "json_object" });
-  const js = c.toRequestPayload("openai", "m", { verdictTurn: true, responseFormat: "json_schema" });
-  assert.deepEqual(js.response_format, OPENAI_VERDICT_JSON_SCHEMA);
-  const off = c.toRequestPayload("openai", "m", { verdictTurn: true, responseFormat: "off" });
-  assert.equal(off.response_format, undefined);
-  // Non-verdict turns carry the full read-only catalogue.
+  // Loop turns carry the full read-only catalogue.
   const loopTurn = c.toRequestPayload("openai", "m", {});
   const tools = loopTurn.tools as Array<{ function: { name: string } }>;
   assert.deepEqual(
     tools.map((t) => t.function.name),
     TOOL_SCHEMAS.map((s) => s.name),
   );
-  // Anthropic ignores response_format and renames the schema keys.
+  // Anthropic renames the schema keys.
   const anthropic = c.toRequestPayload("anthropic", "m", {});
   const aTools = anthropic.tools as Array<Record<string, unknown>>;
   assert.deepEqual(Object.keys(aTools[0]!).sort(), ["description", "input_schema", "name"]);
-  // #1790: the Anthropic verdict turn keeps the tools block BYTE-IDENTICAL to
-  // the loop turn's — dropping it diverged the request prefix right after
-  // `system`, re-billing the whole transcript on every closing turn.
-  const aVerdict = c.toRequestPayload("anthropic", "m", { verdictTurn: true });
-  assert.deepEqual(aVerdict.tools, anthropic.tools);
-});
-
-test("#1790 review: the Anthropic verdict turn carries tools AND output_config.format together", () => {
-  const c = new Conversation();
-  c.system = "reviewer prompt";
-  c.addUser("hello");
-  c.addAssistantToolCalls([{ id: "a", name: "read_file", arguments: '{"path":"src/a.ts"}' }]);
-  c.addToolResult("a", "file body");
-
-  const loop = c.toRequestPayload("anthropic", "m", {});
-  // The native-loop closing turn as src/tools/harness.ts actually sends it:
-  // full history, effort AND the structured-output opt-in asserted.
-  const verdict = c.toRequestPayload("anthropic", "m", {
-    verdictTurn: true,
-    keepFullHistoryOnVerdict: true,
-    responseFormat: "json_schema",
-    reasoningEffort: "high",
-    anthropicEffortSupported: true,
-    anthropicStructuredOutputSupported: true,
-  });
-
-  // Anthropic documents JSON outputs and tool use as compatible in ONE request
-  // (platform.claude.com structured-outputs "Feature compatibility": combined
-  // usage works, only citations and message prefilling return 400 — and the
-  // verdict turn never prefills, it ends on a user turn).
-  const outputConfig = verdict.output_config as { effort?: string; format?: Record<string, unknown> };
-  assert.equal(outputConfig.effort, "high");
-  assert.equal(outputConfig.format?.type, "json_schema");
-  assert.deepEqual(
-    outputConfig.format?.schema,
-    (OPENAI_VERDICT_JSON_SCHEMA as { json_schema: { schema: unknown } }).json_schema.schema,
-  );
-  // The format is additive: the cached tools prefix stays byte-identical to the
-  // loop turn, and the Anthropic wire never grows OpenAI's `response_format`.
-  assert.deepEqual(verdict.tools, loop.tools);
-  assert.equal("response_format" in verdict, false);
-  assert.equal(JSON.stringify(loop).includes("output_config"), false, "loop turns carry no verdict schema");
-
-  // The #1678 run-pinning rides the same combination.
-  const pinned = c.toRequestPayload("anthropic", "m", {
-    verdictTurn: true,
-    keepFullHistoryOnVerdict: true,
-    responseFormat: "json_schema",
-    anthropicStructuredOutputSupported: true,
-    verdictRequirementIds: ["REQ-1"],
-  });
-  assert.deepEqual(pinned.tools, loop.tools);
-  const pinnedFormat = (pinned.output_config as {
-    format: { schema: { properties: Record<string, { minItems?: number; items?: { properties?: { requirement_id?: { enum?: string[] } } } }> } };
-  }).format;
-  const coverage = pinnedFormat.schema.properties.requirement_coverage!;
-  assert.equal(coverage.minItems, 1);
-  assert.deepEqual(coverage.items?.properties?.requirement_id?.enum, ["REQ-1"]);
-
-  // Without the opt-in the same turn stays byte-identical to `off`: no
-  // `output_config`, while the tools block still rides (#1790 is unconditional).
-  const unasserted = c.toRequestPayload("anthropic", "m", {
-    verdictTurn: true,
-    keepFullHistoryOnVerdict: true,
-    responseFormat: "json_schema",
-  });
-  assert.equal("output_config" in unasserted, false);
-  assert.deepEqual(unasserted.tools, loop.tools);
 });
 
 test("#1220: Anthropic prompt caching advances through the growing native-loop transcript", () => {
@@ -246,46 +159,6 @@ test("#1220: Anthropic prompt caching advances through the growing native-loop t
   // OpenAI is unaffected: cachePrefix remains an Anthropic-only wire concern.
   const openai = c.toRequestPayload("openai", "m", { cachePrefix: true });
   assert.equal(JSON.stringify(openai).includes("cache_control"), false);
-
-  // A closing verdict instruction is stable history. When it shares an
-  // Anthropic user message with tool results, the moving breakpoint may
-  // advance through that final text block.
-  const verdictConversation = new Conversation();
-  verdictConversation.system = "reviewer prompt";
-  verdictConversation.addAssistantToolCalls([{ id: "v", name: "read_file", arguments: "{}" }]);
-  verdictConversation.addToolResult("v", "evidence");
-  verdictConversation.addUser("Produce the final verdict.");
-  const verdict = verdictConversation.toRequestPayload("anthropic", "m", {
-    cachePrefix: true,
-    verdictTurn: true,
-    keepFullHistoryOnVerdict: true,
-  });
-  const verdictMessages = verdict.messages as Array<{ role: string; content: unknown }>;
-  const verdictTail = verdictMessages.at(-1)!.content as Array<Record<string, unknown>>;
-  assert.equal(verdictTail.at(-1)!.type, "text");
-  assert.deepEqual(verdictTail.at(-1)!.cache_control, { type: "ephemeral" });
-  // #1790: the verdict request keeps the stable tools breakpoint too — without
-  // the tools block itself there is nothing at that position to match on.
-  const verdictTools = verdict.tools as Array<Record<string, unknown>>;
-  assert.equal(verdictTools.length, TOOL_SCHEMAS.length);
-  assert.deepEqual(verdictTools.at(-1)!.cache_control, { type: "ephemeral" });
-});
-
-test("collapsed verdict turn folds history into the system note and keeps a closing user turn", () => {
-  const c = new Conversation();
-  c.system = "reviewer prompt";
-  c.addAssistantToolCalls([{ id: "c1", name: "read_file", arguments: '{"path":"src/a.ts"}' }]);
-  c.addToolResult("c1", "file body\nmore");
-  const payload = c.toRequestPayload("openai", "m", { verdictTurn: true });
-  const system = (payload.messages as Array<{ role: string; content: string }>)[0]!;
-  assert.equal(system.role, "system");
-  assert.match(system.content, /^reviewer prompt\n\nPrior tool-calling turns/);
-  assert.match(system.content, /- assistant → read_file \{"path": "src\/a\.ts"\}/);
-  assert.match(system.content, /- result: file body/);
-  const messages = payload.messages as Array<{ role: string; content: string }>;
-  assert.equal(messages.length, 2);
-  assert.equal(messages[1]!.role, "user");
-  assert.equal(messages[1]!.content, VERDICT_USER_INSTRUCTION);
 });
 
 test("truncateText cuts on a safe newline boundary and never splits a multibyte char", () => {

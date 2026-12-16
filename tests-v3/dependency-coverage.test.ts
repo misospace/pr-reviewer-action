@@ -22,7 +22,6 @@ import {
 } from "../src/model/dependency-coverage.js";
 import { parseVerdictResponse } from "../src/model/verdict.js";
 import { reviewArtifactFromParsed } from "../src/enforcement/artifact.js";
-import { buildReviewCorpus, type CorpusWorkspace } from "../src/corpus/index.js";
 import { buildRunMetadataMarker } from "../src/metadata/markers.js";
 import { renderStepSummary } from "../src/publish/outputs.js";
 import { sanitizeForPublication } from "../src/publish/publish.js";
@@ -414,72 +413,6 @@ test("artifact carries the emitted answer plus the deterministic rollup", () => 
   const nullAnswer = reviewArtifactFromParsed(parsedVerdict({ dependencyCoverage: null, dependencyCoverageEmitted: true }));
   assert.equal(nullAnswer.dependency_coverage, undefined);
   assert.equal(nullAnswer.dependency_coverage_status, undefined);
-});
-
-// ---------------------------------------------------------------------------
-// Corpus wiring
-// ---------------------------------------------------------------------------
-
-const baseWorkspace = (): CorpusWorkspace => ({
-  manifestContextMd: enc("manifests\n"),
-  prJson: enc(JSON.stringify({ number: 1, title: "t", author: { login: "a" } })),
-  classificationJson: enc(JSON.stringify({ pr_kind: "app_code", risk_flags: [] })),
-  relatedCodeTruncatedMd: null,
-  repoMapMd: null,
-  prThreadMd: null,
-  reviewThreadsMd: null,
-  humanReviewsMd: null,
-  linkedIssuesMd: null,
-  ciChecksContent: null,
-  versionHintsTruncatedTxt: null,
-  toolHarnessMd: null,
-  toolHarnessSmartMd: null,
-  evidenceProvidersMd: null,
-  imageDigestContextMd: enc("no digests\n"),
-  linkedSourcesMd: enc("no sources\n"),
-  repoImpactTruncatedMd: enc("no impact\n"),
-  repoHistoryTruncatedMd: enc("no history\n"),
-  prDiff: enc("diff\n"),
-  prFilesJson: enc("[]"),
-  prDiffTruncated: enc("diff\n"),
-  prFilesTruncatedJson: enc("[]"),
-  standardsContextMd: enc("# Standards\ntext\n"),
-  requirementLedgerMd: null,
-  specialistsMd: null,
-  requirementLedgerPresent: null,
-  specialistLeadsPresent: null,
-  standardsFileContent: enc("standards body\n"),
-});
-
-const baseOptions = {
-  tier: "primary" as const,
-  slot: "primary" as const,
-  maxCorpus: 220000,
-  diffBudget: 140000,
-  filesBudget: 70000,
-  repoMapMaxBytes: 12000,
-  standardsFile: "AGENTS.md",
-  ciChecksFile: "",
-  budgetGuard: false,
-};
-
-test("coverage section lands after Image Digest Provenance; absent field keeps bytes", () => {
-  const without = buildReviewCorpus({ ...baseWorkspace() }, baseOptions);
-  const withSection = buildReviewCorpus(
-    { ...baseWorkspace(), dependencyCoverageMd: enc("# Dependency Upgrade Coverage Accounting\n- rows\n") },
-    baseOptions,
-  );
-  const corpus = dec(withSection.artifacts.get("review-corpus.md")!);
-  const digestAt = corpus.indexOf("# Image Digest Provenance");
-  const coverageAt = corpus.indexOf("# Dependency Upgrade Coverage Accounting");
-  const linkedAt = corpus.indexOf("# Linked Sources");
-  assert.ok(coverageAt > digestAt, "coverage accounting follows the provenance evidence it references");
-  assert.ok(coverageAt < linkedAt, "coverage accounting precedes the low-value tail sections");
-  // The absent field is byte-identical to a pre-#1337 corpus.
-  assert.equal(
-    dec(without.artifacts.get("review-corpus.md")!),
-    dec(buildReviewCorpus({ ...baseWorkspace(), dependencyCoverageMd: null }, baseOptions).artifacts.get("review-corpus.md")!),
-  );
 });
 
 // ---------------------------------------------------------------------------

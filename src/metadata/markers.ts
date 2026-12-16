@@ -461,8 +461,6 @@ export interface RunMarkerContext {
   requiredChecks?: string;
   /** Omitted when empty or "legacy". */
   reviewRoute?: string;
-  /** Comma-separated escalation reasons; omitted when empty. */
-  escalationReason?: string;
   /** Cache-hit-ratio step output; "-" or empty means absent. */
   cacheHitRatio?: string;
   /** #810: "partial" when the tool loop stopped on a budget with changed
@@ -528,7 +526,7 @@ export interface RunMarkerContext {
 /**
  * Build the metadata marker exactly as `build_metadata_marker` does in
  * `scripts/publish_helpers.sh` (jq -nc): fixed key order, conditional keys,
- * `escalation_reason` as a split array, `cache_hit_ratio` as a number.
+ * `cache_hit_ratio` as a number.
  * A non-numeric cache-hit ratio fails closed (jq's `tonumber` would abort
  * the v2 publish under `set -e`; silently dropping the field here would
  * publish a marker the precheck cannot trust).
@@ -536,7 +534,6 @@ export interface RunMarkerContext {
 export function buildRunMetadataMarker(context: RunMarkerContext): string {
   const checks = context.requiredChecks ?? "";
   const route = context.reviewRoute ?? "";
-  const esc = context.escalationReason ?? "";
   const chr = context.cacheHitRatio ?? "";
   const cov = context.coverage ?? "";
   const covStop = context.coverageStopReason ?? "";
@@ -556,7 +553,6 @@ export function buildRunMetadataMarker(context: RunMarkerContext): string {
     review_result: context.reviewResult,
     required_checks: checks === "" || checks === "none" ? null : checks,
     review_route: route === "" || route === "legacy" ? null : route,
-    escalation_reason: esc === "" ? null : esc.split(","),
     cache_hit_ratio: cacheHitRatio,
     coverage: cov === "" ? null : cov,
     coverage_stop_reason: covStop === "" ? null : covStop,

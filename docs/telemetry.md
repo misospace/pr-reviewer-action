@@ -24,7 +24,6 @@ Every key below is the literal JSON key in the marker.
 | `review_result` | string | `clean`, `findings`, `partial`, or `issues` — derived from the same still-open findings and coverage the published review shows. `partial` means the review's own coverage is incomplete (required checks or the tool-loop investigation — see `incomplete_reason` for which); `verdict: approve` with this is **not** an approval — gate merges on both, never on the verdict alone. |
 | `required_checks` | string, omitted | `complete` or `incomplete` — present only when required-check validation ran (omitted for `none`). |
 | `review_route` | string, omitted | Model route used. Current runs always record `primary`: the v4 cutover removed the escalation routes, and the engine stamps the route itself. Pre-v4 markers may carry `escalated` (or `smart` from pre-#965 markers); omitted for `legacy`. |
-| `escalation_reason` | string array, omitted | Why an escalated route was taken. The key remains for contract compatibility, but current runs never set it: there is no escalation route to explain. Omitted when empty. |
 | `cache_hit_ratio` | number, omitted | Prompt-cache hit ratio for this review, `0.0`–`1.0`. As of v3.1.0 this is **cache reads divided by total prompt tokens** for the run (cached prompt tokens over total prompt tokens, rounded to 3 decimals; `0.0` when there were no prompt tokens to divide by). Omitted when unavailable. |
 | `coverage` | string, omitted | `"partial"` when the review's coverage is an unconfirmed gap. The terminal review loop records no coverage gap on its own (the engine writes `partial_coverage: null`), so current runs omit this key; the publication boundary still carries it for a run whose publish input reports an unusable execution stop, and pre-v4 markers may carry loop-budget and `harness-unreadable` (#899) gaps. `"unknown"` is the standalone `publish` CLI's #873/#838 fail-closed value: no run artifact could confirm coverage at all, so no stop reason exists to report. |
 | `coverage_stop_reason` | string, omitted | The stop reason behind a `coverage: "partial"` value, from the run's loop outcome (`budget_exhausted`, `deadline_exceeded`, `invalid_format`, or the legacy `harness-unreadable`). `coverage: "unknown"` carries no stop reason. Omitted alongside `coverage`. |
@@ -70,7 +69,6 @@ a partition omits the key instead of guessing a number.
 | `review-result` | Same value as the marker's `review_result`. |
 | `incomplete-reason` | Same value as the marker's `incomplete_reason` key (`none` when the run completed with complete coverage; omitted on a carried skip whose marker carries no reason). |
 | `review-route` | Same value as the marker's `review_route` key. Current runs stamp `primary`; `legacy` when the marker field is omitted. |
-| `escalation-reason` | Same value as the marker's `escalation_reason`, joined. Empty on current runs (no escalation route). |
 | `required-checks` | Same value as the marker's `required_checks` key (`none` when omitted from the marker). |
 
 ## Step summary

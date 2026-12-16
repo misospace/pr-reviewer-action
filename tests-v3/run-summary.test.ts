@@ -22,7 +22,6 @@ function baseOutputs(overrides: Partial<ReviewStepOutputs> = {}): ReviewStepOutp
     reviewResult: "clean",
     incompleteReason: "none",
     reviewRoute: "legacy",
-    escalationReason: "",
     reviewTriageDecision: "",
     reviewTriageReason: "",
     reviewTriageRouting: "",
@@ -55,7 +54,6 @@ function baseInput(overrides: Partial<SummaryInput> = {}): SummaryInput {
     ws: fakeWs({}),
     reviewRecord: {},
     primaryHarness: null,
-    smartHarness: null,
     coverage: null,
     budgets: resolveTierBudgets({}),
     route: "legacy",
@@ -100,51 +98,6 @@ test("the step summary carries no fragment of an endpoint URL that holds interna
     const summary = readFileSync(path, "utf8");
     assert.ok(summary.includes("| Engine | m (openai) |"), "the engine row names the model and the format only");
     assert.ok(!summary.includes("llm.internal.test"), "the endpoint URL leaves the step summary whole");
-  } finally {
-    cleanup();
-  }
-});
-
-test("#1687: the Native verdict row says WHICH recovery `retried` reports", () => {
-  const { dir, cleanup } = withDir();
-  try {
-    const harness = {
-      native_loop_verdict_status: "accepted",
-      native_loop_verdict_transport: "non-streamed-transport-retry",
-      native_loop_verdict_attempts: 2,
-      native_loop_verdict_retried: true,
-      native_loop_verdict_retry_kind: "transport",
-    };
-    const path = join(dir, "retry.md");
-    writeStepSummary(path, baseInput({ primaryHarness: harness as never }));
-    const summary = readFileSync(path, "utf8");
-    assert.ok(summary.includes("via non-streamed-transport-retry"), "the success transport token renders");
-    assert.ok(summary.includes("retried: true, retry: transport"), "the retry kind distinguishes #1687 from the #637 stream fallback");
-
-    const failed = join(dir, "failed.md");
-    writeStepSummary(failed, baseInput({
-      primaryHarness: {
-        native_loop_verdict_status: "fallback",
-        native_loop_verdict_attempts: 2,
-        native_loop_verdict_retried: true,
-        native_loop_verdict_retry_kind: "transport",
-        native_loop_verdict_reason: "transport",
-      } as never,
-    }));
-    assert.ok(readFileSync(failed, "utf8").includes("retry: transport"), "the kind survives the failed-retry row too");
-
-    const foreign = join(dir, "foreign.md");
-    writeStepSummary(foreign, baseInput({
-      primaryHarness: {
-        native_loop_verdict_status: "accepted",
-        native_loop_verdict_attempts: 1,
-        native_loop_verdict_retried: false,
-        native_loop_verdict_retry_kind: "anything else forges prose",
-      } as never,
-    }));
-    const rendered = readFileSync(foreign, "utf8");
-    assert.ok(!rendered.includes("retry:"), "a closed-set token: a foreign artifact value renders nothing");
-    assert.ok(!rendered.includes("forges"), "no foreign prose reaches the summary");
   } finally {
     cleanup();
   }
@@ -233,35 +186,6 @@ test("#1606: the primary tools row shows the dispatched and successful counts as
     assert.ok(
       readFileSync(traceOnly, "utf8").includes("| Primary tools | 2 executed (2 successful);"),
       "a trace without counters reports the trace's own population",
-    );
-  } finally {
-    cleanup();
-  }
-});
-
-test("the smart tools row renders only for a native-loop run with a smart harness", () => {
-  const { dir, cleanup } = withDir();
-  try {
-    const legacy = join(dir, "legacy.md");
-    writeStepSummary(legacy, baseInput({ smartHarness: { rounds: 2 } }));
-    assert.ok(!readFileSync(legacy, "utf8").includes("Smart tools"), "tools-off runs render no smart row");
-
-    const escalated = join(dir, "escalated.md");
-    writeStepSummary(escalated, baseInput({
-      env: { TOOL_MODE: "native_loop" } as StageEnv,
-      // #1597: the smart row carries the distinct partitions like the
-      // primary row: executed (attempted), successful, and issued.
-      smartHarness: {
-        rounds: 2,
-        planned_request_count: 3,
-        executed_request_count: 2,
-        successful_request_count: 1,
-        tool_calls: [{ status: "ok" }, { status: "error" }],
-      },
-    }));
-    assert.ok(
-      readFileSync(escalated, "utf8").includes("| Smart tools | 2 executed (1 successful); issued: 3; rounds: 2;"),
-      "the smart row renders under the native loop with the #1597 partitions",
     );
   } finally {
     cleanup();

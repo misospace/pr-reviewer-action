@@ -680,7 +680,6 @@ export function buildVerdictPublishInput(
     prNumber: target.prNumber,
     commentMarker: target.commentMarker,
     reviewRoute: "",
-    escalationReason: "",
     cacheHitRatio: "",
     // #1926: inline anchors ARE delivered — the envelope persists the
     // findings-relevant anchor projection (see `inlineAnchorsFromRunDir`),

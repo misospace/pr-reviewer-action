@@ -14,11 +14,10 @@ import { buildLinkedIssueContext } from "../src/context/linked-issue-context.js"
 import { resolveReviewRoute } from "../src/routing/tiers.js";
 import type { ReadResult } from "../src/platform/types.js";
 import { CROSS_STEP_TRACE_GUIDANCE } from "../src/prompt/system-prompt.js";
-import { buildReviewCorpus, truncateClean, type CorpusWorkspace } from "../src/corpus/index.js";
+import { truncateClean } from "../src/corpus/truncate.js";
 import { readFileSync } from "node:fs";
 
 const enc = (text: string): Uint8Array => Buffer.from(text, "utf8");
-const dec = (data: Uint8Array | undefined): string => Buffer.from(data ?? new Uint8Array(0)).toString("utf8");
 const noLinear = { apiKey: "", prefixes: "", timeoutSec: "20", enableForForks: "false" };
 // ── github-label-routing (#633) ───────────────────────────────────────────
 // v2 subject: tests/test_linked_issue_classification.sh. The linked-issue
@@ -195,70 +194,12 @@ test("linear-composite-precheck: the engine admission stage binds the Linear key
 });
 
 // ── corpus-evidence-and-broken-arrow (#662) ───────────────────────────────
-// v2 subject: tests/test_issue_662_dataflow.py's corpus-assembly-wiring
-// tests, which read scripts/sections/{corpus,config,gating}.sh text — no v3
-// meaning, since that assembly is now buildReviewCorpus/truncateClean and
-// the CI-checks binding lives in src/run/{action,review}.ts. The
-// scenario-family assertions in that file (6551/6552/6553/6891/6892 via
-// pr_reviewer.semantic_eval) stay Python: they qualify the semantic judge
-// against the historical corpus, not v2/v3 production wiring, and
-// scripts/run_semantic_eval_ci.py's own DETERMINISTIC_SCENARIOS loop already
-// evaluates them every gate run.
-
-function baseWorkspace(): CorpusWorkspace {
-  return {
-    manifestContextMd: null,
-    prJson: enc(JSON.stringify({ number: 689, title: "Node 24" })),
-    classificationJson: enc(JSON.stringify({ pr_kind: "app_code", risk_flags: [], changed_files_summary: [], linked_issue_labels: [], must_check: [] })),
-    relatedCodeTruncatedMd: null,
-    repoMapMd: null,
-    prThreadMd: null,
-    reviewThreadsMd: null,
-    humanReviewsMd: null,
-    linkedIssuesMd: null,
-    ciChecksContent: enc("Node 24 typecheck, tests, build and freshness: success on 9c7a5f8cc2bacefa13f38e00056d84f04db054b4\n"),
-    versionHintsTruncatedTxt: null,
-    toolHarnessMd: null,
-    toolHarnessSmartMd: null,
-    evidenceProvidersMd: null,
-    imageDigestContextMd: null,
-    linkedSourcesMd: null,
-    repoImpactTruncatedMd: null,
-    repoHistoryTruncatedMd: null,
-    prDiff: enc("X".repeat(12000)),
-    prFilesJson: enc("[]"),
-    prDiffTruncated: enc("X".repeat(12000)),
-    prFilesTruncatedJson: enc("[]"),
-    standardsContextMd: enc("Standards available\n"),
-    requirementLedgerMd: enc("- Node 24 and malformed versions checked by tests-v3/config.test.ts\n"),
-    specialistsMd: null,
-    requirementLedgerPresent: enc("1\n"),
-    specialistLeadsPresent: null,
-    standardsFileContent: null,
-  };
-}
-
-test("corpus-evidence-and-broken-arrow: the real corpus assembler keeps exact-head evidence, never a second budget implementation", () => {
-  const result = buildReviewCorpus(baseWorkspace(), {
-    tier: "primary",
-    slot: "primary",
-    maxCorpus: 4500,
-    diffBudget: 4500,
-    filesBudget: 4500,
-    repoMapMaxBytes: 4500,
-    standardsFile: "AGENTS.md",
-    ciChecksFile: "ci.md",
-    budgetGuard: true,
-  });
-  assert.equal(result.overBudget, false);
-  const assembled = dec(result.artifacts.get(result.outputName));
-  assert.ok(Buffer.byteLength(assembled) <= 4500);
-  assert.match(assembled, /# CI Check Results/);
-  assert.match(assembled, /Node 24 typecheck, tests, build and freshness: success/);
-  assert.match(assembled, /# Explicit Requirement Ledger/);
-  assert.equal(dec(result.artifacts.get("requirement-ledger.section.md")).length > 0, true);
-  assert.ok(assembled.includes(dec(result.artifacts.get("requirement-ledger.section.md"))));
-});
+// The corpus assembler wiring this family originally qualified is retired
+// with the v4 cutover (src/corpus/assemble.ts deleted); what stays live is
+// the truncateClean budget degradation and the trace-guidance wording. The
+// scenario-family assertions in tests/test_issue_662_dataflow.py stay Python:
+// they qualify the semantic judge against the historical corpus, not v2/v3
+// production wiring.
 
 test("corpus-evidence-and-broken-arrow: truncateClean degrades to a measured marker, never an oversized suffix", () => {
   const oversized = enc("many bytes\n".repeat(10));
@@ -274,27 +215,9 @@ test("corpus-evidence-and-broken-arrow: truncateClean degrades to a measured mar
   assert.ok(out.length <= 3);
 });
 
-test("corpus-evidence-and-broken-arrow: missing CI evidence is not proof of failure, but a reproduced violation still fires", () => {
+test("corpus-evidence-and-broken-arrow: missing evidence is not proof of failure rides the trace guidance", () => {
   assert.match(CROSS_STEP_TRACE_GUIDANCE, /A test or CI result absent from a truncated corpus is not evidence/);
   assert.match(CROSS_STEP_TRACE_GUIDANCE, /Trace producer -> persisted representation -> transport\/environment -> consumer -> decision/);
-
-  // The action step feeds the assembler the same CI_CHECKS_FILE it binds in
-  // stage env (a green-looking scratch file under another name is the
-  // broken-arrow class this check exists to catch).
-  const actionEntry = readFileSync("src/run/action.ts", "utf8");
-  assert.ok(actionEntry.includes("const temp = env.RUNNER_TEMP"));
-  assert.ok(actionEntry.includes('stage.CI_CHECKS_FILE = join(temp, "ci-checks-context.md");'));
-
-  const assembleSource = readFileSync("src/corpus/assemble.ts", "utf8");
-  assert.ok(assembleSource.includes('pushSection("# CI Check Results", bytes(ws.ciChecksContent));'));
-
-  // A run with no CI content at all omits the section rather than fabricate
-  // one — the assembler's absence-is-not-evidence contract.
-  const noCi = buildReviewCorpus({ ...baseWorkspace(), ciChecksContent: null }, {
-    tier: "primary", slot: "primary", maxCorpus: 220000, diffBudget: 140000, filesBudget: 70000,
-    repoMapMaxBytes: 12000, standardsFile: "AGENTS.md", ciChecksFile: "ci.md", budgetGuard: false,
-  });
-  assert.doesNotMatch(dec(noCi.artifacts.get(noCi.outputName)), /# CI Check Results/);
 });
 
 // ── path-classification-untrusted-surface (#749) ─────────────────────────
