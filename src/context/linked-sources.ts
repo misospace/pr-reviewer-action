@@ -44,6 +44,7 @@ import type { BudgetTracker } from "./budget.js";
 import { classifyUrl, normalizeUrl, type UrlClassification } from "./enrichment.js";
 import { fenceDelimiterFor } from "./fence.js";
 import { stripSourceToText } from "./strip-source-text.js";
+import { isRecord } from "../guards.js";
 
 export const SKIP_FETCH_HOSTS: ReadonlySet<string> = new Set(["gitlab.com", "bitbucket.org"]);
 const MAX_URLS = 25;
@@ -61,9 +62,7 @@ export class PyShapeError extends Error {
 
 type Dict = Record<string, unknown>;
 
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isDict = isRecord;
 
 function pyTypeName(value: unknown): string {
   if (value === null || value === undefined) return "NoneType";

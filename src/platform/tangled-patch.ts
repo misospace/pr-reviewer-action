@@ -1,4 +1,5 @@
 import { gunzipSync } from "node:zlib";
+import { asRecord } from "../guards.js";
 
 /**
  * Tangled pull patch decoding (#586) — LEGACY since the #1690 protocol
@@ -66,12 +67,6 @@ export class TangledPatchError extends Error {
     this.name = "TangledPatchError";
     this.kind = kind;
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function str(value: unknown): string | undefined {

@@ -24,6 +24,7 @@ import {
   type EvidenceProvenance,
 } from "./evidence-provenance.js";
 import { pyJsonDump } from "./py-json.js";
+import { isRecord } from "../guards.js";
 
 export const ARTIFACT_VERSION = 1;
 export const MAX_SYMBOLS = 40;
@@ -1566,10 +1567,6 @@ function fenced(start: unknown, lines: unknown, indent: string, filePath?: strin
   for (const text of body) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
   const fence = "`".repeat(Math.max(3, longest + 1));
   return [`${indent}${fence}`, ...body.map((text) => `${indent}${text}`), `${indent}${fence}`];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** #1030: read a persisted provenance record back into the canonical shape and

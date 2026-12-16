@@ -39,6 +39,7 @@ import {
   MAX_PATH_CHARS,
   MAX_PATHS_PER_OBLIGATION,
 } from "../derived/types.js";
+import { isRecord } from "../guards.js";
 
 /** How much of the derived-obligation space this run actually covered. */
 export type DerivedCoverage = "disabled" | "complete" | "incomplete";
@@ -274,10 +275,6 @@ export function namesPathLikeToken(text: string): boolean {
     if (looksLikeLocation(part)) return true;
   }
   return false;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**

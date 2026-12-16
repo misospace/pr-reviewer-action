@@ -68,6 +68,7 @@ import {
 } from "./kubernetes.js";
 import type { KubernetesCredentialSecret, KubernetesJobManifest } from "./kubernetes.js";
 import { EXECUTION_CREDENTIAL_NAME_RE } from "./types.js";
+import { isRecord } from "../guards.js";
 
 /** The cluster-scoped policy and binding names (and the parameter
  * ConfigMap they share). */
@@ -327,10 +328,6 @@ export interface AdmissionReviewContext {
 export interface AdmissionViolation {
   readonly id: string;
   readonly message: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Read a required string field; a wrong type throws like a CEL

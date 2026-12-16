@@ -31,6 +31,7 @@ import type {
   PlatformReadAdapter,
   ReadResult,
 } from "./types.js";
+import { isRecord } from "../guards.js";
 
 /** Forgejo has no check-runs API: the v2 seam substitutes this empty
  * struct, and the commit-status read carries the CI signal. */
@@ -170,9 +171,7 @@ export interface ForgejoAdapterOptions {
   fetchImpl?: FetchLike | undefined;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isObject = isRecord;
 
 /** #970: the forge-reported author login of a Forgejo comment/review `user`
  * object. Never reads body content; a missing or non-string login is

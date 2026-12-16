@@ -1,5 +1,6 @@
 import { PlatformRequestError, requestJson, type FetchLike } from "./http.js";
 import type { TangledContext } from "./tangled.js";
+import { asRecord } from "../guards.js";
 
 /**
  * Read-side Bobbin client for Tangled pulls (#584) — LEGACY since the
@@ -95,12 +96,6 @@ interface PullMatch {
   cid: string | undefined;
   state: string | undefined;
   value: Record<string, unknown>;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function str(value: unknown): string | undefined {

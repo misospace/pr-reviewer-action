@@ -158,6 +158,7 @@ import {
   TOOL_LOOP_EXPLORATION_DEADLINE_ERROR,
   isToolLoopDeadlineError,
 } from "./execution-counts.js";
+import { isRecord } from "../guards.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -651,9 +652,7 @@ export function evaluateNativeVerdict(response: unknown, secrets: readonly (stri
   }
 }
 
-function isEnvelopeRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isEnvelopeRecord = isRecord;
 
 /**
  * #1094 review finding 1: the minimal reusable envelope for the accepted

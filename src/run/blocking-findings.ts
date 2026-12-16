@@ -9,6 +9,7 @@
  * into the log, or close a fence in the summary. */
 import { redactText } from "../context/redact.js";
 import { safePath } from "../findings/safe-path.js";
+import { isRecord } from "../guards.js";
 
 /** Cap on the `::error` annotations the gate emits for one run. */
 export const BLOCKING_ANNOTATION_LIMIT = 10;
@@ -43,10 +44,6 @@ export function escapeWorkflowData(value: string): string {
     .replace(/%/g, "%25")
     .replace(/\r/g, "%0D")
     .replace(/\n/g, "%0A");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 interface NormalizedFinding {

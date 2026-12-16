@@ -20,6 +20,7 @@ import { escapeTableCell } from "../gates/ci-wait.js";
 import { SEVERITY_LABELS } from "./inline-findings.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
 import { isHumanReviewRoutingStatus } from "../routing/human-review-routing.js";
+import { isRecord } from "../guards.js";
 
 //
 // ---------------------------------------------------------------------------
@@ -75,10 +76,6 @@ export function publishedConfidenceReason(reason: string): string {
 // reader sees in place of bare counts, shared by the strict publish body and
 // the step summary.
 // ---------------------------------------------------------------------------
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Rows rendered before the visible "N more" cap keeps the body bounded
  * (50 findings of up to 2000 characters each would overrun a comment). */

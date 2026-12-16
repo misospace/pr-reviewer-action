@@ -51,6 +51,7 @@ import { NEGATIVE_EVIDENCE_SCHEMA } from "../evidence/negative-evidence.js";
 import { isGenericNegativeEvidenceToken, validRulePath } from "../evidence/providers.js";
 import type { ArtifactFinding } from "./artifact.js";
 import { DETERMINISTIC_FINDING_CATEGORIES, canonicalTreePath, safeFile } from "./blocker-verification.js";
+import { escapeRegExp } from "../regex.js";
 
 /** The demotion ladder: a contradicted finding drops exactly one severity
  * level (major → minor, minor → info). `info` cannot drop further. */
@@ -243,9 +244,7 @@ function isCoverageAlterationClaim(message: string): boolean {
   return COVERAGE_ALTERATION_RE.test(message) && COVERAGE_NOUN_RE.test(message);
 }
 
-function escapeRegExpLiteral(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const escapeRegExpLiteral = escapeRegExp;
 
 /** Word-bounded substring test for a tool/rule identity token. */
 function mentionsToken(message: string, token: string): boolean {

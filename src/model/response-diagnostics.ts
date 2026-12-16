@@ -17,6 +17,7 @@
  */
 
 import { maskKnownSecrets, redactText } from "../context/redact.js";
+import { isRecord } from "../guards.js";
 
 /** The failure-shape classes an unusable response is sorted into. */
 export type UnusableResponseClass =
@@ -70,10 +71,6 @@ export interface ResponseDiagnosticsInput {
    * longer-than-bound key into a stop reason must not leave a partial
    * secret in the record or any log line built from it. */
   secrets?: readonly (string | null | undefined)[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Provider-controlled stop/finish reason as a bounded, control-free,

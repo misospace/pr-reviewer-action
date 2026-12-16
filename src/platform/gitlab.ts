@@ -45,6 +45,7 @@ import type {
   PlatformReadAdapter,
   ReadResult,
 } from "./types.js";
+import { isRecord } from "../guards.js";
 
 const NUMBER_RE = /^[1-9]\d*$/;
 const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
@@ -57,9 +58,7 @@ const GITLAB_LIST_MAX_PAGES = 20;
  * v2 seam's 100-item snapshot cap. */
 const GITLAB_SNAPSHOT_CAP = 100;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isObject = isRecord;
 
 /** The forge-reported username of a GitLab `user` object (never body
  * content). Missing/non-string → undefined (unproven ownership). */

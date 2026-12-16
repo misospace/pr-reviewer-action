@@ -24,6 +24,7 @@ import { isPySpaceCode, pyLstrip, pyRstrip, pyStrip } from "../platform/py.js";
 import { pySplitLines } from "../requirements/ledger.js";
 import { pyJsonDump } from "./py-json.js";
 import { createPrTextLineMasker, redactDiffText, redactPrTextLines } from "./redact.js";
+import { isRecord } from "../guards.js";
 
 export const ARTIFACT_VERSION = 1;
 
@@ -1730,10 +1731,6 @@ function fileAnchorsToArtifact(fa: FileAnchors): ChangeAnchorFile {
   if (fa.keysTruncated) entry.keys_truncated = true;
   if (fa.counterpartsTruncated) entry.counterparts_truncated = true;
   return entry;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function pyTruthy(value: unknown): boolean {

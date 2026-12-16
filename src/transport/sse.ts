@@ -1,4 +1,5 @@
 import type { NormalizedModelResponse, NormalizedToolCall, NormalizedUsage } from "../model/types.js";
+import { isRecord } from "../guards.js";
 
 /**
  * Port of pr_reviewer/sse_reassembler.py: reassembles a streamed SSE
@@ -35,10 +36,6 @@ function withBlockCounts(
 ): NormalizedModelResponse {
   if (thinkingBlocks <= 0) return response;
   return { ...response, blockCounts: { text: textBlocks, thinking: thinkingBlocks, toolUse: toolBlocks } };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function asString(value: unknown): string | null {

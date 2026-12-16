@@ -67,6 +67,7 @@ import {
   type BudgetUsageTotals,
   type GatewayBudgetLimits,
 } from "./types.js";
+import { isSafeNonNegativeInteger } from "../guards.js";
 
 /** Fail-closed rejection for a structurally invalid ledger argument or
  * seeded row. */
@@ -407,8 +408,4 @@ function identifier(value: unknown, max: number): string | null {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(value)) return null;
   return value;
-}
-
-function isSafeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }

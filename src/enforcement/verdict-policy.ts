@@ -24,6 +24,7 @@ import {
 } from "./artifact.js";
 import type { DeclaredMaterialUnknown, VerdictValue } from "../model/types.js";
 import { citationNamesExplicitLine, parseCitationLocation } from "./citations.js";
+import { escapeRegExp } from "../regex.js";
 
 /**
  * Categories a consumer may declare non-blocking (`non_blocking_finding_categories`,
@@ -129,10 +130,6 @@ export function capCiOnlyFindings(
     capped = true;
   }
   return capped;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export function capNonBlockingFindings(

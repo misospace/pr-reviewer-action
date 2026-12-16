@@ -9,6 +9,7 @@
 import { redactText } from "../context/redact.js";
 import { escapeControlChars, longestBacktickRun, safeFence } from "../context/fence.js";
 import { SPECIALIST_ROLES_ORDER, type SpecialistArtifact, type SpecialistLead } from "./types.js";
+import { isRecord } from "../guards.js";
 
 const BACKTICK_RUN_RE = /`+/g;
 
@@ -131,10 +132,6 @@ export const SPECIALIST_LEADS_FRAMING =
   "These are unverified advisory leads from independent specialist passes. " +
   "They are not findings or proof. Verify each relevant claim against the " +
   "PR/repository evidence before using it in the final review.";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Defensively redact and control-escape one lead for section rendering.
  * Re-applies the shared secret-redaction plus control-character escaping so

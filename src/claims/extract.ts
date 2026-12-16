@@ -46,6 +46,7 @@ import {
   type Claim,
   type ClaimsArtifact,
 } from "./types.js";
+import { escapeRegExp } from "../regex.js";
 
 export const CLAIM_KEYWORDS_RE =
   /\b(only|never|always|must|validat(?:es?|ion)|cross[- ]check(?:ed|s)?|fails?[- ]closed|bound to|byte[- ]identical|identical|guarantees?|ensures?|invariant|cannot|no longer|at most|exactly|every|each|all (?:consumers|callers|call sites)|parity|unchanged|backward[- ]compatible)\b/i;
@@ -259,10 +260,6 @@ const INLINE_CODE_RE = /`([^`\n]{1,200})`/g;
  * enumerates the flagged lines. */
 const FLAG_TOKEN_RE = /\b[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+\b/g;
 const CAMEL_TOKEN_RE = /\b[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g;
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 /** A token's variant pattern: word parts (split on `-`/`_`/camel humps)
  * joined by an optional single `-` or `_`, case-insensitive — so

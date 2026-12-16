@@ -29,12 +29,9 @@ import {
   type SpecialistArtifact,
   type SpecialistLead,
 } from "./types.js";
+import { isRecord } from "../guards.js";
 
 const CONTROL_RE = /[\x00-\x1f\x7f]/g;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Strip control characters (NUL, newlines, etc.) from `value` so a hostile
  * model-controlled string cannot inject raw newlines/NULs into rendering. */

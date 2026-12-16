@@ -60,6 +60,7 @@ import {
   type PublishResult,
 } from "../publish/publish.js";
 import { PUBLICATION_ENVELOPE_MAX_CHARS, PUBLICATION_ENVELOPE_SCHEMA } from "../state/index.js";
+import { isRecord } from "../guards.js";
 
 // The schema tag lives beside the state-layer ceiling it unlocks
 // (`src/state/types.ts`); re-exported here so the document owner presents
@@ -458,9 +459,7 @@ function envelopeToWire(envelope: PublicationEnvelope): Record<string, unknown> 
 
 const REVIEW_ID_RE = /^[0-9a-f]{8,32}$/;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isPlainRecord = isRecord;
 
 function stringArray(value: unknown): readonly string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string")

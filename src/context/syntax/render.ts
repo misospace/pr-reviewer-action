@@ -22,6 +22,7 @@ import { fenceDelimiterFor } from "../fence.js";
 import { clipMarkdown, fenceSafeLength } from "../related-context.js";
 import { provenanceAttributes } from "../evidence-provenance.js";
 import { pyJsonDump } from "../py-json.js";
+import { isRecord } from "../../guards.js";
 
 /** The Markdown byte cap of the rendered section. */
 export const MAX_SYNTAX_MARKDOWN_BYTES = 100_000;
@@ -60,10 +61,6 @@ function location(path: unknown, line: unknown): string {
   const rendered = codeSpan(path);
   const number = typeof line === "number" && Number.isInteger(line) && line > 0 ? line : 0;
   return number > 0 ? `${rendered}:${number}` : rendered;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** The provenance attributes of a persisted record, re-validated on the way

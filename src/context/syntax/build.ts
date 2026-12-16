@@ -52,6 +52,7 @@ import { isSupportedLanguage } from "./grammar.js";
 import { createProviderHost, DEFAULT_PROVIDER_CALL_TIMEOUT_MS, SyntaxProviderTimeoutError, type SyntaxProviderHost } from "./provider-host.js";
 import { resolveSyntaxProvider } from "./registry.js";
 import type { SyntaxDeclaration, SyntaxDeclarationKind, SyntaxFile, SyntaxProviderRegistration, SyntaxUsage } from "./types.js";
+import { isRecord } from "../../guards.js";
 
 /** The artifact version of the syntax context. */
 export const SYNTAX_CONTEXT_ARTIFACT_VERSION = "1";
@@ -276,10 +277,6 @@ export interface SyntaxContext {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function positiveInt(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;

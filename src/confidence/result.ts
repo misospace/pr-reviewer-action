@@ -24,6 +24,7 @@
  */
 
 import { maskKnownSecrets } from "../context/redact.js";
+import { isRecord } from "../guards.js";
 
 export const CONFIDENCE_RISK_VALUES = ["low", "medium", "high", "critical", "unknown"] as const;
 export type ConfidenceRisk = (typeof CONFIDENCE_RISK_VALUES)[number];
@@ -430,10 +431,6 @@ export interface ParsedConfidenceAnswer {
 export type ConfidenceParseOutcome =
   | { ok: true; answer: ParsedConfidenceAnswer }
   | { ok: false; cause: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Pull a JSON object out of the scorer's answer: bare JSON preferred, then a
  * ```json/``` fence, then the first `{`..last `}` span of surrounding prose

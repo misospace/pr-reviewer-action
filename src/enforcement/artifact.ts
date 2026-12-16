@@ -6,6 +6,7 @@ import type {
   VerdictValue,
 } from "../model/types.js";
 import { aspectStatusLookup, rollupDependencyCoverage } from "../model/dependency-coverage.js";
+import { escapeRegExp } from "../regex.js";
 
 /**
  * The persisted review artifact (`ai-output.json` in v2) — the single object
@@ -388,9 +389,7 @@ const RELAXATION_NOTES: readonly string[] = [
   REFUTED_GROUNDING_RELAXATION_NOTE,
 ];
 
-function escapeRegExpLiteral(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const escapeRegExpLiteral = escapeRegExp;
 
 /**
  * #1248: matches a relaxation note only as its complete action-authored line

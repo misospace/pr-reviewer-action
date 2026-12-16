@@ -6,6 +6,7 @@ import { MATERIAL_UNKNOWNS_UNUSABLE, VerdictParseFailure } from "./types.js";
 import { containsKnownSecret, maskDiagnostic } from "../context/redact.js";
 import { pyCodepointSlice } from "../platform/py.js";
 import { stripRevealedCapNoteTails } from "../confidence/result.js";
+import { isRecord } from "../guards.js";
 
 /**
  * Port of pr_reviewer/response_parser.py: tolerant model-output parsing and
@@ -412,10 +413,6 @@ const MAX_REVIEW_TRIAGE_TARGETS = 32;
 const MAX_REVIEW_TRIAGE_TARGET_CHARS = 64;
 
 const TRUNC_SUFFIX = " (model output appears truncated at the token limit; increase ai_max_tokens)";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Python str() for the values that can reach a message (no repr quotes). */
 function pyStr(value: unknown): string {

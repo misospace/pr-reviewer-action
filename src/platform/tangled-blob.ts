@@ -7,6 +7,7 @@ import {
   type AddressPolicy,
   type Resolver,
 } from "./safe-fetch.js";
+import { asRecord } from "../guards.js";
 
 /**
  * Read-only AT-Protocol blob client for Tangled pull rounds (#586) —
@@ -134,12 +135,6 @@ const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 /** The `#atproto_pds` service entry in a DID document. */
 const PDS_SERVICE_ID = "#atproto_pds";
 const PDS_SERVICE_TYPE = "AtprotoPersonalDataServer";
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 /** Split a DID into method + method-specific-id. Every malformation is a
  * "invalid-did" whose message names the offending method when there is one. */

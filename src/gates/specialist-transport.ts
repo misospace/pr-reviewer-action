@@ -7,6 +7,7 @@ import { assertSingleCredentialChannel, describeTransportFailure, endpointUrlCre
 import { applyExtraHeaders } from "../transport/headers.js";
 import { runChatRequest, type ChatRequestInput, type ChatRequestOutcome } from "../transport/transport.js";
 import { classifyTerminalProviderFailure, sharedTerminalLaneLatch, type TerminalLaneLatch, type TerminalProviderReason } from "../transport/terminal.js";
+import { isRecord } from "../guards.js";
 
 /**
  * Specialist transport adapter (#706 PR 6): `SpecialistRequestFn` over the v3
@@ -67,10 +68,6 @@ export interface SpecialistTransportConfig {
    * while it sits queued leaves the queue instead of dispatching after the
    * phase it belongs to has ended. */
   admissionDeadlineAtMs?: number;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** The v2 SSE reassembler's result shape for a streamed turn.

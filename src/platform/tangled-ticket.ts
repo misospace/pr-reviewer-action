@@ -13,6 +13,7 @@ import {
 const REVIEWED_IDENTITY_ARTIFACT = "tangled-reviewed-identity.json";
 const MAX_REVIEWED_IDENTITY_BYTES = 8 * 1024;
 import type { TangledContext } from "./tangled.js";
+import { asRecord } from "../guards.js";
 
 /**
  * Tangled review-identity resolution on the CURRENT record model (#1690
@@ -77,12 +78,6 @@ export interface ResolveTangledReviewIdentityOptions {
   fetchImpl?: FetchLike | undefined;
   token?: string | undefined;
   timeoutMs?: number | undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function str(value: unknown): string | undefined {

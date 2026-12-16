@@ -34,6 +34,7 @@ import { containsSecretShapedContent, isCanonicalJsonEncoding } from "../context
 import type { JobLifecycleState } from "../queue/types.js";
 import { FAILURE_REASON_MAX_CHARS } from "../queue/types.js";
 import { isPlainObject } from "../platform/object.js";
+import { isSafeNonNegativeInteger } from "../guards.js";
 
 /** The platforms the controller knows (mirrors `ReviewJob`). */
 export type ControlPlanePlatform = "github" | "forgejo" | "gitlab";
@@ -120,9 +121,6 @@ function isBoolean(value: unknown): value is boolean {
  * — a value beyond `Number.MAX_SAFE_INTEGER` rounds SILENTLY there, so
  * the validator refuses it (and any non-integer) instead of persisting
  * or adopting a value that cannot round-trip exactly. */
-function isSafeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 function isPlatform(value: unknown): value is ControlPlanePlatform {
   return value === "github" || value === "forgejo" || value === "gitlab";

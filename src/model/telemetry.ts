@@ -21,6 +21,7 @@
  * instead of under-reporting it.
  */
 
+import { isRecord } from "../guards.js";
 export interface UsageTelemetry {
   promptTokens: number | null;
   completionTokens: number | null;
@@ -54,10 +55,6 @@ export interface UsageTelemetry {
    * Optional for the same reason as `uncachedPromptTokens`.
    */
   cacheWriteTokens?: number | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

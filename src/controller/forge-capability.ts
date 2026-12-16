@@ -34,6 +34,7 @@ import { parsePlatformBaseUrl, GITHUB_API_BASE } from "../platform/urls.js";
 import { parseGitLabProjectPath, parseRepoRef, repoScopedUrl } from "../platform/repo-ref.js";
 import { GitHubAdapter } from "../platform/github.js";
 import { ForgejoAdapter } from "../platform/forgejo.js";
+import { isRecord } from "../guards.js";
 import {
   GitLabAdapter,
   gitlabAuthenticatedIdentity,
@@ -1033,9 +1034,6 @@ function composeForgejo(input: ForgeCompositionInput): ComposedForge {
 
 /** A plain object (never an array) — the shape the payload reads below
  * require before a field is read. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function composeGitLab(input: ForgeCompositionInput): ComposedForge {
   const endpoint = input.endpoint;

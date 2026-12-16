@@ -148,6 +148,7 @@ import { boundedIdListWithTotal, type BoundedIdList } from "../context/id-lists.
 import { boundedChildRefs } from "../precheck/linked-issues.js";
 import { parseCitationLocation } from "./citations.js";
 import { isConcreteCoverageEvidence } from "./requirement-coverage.js";
+import { escapeRegExp } from "../regex.js";
 
 export const TRACE_DISPOSITIONS: readonly string[] = ["met", "unmet", "not_applicable", "unverifiable"];
 
@@ -434,10 +435,6 @@ const TERM_STOPWORDS: ReadonlySet<string> = new Set([
   "verifies", "verifying", "validate", "validates", "validating", "ensure",
   "ensures", "ensuring", "compare", "compares", "comparing",
 ]);
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 export type RequirementProofKind =
   | "runtime_behavior"

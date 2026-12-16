@@ -13,9 +13,7 @@
  * specialist runner behaves identically regardless of which transport path
  * produced the response — deliberately dual-shape, not a v2 divergence. */
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "../guards.js";
 
 /** Pull the assistant's text out of a (re)assembled chat response. */
 export function extractResponseText(response: unknown): string {

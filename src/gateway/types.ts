@@ -25,6 +25,7 @@
 import type { ApiFormat, NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
 import type { UsageRecord, UsageRole } from "../state/types.js";
 import type { TransportFailure } from "../transport/http.js";
+import { isSafeNonNegativeInteger } from "../guards.js";
 
 /** The budget bounds a capability token authorizes for one run: at most
  * `maxRequests` model requests, at most `maxTokens` input+output tokens
@@ -308,10 +309,6 @@ function rowIdentifier(value: unknown, max: number): string | null {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(value)) return null;
   return value;
-}
-
-function isSafeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 /** The controller-side worst-case reservation the gateway books for a

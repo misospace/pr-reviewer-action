@@ -13,6 +13,7 @@
 import { pySplitLines } from "../requirements/ledger.js";
 import { USER_AGENT } from "../platform/user-agent.js";
 import { pyStr, pyTruthy } from "../evidence/pyjson.js";
+import { isRecord } from "../guards.js";
 
 /** `http_json(url, headers=None)`: decoded JSON, or a thrown error whose
  * message is what v2 records in the metadata/compare `error` field. */
@@ -150,10 +151,6 @@ export function registryTargets(repo: string): RegistryTargets {
     };
   }
   return { repoPath: path, tokenUrl: `https://ghcr.io/token?scope=repository:${quote(path)}:pull`, baseUrl: "https://ghcr.io" };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function labelsOfConfig(config: unknown): Record<string, unknown> {

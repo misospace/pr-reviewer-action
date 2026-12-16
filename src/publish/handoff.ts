@@ -48,6 +48,7 @@ import { findingIdentityFromRecord } from "../outcomes/identity.js";
 import { safePath } from "../findings/safe-path.js";
 import { RESERVED_MARKER_PATTERNS, REVIEW_HANDOFF_ANCHOR } from "../metadata/markers.js";
 import type { ReviewObligation } from "../enforcement/review-obligations.js";
+import { isRecord } from "../guards.js";
 
 /** The container anchor. It marks the START of the action-owned block and is
  * reserved against model-authored text on every published surface, so the
@@ -553,9 +554,7 @@ function serializeHandoff(value: unknown): string {
  * length means the shared cap dropped ids; an absent count is unknown.
  */
 export function buildReviewHandoff(input: ReviewHandoffInput): string {
-  const candidates = findingsArray(input.findings).filter(
-    (value): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value),
-  );
+  const candidates = findingsArray(input.findings).filter(isRecord);
   const incomingRequirements = boundedIdListWithTotal(input.unresolvedRequirementIds);
   const incomingChecks = boundedIdListWithTotal(input.unresolvedRequiredChecks);
   const requirementIds = incomingRequirements.ids;

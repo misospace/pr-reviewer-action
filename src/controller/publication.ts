@@ -132,6 +132,7 @@ import {
   composePublicationEnvelope,
   newPublicationReviewId,
 } from "./publication-envelope.js";
+import { isSafeNonNegativeInteger } from "../guards.js";
 
 /** The forge write seam the daemon binds from the platform capability.
  * The payload is the durable canonical JSON the record persisted; the
@@ -187,10 +188,6 @@ export interface DurablePublisherDeps {
 type RawUsageEntry = Record<string, unknown>;
 
 const USAGE_ROLES: readonly string[] = ["primary", "specialist", "tool", "evidence", "judge"];
-
-function isSafeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 /** Bounded single-line text for durable diagnostics: control characters
  * and newlines collapsed, length capped, so a hostile forge/worker string

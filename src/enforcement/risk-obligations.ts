@@ -25,6 +25,7 @@ import {
   RISK_COVERAGE_ROW_ID,
   riskObligationId,
 } from "../risk/types.js";
+import { isRecord } from "../guards.js";
 
 /** How much of the risk-obligation space this run actually covered. */
 export type RiskCoverage = "disabled" | "complete" | "incomplete";
@@ -46,10 +47,6 @@ export interface RiskObligationResolution {
   /** Why coverage is incomplete (null when it is complete or disabled). */
   reason: string | null;
   rows: RiskObligationRow[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** The pre-pass status as a closed token. */

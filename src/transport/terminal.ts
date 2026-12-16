@@ -1,5 +1,6 @@
 import { maskKnownSecrets } from "../context/redact.js";
 import type { TransportFailure } from "./http.js";
+import { isRecord } from "../guards.js";
 
 /**
  * #1080: terminal provider-failure classification — the ONE authority both
@@ -258,10 +259,6 @@ const TRANSIENT_MARKERS: readonly string[] = [
   "token per min",
   "slow down",
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function readPath(root: Record<string, unknown>, path: readonly string[]): unknown {
   let current: unknown = root;

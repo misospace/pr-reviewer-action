@@ -46,6 +46,7 @@ import type { HumanReviewRoutingPlan } from "../routing/human-review-routing.js"
 import { MAX_FEEDBACK_COMMENT_IDS } from "../platform/publish-api.js";
 import { FORGE_COMMENT_MAX_BYTES } from "../platform/comment-ceiling.js";
 import type { CollaboratorPermissionReading, NativeReviewComment, NativeReviewRequest, NativeReviewSurface, PublishPlatformApi } from "../platform/publish-api.js";
+import { isRecord } from "../guards.js";
 
 export type PublishMode = "comment" | "review_comment" | "review_verdict" | "review_blockers";
 
@@ -1640,10 +1641,6 @@ function newerPublishedComment(
 /** Resolve the cleanup flag exactly like `resolve_cleanup_flag`. */
 export { resolveCleanupFlag } from "./cleanup.js";
 export { renderFindingsSummary, severityCountsLabel, FINDINGS_SUMMARY_MAX_ROWS, FINDINGS_SUMMARY_MAX_BYTES } from "./outputs.js";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** One rendered line for the outside-diff appendix — the same severity
  * label/category/redaction/sanitization discipline as `findingToBody`
