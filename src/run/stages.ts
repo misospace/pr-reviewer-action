@@ -26,7 +26,7 @@ import { describedTransportFailure, endpointUrlCredentialOrEmpty, TransportFailu
 import { callKnownSecrets } from "../transport/headers.js";
 import { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
 import { TierProfile } from "../model/call.js";
-import { ReviewLoopTurnRequest } from "../tools/review-loop.js";
+import { ContextLimitRefusedError, ReviewLoopTurnRequest } from "../tools/review-loop.js";
 import { StageEnv } from "./env.js";
 import { RunWorkspace } from "./workspace.js";
 
@@ -319,6 +319,7 @@ export function reviewModelTurn(
   profile: TierProfile,
   priority: "authoritative" | "recovery",
   signal?: AbortSignal,
+  admissionTokens?: number,
 ): (request: ReviewLoopTurnRequest) => Promise<NormalizedModelResponse> {
   const secrets = callKnownSecrets(profile.apiKey, profile.extraHeaders, endpointUrlCredentialOrEmpty(profile.baseUrl));
   return async (request: ReviewLoopTurnRequest): Promise<NormalizedModelResponse> => {
@@ -336,8 +337,24 @@ export function reviewModelTurn(
       reasoningEffort: profile.reasoningEffort,
       anthropicEffortSupported: profile.anthropicEffortSupported,
     });
-    if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_REVIEW_WIRE_BYTES) {
+    const renderedBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+    if (renderedBytes > MAX_REVIEW_WIRE_BYTES) {
       throw new RangeError("Review request exceeds the serialized byte limit");
+    }
+    if (admissionTokens !== undefined) {
+      // Conservative pre-send admission: ~3 chars per token is an upper-bound
+      // heuristic (real tokenizers vary; this is NOT a claim of tokenizer
+      // parity). The rendered payload already carries messages, system, tool
+      // schemas, and request config, so schemas/framing are counted exactly
+      // once here; the completion headroom was reserved from the budget
+      // upstream. Transport retry reshaping (max_tokens clamp / structured-
+      // output strip) only shrinks or preserves the body, so admission covers
+      // the rendered superset. A refusal throws BEFORE any wire attempt: the
+      // loop ends the run explicitly, never via provider retry or fallback.
+      const estimatedTokens = Math.ceil(renderedBytes / 3);
+      if (estimatedTokens > admissionTokens) {
+        throw new ContextLimitRefusedError(estimatedTokens, admissionTokens);
+      }
     }
     const outcome = await sharedRunInferenceGovernor().admit(
       {

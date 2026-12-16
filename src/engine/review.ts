@@ -1402,6 +1402,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       log("review tools: pinned head listing failed or truncated; no source tools advertised this run");
     }
     const contextLimits = loopContextLimits(env, "primary");
+    // The fallback lane gets its own window-derived admission budget (#922/
+    // #1598: fallback reuses the primary corpus, bounded by its declared window).
+    const fallbackContextLimits = (env.AI_FALLBACK_MODEL ?? "") !== "" ? loopContextLimits(env, "fallback") : null;
     const toolCtx: ToolContext = {
       workspaceRoot: workspace,
       ...(env.REPOSITORY_SKILLS_REF ? { skillRef: env.REPOSITORY_SKILLS_REF } : {}),
@@ -1507,7 +1510,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     const budget: ReviewLoopBudget = {
       maxTurns: maxRounds,
       maxToolCalls: toolBudgetInfo.budget,
-      maxContextTokens: contextLimits.maxConversationTokens,
       maxToolResultBytes: contextLimits.maxResponseBytes,
       deadlineAtMs: Math.round(clock() * 1000) + wallClockSec * 1000,
     };
@@ -1521,7 +1523,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         system: env.SYSTEM_PROMPT ?? "",
         user: userMessage,
         budget,
-        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", cancellation.scope.signal),
+        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", cancellation.scope.signal, contextLimits.maxConversationTokens),
         // ≥8-char floor: a short configured key can legitimately collide
         // with a tool-call id or name, and splicing the mask into it would
         // corrupt a call the loop must replay verbatim. Long keys still
@@ -1532,7 +1534,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           laneLabel = "fallback";
           fallbackRelaunched = true;
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
-          return reviewModelTurn(env, fallbackProfile, "recovery", cancellation.scope.signal);
+          return reviewModelTurn(env, fallbackProfile, "recovery", cancellation.scope.signal, fallbackContextLimits?.maxConversationTokens);
         },
         validateTerminal,
         // The fork lane advertises no tools and executes none: the trusted
@@ -1955,7 +1957,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRounds: loopStats.counters.turns,
       maxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopStats.budget.maxContextTokens,
+      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
       toolStopReason: loopStats.stopReason,
     } : {}),
     actionVersion: ACTION_VERSION,
@@ -1988,7 +1990,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRoundsUsed: loopStats.counters.turns,
       toolMaxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopStats.budget.maxContextTokens,
+      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
       toolStopReason: loopStats.stopReason,
     } : {}),
     // #726: the admission decision this run was admitted on. The verdict

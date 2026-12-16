@@ -209,21 +209,35 @@ export function parseTerminalReviewVerdict(content: string): TerminalVerdictPars
 // Injected boundaries
 // ---------------------------------------------------------------------------
 
+/** Thrown by the production payload seam (src/run/stages.ts reviewModelTurn)
+ * when the rendered request's conservative size estimate exceeds the
+ * admission budget BEFORE anything is sent. The loop maps it to an explicit
+ * context-limit unavailable ending — never a provider retry or fallback
+ * relaunch — and the conversation rides back untouched (no evidence is
+ * dropped). */
+export class ContextLimitRefusedError extends Error {
+  readonly estimatedTokens: number;
+  readonly budgetTokens: number;
+  constructor(estimatedTokens: number, budgetTokens: number) {
+    super(`rendered request ~${estimatedTokens} tokens exceeds the ${budgetTokens}-token admission budget`);
+    this.name = "ContextLimitRefusedError";
+    this.estimatedTokens = estimatedTokens;
+    this.budgetTokens = budgetTokens;
+  }
+}
+
 /** Shared resource limit for the whole run: model turns (recovery turns
- * included), executed tool calls, appended tool-result bytes, cumulative
- * context tokens, and dispatch concurrency all draw from ONE budget; the
- * optional deadline bounds the run wall-clock. */
+ * included), executed tool calls, appended tool-result bytes, and dispatch
+ * concurrency all draw from ONE budget; the optional deadline bounds the run
+ * wall-clock. Request-size admission lives at the production payload seam
+ * (src/run/stages.ts reviewModelTurn), which throws ContextLimitRefusedError
+ * before sending; the loop maps that to an explicit unavailable ending. */
 export interface ReviewLoopBudget {
   maxTurns: number;
   maxToolCalls: number;
   /** Per-tool-result byte cap. The engine sets it from the configured
    * tool-max-response-bytes so the loop and the dispatcher share one bound. */
   maxToolResultBytes?: number;
-  /** Cumulative reported model-usage tokens for the whole run. Checked
-   * before each new turn and before the format recovery, so a run never
-   * starts a request past its context allowance; a valid verdict already in
-   * hand is still returned. Unset = unbounded. */
-  maxContextTokens?: number;
   /** Tool dispatches in flight at once within one turn (default 4). */
   maxToolConcurrency?: number;
   /** Epoch-milliseconds deadline for the whole run, checked at turn
@@ -325,7 +339,7 @@ export type ReviewLoopOutcome<T = unknown> =
     }
   | {
       status: "unavailable";
-      reason: "budget_exhausted" | "invalid_format" | "cancelled" | "deadline_exceeded";
+      reason: "budget_exhausted" | "invalid_format" | "cancelled" | "deadline_exceeded" | "context_limit_exceeded";
       /** Content-free classification of the last unusable terminal reply
        * (`invalid_format` only). */
       invalidKind?: TerminalVerdictInvalidKind;
@@ -414,12 +428,6 @@ function validateInput(input: ReviewLoopInput): void {
     throw new TypeError("review loop: budget.maxToolResultBytes must be an integer >= 1");
   }
   if (
-    budget.maxContextTokens !== undefined &&
-    (!Number.isInteger(budget.maxContextTokens) || budget.maxContextTokens < 1)
-  ) {
-    throw new TypeError("review loop: budget.maxContextTokens must be an integer >= 1");
-  }
-  if (
     budget.maxToolConcurrency !== undefined &&
     (!Number.isInteger(budget.maxToolConcurrency) || budget.maxToolConcurrency < 1)
   ) {
@@ -461,12 +469,10 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   let promptTokens = 0;
   let completionTokens = 0;
   let totalTokens = 0;
-  // The CURRENT request's provider-reported prompt size — replaces, never
-  // accumulates. Cumulative usage/cache counters above stay telemetry-only.
-  let currentRequestTokens: number | null = null;
   let cacheReadTokens: number | undefined;
   let cacheWriteTokens: number | undefined;
   let recoveryUsed = false;
+  let toolExhaustionNoteAdded = false;
   let modelTurn = input.modelTurn;
   let providerRecoveryUsed = false;
   const concurrency = input.budget.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY;
@@ -480,7 +486,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   });
 
   const makeUnavailable = (
-    reason: "budget_exhausted" | "invalid_format" | "cancelled" | "deadline_exceeded",
+    reason: "budget_exhausted" | "invalid_format" | "cancelled" | "deadline_exceeded" | "context_limit_exceeded",
     invalidKind?: TerminalVerdictInvalidKind,
   ): ReviewLoopOutcome<T> => ({
     status: "unavailable",
@@ -494,19 +500,6 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   // Read fresh at every check: the caller may shorten the budget mid-run.
   const deadlineExceeded = (): boolean =>
     input.budget.deadlineAtMs !== undefined && Date.now() >= input.budget.deadlineAtMs;
-  // The conversation watermark bounds the CURRENT request size, not cumulative
-  // spend: the provider-reported prompt size of the latest request already
-  // carries the serialized prompt, tool schemas, framing, and provider-specific
-  // shaping, and it is a conservative upper bound on conversation size (exact
-  // tokenization is unavailable at this seam). Per-turn completion headroom is
-  // bounded separately by the per-turn token cap. When a provider reports no
-  // usage the watermark is unverifiable and does not bind; turn, dispatch, and
-  // wall-clock limits still do. Cumulative usage/cache accounting stays
-  // independent telemetry.
-  const contextCapReached = (): boolean =>
-    input.budget.maxContextTokens !== undefined &&
-    currentRequestTokens !== null &&
-    currentRequestTokens >= input.budget.maxContextTokens;
 
   /** Append one tool-result event and account its bytes. `addToolResult`
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
@@ -529,15 +522,14 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
    * An unusable terminal reply: either one bounded format recovery (a single
    * driver-authored correction note, spent once per run, drawn from the SAME
    * turn allowance) or an explicit unavailable ending. Resource exhaustion
-   * outranks the format reason — the loop stops because no turn or context is
-   * left, not because of the reply's shape.
+   * outranks the format reason — the loop stops because no turn or deadline
+   * is left, not because of the reply's shape.
    */
   const settleInvalidReply = (
     kind: TerminalVerdictInvalidKind,
   ): { recover: true } | { recover: false; outcome: ReviewLoopOutcome<T> } => {
     if (counters.turns >= input.budget.maxTurns) return { recover: false, outcome: makeUnavailable("budget_exhausted") };
     if (deadlineExceeded()) return { recover: false, outcome: makeUnavailable("deadline_exceeded") };
-    if (contextCapReached()) return { recover: false, outcome: makeUnavailable("budget_exhausted") };
     if (!recoveryUsed) {
       recoveryUsed = true;
       conversation.addTurnNote(`The previous reply was not a valid terminal review (${kind}). ${TERMINAL_REVIEW_CONTRACT}`);
@@ -550,7 +542,6 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     if (input.signal !== undefined && input.signal.aborted) return makeUnavailable("cancelled");
     if (counters.turns >= input.budget.maxTurns) return makeUnavailable("budget_exhausted");
     if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-    if (contextCapReached()) return makeUnavailable("budget_exhausted");
 
     counters.turns += 1;
     const turnIndex = counters.turns - 1;
@@ -566,7 +557,11 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     } catch (error) {
       if (input.signal?.aborted) return makeUnavailable("cancelled");
       if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns && !contextCapReached()) {
+      // A local context refusal ends the run explicitly: never a provider
+      // retry, never a fallback relaunch — the rendered request is over the
+      // admission budget, and another lane would render the same conversation.
+      if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
+      if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
           providerRecoveryUsed = true;
@@ -592,7 +587,6 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       promptTokens += usage.promptTokens || 0;
       completionTokens += usage.completionTokens || 0;
       totalTokens += usage.totalTokens || 0;
-      if (typeof usage.promptTokens === "number" && usage.promptTokens > 0) currentRequestTokens = usage.promptTokens;
       if (typeof usage.cacheReadTokens === "number") cacheReadTokens = (cacheReadTokens ?? 0) + usage.cacheReadTokens;
       if (typeof usage.cacheWriteTokens === "number") cacheWriteTokens = (cacheWriteTokens ?? 0) + usage.cacheWriteTokens;
     }
@@ -684,7 +678,14 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
         appendToolResult(call.id, refusalReason, true, resultMaxBytes());
         counters.toolCallsRefused += 1;
       }
-      if (dispatch !== undefined && dispatched.length < unique.length) {
+      // Cue the close as soon as the allowance is spent — exact exhaustion
+      // included — so the next request carries it without a refused round-trip.
+      if (
+        dispatch !== undefined &&
+        !toolExhaustionNoteAdded &&
+        (dispatched.length < unique.length || counters.toolCallsExecuted >= input.budget.maxToolCalls)
+      ) {
+        toolExhaustionNoteAdded = true;
         conversation.addTurnNote("Tool-call budget exhausted: further tool calls will not execute. Close the review with a terminal verdict now.");
       }
       continue;
