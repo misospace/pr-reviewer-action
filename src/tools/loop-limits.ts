@@ -140,13 +140,7 @@ export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits
   };
 }
 
-/** Effective model-turn allowance for the native review loop. One number, one
- * meaning: every model call the loop makes draws from it — investigation/tool
- * turns, the terminal verdict turn, the one bounded format-repair turn, and
- * any provider-recovery replacement turn. Default 12; explicit values clamp
- * to 1..20; a malformed value falls back to the default. The fallback tier's
- * loop uses the same keys (#1598); its single availability-recovery call is
- * not a loop turn and is not counted here. */
+/** Model-turn allowance shared by the primary and recovery lanes. */
 export const LOOP_MAX_TURNS_DEFAULT = 12;
 export const LOOP_MAX_TURNS_FLOOR = 1;
 export const LOOP_MAX_TURNS_CEILING = 20;
