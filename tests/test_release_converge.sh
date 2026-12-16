@@ -4,8 +4,10 @@
 #
 # The forge API calls are driven against a local stub HTTP server
 # (tests/_lib/forge_stub_server.mjs) through the real CLI adapter
-# (node dist/index.js forge): the stub records every request, so the assertions
-# below check the exact calls the script made instead of a fake forge CLI.
+# (node dist/index.js forge): the stub records every request in memory behind
+# a token-gated loopback control path, so the assertions below check the exact
+# calls the script made instead of a fake forge CLI. Nothing HTTP-derived is
+# written to disk.
 set -euo pipefail
 
 # Prerequisite, checked before any scenario runs: the script shells out to
@@ -46,12 +48,12 @@ export GITHUB_TOKEN=dummy-test-token
 # used.
 export GH_TOKEN=gh-token-must-win
 
-# The forge stub: its answers live in a state file it re-reads on every
-# request, and every request it served is recorded in a log file.
+# The forge stub: its answers live in a state file the harness reloads
+# explicitly, and every request it served is recorded in memory. The harness
+# reads and clears the capture through the stub's loopback control path.
 STATE="$WORK/state.json"
-LOG="$WORK/requests.log"
-: > "$LOG"
-node "$STUB" serve --state "$STATE" --log "$LOG" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
+CONTROL="$WORK/control-token"
+node "$STUB" serve --state "$STATE" --control-file "$CONTROL" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.1; done
 [ -s "$WORK/port" ] || { echo "the forge stub did not start" >&2; exit 1; }
@@ -59,17 +61,37 @@ GITHUB_API_URL="http://127.0.0.1:$(cat "$WORK/port")"
 export GITHUB_API_URL
 
 # requests: every forge request the script made, as "METHOD PATH BODY".
-requests() { node "$STUB" dump --log "$LOG"; }
+requests() { node "$STUB" dump --port-file "$WORK/port" --control-file "$CONTROL"; }
 # writes: only the requests that changed something on the forge.
 writes() { requests | grep -E '^(POST|DELETE) ' || true; }
 # auth_headers: the Authorization header of every recorded request.
 auth_headers() {
-  node - "$LOG" <<'JS'
+  node - "$WORK/port" "$CONTROL" <<'JS'
 const fs = require("fs");
 process.stdout.on("error", (err) => { if (err.code === "EPIPE") process.exit(0); throw err; });
-for (const line of fs.readFileSync(process.argv[2], "utf8").split("\n")) {
-  if (line.trim()) process.stdout.write((JSON.parse(line).headers.authorization || "") + "\n");
+const [portFile, controlFile] = process.argv.slice(2);
+const port = fs.readFileSync(portFile, "utf8").trim();
+const token = fs.readFileSync(controlFile, "utf8").trim();
+fetch(`http://127.0.0.1:${port}/__stub-control/requests`, { headers: { "x-stub-control-token": token } })
+  .then(async (res) => {
+    if (!res.ok) throw new Error(`control requests failed: ${res.status}`);
+    for (const entry of await res.json()) {
+      process.stdout.write((entry.headers.authorization || "") + "\n");
+    }
+  })
+  .catch((err) => { process.stderr.write(`${err.message}\n`); process.exit(1); });
+JS
 }
+# stub_control <METHOD> <path>: one harness-only loopback control call.
+stub_control() {
+  node - "$WORK/port" "$CONTROL" "$1" "$2" <<'JS'
+const fs = require("fs");
+const [portFile, controlFile, method, path] = process.argv.slice(2);
+const port = fs.readFileSync(portFile, "utf8").trim();
+const token = fs.readFileSync(controlFile, "utf8").trim();
+fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "x-stub-control-token": token } })
+  .then((res) => { if (!res.ok) { process.stderr.write(`control ${path} failed: ${res.status}\n`); process.exit(1); } })
+  .catch((err) => { process.stderr.write(`control ${path} failed: ${err.message}\n`); process.exit(1); });
 JS
 }
 
@@ -104,11 +126,14 @@ const state = {
 };
 fs.writeFileSync(path, JSON.stringify(state, null, 2));
 JS
+  # The stub keeps fixture state in memory: reload it so the trusted file the
+  # harness just wrote is what the next request sees.
+  stub_control POST /__stub-control/reload
 }
 
 reset_state() {
   write_state "{}"
-  : > "$LOG"
+  stub_control POST /__stub-control/clear
   for t in v3.0.0 v3 v3.1.0-rc.1 source-v3.0.0 source-v3.1.0-rc.1; do git push -q origin --delete "$t" 2>/dev/null || true; done
 }
 published() { git push -q origin "$BUILD:refs/tags/v3.0.0" "$BUILD:refs/tags/v3" "$BASE:refs/tags/source-v3.0.0"; write_state "{\"commit_pulls\": {\"$BASE\": 42}, \"releases\": [\"v3.0.0\"]}"; }
@@ -153,7 +178,7 @@ check "only relabels the PR" '! writes | grep -q "^POST /repos/o/r/releases " &&
 check "complete afterwards" '[ "$(state complete)" = true ]'
 
 echo "=== fully published: finish is a no-op ==="
-: > "$LOG"
+stub_control POST /__stub-control/clear
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "no writes" '[ -z "$(writes)" ]'
 
@@ -212,7 +237,7 @@ check "idempotent" '[ "$(git ls-remote origin refs/tags/source-v3.0.0 | cut -f1)
 echo "=== PR already tagged: complete, finish is a no-op ==="
 reset_state; published; write_state "{\"commit_pulls\": {\"$BASE\": 42}, \"labels\": {\"42\": [\"autorelease: tagged\"]}, \"releases\": [\"v3.0.0\"]}"
 check "complete" '[ "$(state complete)" = true ]'
-: > "$LOG"
+stub_control POST /__stub-control/clear
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "no writes" '[ -z "$(writes)" ]'
 

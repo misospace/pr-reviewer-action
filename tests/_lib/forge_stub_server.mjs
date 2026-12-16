@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Stub of the forge REST API for the shell suites: serves the endpoints the
-// node forge CLI calls and records requests as JSON lines.
+// node forge CLI calls and records requests in memory. Captured requests are
+// never written to disk: the harness reads and clears them over a token-gated
+// loopback control path, and reloads the trusted fixture state explicitly.
 import { createServer } from "node:http";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const DEFAULT_STATE = {
@@ -18,6 +21,14 @@ const DEFAULT_STATE = {
   next_pr_number: 900,
 };
 
+// The capture stays in memory and is bounded: once the cap is reached the
+// oldest entry is dropped, and one body is capped so no single request can
+// grow the stub without limit.
+const MAX_CAPTURED_REQUESTS = 500;
+const MAX_CAPTURED_BODY_CHARS = 65536;
+const CONTROL_PREFIX = "/__stub-control/";
+const CONTROL_TOKEN_HEADER = "x-stub-control-token";
+
 function loadState(path) {
   const state = { ...DEFAULT_STATE };
   if (!path || !existsSync(path)) return state;
@@ -28,13 +39,6 @@ function loadState(path) {
     // keep defaults
   }
   return state;
-}
-
-function saveState(path, state) {
-  if (!path) return;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, JSON.stringify(state, null, 2));
-  renameSync(`${path}.tmp`, path);
 }
 
 function parseArgs(argv) {
@@ -65,12 +69,50 @@ function send(res, status, payload) {
 
 function serve(args) {
   const statePath = args.state || "";
-  const logPath = args.log || "";
   const portFile = args["port-file"] || "";
+  const controlFile = args["control-file"] || "";
+  if (args.log !== undefined) {
+    process.stderr.write("forge stub: --log was removed; request capture is in-memory behind the control path\n");
+    process.exit(2);
+  }
   let state = loadState(statePath);
-  const save = () => saveState(statePath, state);
+  const captured = [];
+  const controlToken = randomBytes(16).toString("hex");
   const record = (entry) => {
-    if (logPath) appendFileSync(logPath, `${JSON.stringify(entry)}\n`, "utf8");
+    if (captured.length >= MAX_CAPTURED_REQUESTS) captured.shift();
+    captured.push({
+      method: entry.method,
+      path: entry.path,
+      query: entry.query,
+      headers: entry.headers,
+      body: entry.body.length > MAX_CAPTURED_BODY_CHARS
+        ? `${entry.body.slice(0, MAX_CAPTURED_BODY_CHARS)}\n…[capture truncated]`
+        : entry.body,
+    });
+  };
+  // Harness-only control plane; a wrong token looks like an unknown path.
+  const serveControl = (req, res, pathname) => {
+    if (req.headers[CONTROL_TOKEN_HEADER] !== controlToken) {
+      send(res, 404, { message: "Not Found" });
+      return;
+    }
+    const route = pathname.slice(CONTROL_PREFIX.length);
+    if (route === "requests" && req.method === "GET") {
+      send(res, 200, captured);
+      return;
+    }
+    if (route === "clear" && req.method === "POST") {
+      const cleared = captured.length;
+      captured.length = 0;
+      send(res, 200, { cleared });
+      return;
+    }
+    if (route === "reload" && req.method === "POST") {
+      state = loadState(statePath);
+      send(res, 200, { reloaded: true });
+      return;
+    }
+    send(res, 404, { message: "Not Found" });
   };
 
   const server = createServer((req, res) => {
@@ -79,6 +121,10 @@ function serve(args) {
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
       const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (parsed.pathname.startsWith(CONTROL_PREFIX)) {
+        serveControl(req, res, parsed.pathname);
+        return;
+      }
       const headers = {};
       for (const [key, value] of Object.entries(req.headers)) {
         headers[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : (value ?? "");
@@ -90,7 +136,6 @@ function serve(args) {
         headers,
         body,
       });
-      state = loadState(statePath);
       for (const fragment of state.fail_paths || []) {
         if (fragment && parsed.pathname.includes(fragment)) {
           const reflected = headers.authorization || "";
@@ -122,7 +167,6 @@ function serve(args) {
         }
         labels.splice(labels.indexOf(name), 1);
         state.labels = { ...(state.labels || {}), [number]: labels };
-        save();
         send(res, 200, labels);
         return;
       }
@@ -149,7 +193,6 @@ function serve(args) {
           if (typeof name === "string" && !labels.includes(name)) labels.push(name);
         }
         state.labels = { ...(state.labels || {}), [m[1]]: labels };
-        save();
         send(res, 200, labels.map((name) => ({ name })));
         return;
       }
@@ -178,7 +221,6 @@ function serve(args) {
         const releases = [...(state.releases || [])];
         if (!releases.includes(tag)) releases.push(tag);
         state.releases = releases;
-        save();
         send(res, 201, { tag_name: tag, html_url: `http://127.0.0.1/${match[1]}/${match[2]}/releases/tag/${tag}` });
         return;
       }
@@ -192,7 +234,6 @@ function serve(args) {
       if (rest === "/pulls" && req.method === "POST") {
         const number = Number(state.next_pr_number || 900);
         state.next_pr_number = number + 1;
-        save();
         send(res, 201, { number, html_url: `http://127.0.0.1/${match[1]}/${match[2]}/pull/${number}` });
         return;
       }
@@ -216,6 +257,12 @@ function serve(args) {
   server.listen(0, "127.0.0.1", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
+    // The control token file is written before the port file: the port file
+    // is the harness's readiness signal, so the token is there when it shows.
+    if (controlFile) {
+      mkdirSync(dirname(controlFile), { recursive: true });
+      writeFileSync(controlFile, controlToken, { mode: 0o600 });
+    }
     if (portFile) {
       mkdirSync(dirname(portFile), { recursive: true });
       writeFileSync(portFile, String(port), "utf8");
@@ -228,18 +275,34 @@ function serve(args) {
 }
 
 function dump(args) {
-  const logPath = args.log;
-  if (!logPath || !existsSync(logPath)) return;
-  for (const line of readFileSync(logPath, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    const entry = JSON.parse(line);
-    const method = entry.method || "";
-    const path = entry.path || "";
-    if (args.method && method !== args.method) continue;
-    if (args["path-contains"] && !path.includes(args["path-contains"])) continue;
-    const body = entry.body || "";
-    process.stdout.write(`${method} ${path} ${body}`.trimEnd() + "\n");
+  const portFile = args["port-file"];
+  const controlFile = args["control-file"];
+  if (args.log !== undefined || !portFile || !controlFile
+    || !existsSync(portFile) || !existsSync(controlFile)) {
+    process.stderr.write("forge stub dump: needs --port-file and --control-file of a running stub\n");
+    process.exit(2);
   }
+  const port = readFileSync(portFile, "utf8").trim();
+  const token = readFileSync(controlFile, "utf8").trim();
+  fetch(`http://127.0.0.1:${port}${CONTROL_PREFIX}requests`, {
+    headers: { [CONTROL_TOKEN_HEADER]: token },
+  })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`control requests failed: ${res.status}`);
+      const entries = await res.json();
+      for (const entry of entries) {
+        const method = entry.method || "";
+        const path = entry.path || "";
+        if (args.method && method !== args.method) continue;
+        if (args["path-contains"] && !path.includes(args["path-contains"])) continue;
+        const body = entry.body || "";
+        process.stdout.write(`${method} ${path} ${body}`.trimEnd() + "\n");
+      }
+    })
+    .catch((err) => {
+      process.stderr.write(`forge stub dump failed: ${err.message}\n`);
+      process.exit(1);
+    });
 }
 
 const args = parseArgs(process.argv.slice(2));
