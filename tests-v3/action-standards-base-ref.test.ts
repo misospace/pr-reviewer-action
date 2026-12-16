@@ -1,16 +1,17 @@
 /** #885 follow-up: `actionMain()` — the real `node dist/index.js` action
  * entry (`firstArg === ""` in src/index.ts) — computes the trusted base SHA
  * in precheck (`pre.base_sha`) but, before this fix, never forwarded it into
- * `stage.PR_REVIEWER_BASE_REF` before calling `runReview()`. Every review
- * driven through the actual GitHub Action therefore ran with an empty base
- * ref and silently dropped standards (and repository config) — only tests
- * and the standalone `run` CLI subcommand, which set `PR_REVIEWER_BASE_REF`
- * themselves, ever exercised the base-ref path. This test drives the real
- * `actionMain()` entrypoint (precheck → review, no injected adapter) against
- * a git fixture repo and a mocked GitHub API, without setting
- * `PR_REVIEWER_BASE_REF` itself, and asserts the base ref's AGENTS.md rule
- * — not the PR head's edit of it — reached the requirement ledger (the
- * The review path has no corpus stage; standards flow only into the ledger). */
+ * the review stage. Every review driven through the actual GitHub Action
+ * therefore ran with an empty base ref and silently dropped base-ref-trusted
+ * repository bytes — only tests and the standalone `run` CLI subcommand,
+ * which set `PR_REVIEWER_BASE_REF` themselves, ever exercised the base-ref
+ * path. This test drives the real `actionMain()` entrypoint (precheck →
+ * review, no injected adapter) against a git fixture repo and a mocked
+ * GitHub API, without setting `PR_REVIEWER_BASE_REF` itself, and asserts
+ * the base ref reaches the review stage (`review-request.json`) and decides
+ * the review's bytes: the repository-relative `system-prompt-file` (#904)
+ * is read from the base ref, so the model's system prompt carries the base
+ * ref's AGENTS.md rule — not the PR head's edit of it. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -133,16 +134,18 @@ test("#885: actionMain wires precheck's base SHA into the review stage — stand
   // authority gate reads this repo's object database).
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), "action-standards-base-ref-")));
   const runnerTemp = mkdtempSync(join(tmpdir(), "action-standards-runner-temp-"));
-  const model = await startMockServer((_req, _body, res) => {
+  const modelBodies: string[] = [];
+  const model = await startMockServer((_req, body, res) => {
+    modelBodies.push(String(body));
     res.setHeader("Content-Type", "application/json");
     res.end(verdictBody());
   });
   let github: Awaited<ReturnType<typeof startGithubMock>> | undefined;
   try {
     execFileSync("git", ["-c", "init.defaultBranch=main", "init", "-q", workspace], { env: fixtureGitEnv() });
-    // The ledger extractor only picks up normative statements (uppercase
-    // MUST/SHALL, acceptance headings) — the fixture rules must carry that
-    // form to be extractable at all.
+    // The base ref's AGENTS.md content, asserted through the wired base ref:
+    // the action inputs point SYSTEM_PROMPT_FILE at it, so the review's system
+    // prompt must carry THIS commit's rule, never the head's edit.
     write(workspace, "AGENTS.md", "# Rules\n- MUST never use eval()\n");
     const baseSha = commit(workspace, "base standards");
     // The PR's own head: it edits AGENTS.md to loosen the rule.
@@ -198,6 +201,12 @@ test("#885: actionMain wires precheck's base SHA into the review stage — stand
       "INPUT_AI-MODEL": "m",
       "INPUT_AI-STREAM": "false",
       "INPUT_AI-API-KEY": "k",
+      // #885's live base-ref surface: the system-prompt-file is a repository
+      // path read from the trusted base ref (#904). Driving it through
+      // actionMain proves the wired base ref — not the caller, not the PR
+      // head — decides which repository bytes shape the review.
+      "INPUT_SYSTEM-PROMPT-FILE": "AGENTS.md",
+      "INPUT_SYSTEM-PROMPT-MODE": "append",
       "INPUT_TOOL-MODE": "off",
       "INPUT_DEEP-REVIEW": "false",
       "INPUT_CI-STATUS-CHECK": "false",
@@ -214,11 +223,22 @@ test("#885: actionMain wires precheck's base SHA into the review stage — stand
 
     const runDirs = readdirSync(runnerTemp).filter((name) => name.startsWith("v3-review-run-"));
     assert.equal(runDirs.length, 1, `expected exactly one run dir, got: ${runDirs.join(", ")}`);
-    // Standards reach the run only through the requirement ledger: the
-    // ledger must carry the BASE ref's rule and never the head's edit.
-    const ledger = readFileSync(join(runnerTemp, runDirs[0]!, "requirement-ledger.md"), "utf8");
-    assert.match(ledger, /MUST never use eval\(\)/);
-    assert.doesNotMatch(ledger, /MUST use eval\(\) freely/);
+    // The wiring itself: the review stage records the base ref admission
+    // resolved from the PR object — the fixture's base commit, never a
+    // caller-set value (PR_REVIEWER_BASE_REF is unset above).
+    const request = JSON.parse(readFileSync(join(runnerTemp, runDirs[0]!, "review-request.json"), "utf8")) as { base_ref?: string };
+    assert.equal(request.base_ref, baseSha);
+    // And the wired ref decides the review's bytes: the system slot of every
+    // model request carries the BASE ref's AGENTS.md rule and never the
+    // head's edit of it.
+    assert.ok(modelBodies.length > 0, "the review must reach the model");
+    for (const body of modelBodies) {
+      const parsed = JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> };
+      const system = parsed.messages?.find((message) => message.role === "system");
+      const systemText = typeof system?.content === "string" ? system.content : "";
+      assert.ok(systemText.includes("MUST never use eval()"), "the base ref's rule must reach the system prompt");
+      assert.ok(!systemText.includes("MUST use eval() freely"), "the PR head's edit must never shape the review");
+    }
   } finally {
     await model.close();
     await github?.close();
