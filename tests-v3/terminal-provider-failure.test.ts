@@ -414,6 +414,19 @@ const VERDICT_BODY = json({
   usage: { prompt_tokens: 10, completion_tokens: 5 },
 });
 
+// callModelTier is the legacy tier surface: it parses the v2 verdict shape
+// ({verdict, review_markdown}, pinned by call.test.ts), NOT the review
+// loop's terminal contract that VERDICT_BODY above carries. The tier-level
+// tests below need a body the surface under test parses ok; the terminal
+// shape belongs to the runReview-driven tests, whose loop parses it.
+const LEGACY_OK_BODY = json({
+  id: "c1",
+  object: "chat.completion",
+  model: "fb",
+  choices: [{ message: { role: "assistant", content: json({ verdict: "approve", review_markdown: "## ok" }) }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 10, completion_tokens: 5 },
+});
+
 test("#1080: a terminal 429 costs one transport attempt and one tier attempt, then the fallback lane runs", async () => {
   const primaryServer = await startMockServer((_req, _body, res) => {
     res.statusCode = 429;
@@ -421,7 +434,7 @@ test("#1080: a terminal 429 costs one transport attempt and one tier attempt, th
   });
   const fallbackServer = await startMockServer((_req, _body, res) => {
     res.statusCode = 200;
-    res.end(VERDICT_BODY);
+    res.end(LEGACY_OK_BODY);
   });
   const tierSleeps: number[] = [];
   const transportSleeps: number[] = [];
@@ -842,7 +855,9 @@ test("#1080: a terminal FALLBACK failure ends the run — one attempt per lane, 
         "ai-base-url": primaryServer.url,
         "ai-model": "m",
         "ai-stream": "false",
-        "ai-api-key": "k",
+        // any-length masking: a 1-char key would mask the `k` in the
+        // classifier signature this test pins on the terminal lines.
+        "ai-api-key": "sk-fallback-lane-key-0123456789",
         "ai-primary-retries": "8",
         "ai-primary-retry-delay-sec": "15",
         "ai-fallback-model": "fb",

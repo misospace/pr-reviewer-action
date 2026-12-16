@@ -1180,11 +1180,12 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     assert.equal(looseRes.result.error, UNTRACKED_PATH_ERROR);
 
     // File removed in a later revision: a read against the new HEAD where
-    // the file no longer exists in the tree must NOT silently read working-
-    // tree bytes and stamp them committed_source. The fallback returns the
-    // working-tree content so the model still sees something, but the
-    // provenance is `untrusted_text` and `authorizesLiteralClaim` cannot
-    // succeed against it.
+    // the file no longer exists in the tree must NEVER serve working-tree
+    // bytes as if they were that revision's. A PINNED revision that cannot
+    // serve the file refuses outright — the checkout is another tree's
+    // bytes. The degraded working-tree fallback exists only for UNPINNED
+    // reads, where no revision is claimed; even there the provenance is
+    // `untrusted_text` and `authorizesLiteralClaim` cannot succeed against it.
     fs.writeFileSync(path.join(root, "outdated.ts"), "canonical\n");
     runGit(["add", "outdated.ts"]);
     runGit(["commit", "-q", "-m", "add outdated"]);
@@ -1196,10 +1197,19 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     const tracked3 = buildTrackedIndex("src.ts\0untouched.ts\0outdated.ts\0");
     const ctx3: ToolContext = { workspaceRoot: root, trackedIndex: tracked3, sourceRevision: head3, deps: { env: {}, runProcess: directRunProcess } };
     const outdatedRes = await readFile("outdated.ts", ctx3);
-    assert.equal(outdatedRes.error, undefined);
-    assert.equal(outdatedRes.committed, false, "missing-from-tree reads must NOT claim committed bytes");
-    assert.equal(outdatedRes.content, "phantom-literal\n", "fallback reads the working tree so the model still sees content");
-    const outdatedTool = await executeToolRequest("read_file", { path: "outdated.ts" }, ctx3);
+    assert.ok(outdatedRes.error.includes(`pinned revision ${head3} could not serve outdated.ts`));
+    assert.ok(outdatedRes.error.includes("refusing working-tree bytes from another tree"));
+    assert.equal(outdatedRes.committed, undefined, "a refused pinned read claims nothing");
+    assert.equal(outdatedRes.content, undefined, "the working-tree bytes never reach the model");
+    // Unpinned reads keep the degraded fallback: the model still sees the
+    // working-tree content, stamped untrusted.
+    const unpinnedCtx: ToolContext = { workspaceRoot: root, trackedIndex: tracked3, deps: { env: {}, runProcess: directRunProcess } };
+    const unpinnedRes = await readFile("outdated.ts", unpinnedCtx);
+    assert.equal(unpinnedRes.error, undefined);
+    assert.equal(unpinnedRes.committed, false, "missing-from-tree reads must NOT claim committed bytes");
+    assert.equal(unpinnedRes.content, "phantom-literal\n", "fallback reads the working tree so the model still sees content");
+    const outdatedTool = await executeToolRequest("read_file", { path: "outdated.ts" }, unpinnedCtx);
+    assert.equal(outdatedTool.status, "ok");
     assert.equal(outdatedTool.provenance.representation, "untrusted_text");
     assert.equal(outdatedTool.provenance.revision, null);
 
