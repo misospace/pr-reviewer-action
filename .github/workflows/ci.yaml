@@ -247,20 +247,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Same pinned interpreter as validate-python so bash suites that shell
-          # out to python3 see the same version (see the skew note above).
-          python-version: '3.14'
-          # #1058: same hashed install as validate-python; cache it here too.
-          cache: pip
-          cache-dependency-path: requirements.txt
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Install test dependencies
-        # Some suites import PyYAML in inline python (it arrives transitively
-        # via yamllint in requirements.txt).
-        run: pip install --require-hashes -r requirements.txt
+      - name: Build the Node bundle for the bash suites
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build
 
       # Auto-discover every bash suite so a new (or previously unlisted)
       # suite cannot silently stay out of CI.

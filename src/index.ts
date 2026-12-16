@@ -7,6 +7,7 @@ import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { runPromptAssemblyFixture } from "./prompt/fixture.js";
 import { CI_GATE_SUBMODE, ciGateMain, exitAfterFlush } from "./gates/workloads.js";
 import { forkGateMain } from "./gates/fork-gate.js";
+import { forgeMain } from "./platform/forge-cli.js";
 import { runReview, RunReviewError } from "./run/index.js";
 import { engineMain } from "./engine/cli.js";
 import { workerMain } from "./executor/worker-main.js";
@@ -130,6 +131,14 @@ if (require.main === module) {
       .catch((error: unknown) => {
         process.stderr.write(`ERROR: ${error instanceof Error ? error.message : "unknown error"}\n`);
         exitAfterFlush(1);
+      });
+  } else if (firstArg === "forge") {
+    assertSupportedNode(process.versions.node);
+    forgeMain(argv.slice(1), process.env)
+      .then((code) => exitAfterFlush(code))
+      .catch(() => {
+        process.stderr.write("forge_cli: forge operation failed\n");
+        exitAfterFlush(2);
       });
   } else if (firstArg === CI_GATE_SUBMODE) {
     assertSupportedNode(process.versions.node);

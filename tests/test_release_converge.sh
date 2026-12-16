@@ -3,22 +3,26 @@
 # incomplete and repaired idempotently, piece by piece.
 #
 # The forge API calls are driven against a local stub HTTP server
-# (tests/_lib/forge_stub_server.py) through the real CLI adapter
-# (scripts/forge_cli.py): the stub records every request, so the assertions
+# (tests/_lib/forge_stub_server.mjs) through the real CLI adapter
+# (node dist/index.js forge): the stub records every request, so the assertions
 # below check the exact calls the script made instead of a fake forge CLI.
 set -euo pipefail
 
 # Prerequisite, checked before any scenario runs: the script shells out to
-# python3 for the forge CLI adapter. Fail fast with an actionable message
+# node for the forge CLI adapter. Fail fast with an actionable message
 # instead of dying mid-suite with exit 127.
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "python3 is required to run this suite (the forge CLI adapter)" >&2
+if ! command -v node >/dev/null 2>&1; then
+  echo "node is required to run this suite (the forge CLI adapter)" >&2
   exit 1
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/scripts/release/converge.sh"
-STUB="$ROOT/tests/_lib/forge_stub_server.py"
+STUB="$ROOT/tests/_lib/forge_stub_server.mjs"
+if [ ! -f "$ROOT/dist/index.js" ]; then
+  echo "dist/index.js is required to run this suite (run npm run build)" >&2
+  exit 1
+fi
 PASS=0
 FAIL=0
 check() { if eval "$2"; then echo "  PASS: $1"; PASS=$((PASS + 1)); else echo "  FAIL: $1"; FAIL=$((FAIL + 1)); fi; }
@@ -47,7 +51,7 @@ export GH_TOKEN=gh-token-must-win
 STATE="$WORK/state.json"
 LOG="$WORK/requests.log"
 : > "$LOG"
-python3 "$STUB" serve --state "$STATE" --log "$LOG" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
+node "$STUB" serve --state "$STATE" --log "$LOG" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.1; done
 [ -s "$WORK/port" ] || { echo "the forge stub did not start" >&2; exit 1; }
@@ -55,20 +59,18 @@ GITHUB_API_URL="http://127.0.0.1:$(cat "$WORK/port")"
 export GITHUB_API_URL
 
 # requests: every forge request the script made, as "METHOD PATH BODY".
-requests() { python3 "$STUB" dump --log "$LOG"; }
+requests() { node "$STUB" dump --log "$LOG"; }
 # writes: only the requests that changed something on the forge.
 writes() { requests | grep -E '^(POST|DELETE) ' || true; }
 # auth_headers: the Authorization header of every recorded request.
 auth_headers() {
-  python3 - "$LOG" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    for line in handle:
-        if line.strip():
-            print(json.loads(line)["headers"].get("authorization", ""))
-PY
+  node - "$LOG" <<'JS'
+const fs = require("fs");
+process.stdout.on("error", (err) => { if (err.code === "EPIPE") process.exit(0); throw err; });
+for (const line of fs.readFileSync(process.argv[2], "utf8").split("\n")) {
+  if (line.trim()) process.stdout.write((JSON.parse(line).headers.authorization || "") + "\n");
+}
+JS
 }
 
 git init -q --bare "$WORK/remote.git"
@@ -85,26 +87,23 @@ OLD="$(git rev-parse HEAD)"
 
 # write_state <json-overrides>: the stub's answers for the next scenario.
 write_state() {
-  python3 - "$STATE" "$BUILD" "$1" <<'PY'
-import json
-import sys
-
-path, build, overrides = sys.argv[1], sys.argv[2], sys.argv[3]
-state = {
-    "commit_pulls": {},
-    "labels": {},
-    "releases": [],
-    "open_prs": {},
-    "tag_refs": {"v3.0.0": build, "v3.1.0-rc.1": build},
-    "commit_parents": {},
-    "fail_paths": [],
-    "reflect_token": False,
-    "next_pr_number": 900,
-}
-state.update(json.loads(overrides))
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(state, handle, indent=2)
-PY
+  node - "$STATE" "$BUILD" "$1" <<'JS'
+const fs = require("fs");
+const [path, build, overrides] = process.argv.slice(2);
+const state = {
+  commit_pulls: {},
+  labels: {},
+  releases: [],
+  open_prs: {},
+  tag_refs: { "v3.0.0": build, "v3.1.0-rc.1": build },
+  commit_parents: {},
+  fail_paths: [],
+  reflect_token: false,
+  next_pr_number: 900,
+  ...JSON.parse(overrides),
+};
+fs.writeFileSync(path, JSON.stringify(state, null, 2));
+JS
 }
 
 reset_state() {
@@ -131,7 +130,7 @@ check "no rebuild needed" '[ "$(state needs_build)" = false ]'
 check "major tag reported stale" '[ "$(state major_ok)" = false ]'
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "floating tag moved to the version tag's commit" '[ "$(git ls-remote origin refs/tags/v3 | cut -f1)" = "$BUILD" ]'
-check "Release created" 'writes | grep -q "^POST /repos/o/r/releases .*\"tag_name\": \"v3.0.0\""'
+check "Release created" 'writes | grep -qE "^POST /repos/o/r/releases .*\"tag_name\": ?\"v3.0.0\""'
 check "release PR marked tagged" 'writes | grep -q "^POST /repos/o/r/issues/42/labels .*\"autorelease: tagged\""'
 check "now complete" '[ "$(state complete)" = true ]'
 
