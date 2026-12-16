@@ -2,7 +2,8 @@
 // consolidated from the retired Python workflow suites.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -614,20 +615,26 @@ test("operational tooling never reaches the forge API with a raw HTTP client", (
   assert.deepEqual(offenders, []);
 });
 
-test("the forge guards still detect foreign forge CLIs and raw forge HTTP", () => {
-  for (const line of [
-    "tea issues list --repo o/r",
-    "gitea admin user create --username bot",
-    "forgejo admin user create --username bot",
-    "gh pr view 1 --repo o/r",
-  ]) {
-    const match = line.match(/(gh|gj|tea|gitea|forgejo)\s+([a-z][a-z-]*)/);
-    assert.ok(match);
-    const [, binary, sub] = match!;
-    assert.ok(binary === "gh" || binary === "gj" ? FORGE_SUBCOMMANDS.has(sub!) : true);
+test("the forge guards detect foreign forge CLIs and raw forge HTTP on hostile input", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-guard-"));
+  try {
+    const cli = join(dir, "cli.sh");
+    writeFileSync(cli, "tea pulls create --repo o/r\ngh pr view 1 --repo o/r\n");
+    assert.deepEqual(forgeCliHits(cli).map(([line]) => line), [1, 2]);
+    writeFileSync(cli, "gh help\n# tea pulls create --repo o/r\n");
+    assert.deepEqual(forgeCliHits(cli), []);
+
+    const raw = join(dir, "raw.sh");
+    writeFileSync(
+      raw,
+      'curl -fsS -H "Authorization: Bearer $TOKEN" "$GITHUB_API_URL/repos/o/r/pulls/1"\n' +
+        'curl --fail --silent https://mise.jdx.dev/install.sh\n' +
+        '# curl "$GITHUB_API_URL/repos/o/r/pulls/1"\n',
+    );
+    assert.deepEqual(rawHttpHits(raw).map(([line]) => line), [1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  const fake = "/tmp/nonexistent-forge-guard-check";
-  assert.ok(!existsSync(fake));
 });
 test("the qualification harness never calls a forge CLI or a remote forge HTTP client", () => {
   assert.deepEqual(forgeCliHits(HARNESS), []);
