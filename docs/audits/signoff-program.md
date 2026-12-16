@@ -607,3 +607,11 @@ The operator saw no active sessions on Strata while two Qwen4-35B sessions were 
 Both packages relaunched on fresh sessions: residue removal (assess and complete or revert the uncommitted edits, then the table, the mirror temporary-file fix and the unused imports) and the test inventory migration (191 failures, the 51 never-launched files, lifecycle rows).
 
 Also in this interval: the lifecycle session's second-stall analysis (51 files never launched because one worker slot hung; suite test time about 70 s) and its `--test-force-exit` addition. Decision: accept `--test-force-exit` together with the 60 s per-test timeout as the bound for hangs outside any test, documented as debt to be removed once the lifecycle audit has removed the leaked handles. `action.yml` was stale (179 inputs, 28 outputs) and was regenerated and pushed in 5d02bca6.
+
+### 2026-12-16 00:50 sessions timed out again; checkpoint pushed
+
+Both relaunched Qwen4-35B sessions worked from about 20:30 to 23:32 (the tree grew to 96 changed files) and then timed out waiting for response headers without a report. Strata showed two requests still running afterwards, so their inference may continue uselessly. A local typecheck (ten-second probe) showed 35 errors mid-edit: 6 in src/ and scripts/, 29 in tests. The tree was committed and pushed as a work-in-progress checkpoint (0f26229a); its CI run will fail typecheck quickly and is not a signal. The error list is saved as docs/audits/type-errors-wip.txt.
+
+Both packages relaunched on fresh sessions, each starting from that error list: residue removal owns src/ and scripts/; the test inventory owns tests-v3. The next meaningful CI signal comes when both report and the typecheck is clean.
+
+Observation for scheduling: long-running resumed sessions on Strata tend to time out after about three hours without delivering a final report. Give sessions smaller packages with instructions to write their audit file continuously, and check edit times before assuming liveness.
