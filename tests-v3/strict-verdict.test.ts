@@ -7,6 +7,7 @@ import {
   strictReviewResult,
 } from "../src/enforcement/verdict-policy.js";
 import { resolveIncompleteReason } from "../src/publish/publish.js";
+import { computeFinalDisposition, dispositionEvidence, type FinalDisposition, type FinalDispositionInput } from "../src/disposition/final.js";
 import { applyReviewThreadEnforcement } from "../src/enforcement/threads.js";
 import { buildRunMetadataMarker } from "../src/metadata/markers.js";
 import { carriedVerdict } from "../src/precheck/decide.js";
@@ -223,9 +224,41 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
   } as Parameters<typeof publishReview>[0];
 }
 
+/** A recorded disposition built through the PRODUCTION decision table
+ * (computeFinalDisposition), so every publish fixture here follows the
+ * same rules the engine's own record does — never a hand-assembled object.
+ * The defaults are a certified clean approval on a same-repository,
+ * exact-head, verdict-bearing run; overrides model the state each rendering
+ * test pins. #1656: the recommendation line and the marker's review_result
+ * project from THIS object, so a rendering test without it exercises the
+ * unreadable-disposition fallback, never the scenario it names. */
+function recordedDisposition(overrides: {
+  verdict?: FinalDispositionInput["verdict"];
+  blockingFindingOpen?: boolean;
+  approvalScopeAllowed?: boolean;
+  verdictBearing?: boolean;
+  evidence?: FinalDispositionInput["evidence"];
+} = {}): FinalDisposition {
+  const verdict = overrides.verdict ?? "approve";
+  return computeFinalDisposition({
+    reviewProduced: true,
+    validVerdict: true,
+    verdict,
+    degraded: false,
+    exactHead: true,
+    publicationHeadBound: true,
+    blockingFindingOpen: overrides.blockingFindingOpen ?? verdict === "request_changes",
+    evidenceProviderBlocker: false,
+    provenUnmetRequirement: false,
+    verdictBearing: overrides.verdictBearing ?? true,
+    approvalScopeAllowed: overrides.approvalScopeAllowed ?? true,
+    evidence: overrides.evidence ?? [],
+  });
+}
+
 test("comment mode renders counts on the verdict line and the findings section at the top", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ findings: [finding("minor"), finding("minor"), finding("info")] }), api, { diffText: "" });
+  await publishReview(publishInput({ findings: [finding("minor"), finding("minor"), finding("info")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
   assert.ok(body.includes("✅ **Automated recommendation: APPROVE** · 2 minor, 1 info"));
   const engine = body.indexOf("_Analysis engine: test-engine_");
@@ -239,7 +272,7 @@ test("comment mode renders counts on the verdict line and the findings section a
 
 test("clean strict review renders no state block and a clean marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput(), api, { diffText: "" });
+  await publishReview(publishInput({ finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
   assert.ok(body.includes("✅ **Automated recommendation: APPROVE**\n"));
   assert.ok(!body.includes("### Findings"));
@@ -257,10 +290,16 @@ test("partial coverage renders the gap notice above the review and a partial mar
 });
 
 test("#954: trace-only incompleteness renders trace-appropriate prose and preserves partial result", async () => {
+  // #1656: the recommendation line and the withheld notice are the recorded
+  // disposition's — a trace gap is a MATERIAL `mandatory_requirement_unresolved`
+  // unknown, so the line names that clause and the native event is COMMENT.
+  const traceDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("mandatory_requirement_unresolved", "deterministic", "material", "requirement-trace")],
+  });
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "requirement_trace" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "requirement_trace", finalDisposition: traceDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (requirement trace incomplete)**"));
+  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (a mandatory requirement remains unresolved)**"));
   assert.ok(body.includes("**Requirement traceability gap**"));
   assert.ok(body.includes('"review_result":"partial"'));
   assert.ok(!body.includes("did not resolve every required check"));
@@ -269,46 +308,57 @@ test("#954: trace-only incompleteness renders trace-appropriate prose and preser
   await publishReview(publishInput({
     mode: "review_verdict", allowApprove: true,
     requiredChecks: "incomplete", incompleteReason: "requirement_trace",
+    finalDisposition: traceDisposition,
   }), native, { diffText: "" });
   // #1447: a trace gap is incomplete coverage, so the approve verdict
   // abstains as COMMENT rather than certifying trusted approval.
   assert.equal(native.submitted[0]!.event, "COMMENT");
   const nativeBody = native.submitted[0]!.body;
-  assert.ok(nativeBody.includes("**Approval withheld by incomplete review coverage**: an in-scope requirement lacks fully verified enforcement or test evidence"));
-  assert.ok(!nativeBody.includes("required-check coverage or the tool-loop investigation did not finish"));
+  assert.ok(nativeBody.includes("**Review incomplete**: a mandatory requirement remains unresolved No native approval is certified."));
+  assert.ok(!nativeBody.includes("did not resolve every required check"));
 });
 
 test("#954: execution plus trace incompleteness gets combined prose", async () => {
+  // #1656: the combined notice is the input's `both` reason; the recorded
+  // disposition carries the execution gap as its first material clause.
+  const bothDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")],
+  });
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "both" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage and requirement trace incomplete)**"));
+  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (the investigation did not finish)**"));
   assert.ok(body.includes("**Partial coverage and requirement traceability gap**"));
   assert.ok(body.includes("required-check coverage is incomplete, and one or more in-scope requirements could not be verified"));
 
   const native = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", allowApprove: true, requiredChecks: "incomplete", incompleteReason: "both" }), native, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", allowApprove: true, requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), native, { diffText: "" });
   assert.equal(native.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-  assert.ok(native.submitted[0]!.body.includes("execution coverage is incomplete and an in-scope requirement lacks fully verified enforcement or test evidence"));
+  assert.ok(native.submitted[0]!.body.includes("**Review incomplete**: the investigation did not finish No native approval is certified."));
 });
 
 test("#954: execution and legacy incomplete publish callers keep the generic coverage notice", async () => {
+  // #1656: the execution gap is the material `investigation_unavailable`
+  // clause; the generic notice is still the input's required-check reason.
+  const executionDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")],
+  });
   for (const overrides of [
     { requiredChecks: "incomplete", incompleteReason: "execution" },
     { requiredChecks: "incomplete" },
   ]) {
     const api = new MockPublishApi();
-    await publishReview(publishInput(overrides), api, { diffText: "" });
+    await publishReview(publishInput({ ...overrides, finalDisposition: executionDisposition }), api, { diffText: "" });
     const body = api.sticky[0]!.body;
     assert.ok(body.includes("did not resolve every required check"));
-    assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage incomplete)**"));
+    assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (the investigation did not finish)**"));
     assert.ok(!body.includes("Requirement traceability gap"));
   }
 });
 
 test("blocking strict review shows the blocker beside the verdict and an issues marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ verdict: "request_changes", findings: [finding("blocker")] }), api, { diffText: "" });
+  await publishReview(publishInput({ verdict: "request_changes", findings: [finding("blocker")], finalDisposition: recordedDisposition({ verdict: "request_changes" }) }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
   assert.ok(body.includes("⚠️ **Automated recommendation: REQUEST CHANGES** · 1 blocker"));
   assert.ok(body.includes("### Findings (1 blocker)"));
@@ -344,34 +394,36 @@ test("#1161: review_verdict withholds an approval only by the scope policy or by
   // A same-repository PR with complete coverage publishes the verdict
   // natively — the deprecated allow-approve input no longer withholds it,
   // and a review that carries findings is not published as a clean
-  // approval either way.
+  // approval either way. #1656: the native event and the recommendation
+  // line are the recorded disposition's.
   const api = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", findings: [finding("minor")] }), api, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "APPROVE");
-  assert.ok(!api.submitted[0]!.body.includes("Approval blocked by policy"));
+  assert.ok(api.submitted[0]!.body.includes("✅ **Automated recommendation: APPROVE**"));
+  assert.ok(!api.submitted[0]!.body.includes("Approval withheld"));
 
-  // A fork PR without approve-forks still withholds the approval, and the
-  // published review never calls itself clean (#752: a review with open
-  // findings must not present itself as a clean advisory review).
+  // A fork PR without approve-forks still withholds the approval: the
+  // disposition is approval_withheld, so the native event is COMMENT and
+  // the scope-policy notice says why. The recommendation is the advisory
+  // APPROVE line — never a claim of a clean approval (#752).
   const fork = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, findings: [finding("minor")] }), fork, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, findings: [finding("minor")], finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), fork, { diffText: "" });
   assert.equal(fork.submitted[0]!.event, "COMMENT");
   assert.ok(fork.submitted[0]!.body.includes("Approval withheld by scope policy"));
-  assert.ok(fork.submitted[0]!.body.includes("this review is advisory rather than a clean approval"));
-  assert.ok(!fork.submitted[0]!.body.includes("this clean review is advisory"));
+  assert.ok(fork.submitted[0]!.body.includes("🟡 **Automated recommendation: APPROVE — advisory, no approval certified**"));
 
-  // The same withheld approval on a clean review says the clean review is
-  // advisory — the two cases stay distinguishable.
+  // The same withheld approval on a clean review stays withheld by the
+  // scope policy — the fork gate withholds regardless of the findings set.
   const cleanFork = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true }), cleanFork, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), cleanFork, { diffText: "" });
   assert.equal(cleanFork.submitted[0]!.event, "COMMENT");
-  assert.ok(cleanFork.submitted[0]!.body.includes("this clean review is advisory"));
-  assert.ok(!cleanFork.submitted[0]!.body.includes("rather than a clean approval"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("Approval withheld by scope policy"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("🟡 **Automated recommendation: APPROVE — advisory, no approval certified**"));
 });
 
 test("non-strict policies keep today's bodies and the binary clean/issues marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ verdictPolicy: "model", findings: [finding("minor")] }), api, { diffText: "" });
+  await publishReview(publishInput({ verdictPolicy: "model", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
   assert.ok(!body.includes("### Findings"));
   assert.ok(!body.includes("· 1 minor"));
@@ -379,16 +431,21 @@ test("non-strict policies keep today's bodies and the binary clean/issues marker
   assert.ok(!body.includes("Partial coverage"));
 
   const gated = new MockPublishApi();
-  await publishReview(publishInput({ verdictPolicy: "findings_severity_gated", findings: [finding("minor")] }), gated, { diffText: "" });
+  await publishReview(publishInput({ verdictPolicy: "findings_severity_gated", findings: [finding("minor")], finalDisposition: recordedDisposition() }), gated, { diffText: "" });
   assert.ok(gated.sticky[0]!.body.includes('"review_result":"clean"'));
   assert.ok(!gated.sticky[0]!.body.includes("### Findings"));
 
   // #874 fail closed across policies: an incomplete required-check state
   // (which includes a known-`unmet` requirement trace) never reads as a
   // clean result, even under the binary clean/issues non-strict markers.
+  // #1656: the marker projects the recorded disposition, so the incomplete
+  // run carries the material-unknown disposition under every policy.
   for (const policy of ["model", "findings_severity_gated"]) {
     const partial = new MockPublishApi();
-    await publishReview(publishInput({ verdictPolicy: policy, requiredChecks: "incomplete" }), partial, { diffText: "" });
+    await publishReview(publishInput({
+      verdictPolicy: policy, requiredChecks: "incomplete",
+      finalDisposition: recordedDisposition({ evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")] }),
+    }), partial, { diffText: "" });
     assert.ok(partial.sticky[0]!.body.includes('"review_result":"partial"'), policy);
     assert.ok(!partial.sticky[0]!.body.includes('"review_result":"clean"'), policy);
   }
