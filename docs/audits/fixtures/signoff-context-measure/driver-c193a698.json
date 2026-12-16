@@ -1,0 +1,848 @@
+{
+  "generatedAt": "2026-12-16T18:55:56.070Z",
+  "node": "v26.15.0",
+  "tree": "c193a698",
+  "shape": "runReviewEngine end to end; state-driven scripted investigation (read_file -> list_tree -> terminal verdict); loopback mock only",
+  "results": [
+    {
+      "treeLabel": "c193a698",
+      "scenario": "app-code",
+      "apiFormat": "openai",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 61043,
+      "firstRequestBytes": 19593,
+      "rawWireBytes": [
+        19593,
+        20399,
+        21051
+      ],
+      "endpoints": [
+        "/chat/completions",
+        "/chat/completions",
+        "/chat/completions"
+      ],
+      "timing": {
+        "msToFirstRequest": 379.6,
+        "msToVerdict": 433.4
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 2,
+        "calls": [
+          {
+            "name": "read_file",
+            "target": "app.py"
+          },
+          {
+            "name": "list_tree",
+            "target": "."
+          }
+        ],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 19593,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 2,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            9047,
+            1673
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 20399,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 4,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            9047,
+            1673,
+            103,
+            552
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 21051,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 6,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            9047,
+            1673,
+            103,
+            552,
+            98,
+            410
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "app-code",
+      "apiFormat": "anthropic",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 60008,
+      "firstRequestBytes": 19255,
+      "rawWireBytes": [
+        19255,
+        20054,
+        20699
+      ],
+      "endpoints": [
+        "/messages",
+        "/messages",
+        "/messages"
+      ],
+      "timing": {
+        "msToFirstRequest": 316.4,
+        "msToVerdict": 361.2
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 0,
+        "calls": [],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 19255,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 1,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            1673
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 20054,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 3,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            1673,
+            80,
+            660
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 20699,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 5,
+          "firstUserBytes": 1673,
+          "perMessageBytes": [
+            1673,
+            80,
+            660,
+            75,
+            511
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "dependency-upgrade",
+      "apiFormat": "openai",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 520275,
+      "firstRequestBytes": 172655,
+      "rawWireBytes": [
+        172655,
+        173455,
+        174165
+      ],
+      "endpoints": [
+        "/chat/completions",
+        "/chat/completions",
+        "/chat/completions"
+      ],
+      "timing": {
+        "msToFirstRequest": 372.5,
+        "msToVerdict": 419.2
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 2,
+        "calls": [
+          {
+            "name": "read_file",
+            "target": "app.py"
+          },
+          {
+            "name": "list_tree",
+            "target": "."
+          }
+        ],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 172655,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 2,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            9047,
+            141527
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 173455,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 4,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            9047,
+            141527,
+            103,
+            546
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 174165,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 6,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            9047,
+            141527,
+            103,
+            546,
+            98,
+            460
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "dependency-upgrade",
+      "apiFormat": "anthropic",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 519240,
+      "firstRequestBytes": 172317,
+      "rawWireBytes": [
+        172317,
+        173110,
+        173813
+      ],
+      "endpoints": [
+        "/messages",
+        "/messages",
+        "/messages"
+      ],
+      "timing": {
+        "msToFirstRequest": 361.8,
+        "msToVerdict": 408.4
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 0,
+        "calls": [],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 172317,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 1,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            141527
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 173110,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 3,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            141527,
+            80,
+            654
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 173813,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 5,
+          "firstUserBytes": 141527,
+          "perMessageBytes": [
+            141527,
+            80,
+            654,
+            75,
+            569
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "dependency-upgrade-parity",
+      "apiFormat": "openai",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 63585,
+      "firstRequestBytes": 20425,
+      "rawWireBytes": [
+        20425,
+        21225,
+        21935
+      ],
+      "endpoints": [
+        "/chat/completions",
+        "/chat/completions",
+        "/chat/completions"
+      ],
+      "timing": {
+        "msToFirstRequest": 321.2,
+        "msToVerdict": 365.6
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 2,
+        "calls": [
+          {
+            "name": "read_file",
+            "target": "app.py"
+          },
+          {
+            "name": "list_tree",
+            "target": "."
+          }
+        ],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 20425,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 2,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            9047,
+            2421
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 21225,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 4,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            9047,
+            2421,
+            103,
+            546
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 21935,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 6,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            9047,
+            2421,
+            103,
+            546,
+            98,
+            460
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "dependency-upgrade-parity",
+      "apiFormat": "anthropic",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 62550,
+      "firstRequestBytes": 20087,
+      "rawWireBytes": [
+        20087,
+        20880,
+        21583
+      ],
+      "endpoints": [
+        "/messages",
+        "/messages",
+        "/messages"
+      ],
+      "timing": {
+        "msToFirstRequest": 333.2,
+        "msToVerdict": 383
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 0,
+        "calls": [],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 20087,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 1,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            2421
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 20880,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 3,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            2421,
+            80,
+            654
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 21583,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 5,
+          "firstUserBytes": 2421,
+          "perMessageBytes": [
+            2421,
+            80,
+            654,
+            75,
+            569
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "threads-ledger",
+      "apiFormat": "openai",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 61205,
+      "firstRequestBytes": 19647,
+      "rawWireBytes": [
+        19647,
+        20453,
+        21105
+      ],
+      "endpoints": [
+        "/chat/completions",
+        "/chat/completions",
+        "/chat/completions"
+      ],
+      "timing": {
+        "msToFirstRequest": 316.4,
+        "msToVerdict": 358.7
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 2,
+        "calls": [
+          {
+            "name": "read_file",
+            "target": "app.py"
+          },
+          {
+            "name": "list_tree",
+            "target": "."
+          }
+        ],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 19647,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 2,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            9047,
+            1728
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 20453,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 4,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            9047,
+            1728,
+            103,
+            552
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 21105,
+          "systemBytes": 9047,
+          "toolsBytes": 8630,
+          "toolCount": 11,
+          "messageCount": 6,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            9047,
+            1728,
+            103,
+            552,
+            98,
+            410
+          ]
+        }
+      ]
+    },
+    {
+      "treeLabel": "c193a698",
+      "scenario": "threads-ledger",
+      "apiFormat": "anthropic",
+      "engine": {
+        "thrown": null,
+        "outcome": {
+          "verdict": "approve",
+          "reviewResult": "clean",
+          "requiredChecks": "none",
+          "incompleteReason": "none",
+          "route": "primary",
+          "dispositionKind": "approve",
+          "dispositionReason": "approval_certified",
+          "findings": []
+        }
+      },
+      "requests": 3,
+      "totalBytes": 60170,
+      "firstRequestBytes": 19309,
+      "rawWireBytes": [
+        19309,
+        20108,
+        20753
+      ],
+      "endpoints": [
+        "/messages",
+        "/messages",
+        "/messages"
+      ],
+      "timing": {
+        "msToFirstRequest": 322.1,
+        "msToVerdict": 365.3
+      },
+      "usage": {
+        "inputTokens": 300,
+        "cacheReadTokens": null,
+        "completionTokens": 80,
+        "totalTokens": 380,
+        "source": "review-loop-outcome.json",
+        "scripted": true
+      },
+      "findings": {
+        "count": 0,
+        "severities": [],
+        "source": "ai-output.json"
+      },
+      "tools": {
+        "issued": 0,
+        "calls": [],
+        "repeatedReadTargets": []
+      },
+      "unnecessaryIncomplete": false,
+      "providerCost": null,
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 19309,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 1,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            1728
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 20108,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 3,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            1728,
+            80,
+            660
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 20753,
+          "systemBytes": 9047,
+          "toolsBytes": 8311,
+          "toolCount": 11,
+          "messageCount": 5,
+          "firstUserBytes": 1728,
+          "perMessageBytes": [
+            1728,
+            80,
+            660,
+            75,
+            511
+          ]
+        }
+      ]
+    }
+  ]
+}

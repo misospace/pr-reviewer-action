@@ -184,3 +184,96 @@ bytes inside the first request. Totals sum all requests in the run.
 - Review quality or verdict correctness under any configuration.
 - The Anthropic dependency-upgrade and threads-ledger rows on the baselines.
 - Multi-turn runs past three turns, tool errors, or budget exhaustion.
+
+## 7. Exact-head measurement at `c193a698`
+
+The Signoff column above describes the `31c982c8`-plus-dirty snapshot.
+This section re-measures the exact green runtime head `c193a698`
+(`v4/runtime` branch) with the version benchmark driver
+(`scripts/benchmark/driver.mts`), and adds a same-instrument
+released-vs-candidate comparison. Baseline rows reuse the prior
+reproduction artifacts (`baseline-repro-e4fc0784.json`,
+`baseline-repro-8cc1193a.json`), which reproduce the recorded numbers
+exactly; raw driver output: `driver-c193a698.json` next this file.
+
+Instrument: `git archive c193a698` into an isolated tree (committed
+state only), shared `node_modules` (runtime dependencies verified
+identical: `pg ^8.23.1` on all three refs), the tree's own
+`generate-v3-contract.mjs`, driver bundled with the tree's esbuild,
+`runReviewEngine` end to end against the loopback mock (state-driven
+scripted investigation, no live endpoint), hermetic env (no
+`PR_REVIEWER_*`/`GITHUB_*`/`INPUT_*` keys present), node v26.15.0.
+
+### `c193a698` (three requests per run: two tool turns, verdict on third)
+
+| Fixture | Wire | Total | First | System | Tools (count) | First user msg | msToVerdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-code | OpenAI | 61,043 | 19,593 | 9,047 | 8,630 (11) | 1,673 | 433.4 |
+| app-code | Anthropic | 60,008 | 19,255 | 9,047 | 8,311 (11) | 1,673 | 361.2 |
+| dependency-upgrade (real lockfile diff) | OpenAI | 520,275 | 172,655 | 9,047 | 8,630 (11) | 141,527 | 419.2 |
+| dependency-upgrade (real lockfile diff) | Anthropic | 519,240 | 172,317 | 9,047 | 8,311 (11) | 141,527 | 408.4 |
+| dependency-upgrade (parity stub diff) | OpenAI | 63,585 | 20,425 | 9,047 | 8,630 (11) | 2,421 | 365.6 |
+| dependency-upgrade (parity stub diff) | Anthropic | 62,550 | 20,087 | 9,047 | 8,311 (11) | 2,421 | 383.0 |
+| threads-ledger | OpenAI | 61,205 | 19,647 | 9,047 | 8,630 (11) | 1,728 | 358.7 |
+| threads-ledger | Anthropic | 60,170 | 19,309 | 9,047 | 8,311 (11) | 1,728 | 365.3 |
+
+Every run: verdict `approve`, no thrown engine error, no unnecessary
+INCOMPLETE. Versus the `31c982c8`-plus-dirty snapshot each row is
+roughly 2.5 KB smaller; the exact-head numbers supersede that snapshot
+column.
+
+### Three-tree totals (OpenAI rows; wire totals per table above)
+
+| Fixture | main `e4fc0784` | PR #1985 `8cc1193a` | head `c193a698` |
+| --- | ---: | ---: | ---: |
+| app-code | 97,621 (4 req) | 85,587 (3 req) | 61,043 (3 req) |
+| dependency-upgrade | 114,400 (4 req) | 98,007 (3 req) | 520,275 (3 req, real lockfile) |
+| dependency-upgrade (parity) | — | — | 63,585 (3 req) |
+| threads-ledger | 135,568 (4 req) | 114,084 (3 req) | 61,205 (3 req) |
+
+The dependency-upgrade row is not fixture-equivalent across instruments
+(§5.4): the baselines carry the stub-scale diff, `c193a698` carries the
+real ~1050-row lockfile bump; the parity row is the comparable variant.
+
+### Same-instrument comparison (driver on both refs)
+
+`scripts/benchmark/measure-refs.mjs --released e4fc0784 --candidate
+c193a698 --wire openai --scenario app-code` ran end to end: 5→3
+requests, first request 4,081→19,593 bytes, total 96,472→61,043 bytes,
+verdict and findings agree, unnecessary-INCOMPLETE false/false. Caveat:
+on the v3-era tree the driver's loopback conversation has a different
+shape than the `measure.ts` fixture corpus (different driving method),
+so cross-instrument rows are not byte-comparable; use this comparison
+only for same-instrument direction.
+
+### Reproducible invocation (verified)
+
+```bash
+REPO=/Users/joryirving/orca/workspaces/pr-reviewer-action/signoff-runtime
+TMP=$(mktemp -d)
+git -C "$REPO" archive c193a698 | tar -x -C "$TMP"
+ln -sfn "$REPO/node_modules" "$TMP/node_modules"
+cd "$TMP"
+node scripts/generate-v3-contract.mjs
+cp "$REPO/scripts/benchmark/driver.mts" benchmark-driver.mts
+node_modules/.bin/esbuild benchmark-driver.mjs --bundle --platform=node \
+  --format=cjs --outfile=benchmark-driver.bundle.cjs
+node benchmark-driver.bundle.cjs --tree-label c193a698 --wire both > driver-c193a698.json
+```
+
+Released-vs-candidate form:
+`node scripts/benchmark/measure-refs.mjs --released <ref> --candidate
+c193a698 [--wire both|openai|anthropic] [--scenario name,name]`.
+
+### Limits added
+
+1. The `c193a698` numbers describe the exact committed ref, not a dirty
+   snapshot; baselines still come from the `measure.ts` instrument (§5.2
+   mock differences carry over).
+2. The driver runs on the v3-era trees but produces a different
+   conversation shape there (5 requests on `e4fc0784`); its baseline
+   numbers are same-instrument references, not replacements for the
+   `measure.ts` rows.
+3. `scripts/benchmark` tooling references `docs/benchmarking.md`, which
+   does not exist yet; provider cost stays null offline regardless.
+4. Happy path only (§5.8): verdict accepted on the scripted third turn.
