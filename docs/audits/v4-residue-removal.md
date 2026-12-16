@@ -54,18 +54,23 @@ are **already done** and were re-verified as such before being skipped:
 
 ## 2. Work plan (remaining)
 
-Order is dependency-driven; each item gets checked off below as it lands.
+Order is dependency-driven; each item gets checked off below as it lands. Status
+as of the session-3 resume (§4):
 
-- [ ] A. Finish item 15: restore review-threads/human-reviews fragments+gates+placeholders;
+- [x] A. Finish item 15: restore review-threads/human-reviews fragments+gates+placeholders;
       fix stale prompt-layer comments. (Reverts recorded above.)
-- [ ] B. Fix the broken `run/review.ts` shim; un-export engine helpers with only
+- [x] B. Fix the broken `run/review.ts` shim; un-export engine helpers with only
       in-file callers; `classify.ts:2538` stale comment.
-- [ ] C. Finish §2/§1.4: `run/summary.ts` legacy rows + vestigial params; entrypoints
-      trust-list check; contract `escalation-reason` output removal + action.yml regen;
-      trim every test referencing the removed fields.
-- [ ] D. Delete unreachable/dead modules (items 1, 2, 7, 10, 11, 12, 13, 14) + the
-      `VERDICT_USER_INSTRUCTION` retirement in `model/conversation.ts` that frees
-      `requirements/verdict-contract.ts`; cut importing test cases (listed at the end).
+- [~] C. §2/§1.4: escalation-reason contract/output removal DONE (checkpoint
+      `0f26229a`); `run/summary.ts` was trimmed but left a dangling
+      `execution-counts` import (fixed in §4); entrypoints trust-list check — pending.
+- [~] D. Unreachable/dead modules (items 1, 2, 7, 10, 11, 12, 13, 14): ALL deleted by
+      checkpoint `0f26229a` (verified in §4); `VERDICT_USER_INSTRUCTION` retired (zero
+      src references). Remaining in D — export-surface trims: `enforcement/verdict-policy.ts`
+      dead half (item 6), `evidence-receipts.ts` receipt-builder half (item 9),
+      `routing/tiers.ts`, `tools/loop-limits.ts`, `tools/dependency-evidence.ts`,
+      `publish/outputs.ts`, `disposition/final.ts` un-exports, and the now
+      barrel-orphaned `context/manifest-context.ts`.
 - [ ] E. §3 allowlists: `gates/env.ts` specialist carrier lists (keep the CI security
       denylist), `gates/index.ts` re-exports, `gates/gates.ts` concurrent-gate dead code
       (item 16), `run/env.ts` `DEEP_REVIEW_EXECUTION` + doc comment.
@@ -95,8 +100,10 @@ Order is dependency-driven; each item gets checked off below as it lands.
    live: no writer exists (evidence above), so the gate was already dead.
 4. **`tools/coverage.ts` kept**: §1.4 assumed it leaves with the legacy decision, but
    `publish/publish.ts` still imports `PartialCoverage`/`renderCoverageGapLines` for the
-   v4-written `review-coverage.json` recorded gap, and `scripts/export-review-diagnostics.ts`
-   imports `STOP_HARNESS_UNREADABLE` from it. Not dead.
+   v4-written `review-coverage.json` recorded gap. (Superseded: checkpoint `0f26229a`
+   removed the `STOP_HARNESS_UNREADABLE` export the diagnostics script imported; the
+   script now inlines the `"harness-unreadable"` literal, consistent with its own
+   "classify without importing retired modules" header.)
 
 ## 3. Progress log
 
@@ -141,3 +148,104 @@ Order is dependency-driven; each item gets checked off below as it lands.
   `resolvePartialCoverage` test + import). `tests-v3/strict-verdict.test.ts` still imports
   dead shim symbols AND `enforce.ts`/`verdict-policy` dead exports — deferred to Phase D
   where the module deletions force the full cut.
+
+## 4. Session-3 resume (2026-12-16) — tree at `4ebb68f4`
+
+Previous session timed out; its work is committed as `0f26229a` (97 files, −31,037 lines,
+including the tests-v3 migration). Tree verified clean at resume. Everything below was
+re-checked against the live tree by grep before being recorded.
+
+### 4.1 What checkpoint `0f26229a` already completed (verified)
+
+- **Item 1** `enforcement/requirement-trace.ts` (3,838 lines) deleted; zero src/scripts
+  references remain. The live `IncompleteReason` publish vocabulary (`requirement_trace`)
+  is untouched.
+- **Item 2** blocker-verification set (`blocker-verification.ts`, `source-verifier.ts`,
+  `pinned-action-source.ts`, `action-gates.ts`, `action-source.ts`) deleted together with
+  their test files in the same commit, as the item's gate required.
+- **Item 7** requirement layer deleted (`requirements/` now holds only `requirement-id.ts`;
+  `trace-plan.ts`, `ledger.ts`, `presence.ts`, `obligations.ts`, `verdict-contract.ts`
+  gone). Engine has no ledger/obligations stage.
+- **Item 10** `config/instructions.ts`, `config/effective-config.ts`,
+  `config/requirement-owners.ts` deleted; their tests deleted with them.
+- **Item 11** `disposition/engine-evidence.ts` deleted.
+- **Items 12/13** `enforcement/settlement.ts` and `enforcement/enforce.ts` deleted;
+  `reconcileSettlements` / `applyAllEnforcement` have zero references.
+- **Item 14** `enforcement/workflow-inputs.ts`, `outside-diff.ts`, `ci-evidence.ts`,
+  `context/author-intent.ts` deleted; `context/linked-sources*.ts` gone too (item 5).
+- **Items 3/4** context chain + corpus assembler confirmed absent (session-2 §1).
+- **`VERDICT_USER_INSTRUCTION` retired**: zero src references (conversation.ts trimmed
+  201 lines in the checkpoint).
+- **Item 18** `run/stages.ts` dead functions gone: `assembleCorpus`,
+  `extractEnrichmentArtifacts`, `renderLinkedSourcesPhase`, `buildPrThreadSection`,
+  `normalizedToOpenAiChat` — zero references anywhere.
+- **§2**: `CONFIDENCE_*` env block gone from entrypoints (the `cap-notes.ts`
+  `CONFIDENCE_CAP_NOTE` hits are unrelated "deterministic cap" vocabulary);
+  `escalation-reason` contract entry + `action.yml` + `docs/inputs.md` trimmed;
+  `MAX_CORPUS`/`SUBSTANTIAL_CODE_CHANGE` writes gone.
+- **Item 8** harness/trace read-backs gone (session 2); the run-dir readers stay —
+  `review-coverage.json` is v4-written (`engine/review.ts:1865`) and
+  `partialCoverageFromRunDir` reads it fail-closed.
+- **Item 20** partial: `run/summary.ts` lost `smartHarness` and the legacy rows the
+  checkpoint could cut, but kept the `primaryTools` row and its
+  `harnessExecutionCounts` import — the import's module no longer exists (see §4.2).
+- Tests: the same commit migrated/deleted the tests-v3 side (~30k lines).
+
+### 4.2 Typecheck-error repairs (coordinator list `docs/audits/type-errors-wip.txt`)
+
+All seven src/scripts errors fixed; each verified by grep (no leftover references
+in `src/` or `scripts/`):
+
+1. **`scripts/export-review-diagnostics.ts:23`** — `STOP_HARNESS_UNREADABLE` was
+   removed from `tools/coverage.ts` by the checkpoint. The constant was the wire
+   string `"harness-unreadable"` (retired tool-loop stop reason); the script's own
+   header rule is "classify persisted artifacts instead of importing retired
+   modules", so the literal is inlined into `STOP_REASONS` and the import dropped.
+2. **`src/engine/review.ts:2099`** — `readStandardsFileAtRef` import died in
+   `b1a42bd1` while its call site stayed. RESTORED (live caller:
+   `promptFileWorkspace`, called at `engine/review.ts:747` — #904/#885 trusted-base
+   read of `SYSTEM_PROMPT_FILE` so a PR cannot rewrite the prompt that reviews it;
+   deleting the call would be a security regression). Only the used name restored;
+   `StandardsFileRefError` has no engine reference.
+3. **`src/run/action.ts:543-544`** — `RunReviewResult.partialCoverage` no longer
+   exists (the engine's `resolvePartialCoverage`/`partialCoverageOf` helpers were
+   branch-dead per audit §1.3 and deleted; v4 writes no tool-harness artifact).
+   Dead references removed: the `executionUnusable` computation is gone,
+   `reviewBundleState` lost its `hasPartialCoverage` parameter (its only live
+   source was that computation; the doc comment no longer claims the #810
+   notice feeds it), and the attestation call no longer passes
+   `partialCoverage`. The `ReviewAttestationSignals.partialCoverage` FIELD and
+   the `coverage_incomplete` branch in `publish/attestation.ts` are KEPT: the
+   signal table is a caller-supplied library input pinned directly by
+   `tests-v3/review-attestation.test.ts`, and `coverage_incomplete` is reachable
+   via the verdict/incompleteReason legs regardless. The run-dir coverage path
+   (`partialCoverageFromRunDir` → `PublishInput.partialCoverage`) is untouched —
+   `review-coverage.json` is v4-written (`engine/review.ts:1865`).
+4. **`src/run/entrypoints.ts:1225`** — same dead field: the
+   `reviewDerivedPublishFields` spread of `review.partialCoverage` removed;
+   doc comments updated (#810 notice no longer rides the marker via this
+   function). The standalone-publish run-dir reader (`:720`, `:738`) is live and
+   stays.
+5. **`src/run/summary.ts:4`** — `tools/execution-counts.ts` was deleted before the
+   checkpoint, leaving the import dangling. The module's only remaining consumer
+   is the summary's primary-tools row (named as the live caller), so the #1606
+   counter rule (settled counters → per-call trace fallback → unknown stays
+   unknown) is inlined into `summary.ts` as a local helper; behavior pinned by
+   `tests-v3/run-summary.test.ts:124-193` is preserved exactly. Stale comments
+   naming the deleted module / enforcement overlay reworded.
+
+**Test-side fallout from these fixes** (for the tests session — not edited here):
+
+- `tests-v3/review-bundle.test.ts:847-858` — `reviewBundleState` now takes three
+  arguments; drop the 4th from all eight assertions. The two cases that passed
+  `true` for the coverage leg (`:848` superseded-first case, `:854`
+  `hasPartialCoverage → partial`) lose their meaning and should be cut or
+  re-expressed.
+
+Remaining test-side errors from the coordinator list (pre-existing, tests session
+owns them): `engine.test.ts` / `outcomes` / `publish-body-bound` / `publish` /
+`review-handoff` / `review-triage-routing` / `review-triage` / `run.test.ts` /
+`tangled-publish` `escalationReason` pins; `final-disposition.test.ts` missing
+modules + `productionReview`/`dispositionInput` names; `run.test.ts:724`
+`review.partialCoverage`; the `syntax-provider-*` fixture imports (the tests
+session's live diff already deletes those fixtures).

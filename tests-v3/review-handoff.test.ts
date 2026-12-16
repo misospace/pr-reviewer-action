@@ -835,7 +835,6 @@ test("#1518: the published handoff serializes the FINAL post-enforcement finding
     commentMarker: MANAGED_MARKER,
     requiredChecks: "complete",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "-",
     inlineFindings: false,
     inlineFindingsMax: 10,

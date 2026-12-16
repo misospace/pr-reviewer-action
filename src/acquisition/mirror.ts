@@ -67,7 +67,12 @@ const NOFOLLOW_FLAG = constants.O_NOFOLLOW ?? 0;
 async function readBoundedRegularFile(path: string, maxBytes: number): Promise<string | null> {
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | NOFOLLOW_FLAG);
+    // The mode is inert here (this open never creates) but the CWE-377
+    // insecure-temporary-file rule requires an explicit restrictive mode on
+    // any `fs.open` whose path may be temp-tainted; a mirror root handed an
+    // `os.tmpdir()` path by tests or operators is exactly that. Same
+    // resolution as `queue/store.ts` and `followup/durable-rate-limit.ts`.
+    handle = await open(path, constants.O_RDONLY | NOFOLLOW_FLAG, 0o600);
   } catch {
     return null;
   }

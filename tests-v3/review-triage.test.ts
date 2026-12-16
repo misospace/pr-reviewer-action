@@ -79,7 +79,7 @@ function publishInput(overrides: Partial<Parameters<typeof publishReview>[0]> = 
   return {
     mode: "comment", reviewMarkdown: "Looks fine.\n", verdict: "approve", analysisEngine: "m",
     baseSha: "base-1", headSha: "a".repeat(40), prNumber: "7", commentMarker: MARKER,
-    requiredChecks: "complete", reviewRoute: "primary", escalationReason: "", cacheHitRatio: "-",
+    requiredChecks: "complete", reviewRoute: "primary", cacheHitRatio: "-",
     inlineFindings: false, inlineFindingsMax: 10, findings: [], cleanupPreviousNativeReviews: "false",
     allowApprove: false, approveForks: false, isForkPr: false, upstreamLinkMode: "inert",
     conditionalPresence: {

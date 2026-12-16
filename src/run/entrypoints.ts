@@ -1210,8 +1210,8 @@ export function publishEnvFromReview(
 
 /**
  * #590: the per-run evidence the PUBLISHED marker carries that does NOT ride
- * the SCREAMING_SNAKE publish environment (partial coverage, the #812 CI
- * conclusion, the #1449 derived-obligation gate,
+ * the SCREAMING_SNAKE publish environment (the #812 CI conclusion,
+ * the #1449 derived-obligation gate,
  * the #847 tool/context budget provenance, and the #1003 human-review triage
  * section). Shared with the Action entry so both hosts publish one identical
  * record for the same review, in the same field order. Absent values are
@@ -1220,9 +1220,8 @@ export function publishEnvFromReview(
  */
 export function reviewDerivedPublishFields(review: RunReviewResult): Partial<PublishInput> {
   return {
-    // The #810 coverage notice and the #812 CI conclusion reach the published
-    // marker and body only through these.
-    ...(review.partialCoverage ? { partialCoverage: review.partialCoverage } : {}),
+    // The #812 CI conclusion reaches the published marker and body only
+    // through these.
     ...(review.ciState !== undefined ? { ciState: review.ciState } : {}),
     // #1656: the run's authoritative final disposition — the publish
     // boundary consumes it for the recommendation, the native event and the

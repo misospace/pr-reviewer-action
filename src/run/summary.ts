@@ -1,7 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { renderStepSummary, type ReviewStepOutputs } from "../publish/outputs.js";
 import { aspectStatusLookup, describeDependencyCoverageRollup, type DependencyCoverageRollup } from "../model/dependency-coverage.js";
-import { harnessExecutionCounts } from "../tools/execution-counts.js";
 import { publicAnalysisEngine } from "../prompt/index.js";
 import { resolveTierBudgets } from "../corpus/budgets.js";
 import type { HumanReviewRoutingPlan } from "../routing/human-review-routing.js";
@@ -38,8 +37,8 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
   if (stepSummaryPath === "") return;
   const { env, ws, reviewRecord, primaryHarness } = input;
   const findings = Array.isArray(reviewRecord.findings) ? reviewRecord.findings as unknown[] : [];
-  // #1606: one shared reader for the execution counters, so the summary row
-  // and the enforcement overlay can never read the same artifact differently.
+  // #1606: the execution counters for the primary-tools row — settled
+  // counters first, per-call trace fallback; unknown stays unknown.
   const primaryCounts = harnessExecutionCounts(primaryHarness);
   const coverageSummary = (input.coverage?.summary ?? {}) as Record<string, unknown>;
   const total = typeof coverageSummary.total === "number" ? coverageSummary.total : 0;
@@ -99,9 +98,8 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
       // is every call that reached an executor (successful OR failed) and
       // "successful" is the ok-status subset — so a run whose call failed
       // renders two DIFFERENT numbers instead of one count that can never
-      // show the failure. One shared reader
-      // (`src/tools/execution-counts.ts`) supplies both, so the row can
-      // never contradict the enforcement overlay.
+      // show the failure. One shared reader (`harnessExecutionCounts`
+      // below) supplies both.
       executedRequestCount: primaryCounts.attempted ?? 0,
       successfulToolCalls: primaryCounts.succeeded ?? 0,
       rounds: typeof primaryHarness?.rounds === "number" ? primaryHarness.rounds : 0,
@@ -126,6 +124,28 @@ export function writeStepSummary(stepSummaryPath: string, input: SummaryInput): 
 
 function byteLength(bytes: Uint8Array | null | undefined): number {
   return bytes === null || bytes === undefined ? 0 : bytes.length;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** #1606: the harness artifact's execution counters. The settled counters are
+ * the source; an artifact without them is read from its per-call trace; a
+ * count that is neither reported nor traceable is UNKNOWN (null), not zero. */
+function harnessExecutionCounts(harness: unknown): { attempted: number | null; succeeded: number | null } {
+  if (harness === null || typeof harness !== "object") return { attempted: null, succeeded: null };
+  const record = harness as Record<string, unknown>;
+  const trace = Array.isArray(record.tool_results) ? record.tool_results
+    : Array.isArray(record.tool_calls) ? record.tool_calls
+      : [];
+  const entries = trace.filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === "object");
+  const executed = finiteNumber(record.executed_request_count);
+  const successful = finiteNumber(record.successful_request_count);
+  return {
+    attempted: executed ?? (entries.length > 0 ? entries.length : null),
+    succeeded: successful ?? (entries.length > 0 ? entries.filter((entry) => entry.status === "ok").length : null),
+  };
 }
 
 /** #975: mirror of `entrypoints.ts`' upstream-link-mode normalization — the

@@ -14,16 +14,7 @@ import {
   type FinalDisposition,
   type FinalDispositionInput,
 } from "../src/disposition/final.js";
-import { buildDispositionEvidence, type DispositionEvidenceParts } from "../src/disposition/engine-evidence.js";
 import { applyStrictVerdictPolicy } from "../src/enforcement/verdict-policy.js";
-import {
-  applyAllEnforcement,
-  applyToolMinSuccessfulEnforcement,
-  failClosedEnforcementFired,
-  toolCapabilityFailure,
-  toolMinSuccessfulFloorUnmet,
-  type EnforcementInputs,
-} from "../src/enforcement/enforce.js";
 import { computeReviewAttestation, parseReviewAttestation } from "../src/publish/attestation.js";
 import { failOnRequestChanges } from "../src/run/action.js";
 import { publishReview } from "../src/publish/publish.js";
@@ -488,7 +479,7 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
     mode: "review_verdict", reviewMarkdown: "## Review\n\nBody.", verdict: "approve",
     verdictPolicy: "strict", analysisEngine: "test-engine", baseSha: "base-1", headSha: HEAD,
     prNumber: "42", commentMarker: MARKER, requiredChecks: "complete", reviewRoute: "primary",
-    escalationReason: "", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
+    cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
     findings: [], cleanupPreviousNativeReviews: "false", allowApprove: false, approveForks: false,
     isForkPr: false, upstreamLinkMode: "inert", conditionalPresence: {
       linkedIssue: true, evidenceProvider: true, standards: true,
@@ -777,87 +768,3 @@ test("the evidence vocabularies are closed, with the two documented dual-role co
   for (const code of advisory) assert.equal(material.has(code), DUAL_ROLE_CODES.has(code));
   assert.equal(dual, DUAL_ROLE_CODES.size);
 });
-
-// ---------------------------------------------------------------------------
-// #1658: the requirement trace settles by provenance — the artifact's
-// reason-coded summary classes, not the old broad incompleteness flag.
-// ---------------------------------------------------------------------------
-
-
-
-
-// ---------------------------------------------------------------------------
-// #1835 — unsupported categorical findings vs. the establishment record,
-// round 2: the withholding is PER FINDING. The reviewer's declaration carries
-// its own `affects` citation — the reviewer's answer to WHICH location's
-// finding the unresolved question contradicts — matched structurally by the
-// canonical citation grammar; a deterministically attested finding is immune
-// and an unrelated declaration never touches another finding's authority.
-// Every control below runs the PRODUCTION path: `applyBlockerVerification`
-// decides the grounding statuses at the exact head, and the declarations
-// come from the parser's normalization of model output — no grounding status
-// or attestation boolean is ever hand-supplied.
-// ---------------------------------------------------------------------------
-
-import { applyBlockerVerification } from "../src/enforcement/blocker-verification.js";
-import { committedSourceProvenance } from "../src/context/evidence-provenance.js";
-import { parseVerdictResponse } from "../src/model/verdict.js";
-import { reviewArtifactFromParsed, declaredMaterialUnknownsOf } from "../src/enforcement/artifact.js";
-import { hasUnunderminedBlockingFinding, underminedBlockingFindingIndexes } from "../src/enforcement/verdict-policy.js";
-import type { ArtifactFinding } from "../src/enforcement/artifact.js";
-import type { DeclaredMaterialUnknown } from "../src/model/types.js";
-
-/** The exact-head source the verification boundary reads. The quoted marker
- * at `src/a.ts:8` is what the supported major's committed-literal claim
- * cites; the comparative major never classifies against any witness. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// #1822: the disposition record names WHY each unresolved requirement stayed
-// open — the subject leads with the row's own deterministic rejection reason
-// (the same closed code the obligation fold and the published body render),
-// so a controller reading the material unknowns never has to guess which of
-// "never dispositioned", "receipt refused" or "CI could not settle" applied.
-
-// ---------------------------------------------------------------------------
-// #1636 reliability correction — the two organic failures, through the
-// production parser, the evidence builder, the disposition and the final
-// native publication. Provider-free: the model output is the reported run's
-// own verdict shape.
-// ---------------------------------------------------------------------------
-
-/** A budget-stop coverage gap as the harness records it. */
-
-/** Parse the model output for real, build the disposition from the run's
- * evidence parts, and publish natively. */
-async function publishRun(
-  modelOutput: Record<string, unknown>,
-  parts: Partial<DispositionEvidenceParts>,
-  publishOverrides: Record<string, unknown> = {},
-  findings: ArtifactFinding[] = [],
-): Promise<{ disposition: FinalDisposition; event: string; body: string }> {
-  const { findings: verified, declared } = await productionReview(findings, modelOutput);
-  const { input: dispositionIn } = dispositionInput(verified, declared, String(modelOutput.verdict), parts);
-  const disposition = computeFinalDisposition(dispositionIn);
-  const api = new MockPublishApi();
-  await publishReview(publishInput({
-    finalDisposition: disposition,
-    verdict: modelOutput.verdict,
-    findings: verified,
-    ...publishOverrides,
-  }), api, { diffText: "" });
-  return { disposition, event: api.submitted[0]!.event, body: api.submitted[0]!.body };
-}
-
-

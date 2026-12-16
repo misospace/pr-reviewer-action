@@ -24,7 +24,6 @@ import {
 } from "../publish/attestation.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { ACTION_VERSION } from "../version.js";
-import { isUnusableExecutionStopReason } from "../tools/coverage.js";
 import { rawInputsFromEnv, runReview } from "./review.js";
 import { createRunDir } from "./run-dir.js";
 import { blockingGateSummary, escapeWorkflowData, renderBlockingAnnotations } from "./blocking-findings.js";
@@ -127,19 +126,17 @@ function emitReviewBundle(
  * the exact-head boundary is `superseded` (the bundle pins the exact
  * reviewed head so a consumer can prove staleness against the current PR
  * head); a completed review with an execution or traceability coverage gap
- * — the same signals the `incomplete-reason` / `review-result` outputs and
- * the #810 partial-coverage notice carry — is `partial`; otherwise
- * `complete`. The disposition always describes the review this run
- * produced, whether or not it was published (same rule as the review-stage
- * outputs, #1257). */
+ * — the signals the `incomplete-reason` / `review-result` outputs carry —
+ * is `partial`; otherwise `complete`. The disposition always describes the
+ * review this run produced, whether or not it was published (same rule as
+ * the review-stage outputs, #1257). */
 export function reviewBundleState(
   publishStatus: "published" | "superseded" | "failed" | undefined,
   incompleteReason: string,
   reviewResult: string,
-  hasPartialCoverage: boolean,
 ): ReviewBundleState {
   if (publishStatus === "superseded") return "superseded";
-  if (incompleteReason !== "none" || reviewResult === "partial" || hasPartialCoverage) return "partial";
+  if (incompleteReason !== "none" || reviewResult === "partial") return "partial";
   return "complete";
 }
 
@@ -538,15 +535,10 @@ async function runActionPipeline(
 
   // #1425: the machine-readable bundle for a review this run produced
   // (state precedence documented on `reviewBundleState`).
-  // #1636: only an unusable execution marks the run partial by itself; a
-  // budget stop with unread files is disclosure the disposition weighs.
-  const executionUnusable = review.partialCoverage !== undefined
-    && isUnusableExecutionStopReason(review.partialCoverage.stop_reason);
   const bundleState = reviewBundleState(
     publishStatus,
     review.outputs.incompleteReason,
     review.outputs.reviewResult,
-    executionUnusable,
   );
   // The exact head this run reviewed — the bundle head SHA and the
   // #1576 attestation head SHA are ONE value, so the two machine surfaces
@@ -560,7 +552,6 @@ async function runActionPipeline(
     requiredChecks: review.outputs.requiredChecks,
     reviewResult: review.outputs.reviewResult,
     incompleteReason: review.outputs.incompleteReason,
-    partialCoverage: executionUnusable,
     // #1656: the authoritative disposition — when present it owns the
     // semantic conclusion and only the publication proof is decided here.
     ...(review.finalDisposition !== undefined ? { disposition: review.finalDisposition } : {}),

@@ -868,7 +868,6 @@ function publishInput(over: Partial<PublishInput> = {}): PublishInput {
     commentMarker: MARKER,
     requiredChecks: "complete",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "-",
     inlineFindings: false,
     inlineFindingsMax: 5,

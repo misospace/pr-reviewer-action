@@ -48,6 +48,7 @@ import {
 import { RunWorkspace } from "../run/workspace.js";
 import { computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
 import { buildReReviewEvidenceMd, computeReReviewEvidencePlan, renderReReviewEvidenceJson } from "../context/rereview-evidence.js";
+import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
 import {
   buildLinkedIssueContext,
   parseAllowedHosts,

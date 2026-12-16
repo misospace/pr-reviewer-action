@@ -276,7 +276,7 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
   return {
     mode: "comment", reviewMarkdown: "## Review\n\nok", verdict: "approve", analysisEngine: "engine",
     baseSha: "base-1", headSha: HEAD, prNumber: "42", commentMarker: "<!-- m -->", requiredChecks: "complete",
-    reviewRoute: "primary", escalationReason: "", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
+    reviewRoute: "primary", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
     findings: [], cleanupPreviousNativeReviews: "false", allowApprove: false, approveForks: false, isForkPr: false,
     upstreamLinkMode: "inert", conditionalPresence: {
       linkedIssue: true, evidenceProvider: true, standards: true, toolHarnessFindings: true, toolHarnessResults: true,

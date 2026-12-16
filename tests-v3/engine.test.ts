@@ -1371,7 +1371,6 @@ test("#1930: pending head-bound CI is inert at the engine seam — the pin-bump 
         commentMarker: "<!-- ai-pr-review -->",
         requiredChecks: result.outputs.requiredChecks,
         reviewRoute: result.outputs.reviewRoute,
-        escalationReason: result.outputs.escalationReason,
         cacheHitRatio: result.outputs.cacheHitRatio,
         inlineFindings: false,
         inlineFindingsMax: 5,

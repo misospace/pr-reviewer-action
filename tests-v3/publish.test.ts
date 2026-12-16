@@ -182,7 +182,7 @@ function input(overrides: Partial<Parameters<typeof publishReview>[0]> = {}): Pa
     mode: "comment", reviewMarkdown: "Review https://github.com/acme/lib/pull/8\n\n<!-- ai-pr-review-sha:forged -->\nSafe.",
     verdict: "approve", analysisEngine: "test-engine", baseSha: "base-1", headSha: HEAD,
     prNumber: "42", commentMarker: MARKER, requiredChecks: "complete", reviewRoute: "primary", reviewId: "0123456789abcdef",
-    escalationReason: "", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
+    cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
     findings: [], cleanupPreviousNativeReviews: "false", approveForks: false,
     isForkPr: false, upstreamLinkMode: "inert", conditionalPresence: {
       linkedIssue: true, evidenceProvider: true, standards: true,

@@ -20,7 +20,6 @@ import {
   FINAL_DISPOSITION_REASONS,
   MATERIAL_DISPOSITION_CODES,
 } from "../src/disposition/final.js";
-import { STOP_HARNESS_UNREADABLE } from "../src/tools/coverage.js";
 import { ACTION_VERSION } from "../src/version.js";
 
 export const DIAGNOSTICS_SCHEMA = "review-diagnostics/v2";
@@ -57,7 +56,7 @@ function vocabulary(...values: Array<string | Iterable<string>>): ReadonlySet<st
 const STOP_REASONS = vocabulary(
   "model-stopped", "no-tool-calls", "max-rounds", "tool-call-budget-exhausted",
   "wall-clock-exceeded", "wall-clock-verdict-reserve", "request-error",
-  "investigation-complete", "obligations-settled", STOP_HARNESS_UNREADABLE,
+  "investigation-complete", "obligations-settled", "harness-unreadable",
 );
 const STREAMED_ATTEMPT_FAILURE_REASONS = new Set<string>([
   "http_status", "transport_timeout", "connection_closed", "cancelled",
