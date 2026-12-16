@@ -5,7 +5,7 @@
 // module graph and embedded in the artifact. The same text is written to
 // THIRD-PARTY-NOTICES (and the chart copy) by
 // scripts/generate-third-party-notices.mjs.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Single source of the esbuild options so the generated notices describe
@@ -104,9 +104,11 @@ export function collectBundledPackageDirs(metafile) {
 }
 
 function readLicenseFile(packageDir) {
+  // Use on-disk casing so generated notices match on macOS and Linux.
+  const names = new Set(readdirSync(packageDir));
   for (const filename of LICENSE_FILENAMES) {
     const candidate = join(packageDir, filename);
-    if (existsSync(candidate)) {
+    if (names.has(filename)) {
       return { filename, text: readFileSync(candidate, 'utf8').replace(/\r\n/g, '\n').replace(/\s+$/, '') };
     }
   }
