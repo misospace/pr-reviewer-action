@@ -16,14 +16,14 @@
 
 ---
 
-The action reviews each pull request with the model you point it at. It collects the diff, linked issues, CI results, repository standards and evidence; lets the model read the checkout through a bounded, read-only tool loop; and publishes structured findings with a verdict derived from them, as a native review or a sticky comment.
+The action reviews each pull request at one verified head. One model reviewer examines the change through a bounded, read-only tool loop. Deterministic checks ground material findings, apply trusted requirements, and record one final disposition for publication as a native review or sticky comment.
 
 ## ✨ Highlights
 
 - 🏠 **Local-model-first**: ollama, llama.cpp, vLLM, LiteLLM, or any OpenAI/Anthropic-compatible endpoint, with an optional fallback model.
 - 🔎 **Gathers its own evidence**: a native tool loop reads files, greps, follows git history and calls GitHub APIs and allowlisted web pages before the verdict.
-- 🧭 **Deterministic classification**: rule-based risk flags and required checks keep the review focused, and a deterministic boundary settles the verdict.
-- ⚖️ **Verdicts you can audit**: request changes only for open blocker/major findings, and a review that couldn't read everything says so and never approves.
+- 🧭 **One reviewer, clear authority**: the reviewer judges defects and material uncertainty; deterministic checks ground citations, apply trusted requirements, and enforce objective policy.
+- ⚖️ **One recorded result**: every publication surface uses the same exact-head disposition. A materially relevant unknown stays incomplete; optional missing evidence does not by itself veto a completed review.
 - 💸 **Token-saving**: an unchanged diff skips the model entirely and carries the prior verdict forward.
 - 🛡️ **Safe by default**: standards and prompts read from the base branch, read-only tools, secret redaction, approvals off unless you select `publish-mode: review_verdict`, cross-repository approvals off unless `approve-forks: true`, fork PRs isolated.
 
@@ -181,11 +181,9 @@ Published release notes get rewritten from the raw changelog — see [`docs/rele
 
 Subscribe to [GitHub Releases](https://github.com/misospace/pr-reviewer-action/releases) to follow changes.
 
-### 🚚 v3 breaking changes
+### 🚚 v2 to v3 migration history
 
-If you used `review_scope: auto|incremental|full` in v2, remove the input in v3. There is no replacement: every changed review uses the full current PR. Keep `skip-if-diff-unchanged` for the zero-token unchanged-review skip; it retains the prior overall verdict. The `ai-review` label, a `/ai-review` PR comment, or `force-review: "true"` still forces a fresh full review. Comment re-review is for triage-or-higher commenters only (fork PRs get a reply pointing at the fork review workflow) and an empty `rereview-command` disables it — see [Verdicts and publishing](docs/verdicts-and-publishing.md#comment-command).
-
-Stop reading the removed incremental outputs (`effective_review_scope`, `previous_head_sha`, `previous_base_sha`, `baseline_clean`) and remove `escalate_on_dirty_baseline` if configured. Previous findings and evidence are not carried into a new review. No replacement scope or dirty-baseline setting is needed.
+The earlier v2-to-v3 migration changed review scope and removed legacy outputs. Those notes describe that migration, not the current review contract. See [v2 to v3 migration](docs/v3-migration.md) for the historical mapping and [the review pipeline](docs/review-pipeline.md) for current behavior.
 
 ## 🧪 Development
 
@@ -201,12 +199,12 @@ The Node version pin lives in [`.mise/config.toml`](.mise/config.toml), where it
 
 ```bash
 mise run check   # fast static validation (typecheck)
-mise run test    # the shipped v3 runtime, end-to-end against mock platform and model servers
+mise run test    # the action runtime, end-to-end against mock platform and model servers
 ```
 
 `npm ci && npm run typecheck && npm test` stays authoritative for CI and for anyone without mise (as does `npm run build` for the release bundle — `dist/` is not committed).
 
-The project uses one language and one test runner: TypeScript with `node --test`. `npm test` covers the shipped runtime, repository structural gates, and the deterministic semantic-evaluation corpus.
+The project uses TypeScript and `node --test`. `npm test` covers the action runtime, repository structural gates, and the deterministic offline semantic corpus.
 
 Contributor and agent docs (code map, architecture, review pipeline) start at [`AGENTS.md`](AGENTS.md).
 
