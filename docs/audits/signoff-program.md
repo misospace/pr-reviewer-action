@@ -615,3 +615,9 @@ Both relaunched Qwen4-35B sessions worked from about 20:30 to 23:32 (the tree gr
 Both packages relaunched on fresh sessions, each starting from that error list: residue removal owns src/ and scripts/; the test inventory owns tests-v3. The next meaningful CI signal comes when both report and the typecheck is clean.
 
 Observation for scheduling: long-running resumed sessions on Strata tend to time out after about three hours without delivering a final report. Give sessions smaller packages with instructions to write their audit file continuously, and check edit times before assuming liveness.
+
+### 2026-12-16 02:50 production tree typechecks; CI run 49758657081
+
+The residue session timed out again at about 01:28 after fixing every production-side type error (the mirror temporary file, the dead references in entrypoints, action, summary and the engine). A ten-second local typecheck now shows zero errors under src/ and scripts/ and nine in one test file, tests-v3/review-bundle.test.ts. That state is committed and pushed as 3bd6690d; CI run 49758657081 on it is the first run of the whole suite on a tree whose production code compiles, with the per-test timeout and force-exit in place. A background watch reports its end.
+
+Strata was contended at the check (three running, one waiting), with lingering requests from timed-out sessions, so the test package was not relaunched into that queue. It resumes with the CI inventory as its input once a slot is free: the nine errors in review-bundle.test.ts come first.
