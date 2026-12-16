@@ -256,7 +256,7 @@ ln -sfn "$REPO/node_modules" "$TMP/node_modules"
 cd "$TMP"
 node scripts/generate-v3-contract.mjs
 cp "$REPO/scripts/benchmark/driver.mts" benchmark-driver.mts
-node_modules/.bin/esbuild benchmark-driver.mjs --bundle --platform=node \
+node_modules/.bin/esbuild benchmark-driver.mts --bundle --platform=node \
   --format=cjs --outfile=benchmark-driver.bundle.cjs
 node benchmark-driver.bundle.cjs --tree-label c193a698 --wire both > driver-c193a698.json
 ```
@@ -274,6 +274,5 @@ c193a698 [--wire both|openai|anthropic] [--scenario name,name]`.
    conversation shape there (5 requests on `e4fc0784`); its baseline
    numbers are same-instrument references, not replacements for the
    `measure.ts` rows.
-3. `scripts/benchmark` tooling references `docs/benchmarking.md`, which
-   does not exist yet; provider cost stays null offline regardless.
+3. The offline driver does not report provider cost. See [Offline benchmarks](../benchmarking.md).
 4. Happy path only (§5.8): verdict accepted on the scripted third turn.
