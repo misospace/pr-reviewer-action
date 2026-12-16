@@ -50,28 +50,31 @@ export GH_TOKEN=gh-token-must-win
 
 # The forge stub: its answers live in a state file the harness reloads
 # explicitly, and every request it served is recorded in memory. The harness
-# reads and clears the capture through the stub's loopback control path.
+# reads and clears the capture through the stub's loopback control path,
+# authenticated with an ephemeral token it generates and passes by environment
+# variable (never argv, never a file).
 STATE="$WORK/state.json"
-CONTROL="$WORK/control-token"
-node "$STUB" serve --state "$STATE" --control-file "$CONTROL" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
+CONTROL_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))')"
+FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node "$STUB" serve --state "$STATE" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.1; done
 [ -s "$WORK/port" ] || { echo "the forge stub did not start" >&2; exit 1; }
-GITHUB_API_URL="http://127.0.0.1:$(cat "$WORK/port")"
+PORT="$(cat "$WORK/port")"
+[[ "$PORT" =~ ^[0-9]+$ ]] || { echo "the forge stub did not report a numeric port" >&2; exit 1; }
+GITHUB_API_URL="http://127.0.0.1:$PORT"
 export GITHUB_API_URL
 
 # requests: every forge request the script made, as "METHOD PATH BODY".
-requests() { node "$STUB" dump --port-file "$WORK/port" --control-file "$CONTROL"; }
+requests() { FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node "$STUB" dump --port "$PORT"; }
 # writes: only the requests that changed something on the forge.
 writes() { requests | grep -E '^(POST|DELETE) ' || true; }
 # auth_headers: the Authorization header of every recorded request.
 auth_headers() {
-  node - "$WORK/port" "$CONTROL" <<'JS'
-const fs = require("fs");
+  FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node - "$PORT" <<'JS'
 process.stdout.on("error", (err) => { if (err.code === "EPIPE") process.exit(0); throw err; });
-const [portFile, controlFile] = process.argv.slice(2);
-const port = fs.readFileSync(portFile, "utf8").trim();
-const token = fs.readFileSync(controlFile, "utf8").trim();
+const port = process.argv[2];
+const token = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+if (!/^[0-9]+$/.test(port) || !token) { process.stderr.write("auth_headers: bad port or missing token\n"); process.exit(1); }
 fetch(`http://127.0.0.1:${port}/__stub-control/requests`, { headers: { "x-stub-control-token": token } })
   .then(async (res) => {
     if (!res.ok) throw new Error(`control requests failed: ${res.status}`);
@@ -84,11 +87,10 @@ JS
 }
 # stub_control <METHOD> <path>: one harness-only loopback control call.
 stub_control() {
-  node - "$WORK/port" "$CONTROL" "$1" "$2" <<'JS'
-const fs = require("fs");
-const [portFile, controlFile, method, path] = process.argv.slice(2);
-const port = fs.readFileSync(portFile, "utf8").trim();
-const token = fs.readFileSync(controlFile, "utf8").trim();
+  FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node - "$PORT" "$1" "$2" <<'JS'
+const [port, method, path] = process.argv.slice(2);
+const token = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+if (!/^[0-9]+$/.test(port) || !token) { process.stderr.write(`control ${path}: bad port or missing token\n`); process.exit(1); }
 fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "x-stub-control-token": token } })
   .then((res) => { if (!res.ok) { process.stderr.write(`control ${path} failed: ${res.status}\n`); process.exit(1); } })
   .catch((err) => { process.stderr.write(`control ${path} failed: ${err.message}\n`); process.exit(1); });

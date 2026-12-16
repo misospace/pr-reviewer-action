@@ -4,7 +4,6 @@
 // never written to disk: the harness reads and clears them over a token-gated
 // loopback control path, and reloads the trusted fixture state explicitly.
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -70,14 +69,19 @@ function send(res, status, payload) {
 function serve(args) {
   const statePath = args.state || "";
   const portFile = args["port-file"] || "";
-  const controlFile = args["control-file"] || "";
   if (args.log !== undefined) {
     process.stderr.write("forge stub: --log was removed; request capture is in-memory behind the control path\n");
     process.exit(2);
   }
+  // The harness generates the control token and delivers it by environment
+  // variable; without it the control plane stays shut.
+  const controlToken = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+  if (!controlToken) {
+    process.stderr.write("forge stub: FORGE_STUB_CONTROL_TOKEN must be set by the harness\n");
+    process.exit(2);
+  }
   let state = loadState(statePath);
   const captured = [];
-  const controlToken = randomBytes(16).toString("hex");
   const record = (entry) => {
     if (captured.length >= MAX_CAPTURED_REQUESTS) captured.shift();
     captured.push({
@@ -257,12 +261,6 @@ function serve(args) {
   server.listen(0, "127.0.0.1", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
-    // The control token file is written before the port file: the port file
-    // is the harness's readiness signal, so the token is there when it shows.
-    if (controlFile) {
-      mkdirSync(dirname(controlFile), { recursive: true });
-      writeFileSync(controlFile, controlToken, { mode: 0o600 });
-    }
     if (portFile) {
       mkdirSync(dirname(portFile), { recursive: true });
       writeFileSync(portFile, String(port), "utf8");
@@ -275,15 +273,12 @@ function serve(args) {
 }
 
 function dump(args) {
-  const portFile = args["port-file"];
-  const controlFile = args["control-file"];
-  if (args.log !== undefined || !portFile || !controlFile
-    || !existsSync(portFile) || !existsSync(controlFile)) {
-    process.stderr.write("forge stub dump: needs --port-file and --control-file of a running stub\n");
+  const port = args.port || "";
+  const token = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+  if (args.log !== undefined || !/^\d+$/.test(port) || !token) {
+    process.stderr.write("forge stub dump: needs --port <numeric> and FORGE_STUB_CONTROL_TOKEN\n");
     process.exit(2);
   }
-  const port = readFileSync(portFile, "utf8").trim();
-  const token = readFileSync(controlFile, "utf8").trim();
   fetch(`http://127.0.0.1:${port}${CONTROL_PREFIX}requests`, {
     headers: { [CONTROL_TOKEN_HEADER]: token },
   })
