@@ -143,7 +143,7 @@ export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits
 /** Model-turn allowance shared by the primary and recovery lanes. */
 export const LOOP_MAX_TURNS_DEFAULT = 12;
 export const LOOP_MAX_TURNS_FLOOR = 1;
-export const LOOP_MAX_TURNS_CEILING = 20;
+export const LOOP_MAX_TURNS_CEILING = 32;
 
 /** [maxRounds, wallClockSec, roundsExplicit] for a native-loop tier, from
  * env with defaults. `roundsExplicit` is true when TOOL_MAX_ROUNDS holds a

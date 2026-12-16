@@ -461,6 +461,9 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   let promptTokens = 0;
   let completionTokens = 0;
   let totalTokens = 0;
+  // The CURRENT request's provider-reported prompt size — replaces, never
+  // accumulates. Cumulative usage/cache counters above stay telemetry-only.
+  let currentRequestTokens: number | null = null;
   let cacheReadTokens: number | undefined;
   let cacheWriteTokens: number | undefined;
   let recoveryUsed = false;
@@ -491,8 +494,19 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   // Read fresh at every check: the caller may shorten the budget mid-run.
   const deadlineExceeded = (): boolean =>
     input.budget.deadlineAtMs !== undefined && Date.now() >= input.budget.deadlineAtMs;
+  // The conversation watermark bounds the CURRENT request size, not cumulative
+  // spend: the provider-reported prompt size of the latest request already
+  // carries the serialized prompt, tool schemas, framing, and provider-specific
+  // shaping, and it is a conservative upper bound on conversation size (exact
+  // tokenization is unavailable at this seam). Per-turn completion headroom is
+  // bounded separately by the per-turn token cap. When a provider reports no
+  // usage the watermark is unverifiable and does not bind; turn, dispatch, and
+  // wall-clock limits still do. Cumulative usage/cache accounting stays
+  // independent telemetry.
   const contextCapReached = (): boolean =>
-    input.budget.maxContextTokens !== undefined && totalTokens >= input.budget.maxContextTokens;
+    input.budget.maxContextTokens !== undefined &&
+    currentRequestTokens !== null &&
+    currentRequestTokens >= input.budget.maxContextTokens;
 
   /** Append one tool-result event and account its bytes. `addToolResult`
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
@@ -578,6 +592,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       promptTokens += usage.promptTokens || 0;
       completionTokens += usage.completionTokens || 0;
       totalTokens += usage.totalTokens || 0;
+      if (typeof usage.promptTokens === "number" && usage.promptTokens > 0) currentRequestTokens = usage.promptTokens;
       if (typeof usage.cacheReadTokens === "number") cacheReadTokens = (cacheReadTokens ?? 0) + usage.cacheReadTokens;
       if (typeof usage.cacheWriteTokens === "number") cacheWriteTokens = (cacheWriteTokens ?? 0) + usage.cacheWriteTokens;
     }
@@ -668,6 +683,9 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
         const call = unique[i]!;
         appendToolResult(call.id, refusalReason, true, resultMaxBytes());
         counters.toolCallsRefused += 1;
+      }
+      if (dispatch !== undefined && dispatched.length < unique.length) {
+        conversation.addTurnNote("Tool-call budget exhausted: further tool calls will not execute. Close the review with a terminal verdict now.");
       }
       continue;
     }

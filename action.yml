@@ -358,7 +358,7 @@ inputs:
     required: false
     default: ""
   tool-max-rounds:
-    description: "Effective model-turn allowance for the single v4 native review loop: the maximum number of turns the loop can start. Investigation, the terminal verdict, the one format repair, and turns on the recovery provider all count against the same limit. Empty (the default) resolves to 12; explicit values clamp to 1..20 and a malformed value falls back to the default. Availability recovery continues the same loop with the remaining turns. HTTP retries within a turn do not count as separate turns. The wall-clock (tool-loop-wall-clock-sec) and tool-call budgets still bind independently."
+    description: "Effective model-turn allowance for the single v4 native review loop: the maximum number of turns the loop can start. Investigation, the terminal verdict, the one format repair, and turns on the recovery provider all count against the same limit. Empty (the default) resolves to 12; explicit values clamp to 1..32 so sustained reviews of ~30 model turns are reachable, and a malformed value falls back to the default. Availability recovery continues the same loop with the remaining turns. HTTP retries within a turn do not count as separate turns. The wall-clock (tool-loop-wall-clock-sec) and tool-call budgets still bind independently."
     required: false
     default: ""
   tool-corpus-max-bytes:
