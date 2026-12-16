@@ -86,7 +86,7 @@ jobs:
           # (c) The effective command is exactly REREVIEW_DEFAULT_COMMAND
           #     because this workflow sets no rereview-command input and
           #     rereview-command is not repo-configurable — both assumptions
-          #     are pinned by tests/test_dogfood_workflow.py.
+          #     are pinned by tests-v3/workflow-structure.test.ts.
           may_trigger="$(node -e 'const body = process.env.COMMENT_BODY ?? ""; const command = process.env.REREVIEW_DEFAULT_COMMAND; const trimmed = body.replace(/^\s+/, ""); process.stdout.write(command !== "" && trimmed.startsWith(command) && trimmed.slice(command.length).trimEnd() === "" ? "true" : "false")')"
           if [ "$may_trigger" != "true" ]; then
             echo "may_trigger=false" >> "$GITHUB_OUTPUT"

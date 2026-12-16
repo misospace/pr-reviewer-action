@@ -15,7 +15,7 @@ name: Self-hosted qualification (engine parity)
 #
 # The job lives in its own workflow because the unprivileged pull_request
 # CI must stay secret-free
-# (tests/test_fork_review_workflow.py::test_normal_ci_does_not_gain_privileges).
+# (tests-v3/fork-review-workflow.test.ts::test_normal_ci_does_not_gain_privileges).
 #
 # GitHub dispatches only a workflow file that exists on the default
 # branch, so this workflow becomes dispatchable once it lands there.

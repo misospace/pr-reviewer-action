@@ -206,13 +206,9 @@ mise run test    # the shipped v3 runtime, end-to-end against mock platform and 
 
 `npm ci && npm run typecheck && npm test` stays authoritative for CI and for anyone without mise (as does `npm run build` for the release bundle — `dist/` is not committed).
 
-The Python suites are auxiliary tooling, not the shipped action, and their interpreter is not part of the bootstrap contract. Run them on the same 3.14 interpreter CI pins — `setup-python` installs `requirements.txt` into the user-scoped mise directory on demand, and `test-python` runs the suites:
+The project uses one language and one test runner: TypeScript with `node --test`. `npm test` covers the shipped runtime, repository structural gates, and the deterministic semantic-evaluation corpus.
 
-```bash
-mise run setup-python && mise run test-python
-```
-
-Contributor and agent docs (code map, architecture, eval runbooks) start at [`AGENTS.md`](AGENTS.md); evaluation is in [`docs/evals.md`](docs/evals.md).
+Contributor and agent docs (code map, architecture, review pipeline) start at [`AGENTS.md`](AGENTS.md).
 
 ## 🔐 Security
 

@@ -2,7 +2,7 @@
 
 This is a GitHub Action that analyzes pull requests using OpenAI-compatible or Anthropic-compatible models (cloud or self-hosted) and publishes the review as a sticky PR comment or a native GitHub review.
 
-This file is the durable standards context injected into every agent and reviewer run. Keep it a concise guide of **normative rules and pointers** — implementation detail, runbooks, migration history, and report schemas belong in `docs/` (see [Documentation index](#documentation-index)). A regression guard (`tests/test_agents_md_budget.py`) rejects encyclopedia-style growth and the return of moved runbook sections; put new detail in the owning doc, not here.
+This file is the durable standards context injected into every agent and reviewer run. Keep it a concise guide of **normative rules and pointers** — implementation detail, runbooks, migration history, and report schemas belong in `docs/` (see [Documentation index](#documentation-index)). A regression guard (`tests-v3/agents-md-budget.test.ts`) rejects encyclopedia-style growth and the return of moved runbook sections; put new detail in the owning doc, not here.
 
 ## Product invariants (normative)
 
@@ -42,10 +42,9 @@ Do not freeze temporary v2 implementation details into permanent product rules. 
 | `docs/inputs.md` | Inputs/outputs reference, generated from `contracts/action-v3.yml` + `scripts/docs/input-groups.json` by `node scripts/generate-inputs-doc.mjs` (a test fails when stale; add new inputs to a group) |
 | `src/` | The TypeScript runtime — the shipped production path (`node dist/index.js`, entry `src/run/action.ts`): `platform/`, `precheck/`, `prompt/`, `context/`, `classification/`, `requirements/`, `corpus/`, `model/`, `transport/`, `runtime/`, `gates/`, `evidence/`, `tools/` (terminal review loop), `disposition/` (review boundary and review evidence) |
 | `src/platform/tangled*.ts`, `src/run/platform-action.ts` | Experimental Tangled boundary (#583–#591): Bobbin pull resolution, AT-Proto review records, and the host-neutral runner `node dist/index.js tangled`. Not `action.yml`. Every pull read and write goes through the platform seam, a missing capability fails closed, and no run falls back to GitHub or Forgejo. Setup and support matrix: `docs/tangled.md` |
-| `scripts/` | Repository tooling (eval, harvest, fork gate, judge, release, v3 build assets); not part of the action |
-| `pr_reviewer/` | Python modules for the semantic-eval and judge tooling; not part of the action |
-| `tests/`, `tests-v3/` | node:test for the shipped v3 runtime; pytest + shell for retained Python auxiliary tooling (eval, harvest, judge, fork gate) and repo/workflow structural gates; shared JSON fixtures under `tests/fixtures/` |
-| `evals/` | graded eval corpora driven by `scripts/eval_harness.py` through the v3 runtime (runbook: `docs/evals.md`) |
+| `scripts/` | Repository tooling (build/generation, validation, release helpers); not part of the action |
+| `tests/`, `tests-v3/` | node:test for the shipped runtime and repository/workflow structural gates; shell suites under `tests/`; shared JSON fixtures under `tests/fixtures/` |
+| `evals/` | deterministic semantic corpus (`evals/corpus-historical-dogfood.json`, scored by `tests-v3/semantic-eval.test.ts`) and organic-regression fixtures (`evals/organic-regressions.json`) |
 | `.github/workflows/ai-pr-review-fork.yaml` | privilege-separated fork-PR reviewer (`docs/fork-review.md`) |
 
 Full per-module detail, the pipeline architecture, corpus section order, and descriptive behavioral contracts: [`docs/architecture/code-map.md`](docs/architecture/code-map.md).
@@ -56,7 +55,6 @@ Full per-module detail, the pipeline architecture, corpus section order, and des
 scripts/bootstrap.sh                         # setup: pinned mise + locked toolchain + npm ci (idempotent)
 mise run check                               # v3 TypeScript typecheck
 mise run test                                # v3 TypeScript authoritative suite (build + node --test)
-mise run setup-python && mise run test-python  # Python tests: eval tooling, retained gates (CI's 3.14 via mise)
 
 npm ci && npm run typecheck && npm test      # mise-free equivalent (this is what CI runs)
 npm run build                                # dist/ is not committed
