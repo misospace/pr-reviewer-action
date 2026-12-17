@@ -13,6 +13,7 @@ import { USER_AGENT } from "../src/platform/user-agent.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { REDACTED_SOURCE } from "../src/context/redact.js";
+import { pyDumpsSorted } from "../src/model/conversation.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 
 function fixture(fn: (root: string, outside: string) => Promise<void> | void): Promise<void> {
@@ -167,6 +168,95 @@ test("gh endpoint guard applies repo and denied-path policy on repo and root rou
   assert.match(validateEndpoint("file:///etc/passwd", []).error!, /Dot-segment not allowed/);
   const bad = await ghApi("repos/o/r/actions/secrets", ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async () => { throw Error("must not call"); } } })); assert.match(bad.error, /Path segment denied/);
 });
+
+test("both forge tools compare full mappings against the pinned file even for a single-line read", async () => fixture(async (root) => {
+  const file = "routes.yaml";
+  const ref = "routes:\n  old: 1\n  keep: 2\n";
+  fs.writeFileSync(path.join(root, file), "routes:\n  keep: 3\n  new: 4\n");
+  const entry = { path: file, name: file, type: "file", sha: "b".repeat(40) };
+  const { ctx: context, argvs } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  context.deps.ghApi = async endpoint => endpoint === "/repos/o/r/contents?ref=v1"
+    ? { data: [entry] } : { data: { ...entry, encoding: "base64", content: Buffer.from(ref).toString("base64") } };
+  const page = { offset: 1, limit: 1 };
+  const endpoint = `repos/o/r/contents/${file}?ref=v1`;
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint, ...page }, context),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1", ...page }, context),
+  ]) {
+    assert.equal(read.result.content, "routes:\n");
+    assert.equal(read.provenance.representation, "untrusted_text");
+    assert.deepEqual(read.result.comparison, [{ group: "routes", refCount: 2, headCount: 2,
+      removed: { count: 1, examples: [{ key: "old", line: 2 }] }, added: { count: 1, examples: [{ key: "new", line: 3 }] } }]);
+  }
+  assert.deepEqual(argvs, Array(2).fill(["git", "show", `${context.sourceRevision}:${file}`]));
+  for (const url of [endpoint.replace("o/r", "other/r"), endpoint.split("?")[0], endpoint.replace(file, "different.yaml")]) {
+    const read = await executeToolRequest("gh_api", { endpoint: url }, context);
+    assert.equal(read.result.comparison, undefined);
+  }
+  assert.equal(argvs.length, 2);
+  const partial = await executeToolRequest("gh_api", { endpoint }, { ...context, deps: { ...context.deps,
+    runProcess: async options => ({ ...await context.deps.runProcess!(options), stdoutTruncated: true }),
+  } });
+  assert.equal(partial.result.content, ref);
+  assert.equal(partial.result.comparison, undefined);
+}));
+
+test("comparison enrichment stays on page 1 of the same repo/ref read and never overflows the cap", async () => fixture(async (root) => {
+  const file = "routes.yaml";
+  const note = `note: "${"A".repeat(400)}"\n`;
+  const ref = `routes:\n  old: 1\n${note}`;
+  fs.writeFileSync(path.join(root, file), `routes:\n  keep: 2\n  new: 3\n${note}`);
+  const entry = { path: file, name: file, type: "file", sha: "b".repeat(40) };
+  const { ctx: context, argvs } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  const fileData = (size = Buffer.byteLength(ref)) => ({ ...entry, encoding: "base64", content: Buffer.from(ref).toString("base64"), size });
+  context.deps.ghApi = async endpoint => /^\/repos\/(?:o|other)\/r\/contents(?:\?ref=v1)?$/.test(endpoint) ? { data: [entry] } : { data: fileData() };
+  const page1 = { offset: 1, limit: 1 };
+  const endpoint = `repos/o/r/contents/${file}?ref=v1`;
+  const later = await executeToolRequest("gh_api", { endpoint, ...page1, offset: 2 }, context);
+  assert.equal(later.result.comparison, undefined);
+  assert.equal(argvs.length, 0);
+  const paged = await executeToolRequest("gh_api", { endpoint, ...page1 }, context);
+  assert.ok(paged.result.comparison);
+  assert.equal(argvs.length, 1);
+  const clipped = { ...context, deps: { ...context.deps, ghApi: async (url: string) => ({
+    data: url.endsWith("/contents?ref=v1") ? [entry] : { ...fileData(), truncated: true },
+  }) } };
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint }, clipped),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1" }, clipped),
+  ]) {
+    assert.equal(read.result.truncated, true);
+    assert.equal(read.result.comparison, undefined);
+  }
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint: `${endpoint}&per_page=1`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: `${endpoint}?ref=v2`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: endpoint.replace("o/r", "other/r"), ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: `repos/o/r/contents/${file}`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint }, { ...context, deps: { ...context.deps, ghApi: async () => ({ data: fileData(Buffer.byteLength(ref) + 1) }) } }),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file }, context),
+    await executeToolRequest("repo_contents", { repo: "other/r", path: file, ref: "v1" }, context),
+  ]) {
+    assert.equal(read.result.comparison, undefined);
+  }
+  assert.equal(argvs.length, 1);
+  // Enrichment must not push an otherwise-fitting result over the cap.
+  const envelope = (read: any) =>
+    Buffer.byteLength(pyDumpsSorted({ tool: read.tool, status: read.status, result: read.result, provenance: read.provenance }), "utf8");
+  const roomy = await executeToolRequest("gh_api", { endpoint }, { ...context, maxResponseBytes: 6000 });
+  assert.ok(roomy.result.comparison);
+  const used = envelope(roomy);
+  assert.ok(used <= 6000);
+  const tight = await executeToolRequest("gh_api", { endpoint }, { ...context, maxResponseBytes: used - 1 });
+  assert.equal(tight.result.comparison, undefined);
+  assert.equal(tight.result.content, ref);
+  assert.equal(tight.result.truncated, false);
+  assert.equal(tight.provenance.representation, "committed_source");
+}));
 
 test("gh_api decodes Contents API file objects instead of slicing base64 (#913)", async () => {
   const call = (payload: unknown, window = {}) =>
