@@ -719,6 +719,15 @@ test("#1988: the deployment doc aligns the worker namespace before labeling and 
   const alignmentAt = deployment.indexOf("paramRef.namespace");
   const labelingAt = deployment.indexOf("admission=enforce");
   assert.ok(alignmentAt !== -1 && labelingAt !== -1 && alignmentAt < labelingAt);
+  assert.match(deployment, /Apply the edited parameter ConfigMap[^\n]*\.\n\d+\. Apply the edited `worker-job-policy\.yaml`/);
+});
+
+test("accepts a worker Job in a non-default namespace with matching admission parameters", () => {
+  const namespace = "tenant-review";
+  const { manifest } = buildReviewJobManifest(makeSpec({ namespace }), makeRequest(), { nowMs: 1_000 });
+  const job = toKubernetesJobObject(manifest);
+  assert.equal(manifest.namespace, namespace);
+  assert.deepEqual(evaluateWorkerJobAdmission(job, reviewContext()), []);
 });
 
 test("the normal builder manifest is unchanged by the guardrail layer (no behavior change)", () => {

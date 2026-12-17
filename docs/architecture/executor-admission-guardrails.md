@@ -124,8 +124,9 @@ example manifests happen to name.
    (comma-separated `request.userInfo.username` values, for example
    `system:serviceaccount/pr-reviewer:pr-reviewer-controller`). If you
    leave it empty, the guardrails rely on the two object-level hooks only.
-5. Apply `deploy/admission/worker-job-policy.yaml` and
-   `deploy/admission/worker-secret-policy.yaml`.
+5. Apply the edited parameter ConfigMap in the worker namespace.
+6. Apply the edited `worker-job-policy.yaml` and `worker-secret-policy.yaml`
+   manifests. Both bindings must point to the ConfigMap from step 5.
 
 Everything fails closed. The policies use `failurePolicy: Fail`, and the
 bindings use `parameterNotFoundAction: Deny`, so a half-applied
