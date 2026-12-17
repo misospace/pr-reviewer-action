@@ -452,12 +452,6 @@ export const WEB_SEARCH_SCHEMA: ToolSchema = {
  * truncated response doesn't grow on every loop round. */
 export const TOOL_RESULT_MAX_BYTES = 8000;
 
-/** Approximate bytes-per-token used by the budget helpers. Deliberately
- * conservative (under-fills) — local models reject over-long prompts harder
- * than they reject slightly under-filled ones. The loop driver owns the
- * authoritative stop conditions. */
-export const APPROX_BYTES_PER_TOKEN = 4;
-
 // ---------------------------------------------------------------------------
 // Python JSON serialization replicas (byte-parity seams)
 // ---------------------------------------------------------------------------
@@ -608,7 +602,6 @@ interface ToolResultEvent {
   is_error: boolean;
   provenance: string;
   evidence?: EvidenceProvenance;
-  tool?: string;
 }
 
 /** Wrap model-visible tool output in an untrusted-data boundary. */
@@ -815,7 +808,7 @@ export class Conversation {
   addToolResult(
     callId: unknown,
     result: unknown,
-    options: { tool?: string; isError?: boolean; maxBytes?: number; provenance?: EvidenceProvenance | undefined } = {},
+    options: { isError?: boolean; maxBytes?: number; provenance?: EvidenceProvenance | undefined } = {},
   ): void {
     const isError = options.isError ?? false;
     const maxBytes = options.maxBytes ?? TOOL_RESULT_MAX_BYTES;
@@ -830,7 +823,6 @@ export class Conversation {
       provenance: "tool_result",
     };
     if (options.provenance) event.evidence = options.provenance;
-    if (options.tool) event.tool = options.tool;
     this.events.push(event);
   }
 
@@ -883,51 +875,6 @@ export class Conversation {
     }
     for (const id of answered) called.delete(id);
     return called;
-  }
-
-  /** Rough token estimate of the full conversation (system + events). Counts
-   * UTF-8 byte length of the rendered text + a small per-message overhead,
-   * then divides by APPROX_BYTES_PER_TOKEN (ceiling). Intentionally coarse —
-   * the loop driver's stop conditions are the source of truth. */
-  approxTokens(): number {
-    let totalBytes = Buffer.byteLength(this.system, "utf8");
-    for (const e of this.events) {
-      // 16 bytes/msg overhead approximates role/formatting tokens.
-      totalBytes += 16;
-      if (e.kind === "user" || e.kind === "assistant_text" || e.kind === "system_note" || e.kind === "turn_note") {
-        totalBytes += Buffer.byteLength(e.content, "utf8");
-      } else if (e.kind === "assistant_tool_calls") {
-        for (const c of e.calls) {
-          totalBytes += Buffer.byteLength(c.name, "utf8");
-          totalBytes += Buffer.byteLength(c.arguments, "utf8");
-        }
-      } else if (e.kind === "tool_result") {
-        totalBytes += Buffer.byteLength(e.content, "utf8");
-      }
-    }
-    for (const { blocks } of this.#anthropicReplay.values()) {
-      for (const block of blocks) {
-        if (block.type === "thinking" || block.type === "redacted_thinking") {
-          totalBytes += Buffer.byteLength(JSON.stringify(block), "utf8");
-        }
-      }
-    }
-    return Math.ceil(totalBytes / APPROX_BYTES_PER_TOKEN);
-  }
-
-  compactToolResults(watermark: number): void {
-    if (this.approxTokens() <= watermark) return;
-    const older = this.events.filter((event): event is ToolResultEvent => event.kind === "tool_result").slice(0, -2);
-    const notice = "\n[Older tool result shortened; re-read if needed.]";
-    for (const cap of [2000, 256]) {
-      for (const event of older) {
-        if (Buffer.byteLength(event.content, "utf8") <= cap) continue;
-        event.content = event.tool === "read_skill"
-          ? "[Repository skill removed from history. Re-read the complete skill if needed.]"
-          : truncateText(event.content, cap - notice.length).text + notice;
-      }
-      if (this.approxTokens() <= watermark) break;
-    }
   }
 
   // ---- wire emission -----------------------------------------------------

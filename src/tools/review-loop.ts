@@ -504,8 +504,8 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
    * post-truncation length read back from the event. The untrusted-data
    * envelope and fence-defanging apply at wire-render time, never here. */
-  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number, tool?: string): void => {
-    conversation.addToolResult(callId, body, { isError, maxBytes, ...(tool !== undefined ? { tool } : {}) });
+  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number): void => {
+    conversation.addToolResult(callId, body, { isError, maxBytes });
     const last = conversation.events[conversation.events.length - 1];
     if (last !== undefined && last.kind === "tool_result") {
       counters.toolResultBytes += Buffer.byteLength(last.content, "utf8");
@@ -574,8 +574,8 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
     } catch (error) {
       if (input.signal?.aborted) return makeUnavailable("cancelled");
       if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
       if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
+      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
@@ -710,7 +710,6 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
           outcome.ok ? outcome.output : redactText(`tool execution failed: ${outcome.error}`).slice(0, 200),
           !outcome.ok,
           call.function.name === "read_skill" && outcome.ok ? SKILL_RESULT_MAX_BYTES : resultMaxBytes(),
-          call.function.name,
         );
       }
       const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";

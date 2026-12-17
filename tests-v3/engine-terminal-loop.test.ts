@@ -1293,7 +1293,7 @@ test("the review engine: a hostile prior-thread body carrying the fence token it
 
 // ---------------------------------------------------------------------------
 // Sustained integration: the production entry under a long real conversation.
-// Provider usage is telemetry. Context compaction uses the local watermark.
+// Provider usage is telemetry, not a limit on accumulated spend.
 // ---------------------------------------------------------------------------
 
 test("the review engine: a provider context refusal does not trigger availability recovery", async () => {
@@ -1353,14 +1353,11 @@ function readLoopOutcome(f: GitFixture): LoopOutcomeJson {
   return readRunJson(f, "review-loop-outcome.json") as unknown as LoopOutcomeJson;
 }
 
-test("the review engine: a sustained 30-turn review with 40 tool calls and cumulative usage past the conversation watermark settles an accepted verdict", async () => {
+test("the review engine: a sustained 30-turn review with 40 tool calls and high cumulative usage settles an accepted verdict", async () => {
   // 29 investigation turns (18 single-call + 11 double-call = 40 benign
   // read_file dispatches), then the verdict turn. Reported prompt size grows
-  // 500 -> 8900 per request: every request fits the 24k watermark
-  // individually while cumulative spend passes ~145k prompt tokens. The
-  // watermark must NOT bind on the sum (the sustained-integration regression:
-  // cumulative usage consumed the conversation allowance and cut the run at
-  // budget_exhausted with no verdict).
+  // Prompt usage grows from 500 to 8900 tokens per request. The cumulative
+  // total passes 145k without cutting the review short.
   const server = await responderServer((_model, callIndex) => {
     if (callIndex < 29) {
       const slots = callIndex < 18 ? 1 : 2;
@@ -1390,7 +1387,7 @@ test("the review engine: a sustained 30-turn review with 40 tool calls and cumul
     assert.equal(outcome.tool_calls_refused, 0);
     assert.equal(outcome.budget.max_turns, 34);
     assert.equal(outcome.budget.max_tool_calls, 40);
-    // Cumulative usage is recorded as telemetry, well past the watermark.
+    // Cumulative usage is recorded as telemetry.
     assert.ok(outcome.usage.totalTokens > 24000, `cumulative ${outcome.usage.totalTokens} tokens recorded as telemetry`);
     // The verdict request carries the real accumulated conversation: file
     // bytes read on early turns still ride the final request.
@@ -1435,20 +1432,36 @@ test("the review engine: a near-window rendered request reaches the loopback ser
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("the review engine: default watermark compacts old results without stopping investigation", async () => {
-  const f = gitFixture({ "big.txt": "measure the transcript growth.\n".repeat(900) });
-  const server = await responderServer((_model, i) => ({
-    body: i < 15 ? openAiBody("", [{ id: `call_grown_${i}`, name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) }], { promptTokens: 1, completionTokens: 1 }) : terminalVerdictBody(CLEAN_APPROVE),
-  }));
-  try {
-    const result = await runEngine(f, server.url);
-    if ("thrown" in result) assert.fail(result.thrown.message);
-    assert.equal(result.outputs.verdict, "approve");
-    assert.equal(server.requests.length, 16);
-    assert.match(server.requests[15]?.body ?? "", /Older tool result shortened/);
-    assert.equal(readLoopOutcome(f).tool_calls_executed, 15);
-  } finally { await server.close(); f.cleanup(); }
-});
+for (const capacityRefused of [false, true]) {
+  test(`the review engine retains all captured evidence as history grows (capacity refused: ${capacityRefused})`, async () => {
+    const f = gitFixture({ "big.txt": "measure the transcript growth.\n".repeat(900) });
+    const server = await responderServer((_model, i) => {
+      if (i < 15) return { body: openAiBody("", [{ id: `call_grown_${i}`, name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) }]) };
+      return capacityRefused
+        ? { status: 400, body: JSON.stringify({ error: { code: "context_length_exceeded" } }) }
+        : { body: terminalVerdictBody(CLEAN_APPROVE) };
+    });
+    try {
+      const result = await runEngine(f, server.url, { extraInputs: { "ai-fallback-model": "fb" } });
+      if ("thrown" in result) assert.fail(result.thrown.message);
+      assert.equal(result.outputs.verdict, capacityRefused ? "unavailable" : "approve");
+      assert.equal(server.requests.length, 16);
+      const finalBody = server.requests[15]!.body;
+      assert.ok(Buffer.byteLength(finalBody) > 96000, "history grew beyond the retired 24k-token threshold");
+      const messages = (index: number) => (JSON.parse(server.requests[index]!.body).messages as Record<string, unknown>[]);
+      const finalTools = messages(15).filter((message) => message.role === "tool");
+      assert.equal(finalTools.length, 15);
+      for (const [index, tool] of finalTools.entries()) {
+        const firstSent = messages(index + 1).find((message) => message.tool_call_id === `call_grown_${index}`);
+        assert.ok(firstSent);
+        assert.deepEqual(tool, firstSent);
+      }
+      const outcome = readLoopOutcome(f);
+      assert.equal(outcome.tool_calls_executed, 15);
+      assert.equal(outcome.stop_reason, capacityRefused ? "context_limit_exceeded" : "verdict");
+    } finally { await server.close(); f.cleanup(); }
+  });
+}
 
 test("the review engine: tool-cap exhaustion refuses the overflow, the closing note rides the transcript, and the next verdict is accepted", async () => {
   // The second turn asks for more calls than remain. Close on the next turn.

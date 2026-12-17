@@ -28,7 +28,8 @@ migration only.
 ## Other removed inputs
 
 Remove `claim-falsification`, `derived-obligations`, `risk-obligations`,
-`requirement-trace`, and `non-blocking-finding-categories` from workflow inputs.
+`requirement-trace`, `non-blocking-finding-categories`, and
+`tool-max-conversation-tokens` from workflow inputs.
 
 ## Removed outputs
 
@@ -46,8 +47,8 @@ verdict alone.
   post-primary escalation lane.
 - **Resource limits.** The single reviewer retains v3 investigation budget
   scaling, completion limits, and the wall-clock reserve for closing. The
-  conversation watermark compacts older tool results. It does not cap spend
-  or reject requests. See [runtime limits](v4-integration-limits.md).
+  conversation keeps collected evidence unchanged. A provider context refusal
+  ends the review without a verdict. See [runtime limits](v4-integration-limits.md).
 - **MCP tool servers are gone.** `tool-mcp-*` inputs no longer exist; the
   loop's tool catalog is fixed and read-only.
 - **GitLab native verdicts are refused.** An instance declaring
