@@ -27,7 +27,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { gitEnv } from "../acquisition/git-env.js";
-import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactText } from "../context/redact.js";
+import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactSourceTextDetailed, redactText } from "../context/redact.js";
 import { committedSourceProvenance, sanitizedSourceProvenance, untrustedTextProvenance, type EvidenceProvenance } from "../context/evidence-provenance.js";
 import { isRepositorySkillPath, readRepositorySkill, SKILL_LIMITS, SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { USER_AGENT } from "../platform/user-agent.js";
@@ -631,10 +631,8 @@ export async function repoContents(
  * string ~33% larger than the file, so any byte-slice of the compact JSON is
  * unreadable to the model. Decoding mirrors `repoContents` (NUL and
  * invalid-UTF-8 round-trip checks) over the FULL file; the text path returns
- * the complete decoded text and the caller must run
- * `maskAndTruncateSource(fullText, cap, path)` — masking before any
- * truncation (#926), so a credential straddling the cap boundary is masked
- * whole instead of cut in half. Returns null for anything that is not a
+ * the complete decoded text for masking before window selection.
+ * Returns null for anything that is not a
  * base64 file object — directory listings and every other endpoint keep the
  * raw compact-JSON response. */
 function decodeGhApiContentsFile(data: unknown): Obj | null {
@@ -723,25 +721,25 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
       return { error: String(e) };
     }
   }
-  if (offset == null && limit == null) {
-    // A default whole-file read that the 12k-codepoint slice actually
-    // discards bytes from is a clipped observation, not a complete one:
-    // the receipt layer records only the path (no window identity), so an
-    // unflagged slice would credit whole-file acquisition the reviewer
-    // never saw (#1657 round 11). Transport loss on the git-committed read
-    // is the same kind of discarding and already flags (#1657 round 10).
-    const retained = pyCodepointSlice(content, 12000);
-    return { content: retained, committed: bound, truncated: captureTruncated || retained !== content };
-  }
-  const lines = splitKeepEnds(content);
+  const window = fileWindow(content, relative, offset, limit, ctx.maxResponseBytes ?? 12000, true);
+  return { ...window, committed: bound, truncated: captureTruncated || window.truncated };
+}
+
+function fileWindow(content: string, file: string, offset: number | null | undefined, limit: number | null | undefined, cap: number, local = false) {
+  // Mask before selecting lines or bytes so a window cannot expose part of a secret.
+  const full = redactSourceTextDetailed(content, file);
+  const lines = offset == null && limit == null ? null : splitKeepEnds(full.text);
   const start = Math.max((offset || 1) - 1, 0);
-  const end = limit != null ? start + limit : lines.length;
-  const window = lines.slice(start, end).join("");
+  const selected = lines ? lines.slice(start, limit == null ? undefined : start + Math.max(0, limit)).join("") : full.text;
+  const retained = local ? pyCodepointSlice(selected, 12000) : selected;
+  const bytes = Buffer.from(retained);
+  const clipped = bytes.length > cap;
+  const text = clipped ? bytes.subarray(0, utf8SequenceStart(bytes, cap)).toString("utf8") : retained;
   return {
-    content: pyCodepointSlice(window, 12000),
-    range: { offset: start + 1, lines: end - start, total_lines: lines.length },
-    committed: bound,
-    truncated: captureTruncated,
+    content: clipped ? `${text}\n[truncated]` : text,
+    redactionCount: full.redactionCount,
+    truncated: clipped || selected !== retained,
+    ...(lines ? { range: { offset: start + 1, lines: splitKeepEnds(text).length, total_lines: lines.length } } : {}),
   };
 }
 
@@ -1038,11 +1036,9 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
   // Parse all raw -z records before applying max_results: a path may contain
   // a newline, so line-splitting first could break a record before redaction.
   const records = parseGrepZRecords(toText(r.stdout));
-  const matches = records.map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
-  const out: Obj = { matches: matches.slice(0, cap) };
-  // The record cap is bounded-read semantics (not flagged); transport
-  // capture loss of the git output itself is (#1657 round 10).
-  out.truncated = r.stdoutTruncated === true;
+  const matches = records.slice(0, cap).map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
+  const out: Obj = { matches, truncated: r.stdoutTruncated === true || records.length > cap };
+  if (!r.stdoutTruncated && records.length > cap) out.total = records.length;
   if (note) out.note = note;
   return out;
 }
@@ -1378,18 +1374,8 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         if (!p) throw new Error("Missing 'path' argument");
         const res = await readFile(p, ctx, optInt(args.offset), optInt(args.limit));
         if (res.error) throw new Error(res.error);
-        // Mask over the FULL pre-truncation text (#926), then truncate the
-        // masked text; provenance counts the redactions the masker made.
-        const full = maskAndTruncateSourceDetailed(res.content, Number.MAX_SAFE_INTEGER, p);
-        // The cap pass reports its own clipping into the payload so completeness
-        // is readable at the layer the cap was applied (#1657 round 10); the
-        // second detailed pass re-masks already-masked text (no-op) then applies
-        // the byte cap, keeping the #926 mask-then-truncate order. Provenance
-        // still counts only the full-pass redactions.
-        const capped = maskAndTruncateSourceDetailed(full.text, cap, p);
-        const payload: Obj = { content: capped.text, truncated: capped.truncated || res.truncated === true };
-        if (res.range) payload.range = res.range;
-        result = payload;
+        result = { content: res.content, truncated: res.truncated };
+        if (res.range) result.range = res.range;
         // #1015: `readFile` reads from the committed tree at `sourceRevision`
         // when possible, so a literal claim against this provenance can be
         // byte-verified against the same revision. When the read fell back to
@@ -1398,7 +1384,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         // so `authorizesLiteralClaim` cannot succeed for a claim whose
         // authoritative bytes are not in evidence.
         provenance = res.committed
-          ? provenanceFor(full.redactionCount, p, ctx.sourceRevision ?? null)
+          ? provenanceFor(res.redactionCount, p, ctx.sourceRevision ?? null)
           : provenanceForWorkingTreeFallback(p);
         break;
       }
@@ -1468,7 +1454,8 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const res = await gitGrep(pattern, ctx, args.path, maxResults);
         if (res.error) throw new Error(res.error);
         const det = maskAndTruncateSourceDetailed(res.matches.join("\n"), cap);
-        result = { matches: det.text.split(/\r?\n/), truncated: det.truncated || res.truncated === true };
+        result = { matches: res.matches.length ? det.text.split(/\r?\n/) : [], truncated: det.truncated || res.truncated === true };
+        if (res.total !== undefined) result.total = res.total;
         if (res.note) result.note = res.note;
         // #1015: grep bound to the committed tree at `sourceRevision` returns
         // matches that exist at that revision; without a SHA, the matches came
@@ -1489,13 +1476,12 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const res = await repoContents(repo, contentsPath, args.ref, ctx, maxEntries);
         if (res.error) throw new Error(res.error);
         if (res.type === "file" && "content" in res) {
-          // Masking sees the full decoded text; this owns mask-then-truncate (#927).
-          const det = maskAndTruncateSourceDetailed(res.content, Math.min(cap, REPO_CONTENTS_MAX_BYTES), contentsPath);
-          result = { ...res, content: det.text, truncated: (res.truncated ?? false) || det.truncated };
+          const { redactionCount, ...window } = fileWindow(res.content, contentsPath, optInt(args.offset), optInt(args.limit), Math.min(cap, REPO_CONTENTS_MAX_BYTES));
+          result = { ...res, ...window };
           // Only an explicit SHA-shaped ref is an exact revision; a branch
           // name or default-branch read fails closed to null.
           const revision = typeof args.ref === "string" && REVISION_SHA_RE.test(args.ref) ? args.ref : null;
-          provenance = provenanceFor(det.redactionCount, contentsPath, revision);
+          provenance = provenanceFor(redactionCount, contentsPath, revision);
         } else if (res.type === "directory" && cap > 0) {
           const entries: Obj[] = res.entries;
           const kept: Obj[] = [];
@@ -1521,15 +1507,10 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const contentsFile = decodeGhApiContentsFile(res.data);
         if (contentsFile) {
           if (typeof contentsFile.content === "string") {
-            // Repository source content: the source-safe masking policy
-            // (#876), same treatment as a repo_contents file read. Masking
-            // runs over the FULL decoded text and maskAndTruncateSource owns
-            // the mask-then-truncate order (#926): a credential straddling
-            // the cap boundary is masked whole, never cut in half.
-            const det = maskAndTruncateSourceDetailed(contentsFile.content, cap, contentsFile.path);
-            result = { ...contentsFile, content: det.text, truncated: det.truncated };
+            const { redactionCount, ...window } = fileWindow(contentsFile.content, contentsFile.path, optInt(args.offset), optInt(args.limit), cap);
+            result = { ...contentsFile, ...window };
             const revision = typeof contentsFile.sha === "string" && contentsFile.sha ? contentsFile.sha : null;
-            provenance = provenanceFor(det.redactionCount, contentsFile.path, revision);
+            provenance = provenanceFor(redactionCount, contentsFile.path, revision);
           } else {
             result = contentsFile;
           }
