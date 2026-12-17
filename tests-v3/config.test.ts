@@ -67,8 +67,8 @@ test("current canonical contract validates and maps every input once", () => {
   // dropped the 18 inputs no live consumer reads (tool-mode, the
   // deep-review family, phase budget knobs, and friends), and the
   // evidence-provider retirement dropped the sarif and evidence-provider
-  // config family: 116 remain.
-  assert.equal(contract.inputs.length, 116);
+  // config family. The existing per-turn timeout remains supported.
+  assert.equal(contract.inputs.length, 117);
   assert.equal(Object.hasOwn(config, "ai_base_url"), false);
 });
 

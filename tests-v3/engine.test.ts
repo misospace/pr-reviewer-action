@@ -654,23 +654,25 @@ test("engine admission: an unchanged diff with a stored fingerprint skips with n
 });
 
 test("engine admission: a diff-unchanged skip carries the previous verdict on the result", async () => {
-  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
-  const f = fixture();
+  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(terminalVerdictBody()); });
+  const f = gitFixture();
   try {
-    const first = await runReviewEngine(admissionRequest(server.url, f.runDir), { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter() });
+    const first = await runReviewEngine(admissionRequest(server.url, f.runDir, { headSha: f.headSha }), { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter({ headSha: f.headSha, baseSha: f.baseSha }) });
+    assert.equal(first.outputs.verdict, "approve");
     const fingerprint = first.diffFingerprint;
     const requestsAfterFirst = server.requests.length;
     const runDir2 = join(f.root, "run-2");
     mkdirSync(runDir2);
     const second = await runReviewEngine(
-      admissionRequest(server.url, runDir2),
+      admissionRequest(server.url, runDir2, { headSha: f.headSha }),
       {
         ...engineDeps(f.root, runDir2),
         adapter: admissionAdapter({
+          headSha: f.headSha, baseSha: f.baseSha,
           comments: [{
             body: `<!-- ai-pr-reviewer -->
 <!-- ai-pr-review-fingerprint:${fingerprint} -->
-<!-- ai-pr-reviewer: {"review_result":"clean","head_sha":"${"a".repeat(40)}"} -->
+<!-- ai-pr-reviewer: {"review_result":"clean","head_sha":"${f.headSha}"} -->
 `,
             author: "ci-bot",
           }],
@@ -683,7 +685,7 @@ test("engine admission: a diff-unchanged skip carries the previous verdict on th
     assert.equal(second.admission.verdict, "approve");
     assert.equal(second.admission.verdict_source, "carry_forward");
     assert.equal(second.admission.review_result, "clean");
-    assert.equal(second.admission.head_sha, "a".repeat(40));
+    assert.equal(second.admission.head_sha, f.headSha);
     assert.equal(server.requests.length, requestsAfterFirst, "the carried skip made no model call at all");
   } finally { await server.close(); f.cleanup(); }
 });
@@ -883,19 +885,21 @@ test("the Action env adapter and the engine produce identical admission decision
 // ── #726 review: admission seams pinned ──────────────────────────────────
 
 test("engine admission: onAdmission is not invoked when admission skips", async () => {
-  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
-  const f = fixture();
+  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(terminalVerdictBody()); });
+  const f = gitFixture();
   try {
-    const first = await runReviewEngine(admissionRequest(server.url, f.runDir), { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter() });
+    const first = await runReviewEngine(admissionRequest(server.url, f.runDir, { headSha: f.headSha }), { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter({ headSha: f.headSha, baseSha: f.baseSha }) });
+    assert.equal(first.outputs.verdict, "approve");
     const fingerprint = first.diffFingerprint;
     const runDir2 = join(f.root, "run-2");
     mkdirSync(runDir2);
     let calls = 0;
-        const second = await runReviewEngine(
-          admissionRequest(server.url, runDir2),
+    const second = await runReviewEngine(
+      admissionRequest(server.url, runDir2, { headSha: f.headSha }),
       {
         ...engineDeps(f.root, runDir2),
         adapter: admissionAdapter({
+          headSha: f.headSha, baseSha: f.baseSha,
           comments: [{ body: `<!-- ai-pr-reviewer -->
 <!-- ai-pr-review-fingerprint:${fingerprint} -->
 `, author: "ci-bot" }],

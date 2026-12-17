@@ -27,7 +27,7 @@ import { describedTransportFailure, endpointUrlCredentialOrEmpty, TransportFailu
 import { callKnownSecrets } from "../transport/headers.js";
 import { NormalizedModelResponse, TransportWirePayload } from "../model/types.js";
 import { TierProfile } from "../model/call.js";
-import { ContextLimitRefusedError, ReviewLoopTurnRequest } from "../tools/review-loop.js";
+import { ContextLimitRefusedError, type ReviewLoopTurnRequest } from "../tools/review-loop.js";
 import { StageEnv } from "./env.js";
 import { RunWorkspace } from "./workspace.js";
 
@@ -311,52 +311,43 @@ export function providerUnavailable(cause: unknown): boolean {
   return cause.kind === "connect_timeout" || cause.kind === "request_timeout" || cause.kind === "network";
 }
 
-// Include schemas and JSON framing in the request bound, even without provider usage.
-const MAX_REVIEW_WIRE_BYTES = 1024 * 1024;
+function isContextRefusal(failure: TransportFailure): boolean {
+  if (failure.status !== 400 && failure.kind !== "provider_in_band_error") return false;
+  const body = failure.body?.slice(0, 65536) ?? "";
+  try {
+    const error = JSON.parse(body)?.error;
+    if (error?.code === "context_length_exceeded") return true;
+    const message = typeof error?.message === "string" ? error.message : "";
+    return /maximum context length is \d+ tokens/i.test(message) || /^prompt is too long: \d+ tokens > \d+ maximum/i.test(message);
+  } catch {
+    return false;
+  }
+}
 
 /** Render one model turn and admit its bounded transport attempts. */
 export function reviewModelTurn(
   env: StageEnv,
   profile: TierProfile,
   priority: "authoritative" | "recovery",
-  signal?: AbortSignal,
-  admissionTokens?: number,
+  limits: { maxConversationTokens: number; investigationTokens: number; turnTimeoutSec: number },
 ): (request: ReviewLoopTurnRequest) => Promise<NormalizedModelResponse> {
   const secrets = callKnownSecrets(profile.apiKey, profile.extraHeaders, endpointUrlCredentialOrEmpty(profile.baseUrl));
   return async (request: ReviewLoopTurnRequest): Promise<NormalizedModelResponse> => {
+    const signal = request.signal;
     const wireFormat = profile.apiFormat === "anthropic" ? "anthropic" : "openai";
-    const deadline = request.deadlineAtMs;
-    const remainingSeconds = deadline === undefined
-      ? undefined
-      : () => (deadline - Date.now()) / 1000;
+    const deadline = Math.min(request.deadlineAtMs ?? Infinity, Date.now() + limits.turnTimeoutSec * 1000);
+    const remainingSeconds = () => (deadline - Date.now()) / 1000;
+    request.conversation.compactToolResults(limits.maxConversationTokens);
     const payload = request.conversation.toRequestPayload(profile.apiFormat, profile.model, {
       stream: profile.stream,
-      maxTokens: profile.maxTokens,
+      maxTokens: request.terminalOnly ? profile.maxTokens : limits.investigationTokens,
+      terminalOnly: request.terminalOnly === true,
       temperature: profile.temperature === "" ? null : profile.temperature,
       tokensParam: profile.tokensParam,
       // #998: the lane's resolved effort rides every turn, verbatim.
       reasoningEffort: profile.reasoningEffort,
       anthropicEffortSupported: profile.anthropicEffortSupported,
     });
-    const renderedBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
-    if (renderedBytes > MAX_REVIEW_WIRE_BYTES) {
-      throw new RangeError("Review request exceeds the serialized byte limit");
-    }
-    if (admissionTokens !== undefined) {
-      // Conservative pre-send admission: ~3 chars per token is an upper-bound
-      // heuristic (real tokenizers vary; this is NOT a claim of tokenizer
-      // parity). The rendered payload already carries messages, system, tool
-      // schemas, and request config, so schemas/framing are counted exactly
-      // once here; the completion headroom was reserved from the budget
-      // upstream. Transport retry reshaping (max_tokens clamp / structured-
-      // output strip) only shrinks or preserves the body, so admission covers
-      // the rendered superset. A refusal throws BEFORE any wire attempt: the
-      // loop ends the run explicitly, never via provider retry or fallback.
-      const estimatedTokens = Math.ceil(renderedBytes / 3);
-      if (estimatedTokens > admissionTokens) {
-        throw new ContextLimitRefusedError(estimatedTokens, admissionTokens);
-      }
-    }
     const outcome = await sharedRunInferenceGovernor().admit(
       {
         priority: priority === "recovery" ? GOVERNOR_PRIORITY_RECOVERY : GOVERNOR_PRIORITY_AUTHORITATIVE,
@@ -364,7 +355,7 @@ export function reviewModelTurn(
         ...(signal !== undefined ? { signal } : {}),
       },
       () => {
-        if (remainingSeconds !== undefined && remainingSeconds() <= 0) {
+        if (remainingSeconds() <= 0) {
           throw new TransportFailure("request_timeout", "The review deadline elapsed before the model request started");
         }
         return runChatRequest({
@@ -376,11 +367,11 @@ export function reviewModelTurn(
           },
           apiKey: profile.apiKey,
           anthropicVersion: profile.anthropicVersion,
-          requestTimeoutSec: Math.max(1, Math.trunc(profile.requestTimeoutSec)),
+          requestTimeoutSec: limits.turnTimeoutSec,
           connectTimeoutSec: Number(env.AI_CONNECT_TIMEOUT_SEC ?? "30") || 30,
           ...(profile.extraHeaders !== undefined ? { extraHeaders: profile.extraHeaders } : {}),
           ...(signal !== undefined ? { signal } : {}),
-          ...(remainingSeconds !== undefined ? { attemptBudgetSec: remainingSeconds } : {}),
+          attemptBudgetSec: remainingSeconds,
         });
       },
     ).catch((cause: unknown) => {
@@ -395,6 +386,7 @@ export function reviewModelTurn(
     // VALUES join the secret list (provider error bodies can quote them
     // back). No body ever crosses the seam unredacted.
     if (outcome.status === "failure") {
+      if (isContextRefusal(outcome.failure)) throw new ContextLimitRefusedError();
       const failure = describedTransportFailure(outcome.failure, {
         secrets,
       });

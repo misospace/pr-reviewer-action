@@ -120,70 +120,30 @@ shell.
 
 ### Round cap
 
-A round is one model turn. `tool-max-rounds` resolves to 4 when empty (the
-default) and clamps to 1..6. The old adaptive round-cap scaling (#895) is
-gone: the cap is the configured value, with no budget tracking.
+A round is one investigation turn. The default round setting is 4 before
+scaling with the tool budget, up to 32 investigation turns. An explicit
+setting clamps to 1..6 before doubling. The closing turn and one format
+repair use the same conversation.
 
-### Tool-call budget
+The default tool budget is 40 and scales with changed files and lines up to
+50. `primary-tool-max-requests` takes precedence over `tool-max-requests`.
 
-The loop executes tool calls up to the resolved budget. The primary lane
-defaults to 40. `primary-tool-max-requests` overrides the route budget,
-and `tool-max-requests` overrides when no route-specific value is set.
-PR-size scaling (#810) is not applied in the current review path: the
-budget is the tier default or the explicit override.
-
-### Wall clock and tool timeouts
-
-- `tool-loop-wall-clock-sec` (default 600, clamped 10..900) bounds the
-  whole loop — every model round-trip plus tool execution. The loop checks
-  the deadline before each turn and hands the remaining time to every model
-  turn.
-- `tool-request-timeout-sec` (default 20, clamped 1..300) bounds individual
-  tool execution (file read, grep, API call, fetch).
-
-The old per-turn model timeout (`tool-turn-timeout-sec`) and the verdict
-wall-clock reserve (#1464) are gone. A slow model turn is bounded by the
-remaining wall clock only — no reserve slice is held back for the closing
-verdict.
+The whole loop uses `tool-loop-wall-clock-sec`. The default is 600 seconds,
+and the range is 10..900. The closing turn has a reserved share of that time.
+`tool-turn-timeout-sec` limits a model turn and defaults to 180 seconds.
+`tool-request-timeout-sec` limits individual tool calls and defaults to 20.
 
 ## Context limits
 
-Two limits bound what the loop holds. Without a declared context window
-they are fixed; declare one per lane (`primary-model-context-tokens`,
-`fallback-model-context-tokens`, or `model-context-tokens` for both) and
-they scale with it:
+`tool-max-conversation-tokens` is a compaction watermark, not a request or
+spend limit. The reviewer shortens older tool results and keeps the newest
+two intact. Without a declared window, the watermark is 24,000 tokens.
+With a window, it derives from 75% of the window, with a 250,000-token ceiling
+and reserves for investigation completion, framing, and tool schemas.
 
-| Limit | No window declared | Window declared (normal range, ceiling) | Input override |
-| --- | --- | --- | --- |
-| Conversation cap | 24,000 tokens | ~75% of window, up to 250k tokens | `tool-max-conversation-tokens` |
-| Each tool result | 12 KB | ~2% of window, up to 64 KB | `tool-max-response-bytes` |
-
-The conversation cap is a hard stop, not a compaction watermark. When the
-provider-reported total tokens reach it, the loop ends `unavailable` with
-`budget_exhausted`. The old compaction and evidence-digest paths
-(`tool-loop-summarize`) are gone: the loop never rewrites conversation
-history.
-
-A declared window first reserves `tool-max-tokens-per-turn` (default 400),
-2,000 tokens of framing, and 2,300 tokens of advertised tool schemas, so
-the conversation, each turn's completion, and the `tools` field always fit.
-A window too small for that reserve plus a 4,000-token conversation is
-refused at startup with a clear error. Small windows push both limits below
-the undeclared defaults.
-
-`tool-max-conversation-tokens` overrides the derived cap directly. It must
-be positive and must fit the declared window after the reserves, or the run
-is refused rather than silently capped. The byte inputs are operator
-overrides: used as-is, even beyond the derived envelope, if they fit the
-model's window.
-
-The marker's `context_budget` and `context_peak` show the budget the run
-used and how much of it the conversation actually reached (see
-[Telemetry](telemetry.md)).
-
-`tool-corpus-max-bytes` has no current consumer. The first-turn corpus is
-sized by the review's corpus budgets (the diff and file caps), not by a
-loop input.
+The default corpus and tool result limits are 50,000 and 12,000 bytes when
+no model window is declared. With a declared window, the limits scale with
+it. Explicit byte overrides take precedence.
 
 ## Stop reasons
 
@@ -196,7 +156,7 @@ salvaged into a verdict.
 
 | Reason | Meaning |
 | --- | --- |
-| `budget_exhausted` | The turn cap (`tool-max-rounds`) or the conversation cap was reached. |
+| `budget_exhausted` | The turn allowance ended before a usable verdict. |
 | `invalid_format` | The terminal reply was unparseable or invalid and format recovery was spent or unavailable. Carries an `invalidKind` naming the shape failure. |
 | `deadline_exceeded` | `tool-loop-wall-clock-sec` elapsed. |
 | `cancelled` | The run was cancelled. The engine raises a cancellation error. |
@@ -255,17 +215,8 @@ config lane cuts it:
   computed unread-file gaps. The engine records coverage as null; there is
   no fold.
 - MCP server support (above).
-- Adaptive round-cap scaling (#895) and PR-size budget scaling (#810).
-- The verdict wall-clock reserve (#1464) and the streamed→non-streamed turn
-  retry.
-- Context compaction and evidence-digest summarization
-  (`tool-loop-summarize*`).
-- The per-turn model timeout (`tool-turn-timeout-sec`), the corpus byte
-  limit (`tool-corpus-max-bytes`), tool-failure enforcement
-  (`tool-failure-enforcement`, `tool-min-successful-requests`), and the
-  fork tool opt-in (`tool-enable-for-forks`). These inputs have no
-  production consumer. An unavailable review settles through the
-  on-model-failure policy instead.
+- Model-generated evidence summaries (`tool-loop-summarize*`).
+- Tool-failure enforcement and fork tool opt-in. The fork trust boundary remains unchanged.
 - The corpus-only degradation path. Corpus-first review is now intrinsic:
   the single user message carries the diff, and a model that never calls a
   tool simply returns a verdict.

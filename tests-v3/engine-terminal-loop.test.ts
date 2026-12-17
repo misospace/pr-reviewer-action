@@ -778,7 +778,7 @@ test("the review engine: classified quota exhaustion retires the primary lane; t
     assert.equal(outcome.lane, "fallback");
     assert.equal(outcome.stop_reason, "verdict");
     const outcomeBudget = outcome.budget as { max_turns?: unknown } | undefined;
-    assert.equal(outcomeBudget?.max_turns, 12, "the shared default allowance (the recovery lane uses the same keys, #1598)");
+    assert.equal(outcomeBudget?.max_turns, 34, "the shared default allowance (the recovery lane uses the same keys, #1598)");
     // Investigating turn + failed primary turn + accepted fallback turn, all
     // against the same allowance.
     assert.equal(outcome.turns, 3);
@@ -1293,13 +1293,41 @@ test("the review engine: a hostile prior-thread body carrying the fence token it
 
 // ---------------------------------------------------------------------------
 // Sustained integration: the production entry under a long real conversation.
-// Request-size admission lives at the production payload seam: the rendered
-// request (messages, system, tool schemas, config) is estimated BEFORE
-// sending and refused past the admission budget with an explicit
-// context-limit unavailable ending — no provider retry, no fallback relaunch.
-// Provider usage/cache reporting stays independent telemetry and never binds
-// the loop; the turn/dispatch/wall-clock limits sit beside admission.
+// Provider usage is telemetry. Context compaction uses the local watermark.
 // ---------------------------------------------------------------------------
+
+test("the review engine: a provider context refusal does not trigger availability recovery", async () => {
+  const f = gitFixture();
+  const server = await responderServer(() => ({
+    status: 400,
+    body: JSON.stringify({ error: { code: "context_length_exceeded" } }),
+  }));
+  try {
+    const result = await runEngine(f, server.url, { extraInputs: { "ai-fallback-model": "fb" } });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "unavailable");
+    assert.equal(readLoopOutcome(f).stop_reason, "context_limit_exceeded");
+    assert.equal(server.requests.length, 1);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: the corpus override bounds the initial source sections together", async () => {
+  const f = gitFixture({}, root => writeFileSync(join(root, "added.txt"), fillerLines(1000, "added_line_", 50)));
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  try {
+    const result = await runEngine(f, server.url, { extraInputs: { "tool-corpus-max-bytes": "16000" } });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    const user = JSON.parse(server.requests[0]!.body).messages.find((m: { role: string }) => m.role === "user").content as string;
+    const start = user.indexOf("Pull request title (untrusted):");
+    const end = user.indexOf("Ground every finding citation");
+    assert.ok(start >= 0 && end > start);
+    const corpus = user.slice(start, end).trimEnd();
+    assert.ok(Buffer.byteLength(corpus) <= 16000);
+    assert.match(corpus, /Changed files in the reviewed snapshot/);
+    assert.match(corpus, /diff truncated to the review budget/);
+  } finally { await server.close(); f.cleanup(); }
+});
 
 const SUSTAINED_TOOL = "read_file";
 
@@ -1345,7 +1373,6 @@ test("the review engine: a sustained 30-turn review with 40 tool calls and cumul
   try {
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      extraInputs: { "tool-max-rounds": "32", "tool-max-requests": "40" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(result.outputs.verdict, "approve");
@@ -1361,7 +1388,7 @@ test("the review engine: a sustained 30-turn review with 40 tool calls and cumul
     assert.equal(outcome.turns, 30);
     assert.equal(outcome.tool_calls_executed, 40);
     assert.equal(outcome.tool_calls_refused, 0);
-    assert.equal(outcome.budget.max_turns, 32);
+    assert.equal(outcome.budget.max_turns, 34);
     assert.equal(outcome.budget.max_tool_calls, 40);
     // Cumulative usage is recorded as telemetry, well past the watermark.
     assert.ok(outcome.usage.totalTokens > 24000, `cumulative ${outcome.usage.totalTokens} tokens recorded as telemetry`);
@@ -1407,43 +1434,26 @@ test("the review engine: a near-window rendered request reaches the loopback ser
   } finally { await server.close(); f.cleanup(); }
 });
 
-test("the review engine: a transcript-grown oversized request never reaches the server, even with tiny provider usage", async () => {
-  // Every read_file result caps at the 12000-byte per-result bound, so the
-  // rendered request grows ~12KB per turn until the seam's local estimate
-  // crosses the 24000-token admission budget. The responder reports ONE
-  // token of usage every turn: provider usage cannot be the trigger, and the
-  // oversized render must be refused BEFORE it is sent. Fail closed — no
-  // verdict, no clean certification — with the exact-head handoff intact.
+test("the review engine: default watermark compacts old results without stopping investigation", async () => {
   const f = gitFixture({ "big.txt": "measure the transcript growth.\n".repeat(900) });
-  const server = await responderServer((_model, callIndex) => ({
-    body: openAiBody("", [{ id: `call_grown_${callIndex}`, name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) }], { promptTokens: 1, completionTokens: 1 }),
+  const server = await responderServer((_model, i) => ({
+    body: i < 15 ? openAiBody("", [{ id: `call_grown_${i}`, name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) }], { promptTokens: 1, completionTokens: 1 }) : terminalVerdictBody(CLEAN_APPROVE),
   }));
   try {
-    const result = await runEngine(f, server.url, {
-      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-    });
-    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.notEqual(result.outputs.verdict, "approve", "no verdict past the admission budget");
-    assert.equal(result.finalDisposition?.kind, "unavailable");
-    assert.notEqual(result.outputs.reviewResult, "clean", "no clean certification without an accepted verdict");
-    const outcome = readLoopOutcome(f);
-    assert.equal(outcome.stop_reason, "context_limit_exceeded");
-    assert.ok(
-      server.requests.length >= 2 && server.requests.length <= 9,
-      `growth ran ${server.requests.length} in-window turns, then the oversized render never crossed the wire`,
-    );
-    assert.equal(result.reviewedHeadSha, f.headSha, "the exact-head handoff holds on the fail-closed path");
+    const result = await runEngine(f, server.url);
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 16);
+    assert.match(server.requests[15]?.body ?? "", /Older tool result shortened/);
+    assert.equal(readLoopOutcome(f).tool_calls_executed, 15);
   } finally { await server.close(); f.cleanup(); }
 });
 
 test("the review engine: tool-cap exhaustion refuses the overflow, the closing note rides the transcript, and the next verdict is accepted", async () => {
-  // Dispatch allowance 4: turns 0-1 execute 2+2, turns 2-5 issue 8 calls that
-  // are refused up front, and the loop tells the model to close. The closing
-  // note rides the transcript (a later request body carries it) and the
-  // follow-up verdict is accepted — exhaustion does not kill the run.
+  // The second turn asks for more calls than remain. Close on the next turn.
   const server = await responderServer((_model, callIndex) => {
-    if (callIndex < 6) {
-      const calls = [0, 1].map((slot) => sustainedToolCall(callIndex, slot));
+    if (callIndex < 2) {
+      const calls = (callIndex === 0 ? [0, 1] : [0, 1, 2]).map((slot) => sustainedToolCall(callIndex, slot));
       return { body: openAiBody("", calls) };
     }
     return { body: terminalVerdictBody(CLEAN_APPROVE) };
@@ -1458,10 +1468,10 @@ test("the review engine: tool-cap exhaustion refuses the overflow, the closing n
     assert.equal(result.outputs.verdict, "approve", "the model closes after exhaustion and the verdict is accepted");
     const outcome = readLoopOutcome(f);
     assert.equal(outcome.tool_calls_executed, 4, "the dispatch allowance binds at 4");
-    assert.equal(outcome.tool_calls_issued, 12);
-    assert.equal(outcome.tool_calls_refused, 8, "the overflow issued calls are refused");
-    assert.equal(outcome.turns, 7);
-    assert.match(server.requests[3]?.body ?? "", /Tool-call budget exhausted/, "the closing note rides the transcript");
+    assert.equal(outcome.tool_calls_issued, 5);
+    assert.equal(outcome.tool_calls_refused, 1);
+    assert.equal(outcome.turns, 3);
+    assert.match(server.requests[2]?.body ?? "", /Tool-call budget exhausted/, "the closing note rides the transcript");
   } finally { await server.close(); f.cleanup(); }
 });
 
@@ -1530,16 +1540,19 @@ test("the review engine: the explicit turn ceiling stops a never-verdict model f
   try {
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      extraInputs: { "tool-max-rounds": "2" },
+      extraInputs: { "tool-max-rounds": "2", "tool-max-tokens-per-turn": "4096", "ai-max-tokens": "8192" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(server.requests.length, 2, "exactly the turn allowance is spent");
+    assert.equal(server.requests.length, 6, "four investigation rounds plus close and repair");
     assert.notEqual(result.outputs.verdict, "approve");
     assert.equal(result.finalDisposition?.kind, "unavailable");
     const outcome = readLoopOutcome(f);
     assert.equal(outcome.stop_reason, "budget_exhausted");
-    assert.equal(outcome.turns, 2);
-    assert.equal(outcome.budget.max_turns, 2);
+    assert.equal(outcome.turns, 6);
+    assert.equal(outcome.tool_calls_executed, 4);
+    assert.equal(outcome.budget.max_turns, 6);
+    assert.deepEqual(server.requests.map(r => JSON.parse(r.body).max_tokens), [4096, 4096, 4096, 4096, 8192, 8192]);
+    assert.equal(JSON.parse(server.requests[4]!.body).tool_choice, "none");
   } finally { await server.close(); f.cleanup(); }
 });
 
@@ -1735,15 +1748,13 @@ test("the review engine: an over-8MiB deletion-heavy change is reviewed through 
   try {
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      // The excerpt block rides the default 140 KB diff tier: declare a real
-      // window so the admission seam sizes against a 200K-token model instead
-      // of the no-window 24000-token constant.
-      extraInputs: { "primary-model-context-tokens": "200000" },
+
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
     const wire = server.requests[0]?.body ?? "";
     assert.ok(wire.length < 1_000_000, `the request stays bounded (${wire.length} bytes rode the wire)`);
+    assert.equal(readLoopOutcome(f).budget.max_tool_calls, 50, "large PR scales to the v3 tool ceiling");
     assert.ok(wire.includes("Partial per-file diffs"), "the wire states the diff is a bounded excerpt block");
     const omitted = /\((\d+) changed file\(s\) omitted by the excerpt budget\)/.exec(wire);
     assert.ok(omitted !== null, "the omitted-file count is disclosed, never silent");
@@ -1807,7 +1818,6 @@ test("the review engine: changed_file_diff captures a single-file patch past the
   try {
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      extraInputs: { "primary-model-context-tokens": "200000" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
@@ -1857,7 +1867,6 @@ test("the review engine: changed_file_diff continues past the 8 MiB single-file 
   try {
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      extraInputs: { "primary-model-context-tokens": "200000" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
@@ -1929,7 +1938,6 @@ test("the review engine: generated-heavy changes yield to substantive source wit
     const result = await runEngine(f, server.url, {
       adapter,
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      extraInputs: { "primary-model-context-tokens": "200000" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 1);

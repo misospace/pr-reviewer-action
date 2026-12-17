@@ -100,7 +100,6 @@ const RETIRED_INPUTS = [
   "tool-loop-summarize-max-tokens",
   "tool-min-successful-requests",
   "tool-mode",
-  "tool-turn-timeout-sec",
 ];
 const RETIRED_FAMILY_TOKENS = ["specialist", "smart-routing", "confidence", "mcp"];
 const DOGFOOD_OVERRIDES = new Set([
@@ -167,6 +166,7 @@ test("public action defaults stay the documented recommended setup", () => {
     "tool-max-requests": "",
     "primary-tool-max-requests": "",
     "tool-max-rounds": "",
+    "tool-turn-timeout-sec": "180",
     "tool-loop-wall-clock-sec": "600",
     "tool-corpus-max-bytes": "",
     "tool-max-response-bytes": "",

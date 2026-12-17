@@ -51,37 +51,59 @@ function clampInt(value: number, low: number, high: number): number {
 }
 
 export interface LoopContextLimits {
-  /** Admission budget (approx tokens) for EACH rendered model request: the
-   * production payload seam estimates the serialized request (messages,
-   * system, tool schemas, request config) before sending and refuses past
-   * this budget with an explicit context-limit unavailable ending. This is
-   * NOT a conversation-level compaction trigger — no such compaction exists;
-   * per-result size is capped by maxResponseBytes instead. */
+  /** Conversation size (approx tokens) past which old tool results compact. */
   maxConversationTokens: number;
   /** Bytes of review corpus in the loop's first turn. */
   corpusMaxBytes: number;
   /** Bytes kept from each tool result. */
   maxResponseBytes: number;
-  /** #1635: the tier's declared window, and whether the admission budget came
-   * from the explicit tool-max-conversation-tokens override — attribution for
-   * the run's context telemetry. */
+  /** #1635: the tier's declared window, and whether the watermark came from
+   * the explicit tool-max-conversation-tokens override — attribution for the
+   * loop's compaction telemetry. */
   declaredWindowTokens: number | null;
   watermarkOverride: boolean;
 }
 
 export class LoopContextError extends Error {}
 
+/** Tokens kept free for prompt framing beside the per-turn completion. */
+const LOOP_FRAMING_TOKENS = 2000;
+/** #1635 review: tokens kept free for the advertised tool schemas. They ride
+ * in the request's `tools` field and are NOT part of `approxTokens()`, so the
+ * fit calculation must reserve them explicitly or a small declared window can
+ * be over-subscribed (a 32,768 window with a 4,096-token completion left only
+ * 2,096 tokens outside the conversation, under the measured ~2.2k schema
+ * cost). Sized to the documented ceiling of the full advertised set (base +
+ * web_search, under 10 KB ≈ 2.3k approximate tokens). Read-only MCP tools add
+ * their own schemas beyond this reserve — an operator opt-in that sizing the
+ * window for is already documented as operator-owned. */
+export const LOOP_TOOL_SCHEMA_TOKENS = 2300;
+/** Smallest conversation a declared window must leave room for. */
 const LOOP_MIN_CONVERSATION_TOKENS = 4000;
-
+/** #1635: default conversation-compaction watermark, as a fraction of the
+ * DECLARED model window. v3.8 compacted at 25% — a driver policy cap that
+ * destroyed tool evidence at one quarter of the advertised window (a
+ * 131,072-token model started truncating at ~32k). 75% keeps the append-only
+ * prefix stable and the cache warm until the window is genuinely approached;
+ * the derived value is also capped by what the window still leaves after the
+ * per-turn completion and framing reserves are subtracted, and the hard
+ * ceiling below stays. */
 export const LOOP_CONVERSATION_WATERMARK_FRACTION = 0.75;
-
+/** Hard ceiling on the derived watermark, regardless of window size. */
 const LOOP_CONVERSATION_WATERMARK_CEILING = 250000;
 
-/** #1635/#895: the loop's per-request admission budget, corpus and response
- * byte budgets for a tier, derived from the tier's declared context window.
- * tool-max-conversation-tokens is the explicit admission-budget override — it
- * must be positive and must fit the remaining window, or the run is refused
- * rather than silently capped. */
+/** #922: native-loop context limits. Without a declared window they are the
+ * v3.1 constants. With one, the window first reserves the per-turn completion
+ * (tool-max-tokens-per-turn) plus framing plus the advertised tool schemas
+ * (#1635 review), then the conversation budget is ~75% of the window
+ * (#1635; 24k..250k, never above what's left), the
+ * first-turn corpus ~60% of that budget and each result ~8%, at ~3 bytes/
+ * token. Explicit byte inputs win. A window too small for the per-turn
+ * completion plus the framing and tool-schema reserves and a minimal
+ * conversation is refused, like a too-small corpus window. #1635:
+ * tool-max-conversation-tokens is the explicit watermark
+ * override — it must be positive and must fit the remaining window, or the
+ * run is refused rather than silently capped. */
 export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits {
   const window = declaredWindowTokens(env, tier);
   const explicitCorpus = env.TOOL_CORPUS_MAX_BYTES || "";
@@ -114,25 +136,16 @@ export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits
       watermarkOverride: override !== null,
     };
   }
-  // The effective on-wire completion reserve: ai-max-tokens is what the lane
-  // actually sends as max_tokens (contract default 16384); an operator-
-  // declared tool-max-tokens-per-turn joins the reserve when larger. Framing
-  // and tool schemas are NOT subtracted here: they ride inside the rendered
-  // payload, so the payload seam's estimate counts them exactly once.
-  const aiRaw = (env.AI_MAX_TOKENS ?? "").trim();
-  const aiMaxTokens = /^[0-9]+$/.test(aiRaw) && Number(aiRaw) > 0 ? Number(aiRaw) : 16384;
-  const perTurnRaw = (env.TOOL_MAX_TOKENS_PER_TURN ?? "").trim();
-  const perTurnDeclared = /^[0-9]+$/.test(perTurnRaw) ? Number(perTurnRaw) : 0;
-  const completionHeadroom = Math.max(aiMaxTokens, perTurnDeclared);
-  const available = window - completionHeadroom;
+  const perTurn = loopCompletionTokens(env);
+  const available = window - perTurn - LOOP_FRAMING_TOKENS - LOOP_TOOL_SCHEMA_TOKENS;
   if (available < LOOP_MIN_CONVERSATION_TOKENS) {
     throw new LoopContextError(
-      `Model context ${window} cannot fit the ${completionHeadroom}-token completion reserve plus a ${LOOP_MIN_CONVERSATION_TOKENS}-token admission budget`,
+      `Model context ${window} cannot fit TOOL_MAX_TOKENS_PER_TURN=${perTurn} plus ${LOOP_FRAMING_TOKENS} tokens of framing, ${LOOP_TOOL_SCHEMA_TOKENS} tokens of advertised tool schemas, and a ${LOOP_MIN_CONVERSATION_TOKENS}-token tool-loop conversation`,
     );
   }
   if (override !== null && override > available) {
     throw new LoopContextError(
-      `TOOL_MAX_CONVERSATION_TOKENS=${override} does not fit model context ${window}: the ${completionHeadroom}-token completion reserve leaves ${available}`,
+      `TOOL_MAX_CONVERSATION_TOKENS=${override} does not fit model context ${window}: TOOL_MAX_TOKENS_PER_TURN=${perTurn} plus ${LOOP_FRAMING_TOKENS} tokens of framing and ${LOOP_TOOL_SCHEMA_TOKENS} tokens of advertised tool schemas leave ${available}`,
     );
   }
   const maxConversationTokens = override
@@ -149,22 +162,27 @@ export function loopContextLimits(env: EnvLike, tier: string): LoopContextLimits
   };
 }
 
-/** Model-turn allowance shared by the primary and recovery lanes. */
-export const LOOP_MAX_TURNS_DEFAULT = 12;
-export const LOOP_MAX_TURNS_FLOOR = 1;
-export const LOOP_MAX_TURNS_CEILING = 40;
-
 /** [maxRounds, wallClockSec, roundsExplicit] for a native-loop tier, from
- * env with defaults. `roundsExplicit` is true when TOOL_MAX_ROUNDS holds a
- * parseable int the user set, distinguishing an override from the implicit
- * default. #1598: the fallback tier has no loop-limit keys of its own — it
- * uses the exact primary keys above (explicit branch, not an implicit
- * fall-through). */
-export function resolveLoopLimits(env: EnvLike, tier: string): [number, number, boolean] {
-  const maxRounds = envIntBounded(
-    env, "TOOL_MAX_ROUNDS", LOOP_MAX_TURNS_DEFAULT, LOOP_MAX_TURNS_FLOOR, LOOP_MAX_TURNS_CEILING,
-  );
-  const wallClock = envIntBounded(env, "TOOL_LOOP_WALL_CLOCK_SEC", 600, 10, 900);
-  const roundsExplicit = envIntIsSet(env, "TOOL_MAX_ROUNDS");
-  return [maxRounds, wallClock, roundsExplicit];
+ * env with defaults. `roundsExplicit` is true when TOOL_MAX_ROUNDS (or, on
+ * the smart tier, SMART_TOOL_MAX_ROUNDS) was explicitly set (#895). */
+export function resolveLoopLimits(env: EnvLike, _tier: string): [number, number, boolean] {
+  return [envIntBounded(env, "TOOL_MAX_ROUNDS", 4, 1, 6),
+    envIntBounded(env, "TOOL_LOOP_WALL_CLOCK_SEC", 600, 10, 900),
+    envIntIsSet(env, "TOOL_MAX_ROUNDS")];
+}
+
+export function loopCompletionTokens(env: EnvLike): number {
+  return pyInt(env.TOOL_MAX_TOKENS_PER_TURN || "16384", "TOOL_MAX_TOKENS_PER_TURN");
+}
+
+export function investigationRounds(rounds: number, calls: number, explicit: boolean): number {
+  return explicit ? Math.min(rounds * 2, 12) : Math.min(Math.max(rounds * 2, calls), 32);
+}
+
+export function verdictWallClockReserveSec(seconds: number): number {
+  return Math.min(Math.max(30, Math.ceil(seconds * 0.25)), Math.floor(seconds / 2));
+}
+
+export function loopTurnTimeoutSec(env: EnvLike): number {
+  return pyInt(env.TOOL_TURN_TIMEOUT_SEC || "180", "TOOL_TURN_TIMEOUT_SEC");
 }

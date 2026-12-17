@@ -454,13 +454,12 @@ for (const withFallback of [false, true]) {
         sleep: async () => {},
         quiet: true,
       });
-      assert.equal(result.outputs.verdict, "request_changes");
-      // The notice is availability recovery under the same allowances: the
-      // gate keeps its fail-on-request-changes behavior, so no degraded
-      // bypass is ever recorded on this path.
-      assert.equal(result.outputs.degradedGateBypass, false);
+      assert.ok(deadServer.requests.length > 0);
+      assert.equal(result.outputs.verdict, "unavailable");
+      assert.equal(result.outputs.verdictSource, "none");
+      assert.equal(result.outputs.degradedGateBypass, true);
       const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as { verdict: string; review_markdown: string };
-      assert.equal(artifact.verdict, "request_changes");
+      assert.equal(artifact.verdict, "unavailable");
       assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
     } finally {
       await deadServer.close();

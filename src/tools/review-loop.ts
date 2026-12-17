@@ -2,7 +2,7 @@
  * Terminal review-loop core (docs/audits/signoff-review-contract.md,
  * docs/audits/signoff-loop-alignment-task.md).
  *
- * One append-only conversation, one injected async model-turn boundary, and
+ * One conversation, one injected async model-turn boundary, and
  * one bounded read-only tool dispatcher. The conversation ends naturally on
  * the first turn whose reply parses as the strict terminal review verdict; a
  * reply that pairs verdict-looking text with ANY nonempty call list executes
@@ -18,7 +18,7 @@
  * which never lets a contradictory label erase a grounded defect.
  *
  * Resource bounds are shared: turns (recovery included), tool calls, result
- * bytes, cumulative context tokens, tool-dispatch concurrency, and an optional
+ * bytes, tool-dispatch concurrency, and an optional
  * run deadline. Tool failures are redacted before they enter history; every
  * recorded tool result rides the Conversation wire renderer's untrusted-data
  * envelope. Provider errors never enter the model conversation.
@@ -31,6 +31,7 @@
  */
 
 import { Conversation, TOOL_RESULT_MAX_BYTES, type ToolSchema } from "../model/conversation.js";
+import { SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { redactText } from "../context/redact.js";
 import type {
   NormalizedModelResponse,
@@ -209,35 +210,23 @@ export function parseTerminalReviewVerdict(content: string): TerminalVerdictPars
 // Injected boundaries
 // ---------------------------------------------------------------------------
 
-/** Thrown by the production payload seam (src/run/stages.ts reviewModelTurn)
- * when the rendered request's conservative size estimate exceeds the
- * admission budget BEFORE anything is sent. The loop maps it to an explicit
- * context-limit unavailable ending — never a provider retry or fallback
- * relaunch — and the conversation rides back untouched (no evidence is
- * dropped). */
+/** An explicit context capacity refusal, not a compaction-watermark crossing. */
 export class ContextLimitRefusedError extends Error {
-  readonly estimatedTokens: number;
-  readonly budgetTokens: number;
-  constructor(estimatedTokens: number, budgetTokens: number) {
-    super(`rendered request ~${estimatedTokens} tokens exceeds the ${budgetTokens}-token admission budget`);
+  constructor() {
+    super("The provider rejected the review request for exceeding its context window");
     this.name = "ContextLimitRefusedError";
-    this.estimatedTokens = estimatedTokens;
-    this.budgetTokens = budgetTokens;
   }
 }
 
-/** Shared resource limit for the whole run: model turns (recovery turns
- * included), executed tool calls, appended tool-result bytes, and dispatch
- * concurrency all draw from ONE budget; the optional deadline bounds the run
- * wall-clock. Request-size admission lives at the production payload seam
- * (src/run/stages.ts reviewModelTurn), which throws ContextLimitRefusedError
- * before sending; the loop maps that to an explicit unavailable ending. */
+/** Investigation and closing share one conversation and wall-clock deadline. */
 export interface ReviewLoopBudget {
   maxTurns: number;
+  investigationTurns?: number;
+  investigationDeadlineAtMs?: number;
   maxToolCalls: number;
   /** Per-tool-result byte cap. The engine sets it from the configured
    * tool-max-response-bytes so the loop and the dispatcher share one bound. */
-  maxToolResultBytes?: number;
+  maxToolResultBytes?: number | (() => number);
   /** Tool dispatches in flight at once within one turn (default 4). */
   maxToolConcurrency?: number;
   /** Epoch-milliseconds deadline for the whole run, checked at turn
@@ -255,6 +244,7 @@ export interface ReviewLoopTurnRequest {
   conversation: Conversation;
   /** 0-based index of the model turn within the run. */
   turnIndex: number;
+  terminalOnly?: boolean;
   deadlineAtMs?: number;
   signal?: AbortSignal;
 }
@@ -422,7 +412,7 @@ function validateInput(input: ReviewLoopInput): void {
     throw new TypeError("review loop: budget.maxToolCalls must be an integer >= 0");
   }
   if (
-    budget.maxToolResultBytes !== undefined &&
+    typeof budget.maxToolResultBytes === "number" &&
     (!Number.isInteger(budget.maxToolResultBytes) || budget.maxToolResultBytes < 1)
   ) {
     throw new TypeError("review loop: budget.maxToolResultBytes must be an integer >= 1");
@@ -473,6 +463,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   let cacheWriteTokens: number | undefined;
   let recoveryUsed = false;
   let toolExhaustionNoteAdded = false;
+  let terminalOnly = input.budget.investigationTurns === 0;
   let modelTurn = input.modelTurn;
   let providerRecoveryUsed = false;
   const concurrency = input.budget.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY;
@@ -505,8 +496,8 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
    * post-truncation length read back from the event. The untrusted-data
    * envelope and fence-defanging apply at wire-render time, never here. */
-  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number): void => {
-    conversation.addToolResult(callId, body, { isError, maxBytes });
+  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number, tool?: string): void => {
+    conversation.addToolResult(callId, body, { isError, maxBytes, ...(tool !== undefined ? { tool } : {}) });
     const last = conversation.events[conversation.events.length - 1];
     if (last !== undefined && last.kind === "tool_result") {
       counters.toolResultBytes += Buffer.byteLength(last.content, "utf8");
@@ -516,7 +507,10 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   // The engine sets this from the configured tool-max-response-bytes — the
   // same bound the dispatcher caps each tool result with. The constant stays
   // as the fallback for budgets built without it.
-  const resultMaxBytes = (): number => input.budget.maxToolResultBytes ?? TOOL_RESULT_MAX_BYTES;
+  const resultMaxBytes = (): number => {
+    const cap = input.budget.maxToolResultBytes;
+    return typeof cap === "function" ? cap() : cap ?? TOOL_RESULT_MAX_BYTES;
+  };
 
   /**
    * An unusable terminal reply: either one bounded format recovery (a single
@@ -532,6 +526,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     if (deadlineExceeded()) return { recover: false, outcome: makeUnavailable("deadline_exceeded") };
     if (!recoveryUsed) {
       recoveryUsed = true;
+      if (input.budget.investigationTurns !== undefined) terminalOnly = true;
       conversation.addTurnNote(`The previous reply was not a valid terminal review (${kind}). ${TERMINAL_REVIEW_CONTRACT}`);
       return { recover: true };
     }
@@ -543,6 +538,19 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     if (counters.turns >= input.budget.maxTurns) return makeUnavailable("budget_exhausted");
     if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
 
+    const investigationDeadline = input.budget.investigationDeadlineAtMs;
+    if (!terminalOnly && input.budget.investigationTurns !== undefined && (
+      counters.turns >= input.budget.investigationTurns ||
+      (investigationDeadline !== undefined && Date.now() >= investigationDeadline)
+    )) {
+      terminalOnly = true;
+      conversation.addTurnNote(`Investigation allowance ended. Close the review using the evidence already collected. ${TERMINAL_REVIEW_CONTRACT}`);
+    }
+    const turnDeadline = terminalOnly ? input.budget.deadlineAtMs : investigationDeadline ?? input.budget.deadlineAtMs;
+    const turnSignal = turnDeadline === undefined ? input.signal : input.signal === undefined
+      ? AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))
+      : AbortSignal.any([input.signal, AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))]);
+
     counters.turns += 1;
     const turnIndex = counters.turns - 1;
     let response: NormalizedModelResponse;
@@ -550,16 +558,15 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       response = await modelTurn({
         conversation,
         turnIndex,
-        ...(input.budget.deadlineAtMs !== undefined ? { deadlineAtMs: input.budget.deadlineAtMs } : {}),
-        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        terminalOnly,
+        ...(turnDeadline !== undefined ? { deadlineAtMs: turnDeadline } : {}),
+        ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
       });
       if (response.error) throw response.error;
     } catch (error) {
       if (input.signal?.aborted) return makeUnavailable("cancelled");
       if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      // A local context refusal ends the run explicitly: never a provider
-      // retry, never a fallback relaunch — the rendered request is over the
-      // admission budget, and another lane would render the same conversation.
+      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
       if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
@@ -600,6 +607,13 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     // conversation that carries calls, and a turn whose calls all fail
     // parsing is still not a verdict.
     if (rawCalls.length > 0 || response.toolUsePresent === true || response.finishReason === "tool_calls" || response.finishReason === "tool_use") {
+      if (terminalOnly && input.dispatch !== undefined) {
+        counters.toolCallsIssued += rawCalls.length;
+        counters.toolCallsRefused += rawCalls.length;
+        const settled = settleInvalidReply("not_json");
+        if (settled.recover) continue;
+        return settled.outcome;
+      }
       if (rawCalls.length === 0) {
         conversation.addTurnNote("The previous turn did not contain any usable tool calls. Continue the review.");
         continue;
@@ -640,24 +654,25 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       const allowed = Math.max(0, Math.min(unique.length, input.budget.maxToolCalls - counters.toolCallsExecuted));
       const dispatched: ReviewToolDispatchOutcome[] = [];
       if (allowed > 0 && dispatch !== undefined) {
-        counters.toolCallsExecuted += allowed;
         // Bounded fan-out: at most `concurrency` dispatches in flight,
         // results appended in issue order so the transcript stays
         // deterministic under concurrency.
         for (let start = 0; start < allowed; start += concurrency) {
+          if (turnSignal?.aborted) break;
           const settled = await Promise.all(
             unique.slice(start, Math.min(start + concurrency, allowed)).map(async (call) => {
               try {
                 return await dispatch({
                   call,
                   turnIndex,
-                  ...(input.signal !== undefined ? { signal: input.signal } : {}),
+                  ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
                 });
               } catch (error) {
                 return { ok: false as const, error: errorMessage(error) };
               }
             }),
           );
+          counters.toolCallsExecuted += settled.length;
           dispatched.push(...settled);
         }
       }
@@ -669,7 +684,8 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
           call.id,
           outcome.ok ? outcome.output : redactText(`tool execution failed: ${outcome.error}`).slice(0, 200),
           !outcome.ok,
-          resultMaxBytes(),
+          call.function.name === "read_skill" && outcome.ok ? SKILL_RESULT_MAX_BYTES : resultMaxBytes(),
+          call.function.name,
         );
       }
       const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";
@@ -686,6 +702,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
         (dispatched.length < unique.length || counters.toolCallsExecuted >= input.budget.maxToolCalls)
       ) {
         toolExhaustionNoteAdded = true;
+        if (input.budget.investigationTurns !== undefined) terminalOnly = true;
         conversation.addTurnNote("Tool-call budget exhausted: further tool calls will not execute. Close the review with a terminal verdict now.");
       }
       continue;

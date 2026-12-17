@@ -607,6 +607,7 @@ interface ToolResultEvent {
   is_error: boolean;
   provenance: string;
   evidence?: EvidenceProvenance;
+  tool?: string;
 }
 
 /** Wrap model-visible tool output in an untrusted-data boundary. */
@@ -799,7 +800,7 @@ export class Conversation {
   addToolResult(
     callId: unknown,
     result: unknown,
-    options: { isError?: boolean; maxBytes?: number; provenance?: EvidenceProvenance | undefined } = {},
+    options: { tool?: string; isError?: boolean; maxBytes?: number; provenance?: EvidenceProvenance | undefined } = {},
   ): void {
     const isError = options.isError ?? false;
     const maxBytes = options.maxBytes ?? TOOL_RESULT_MAX_BYTES;
@@ -814,6 +815,7 @@ export class Conversation {
       provenance: "tool_result",
     };
     if (options.provenance) event.evidence = options.provenance;
+    if (options.tool) event.tool = options.tool;
     this.events.push(event);
   }
 
@@ -889,6 +891,21 @@ export class Conversation {
       }
     }
     return Math.ceil(totalBytes / APPROX_BYTES_PER_TOKEN);
+  }
+
+  compactToolResults(watermark: number): void {
+    if (this.approxTokens() <= watermark) return;
+    const older = this.events.filter((event): event is ToolResultEvent => event.kind === "tool_result").slice(0, -2);
+    const notice = "\n[Older tool result shortened; re-read if needed.]";
+    for (const cap of [2000, 256]) {
+      for (const event of older) {
+        if (Buffer.byteLength(event.content, "utf8") <= cap) continue;
+        event.content = event.tool === "read_skill"
+          ? "[Repository skill removed from history. Re-read the complete skill if needed.]"
+          : truncateText(event.content, cap - notice.length).text + notice;
+      }
+      if (this.approxTokens() <= watermark) break;
+    }
   }
 
   // ---- wire emission -----------------------------------------------------
@@ -1070,6 +1087,7 @@ export class Conversation {
     model: string,
     options: {
       stream?: boolean;
+      terminalOnly?: boolean;
       maxTokens?: number;
       temperature?: number | null;
       tokensParam?: string;
@@ -1081,6 +1099,7 @@ export class Conversation {
     } = {},
   ): Record<string, unknown> {
     const stream = options.stream ?? false;
+    const terminalOnly = options.terminalOnly ?? false;
     const maxTokens = options.maxTokens ?? 4096;
     const temperature = options.temperature ?? null;
     const tokensParam = options.tokensParam ?? "max_tokens";
@@ -1092,6 +1111,7 @@ export class Conversation {
         model,
         stream,
         maxTokens,
+        terminalOnly,
         temperature,
         cachePrefix,
         reasoningEffort,
@@ -1102,6 +1122,7 @@ export class Conversation {
       model,
       stream,
       maxTokens,
+      terminalOnly,
       temperature,
       tokensParam,
       reasoningEffort,
@@ -1112,6 +1133,7 @@ export class Conversation {
     model: string;
     stream: boolean;
     maxTokens: number;
+    terminalOnly: boolean;
     temperature: number | null;
     tokensParam: string;
     /** #998: the tier's resolved reasoning effort ("" = omit). */
@@ -1144,6 +1166,7 @@ export class Conversation {
       // a tools field it cannot act on, and an empty array is still a tools
       // field some providers reject.
       payload.tools = this.toolSchemas.map(toolToOpenAi);
+      if (options.terminalOnly) payload.tool_choice = "none";
     }
     // #998: OpenAI's protocol-native effort field, verbatim and only when a
     // tier actually resolved one (the unset case stays byte-identical).
@@ -1157,6 +1180,7 @@ export class Conversation {
     model: string;
     stream: boolean;
     maxTokens: number;
+    terminalOnly: boolean;
     temperature: number | null;
     cachePrefix: boolean;
     /** #998: the tier's resolved reasoning effort ("" = omit). */
@@ -1182,6 +1206,7 @@ export class Conversation {
     // `tools` diverges from the cached prefix and pays full price for it.
     if (this.toolSchemas.length > 0) {
       payload.tools = this.toolSchemas.map(toolToAnthropic);
+      if (options.terminalOnly) payload.tool_choice = { type: "none" };
     }
     // #998: Anthropic carries the effort in its own `output_config` object,
     // never as OpenAI's `reasoning_effort`, and only under the operator's

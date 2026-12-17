@@ -10,7 +10,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveLoopLimits } from "../src/tools/loop-limits.js";
+import { investigationRounds, resolveLoopLimits } from "../src/tools/loop-limits.js";
 import {
   runReviewLoop,
   TERMINAL_REVIEW_CONTRACT,
@@ -78,7 +78,8 @@ const benignDispatcher: ReviewToolDispatcher = async (
 ): Promise<ReviewToolDispatchOutcome> => ({ ok: true, output: "file contents here" });
 
 function loopInput(modelTurn: ReviewModelTurn, env: Record<string, string>): ReviewLoopInput {
-  const [maxTurns] = resolveLoopLimits(env, "primary");
+  const [rounds, , explicit] = resolveLoopLimits(env, "primary");
+  const maxTurns = investigationRounds(rounds, 40, explicit);
   return {
     system: "You are a code reviewer.",
     user: "Review the change. " + TERMINAL_REVIEW_CONTRACT,
@@ -100,23 +101,13 @@ function readTurns(count: number): NormalizedModelResponse[] {
 // The allowance itself
 // ---------------------------------------------------------------------------
 
-test("default effective allowance is 12 model turns", () => {
-  const [maxTurns, wallClock, explicit] = resolveLoopLimits({}, "primary");
-  assert.equal(maxTurns, 12);
-  assert.equal(wallClock, 600);
-  assert.equal(explicit, false);
-});
-
-test("explicit allowance is honored verbatim within the 1..40 bound", () => {
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "40" }, "primary")[0], 40);
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "33" }, "primary")[0], 33, "past the legacy 32 is honored");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "21" }, "primary")[0], 21, "above the legacy 20 is honored");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "3" }, "primary")[0], 3);
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "41" }, "primary")[0], 40, "above ceiling clamps");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "0" }, "primary")[0], 1, "floor clamps");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "-3" }, "primary")[0], 1, "negative clamps");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "abc" }, "primary")[0], 12, "malformed falls back to default");
-  assert.equal(resolveLoopLimits({ TOOL_MAX_ROUNDS: "10" }, "primary")[2], true, "explicit flag tracks the raw value");
+test("v3 default and explicit investigation allowances", () => {
+  for (const [value, intermediate, effective] of [["", 4, 32], ["abc", 4, 32], ["3", 3, 6], ["0", 1, 2], ["40", 6, 12]] as const) {
+    const [rounds, wallClock, explicit] = resolveLoopLimits({ TOOL_MAX_ROUNDS: value }, "primary");
+    assert.equal(rounds, intermediate);
+    assert.equal(wallClock, 600);
+    assert.equal(investigationRounds(rounds, 40, explicit), effective);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -150,5 +141,5 @@ test("exhaustion stays bounded by the configured allowance", async () => {
   })]);
   const outcome = await runReviewLoop(loopInput(turn, { TOOL_MAX_ROUNDS: "4" }));
   assert.notEqual(outcome.status, "verdict", "never settles without a terminal verdict");
-  assert.equal(outcome.counters.turns, 4, "turns bounded exactly by the allowance");
+  assert.equal(outcome.counters.turns, 8, "turns bounded exactly by the allowance");
 });

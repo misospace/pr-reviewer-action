@@ -291,9 +291,7 @@ test("#1255: the fingerprint key allowlist carries no removed TOOL_PLANNING_* en
   for (const removed of ["TOOL_PLANNING_TIMEOUT_SEC", "TOOL_PLANNING_MAX_CONTEXT_BYTES", "TOOL_PLANNING_MAX_TOKENS"]) {
     assert.equal(EXACT_CONFIG_KEYS.includes(removed), false, `${removed} is a removed alias; drop it from EXACT_CONFIG_KEYS`);
   }
-  // The inert-removal cleanup also dropped tool-turn-timeout-sec.
-  assert.equal(EXACT_CONFIG_KEYS.includes("TOOL_TURN_TIMEOUT_SEC"), false, "TOOL_TURN_TIMEOUT_SEC is removed; drop it from EXACT_CONFIG_KEYS");
-  for (const live of ["TOOL_CORPUS_MAX_BYTES", "TOOL_MAX_TOKENS_PER_TURN"]) {
+  for (const live of ["TOOL_CORPUS_MAX_BYTES", "TOOL_MAX_TOKENS_PER_TURN", "TOOL_TURN_TIMEOUT_SEC"]) {
     assert.ok(EXACT_CONFIG_KEYS.includes(live), `${live} is the live replacement and must stay registered`);
   }
   // The behavioral property behind the list change: a stale alias env var

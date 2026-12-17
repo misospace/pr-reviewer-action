@@ -534,7 +534,7 @@ test("a local context refusal ends the run explicitly — no recovery, no second
   let recoveryConsulted = 0;
   const turn: ReviewModelTurn = async () => {
     calls += 1;
-    throw new ContextLimitRefusedError(30000, 24000);
+    throw new ContextLimitRefusedError();
   };
   const outcome = await runReviewLoop(
     baseInput({

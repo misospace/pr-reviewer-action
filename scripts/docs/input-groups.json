@@ -144,6 +144,7 @@
       "tool-max-requests",
       "primary-tool-max-requests",
       "tool-max-rounds",
+      "tool-turn-timeout-sec",
       "tool-loop-wall-clock-sec",
       "tool-corpus-max-bytes",
       "tool-max-tokens-per-turn",

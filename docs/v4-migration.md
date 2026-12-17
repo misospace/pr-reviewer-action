@@ -21,7 +21,7 @@ migration only.
 | Confidence lane | `ai-confidence-model`, `ai-confidence-api-key`, `ai-confidence-base-url`, `ai-confidence-api-format`, `ai-confidence-max-tokens`, `ai-confidence-model-context-tokens`, `ai-confidence-prompt-tokens`, `ai-confidence-reasoning-effort`, `ai-confidence-timeout-sec`, `ai-confidence-tokens-param`, `ai-confidence-structured-output-support`, `ai-confidence-anthropic-effort-support`, `ai-confidence-enable-for-forks`, `ai-confidence-isolation` |
 | Smart escalation | `ai-smart-model`, `ai-smart-api-key`, `ai-smart-base-url`, `ai-smart-api-format`, `ai-smart-reasoning-effort`, `ai-smart-response-format`, `ai-smart-anthropic-effort-support`, `ai-smart-anthropic-structured-output-support`, `smart-model-context-tokens`, `smart-request-shape`, `smart-tool-loop-wall-clock-sec`, `smart-tool-max-requests`, `smart-tool-max-rounds`, `review-routing-mode` |
 | Deep review | `deep-review`, `deep-review-corpus-max-bytes`, `deep-review-max-tokens`, `deep-review-timeout-sec` |
-| Tool harness | `tool-mode`, `tool-mcp-servers`, `tool-mcp-token`, `tool-mcp-name-prefixes`, `tool-turn-timeout-sec`, `tool-min-successful-requests`, `tool-enable-for-forks`, `tool-failure-enforcement`, `tool-loop-summarize`, `tool-loop-summarize-max-tokens` |
+| Tool harness | `tool-mode`, `tool-mcp-servers`, `tool-mcp-token`, `tool-mcp-name-prefixes`, `tool-min-successful-requests`, `tool-enable-for-forks`, `tool-failure-enforcement`, `tool-loop-summarize`, `tool-loop-summarize-max-tokens` |
 | Evidence providers | `evidence-providers-file`, `evidence-enable-for-forks`, `evidence-provider-max-output-bytes`, `evidence-provider-parallelism`, `evidence-provider-timeout-sec`, `evidence-blocker-enforcement` |
 | SARIF / budgets | `sarif-files`, `sarif-max-findings`, `npm-package-budget-sec`, `image-digest-budget-sec` |
 
@@ -44,17 +44,10 @@ verdict alone.
   scoring, and smart escalation are gone; the fallback model
   (`ai-fallback-*`) remains availability recovery only. There is no
   post-primary escalation lane.
-- **Request-size admission.** The rendered request (messages, system
-  prompt, tool schemas, config) is estimated before sending against the
-  per-request admission budget (`tool-max-conversation-tokens`,
-  window-derived by default). An over-budget request ends the run with an
-  explicit `context_limit_exceeded` unavailable outcome — no provider
-  retry, no fallback relaunch, and the evidence is not dropped. Bounds and
-  evidence: [docs/v4-integration-limits.md](v4-integration-limits.md).
-- **Turn allowance.** `tool-max-rounds` resolves to 12 by default and
-  clamps to 1..40; investigation, the verdict, the one format repair, and
-  recovery-lane turns all draw from the same allowance. The pre-v4 legacy
-  clamp capped effective turns at 6.
+- **Resource limits.** The single reviewer retains v3 investigation budget
+  scaling, completion limits, and the wall-clock reserve for closing. The
+  conversation watermark compacts older tool results. It does not cap spend
+  or reject requests. See [runtime limits](v4-integration-limits.md).
 - **MCP tool servers are gone.** `tool-mcp-*` inputs no longer exist; the
   loop's tool catalog is fixed and read-only.
 - **GitLab native verdicts are refused.** An instance declaring
@@ -74,8 +67,7 @@ verdict alone.
   carry the closed reason that classifies why: `source_unavailable`
   (acquisition refused before any model call), `provider_unavailable` (a real
   provider/transport outage — the only code that attributes the run to the
-  provider and attests `model_unavailable`), `context_limit` (request-size
-  admission or the provider context window ended the run), and `no_verdict`
+  provider and attests `model_unavailable`), `context_limit` (the provider context window ended the run), and `no_verdict`
   (the loop ran but produced no usable verdict). Only the real outage advises
   reaching the provider; the other codes never do.
 

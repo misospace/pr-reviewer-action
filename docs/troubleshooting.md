@@ -101,7 +101,7 @@ When the failure shape shows the token cap destroyed the verdict (a truncation, 
 
 ### Timeouts, streaming, and retries
 
-- **Slow prompt eval** (big corpus, CPU offload): raise `ai-request-timeout-sec` (default 300). The terminal review loop's whole wall clock is `tool-loop-wall-clock-sec` (default 600) — raise it if the full review runs out of time. (`tool-turn-timeout-sec` is inert: the v4 cutover removed the per-turn timeout.)
+- **Slow prompt evaluation:** raise `tool-turn-timeout-sec` if one model turn times out. Raise `tool-loop-wall-clock-sec` if the full review runs out of time.
 - **Proxies with idle-read timeouts** (e.g. Cloudflare's ~100s edge timer): keep `ai-stream: "true"` (the default) so bytes flow before the timer fires.
 - **Models that reject sampling params**: set `ai-temperature: ""` to omit the field entirely; set `ai-tokens-param: max_completion_tokens` for newer OpenAI reasoning models.
 - **Endpoint not always up** (homelab): configure `ai-fallback-base-url`/`ai-fallback-model` (e.g. a small cloud model), or set `on-model-failure: notice` so the PR gets a visible explanation instead of a bare red check.
