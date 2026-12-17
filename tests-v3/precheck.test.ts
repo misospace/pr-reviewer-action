@@ -2223,3 +2223,48 @@ test("#1929: ALLOWED_SOURCE_HOSTS contributes one canonical line only when the a
   assert.deepEqual(oneOrder, otherOrder);
   assert.equal(computeConfigHash(oneOrder), computeConfigHash(otherOrder));
 });
+
+// ---------------------------------------------------------------------------
+// #1994: an empty forge diff is "unavailable", never proof of "no change".
+// The diff-unchanged skip holds on empty content only when the PR itself
+// reports zero changed files; otherwise the run fails closed to a fresh
+// review instead of silently skipping a changed PR.
+// ---------------------------------------------------------------------------
+
+test("runPrecheck forces a fresh review when the diff is empty and the PR does not report zero changed files", async () => {
+  const fx = fixture("unchanged-diff-skip-issues");
+  // Recompose the stored broad fingerprint for the EMPTY diff so the
+  // skip decision is reached with empty diff content (the guard's entry).
+  const configHash = computeConfigHash(collectConfigLines({ ...fx.env }));
+  const emptyBroad = buildMarkerFingerprint(EMPTY_DIFF_FINGERPRINT, configHash);
+  const comment = fx.platform.comments?.[0];
+  assert.ok(comment);
+  comment.body = comment.body.replace(
+    /<!-- ai-pr-review-fingerprint:[^>]* -->/,
+    `<!-- ai-pr-review-fingerprint:${emptyBroad} -->`,
+  );
+  fx.platform.diff = "";
+  // The reviewability gate requires proof the PR is open; the fixture's
+  // minimal PR object needs the state for the forced review path to run.
+  fx.platform.pr = { ...(fx.platform.pr ?? {}), state: "open" };
+  const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
+  assert.equal(output.should_review, "true", "an empty diff is not proof of an unchanged PR");
+  assert.equal(output.skip_reason, "diff-content-unavailable", "the refused skip carries its reason as refusal metadata");
+});
+
+test("runPrecheck trusts the diff-unchanged skip on an empty diff only when the PR reports zero changed files", async () => {
+  const fx = fixture("unchanged-diff-skip-issues");
+  const configHash = computeConfigHash(collectConfigLines({ ...fx.env }));
+  const emptyBroad = buildMarkerFingerprint(EMPTY_DIFF_FINGERPRINT, configHash);
+  const comment = fx.platform.comments?.[0];
+  assert.ok(comment);
+  comment.body = comment.body.replace(
+    /<!-- ai-pr-review-fingerprint:[^>]* -->/,
+    `<!-- ai-pr-review-fingerprint:${emptyBroad} -->`,
+  );
+  fx.platform.diff = "";
+  fx.platform.pr = { ...(fx.platform.pr ?? {}), changed_files: 0 };
+  const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
+  assert.equal(output.should_review, "false");
+  assert.equal(output.skip_reason, "diff-unchanged");
+});
