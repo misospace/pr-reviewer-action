@@ -71,7 +71,7 @@ parameters: { type: "object", properties: { path: { type: "string", description:
       "served; unmapped ones are refused). Path must start with repos/, " +
       "issues/, search/, releases/, git/ and target an allowlisted repo. " +
       "Blob content (git/blobs) is refused here — read file bytes with " +
-      "repo_contents, which masks them. " +
+      "repo_contents, which masks them. Use offset and limit for large Contents API files. " +
       "Prefer this over web_fetch for anything on the forge: releases " +
       "(repos/o/r/releases/tags/TAG) and version diffs " +
       "(repos/o/r/compare/BASE...HEAD) — it avoids HTML pages that " +
@@ -89,6 +89,8 @@ parameters: { type: "object", properties: { path: { type: "string", description:
           type: "string",
           description: "Alias for endpoint.",
         },
+        offset: { type: "integer", minimum: 1, description: "First file line, starting at 1 (Contents API only)." },
+        limit: { type: "integer", minimum: 1, description: "File lines to read (Contents API only)." },
       },
       required: ["endpoint"],
       additionalProperties: false,
@@ -97,14 +99,14 @@ parameters: { type: "object", properties: { path: { type: "string", description:
   {
     name: "repo_contents",
     description:
-      "Read-only contents from an explicitly allowlisted related GitHub " +
+      "Read a file at a tag or commit in this or another allowlisted GitHub " +
       "repository, using the same repo allowlist as gh_api. Prefer this " +
       "for source files or directory listings; use gh_api for structured " +
       "GitHub API metadata such as pull requests, issues, releases, or " +
       "compare results. Pass repo as owner/name; path defaults to the " +
       "repository root and ref defaults to the API's default branch. " +
       "Directory results contain sorted names only, capped at max_entries " +
-      "(default 200, max 500). File text is capped at about 12 KB; binary " +
+      "(default 200, max 500). Use offset and limit for files over 12 KB. Binary " +
       "files return safe metadata without raw bytes. Unsupported on Forgejo.",
     parameters: {
       type: "object",
@@ -121,6 +123,8 @@ parameters: { type: "object", properties: { path: { type: "string", description:
           type: "string",
           description: "Optional branch, tag, or commit ref.",
         },
+        offset: { type: "integer", minimum: 1, description: "First line of the file, starting at 1." },
+        limit: { type: "integer", minimum: 1, description: "Number of file lines to read." },
         max_entries: {
           type: "integer",
           description: "Optional directory entry cap (default 200, max 500).",

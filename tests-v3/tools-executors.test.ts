@@ -169,8 +169,8 @@ test("gh endpoint guard applies repo and denied-path policy on repo and root rou
 });
 
 test("gh_api decodes Contents API file objects instead of slicing base64 (#913)", async () => {
-  const call = (payload: unknown) =>
-    executeToolRequest("gh_api", { endpoint: "repos/o/r/contents/action.yml" },
+  const call = (payload: unknown, window = {}) =>
+    executeToolRequest("gh_api", { endpoint: "repos/o/r/contents/action.yml", ...window },
       ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async () => ({ data: payload }) } }));
   const fileObj = (path: string, bytes: Buffer, shaSeed: string) => ({
     type: "file", encoding: "base64", path, sha: shaSeed.repeat(40), size: bytes.length,
@@ -189,6 +189,9 @@ test("gh_api decodes Contents API file objects instead of slicing base64 (#913)"
   assert.equal(decoded.result.truncated, true);
   assert.equal(decoded.result.content, fileText.slice(0, 12000) + "\n[truncated]");
   assert.equal(decoded.result.response, undefined);
+  const tail = await call(fileObj("action.yml", Buffer.from(fileText + "last\n"), "a"), { offset: 1203, limit: 1 });
+  assert.equal(tail.result.content, "last\n");
+  assert.deepEqual(tail.result.range, { offset: 1203, lines: 1, total_lines: 1203 });
 
   // A small file is complete and untruncated.
   const smallText = "name: Small\njobs: {}\n";
@@ -307,6 +310,21 @@ test("gh_api and repo_contents route validated endpoints through the forge capab
   // configured request bound reach the capability.
   assert.deepEqual(endpoints, ["/repos/o/r/pulls/1", "/repos/o/r/contents/src?ref=main", `/repos/o/r/git/blobs/${"f".repeat(40)}`]);
   assert.deepEqual(timeouts, [7000, 7000, 7000]);
+});
+
+test("repo_contents reads a bounded window past the first page of a tagged file", async () => {
+  const text = "header\r\n".repeat(2000) + "[truncated]\nlast\n";
+  const wired = ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async (endpoint: string) => {
+    if (endpoint === "/repos/o/r/contents?ref=v1") return { data: [{ name: "a.txt", path: "a.txt", type: "file", sha: "a".repeat(40) }] };
+    if (endpoint === `/repos/o/r/git/blobs/${"a".repeat(40)}`) return { data: { encoding: "base64", content: Buffer.from(text).toString("base64") } };
+    throw new Error("unexpected read");
+  } } });
+  const args = { repo: "o/r", path: "a.txt", ref: "v1" };
+  assert.equal((await executeToolRequest("repo_contents", args, wired)).result.truncated, true);
+  const page = await executeToolRequest("repo_contents", { ...args, offset: 2000, limit: 5 }, wired);
+  assert.equal(page.result.content, "header\r\n[truncated]\nlast\n");
+  assert.deepEqual(page.result.range, { offset: 2000, lines: 3, total_lines: 2002 });
+  assert.equal(page.result.truncated, false);
 });
 
 test("forge-capability errors surface in-band from the executors (#1210)", async () => {
@@ -618,6 +636,14 @@ test("outbound tool fetches carry the non-default reviewer User-Agent (#221/#252
   }
 });
 
+test("read_file masks a credential across the internal character cap", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "src.ts"), "x".repeat(11980) + "\nghp_" + "A".repeat(36));
+  const read = await executeToolRequest("read_file", { path: "src.ts" }, ctx(root));
+  assert.equal(read.status, "ok");
+  assert.doesNotMatch(read.result.content, /ghp_/);
+  assert.equal(read.result.truncated, true);
+}));
+
 test("tool wrapper applies byte truncation and redaction", async () => fixture(async (root) => {
   const p = path.join(root, "sample.txt"); fs.writeFileSync(p, "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 AKIA1234567890ABCDEF");
   const result = await executeToolRequest("read_file", { path: "sample.txt" }, ctx(root, { maxResponseBytes: 12000 }));
@@ -651,13 +677,14 @@ test("executor payloads carry clip state from every stage: wrapper cap, fetch sl
   assert.equal(sliceOnly.status, "ok");
   assert.equal(sliceOnly.result.truncated, true);
   assert.equal((sliceOnly.result.content as string).length, 12000);
-  // Explicit offset/limit window semantics are unchanged this round: a
-  // requested window that itself exceeds the codepoint cap stays a
-  // deliberate bounded read, unflagged.
+  // A bounded request can still lose part of the requested window.
   const ranged = await executeToolRequest("read_file", { path: "huge.txt", offset: 1, limit: 1 }, ctx(root));
   assert.equal(ranged.status, "ok");
   assert.equal((ranged.result.content as string).length, 12000);
-  assert.equal(ranged.result.truncated, false);
+  assert.equal(ranged.result.truncated, true);
+  const short = await executeToolRequest("read_file", { path: "big.txt", offset: 1, limit: 100 }, ctx(root));
+  assert.deepEqual(short.result.range, { offset: 1, lines: 1, total_lines: 1 });
+  assert.equal(short.result.truncated, false);
   // web_fetch: the fixed 10k-codepoint slice alone reports — an ASCII body
   // of 10000 kept chars never trips the default 12000-byte wrapper cap, so
   // a `truncated: false` here would hide fetched-and-discarded bytes behind
@@ -954,6 +981,16 @@ function scriptedProcess(exitCodes: number[], stdout = "") {
   };
   return { argvs, deps: { env: {}, runProcess } as any };
 }
+
+test("git grep distinguishes an empty result from a clipped match set", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "a.py"), "foo\nfoo\n");
+  const grep = (stdout: string) => executeToolRequest("git_grep", { pattern: "foo", max_results: 1 },
+    { workspaceRoot: root, deps: scriptedProcess([stdout ? 0 : 1], stdout).deps });
+  const line = "a.py\0" + "1\0foo\n";
+  assert.deepEqual((await grep("")).result, { matches: [], truncated: false });
+  assert.deepEqual((await grep(line)).result, { matches: ["a.py:1:foo"], truncated: false });
+  assert.deepEqual((await grep(line + line)).result, { matches: ["a.py:1:foo"], truncated: true, total: 2 });
+}));
 
 test("git grep uses extended regex and retries an invalid pattern as a fixed string", async () => fixture(async (root) => {
   fs.mkdirSync(path.join(root, "sub"));
