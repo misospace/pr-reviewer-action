@@ -316,6 +316,7 @@ function reassembleAnthropic(text: string, retainReplay: boolean): NormalizedMod
     try {
       event = JSON.parse(payload);
     } catch {
+      replayFramingValid = false;
       continue;
     }
     if (!isRecord(event)) continue;
