@@ -27,6 +27,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { gitEnv } from "../acquisition/git-env.js";
+import { COMPARISON_BYTES, compareMappingKeys } from "./key-comparison.js";
 import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactSourceTextDetailed, redactText } from "../context/redact.js";
 import { committedSourceProvenance, sanitizedSourceProvenance, untrustedTextProvenance, type EvidenceProvenance } from "../context/evidence-provenance.js";
 import { isRepositorySkillPath, readRepositorySkill, SKILL_LIMITS, SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
@@ -624,7 +625,11 @@ export async function repoContents(
   if (Buffer.from(text, "utf8").toString("base64") !== decoded.toString("base64")) {
     return { repo, path: path_, type: "file", binary: true, truncated: false };
   }
-  return { repo, path: path_, type: "file", content: text };
+  return { repo, path: path_, type: "file", content: text, ...sourceClip(payload, decoded.length) };
+}
+
+function sourceClip(payload: Obj, bytes: number) {
+  return payload.truncated === true || (payload.size !== undefined && payload.size !== bytes) ? { truncated: true } : {};
 }
 
 /** Contents API file decode for `gh_api` (#913): a file object is one base64
@@ -652,7 +657,7 @@ function decodeGhApiContentsFile(data: unknown): Obj | null {
   if (Buffer.from(text, "utf8").toString("base64") !== decoded.toString("base64")) {
     return { path, sha, size, binary: true, truncated: false };
   }
-  return { path, sha, size, content: text };
+  return { path, sha, size, content: text, ...sourceClip(payload, decoded.length) };
 }
 
 /** A response payload that still carries base64-encoded bytes after the
@@ -723,6 +728,45 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
   }
   const window = fileWindow(content, relative, offset, limit, ctx.maxResponseBytes ?? 12000, true);
   return { ...window, committed: bound, truncated: captureTruncated || window.truncated };
+}
+
+async function compareWithHead(file: string, text: string, ctx: ToolContext) {
+  if (!/\.(?:ya?ml|json)$/i.test(file) || !ctx.trackedIndex?.files.has(file) || Buffer.byteLength(text) > COMPARISON_BYTES) return;
+  if (!ctx.sourceRevision || !SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision) || SENSITIVE_PATH_RE.test(file)) return;
+  try {
+    const guarded = resolveWorkspacePath(file, ctx.workspaceRoot);
+    if (!guarded.path || workspaceRel(guarded.path, ctx.workspaceRoot) !== file) return;
+    const head = await readCommittedFileBytes(file, ctx.sourceRevision, ctx);
+    if (!head.ok || head.truncated) return;
+    const changes = compareMappingKeys(text, head.text, /\.json$/i.test(file));
+    if (changes && Buffer.byteLength(pyDumpsSorted(changes)) <= Math.min(4096, (ctx.maxResponseBytes ?? 12000) / 3)) {
+      return changes;
+    }
+  } catch {
+    // A comparison failure must not discard the requested source window.
+    return;
+  }
+}
+
+function sameRepoContentsWithRef(endpoint: string, currentRepo: string | undefined, file: Obj): boolean {
+  if (!currentRepo || file.truncated) return false;
+  const [route, query, extra] = endpoint.replace(/^\/?(?:repos\/)?/, "").split("?");
+  return extra === undefined && route === `${currentRepo}/contents/${file.path}` && /^ref=[\w./-]+$/.test(query ?? "");
+}
+
+// Derived evidence cannot authorize literal claims or displace the requested source.
+function attachComparison(
+  result: Obj,
+  comparison: unknown,
+  tool: string,
+  provenance: EvidenceProvenance,
+  cap: number,
+): { result: Obj; provenance: EvidenceProvenance } {
+  const comparisonProvenance = untrustedTextProvenance(provenance.file, provenance.redactionCount);
+  const enriched = { ...result, comparison };
+  const envelope = Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result: enriched, provenance: comparisonProvenance }), "utf8");
+  if (envelope > cap) return { result, provenance };
+  return { result: enriched, provenance: comparisonProvenance };
 }
 
 function fileWindow(content: string, file: string, offset: number | null | undefined, limit: number | null | undefined, cap: number, local = false) {
@@ -1476,12 +1520,17 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const res = await repoContents(repo, contentsPath, args.ref, ctx, maxEntries);
         if (res.error) throw new Error(res.error);
         if (res.type === "file" && "content" in res) {
-          const { redactionCount, ...window } = fileWindow(res.content, contentsPath, optInt(args.offset), optInt(args.limit), Math.min(cap, REPO_CONTENTS_MAX_BYTES));
-          result = { ...res, ...window };
+          const offset = optInt(args.offset);
+          const { redactionCount, ...window } = fileWindow(res.content, contentsPath, offset, optInt(args.limit), Math.min(cap, REPO_CONTENTS_MAX_BYTES));
+          result = { ...res, ...window, truncated: window.truncated || res.truncated === true };
           // Only an explicit SHA-shaped ref is an exact revision; a branch
           // name or default-branch read fails closed to null.
           const revision = typeof args.ref === "string" && REVISION_SHA_RE.test(args.ref) ? args.ref : null;
           provenance = provenanceFor(redactionCount, contentsPath, revision);
+          if (!res.truncated && ctx.currentRepo && res.repo === ctx.currentRepo && typeof args.ref === "string" && args.ref.trim() && (offset ?? 1) <= 1) {
+            const comparison = await compareWithHead(res.path, res.content, ctx);
+            if (comparison) ({ result, provenance } = attachComparison(result, comparison, tool, provenance, cap));
+          }
         } else if (res.type === "directory" && cap > 0) {
           const entries: Obj[] = res.entries;
           const kept: Obj[] = [];
@@ -1507,10 +1556,15 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const contentsFile = decodeGhApiContentsFile(res.data);
         if (contentsFile) {
           if (typeof contentsFile.content === "string") {
-            const { redactionCount, ...window } = fileWindow(contentsFile.content, contentsFile.path, optInt(args.offset), optInt(args.limit), cap);
-            result = { ...contentsFile, ...window };
+            const offset = optInt(args.offset);
+            const { redactionCount, ...window } = fileWindow(contentsFile.content, contentsFile.path, offset, optInt(args.limit), cap);
+            result = { ...contentsFile, ...window, truncated: window.truncated || contentsFile.truncated === true };
             const revision = typeof contentsFile.sha === "string" && contentsFile.sha ? contentsFile.sha : null;
             provenance = provenanceFor(redactionCount, contentsFile.path, revision);
+            if ((offset ?? 1) <= 1 && sameRepoContentsWithRef(endpoint, ctx.currentRepo, contentsFile)) {
+              const comparison = await compareWithHead(contentsFile.path, contentsFile.content, ctx);
+              if (comparison) ({ result, provenance } = attachComparison(result, comparison, tool, provenance, cap));
+            }
           } else {
             result = contentsFile;
           }

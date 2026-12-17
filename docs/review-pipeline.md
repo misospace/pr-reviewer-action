@@ -21,6 +21,16 @@ The loop reads the checkout through bounded, read-only tools and gathers
 evidence while it works. CI observation runs concurrently with the review.
 Every CI observation binds to the exact reviewed head or it proves nothing.
 
+For YAML and JSON files, `repo_contents` and `gh_api` can compare an explicit
+ref in the same repository with the reviewed head. The first page can include
+counts of added and removed keys in top-level mappings. Each count covers
+the full mapping. Up to eight examples for each direction include line numbers.
+Removed keys cite the requested ref. Added keys cite the head.
+
+The tools skip comparisons for files over 200,000 bytes and omit results
+that exceed the response budget. A missing comparison does not imply that
+the files match. The comparison does not detect changes to values.
+
 The parsed review goes to one deterministic decision point,
 `src/disposition/review-boundary.ts`. That boundary accepts or rejects the
 review against the snapshot and objective facts. It never re-parses model

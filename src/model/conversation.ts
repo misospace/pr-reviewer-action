@@ -72,6 +72,7 @@ parameters: { type: "object", properties: { path: { type: "string", description:
       "issues/, search/, releases/, git/ and target an allowlisted repo. " +
       "Blob content (git/blobs) is refused here — read file bytes with " +
       "repo_contents, which masks them. Use offset and limit for large Contents API files. " +
+      "The first page can show YAML/JSON key changes from ref to head. " +
       "Prefer this over web_fetch for anything on the forge: releases " +
       "(repos/o/r/releases/tags/TAG) and version diffs " +
       "(repos/o/r/compare/BASE...HEAD) — it avoids HTML pages that " +
@@ -106,7 +107,9 @@ parameters: { type: "object", properties: { path: { type: "string", description:
       "compare results. Pass repo as owner/name; path defaults to the " +
       "repository root and ref defaults to the API's default branch. " +
       "Directory results contain sorted names only, capped at max_entries " +
-      "(default 200, max 500). Use offset and limit for files over 12 KB. Binary " +
+      "(default 200, max 500). With ref, the first page of same-repo YAML/JSON can include " +
+      "key changes in top-level mappings. Removed lines refer to ref, added lines to head. " +
+      "Use offset and limit for files over 12 KB. Binary " +
       "files return safe metadata without raw bytes. Unsupported on Forgejo.",
     parameters: {
       type: "object",
