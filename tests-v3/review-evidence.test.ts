@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   assembleReviewEvidence,
   CI_TEST_JOB_REQUIREMENT_PREFIX,
-  ciTestJobRequirementId,
   type ReviewCiObservation,
   type ReviewEvidenceInput,
 } from "../src/disposition/review-evidence.js";
@@ -100,14 +99,11 @@ function gapCodes(evidence: ReturnType<typeof assembleReviewEvidence>): string[]
 
 // ---- Applicability: trusted policy only ----------------------------------
 
-test("declared trusted jobs — honored and refused — are applicable requirements", () => {
+test("declared trusted jobs do not create mandatory requirements", () => {
   const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]], { refused: [["e2e", "e2e"]] }),
   }));
-  assert.deepEqual([...evidence.mandatoryRequirements].map((r) => r.id).sort(), [
-    ciTestJobRequirementId("e2e"),
-    ciTestJobRequirementId("unit"),
-  ]);
+  assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.equal(CI_TEST_JOB_REQUIREMENT_PREFIX, "ci-test-job:");
   assert.deepEqual(evidence.gaps, []);
 });
@@ -214,7 +210,7 @@ test("an observation at another head proves nothing in either direction", () => 
     }),
   }));
   assert.deepEqual(evidence.mandatoryObservations, []);
-  assert.deepEqual(evidence.mandatoryRequirements, [{ id: "ci-test-job:unit" }]);
+  assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.ok(gapCodes(evidence).includes("ci_observation_head_mismatch"));
 });
 
@@ -246,8 +242,7 @@ test("the #1820 masquerade fence settles nothing while the surface is untrusted"
     trustedCiJobs: makeCiJobs([["unit", "unit"]], { workflowSurfaceTrusted: false }),
     ciObservation: makeObservation({ checks: [{ name: "unit", state: "success", conclusion: "success" }] }),
   }));
-  // Applicability survives the fence; only settlement is refused.
-  assert.deepEqual(evidence.mandatoryRequirements, [{ id: "ci-test-job:unit" }]);
+  assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.deepEqual(evidence.mandatoryObservations, []);
   assert.ok(gapCodes(evidence).includes("ci_workflow_surface_untrusted"));
 });
@@ -261,7 +256,7 @@ test("refused declarations keep the fence armed with no honored identities", () 
     }),
     ciObservation: makeObservation({ checks: [{ name: "e2e", state: "success", conclusion: "success" }] }),
   }));
-  assert.deepEqual(evidence.mandatoryRequirements, [{ id: "ci-test-job:e2e" }]);
+  assert.deepEqual(evidence.mandatoryRequirements, []);
   assert.deepEqual(evidence.mandatoryObservations, []);
   assert.ok(gapCodes(evidence).includes("ci_workflow_surface_untrusted"));
 });
@@ -487,7 +482,7 @@ function makeReview(overrides: Partial<ParsedSemanticReview> = {}): ParsedSemant
   };
 }
 
-test("an unsettled declared requirement makes a clean approval incomplete", () => {
+test("an independently applicable requirement with no matching check makes approval incomplete", () => {
   const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     // Settled success, but no check carries the declared identity.
@@ -496,7 +491,7 @@ test("an unsettled declared requirement makes a clean approval incomplete", () =
   const decision = decideReviewBoundary({
     reviewedHead: HEAD,
     review: makeReview(),
-    mandatoryRequirements: evidence.mandatoryRequirements,
+    mandatoryRequirements: [{ id: "ci-test-job:unit" }],
     mandatoryObservations: evidence.mandatoryObservations,
     priorFindings: evidence.priorFindings,
     trustedResolutions: evidence.trustedResolutions,
@@ -507,7 +502,7 @@ test("an unsettled declared requirement makes a clean approval incomplete", () =
   assert.deepEqual(decision.unsettledMandatoryFactIds, ["ci-test-job:unit"]);
 });
 
-test("a same-head fail observation outranks a contradictory approval", () => {
+test("a same-head fail on an independently applicable requirement outranks approval", () => {
   const evidence = assembleReviewEvidence(makeInput({
     trustedCiJobs: makeCiJobs([["unit", "unit"]]),
     ciObservation: makeObservation({
@@ -517,7 +512,7 @@ test("a same-head fail observation outranks a contradictory approval", () => {
   const decision = decideReviewBoundary({
     reviewedHead: HEAD,
     review: makeReview(),
-    mandatoryRequirements: evidence.mandatoryRequirements,
+    mandatoryRequirements: [{ id: "ci-test-job:unit" }],
     mandatoryObservations: evidence.mandatoryObservations,
     priorFindings: evidence.priorFindings,
     trustedResolutions: evidence.trustedResolutions,

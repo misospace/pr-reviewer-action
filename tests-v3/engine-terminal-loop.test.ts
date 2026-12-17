@@ -67,8 +67,7 @@ function gitFixture(baseFiles: Record<string, string> = {}, headTransform?: (roo
   writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
   writeFileSync(join(root, "README.md"), "# fixture\n");
   // Trusted-config files ride the BASE commit (the resolver reads them from
-  // the base ref): CI test-jobs declarations for the mandatory-requirement
-  // evidence cases. Parent dirs may not exist yet (`.github/…`).
+  // the base ref): CI test-jobs declarations for the CI evidence cases. Parent dirs may not exist yet (`.github/…`).
   for (const [name, content] of Object.entries(baseFiles)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
@@ -1069,95 +1068,33 @@ test("fork head acquisition refuses an empty credential before any network I/O (
 });
 
 // ---------------------------------------------------------------------------
-// Review evidence: declared mandatory legs settle or block the approval
+// Review evidence: configured test jobs do not create mandatory requirements.
 // ---------------------------------------------------------------------------
 
 const CI_WORKFLOW_FILE = "name: ci\non: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
 
-test("the review engine: an unsettled declared mandatory requirement makes a clean approval incomplete", async () => {
-  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
-  const f = gitFixture({
-    ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
-    ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
-  });
-  try {
-    // The declared leg "ci" never appears in the head's checks: no
-    // observation can settle it, so the model's clean approval becomes
-    // incomplete at the authoritative re-run — never certified.
-    const result = await runEngine(f, server.url, {
-      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      checks: [[{ name: "other", state: "success" }]],
-      // The unsettled leg keeps the wait gate polling; bound the wait so
-      // the test proves the posture, not the deadline.
-      extraInputs: { "ci-timeout-sec": "3" },
-    });
-    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(result.outputs.verdict, "incomplete");
-    assert.equal(result.finalDisposition?.kind, "incomplete");
-    assert.ok(
-      result.finalDisposition?.materialUnknowns.some(
-        (entry) => entry.code === "mandatory_requirement_unresolved" && entry.subject === "ci-test-job:ci",
-      ),
-      "the unsettled declared leg enters the disposition as material evidence",
-    );
-    assert.notEqual(result.outputs.reviewResult, "clean");
-  } finally { await server.close(); f.cleanup(); }
-});
-
-test("the review engine: a pending declared leg ends the wait at the CI deadline with the requirement unsettled", async () => {
-  const f = gitFixture({
-    ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
-    ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
-  });
-  try {
+for (const workflowChanged of [false, true]) {
+  test(`the review engine: approves with optional CI ${workflowChanged ? "on an untrusted workflow surface" : "still pending"}`, async () => {
+    const f = gitFixture({
+      ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
+      ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
+    }, workflowChanged ? root => {
+      writeFileSync(join(root, ".github/workflows/ci.yml"), CI_WORKFLOW_FILE.replace("echo ok", "echo changed"));
+    } : undefined);
     const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
     try {
-      // The declared leg stays pending on every poll: only the observation's
-      // own CI deadline can end the wait. The run must finish at that
-      // deadline with the requirement unsettled — never an unbounded wait.
-      const startedAtMs = Date.now();
       const result = await runEngine(f, server.url, {
         snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-        checks: [[{ name: "ci", state: "pending" }]],
-        extraInputs: { "ci-timeout-sec": "3" },
+        checks: [[{ name: "ci", state: workflowChanged ? "success" : "pending" }]],
       });
-      const elapsedMs = Date.now() - startedAtMs;
-      if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-      assert.equal(result.outputs.verdict, "incomplete");
-      assert.ok(
-        result.finalDisposition?.materialUnknowns.some(
-          (entry) => entry.code === "mandatory_requirement_unresolved" && entry.subject === "ci-test-job:ci",
-        ),
-        "the pending declared leg is still unsettled when the deadline ends the wait",
-      );
-      // Generous headroom for loaded runners, far below an unbounded wait
-      // (the pre-fix hang ran past 16 minutes on a 3s deadline).
-      assert.ok(elapsedMs < 90_000, `the wait ended bounded by the CI deadline (elapsed ${elapsedMs}ms)`);
-    } finally {
-      await server.close();
-    }
-  } finally {
-    f.cleanup();
-  }
-});
-
-test("the review engine: a settled exact-head CI pass settles the declared leg and the approval certifies", async () => {
-  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
-  const f = gitFixture({
-    ".github/pr-reviewer-ci-tests.yml": "test-jobs:\n  ci: full-suite\n",
-    ".github/workflows/ci.yml": CI_WORKFLOW_FILE,
+      if ("thrown" in result) assert.fail(result.thrown.message);
+      assert.equal(result.outputs.verdict, "approve");
+      assert.equal(result.finalDisposition?.kind, "approve");
+      assert.equal(result.finalDisposition?.reason, "approval_certified");
+      if (workflowChanged) assert.match(result.outputs.reviewMarkdown, /ci_workflow_surface_untrusted/);
+    } finally { await server.close(); f.cleanup(); }
   });
-  try {
-    const result = await runEngine(f, server.url, {
-      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
-      checks: [[{ name: "ci", state: "success" }]],
-    });
-    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(result.outputs.verdict, "approve");
-    assert.equal(result.finalDisposition?.kind, "approve");
-    assert.equal(result.finalDisposition?.reason, "approval_certified");
-  } finally { await server.close(); f.cleanup(); }
-});
+}
 
 // ---------------------------------------------------------------------------
 // Prior-thread render cases: unresolved material findings ride the first user

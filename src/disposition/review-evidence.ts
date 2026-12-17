@@ -7,12 +7,8 @@
  *   (trusted config resolution, the head-pinned CI observation seam, the
  *   forge thread read). This module folds, never fetches, and holds no
  *   state between calls.
- * - Applicability is separate from observation. Mandatory requirements come
- *   ONLY from the trusted CI test-jobs config — every DECLARED leg (honored
- *   and refused) is applicable, the #1820 every-declared-leg rule. The
- *   masquerade fence rides with them: declared identities plus an
- *   untrusted workflow surface settle nothing, so every requirement stays
- *   unsettled instead of being silently dropped.
+ * - CI job declarations identify evidence, not mandatory requirements.
+ *   Untrusted workflow changes cannot supply observations for either.
  * - Observations bind to the exact reviewed head or do not exist: an
  *   observation at another head, an observation whose first read has not
  *   landed, a pending leg, or a folded success without a raw success are
@@ -61,7 +57,7 @@ export function ciTestJobRequirementId(identity: string): string {
 export const REVIEW_EVIDENCE_GAP_CODES = [
   /** Reviewed head empty/unusable: nothing can be bound to it. */
   "reviewed_head_unavailable",
-  /** Trusted CI config was not resolved this run: applicability unknown. */
+  /** Trusted CI config was not resolved this run: identities unknown. */
   "trusted_ci_config_unresolved",
   /** No head-pinned CI observation reached the assembler. */
   "ci_observation_unavailable",
@@ -159,9 +155,7 @@ function boundedDetail(value: string): string {
   return value.length > MAX_GAP_DETAIL_CHARS ? value.slice(0, MAX_GAP_DETAIL_CHARS) : value;
 }
 
-/** One trusted test-jobs declaration map for the run. Honored identities
- * win over refused ones on a collision; the union is the declared-leg set
- * the #1820 rule makes applicable. */
+/** Honored identities win over refused ones on a collision. */
 function declaredLegs(trustedCiJobs: TrustedCiJobs): Map<string, TrustedCiTestScope> {
   return new Map<string, TrustedCiTestScope>([...trustedCiJobs.refusedJobs, ...trustedCiJobs.jobs]);
 }
@@ -182,18 +176,13 @@ export function assembleReviewEvidence(input: ReviewEvidenceInput): ReviewBounda
     };
   }
 
-  // ---- Applicability: trusted policy only -------------------------------
+  // ---- CI evidence: same-head forge facts only --------------------------
   const trustedCiJobs = input.trustedCiJobs;
-  const mandatoryRequirements: MandatoryRequirement[] = [];
   const mandatoryObservations: MandatoryObservation[] = [];
   if (trustedCiJobs === null || trustedCiJobs === undefined) {
     gaps.push({ code: "trusted_ci_config_unresolved" });
   } else {
     const legs = declaredLegs(trustedCiJobs);
-    for (const identity of legs.keys()) {
-      mandatoryRequirements.push({ id: ciTestJobRequirementId(identity) });
-    }
-    // ---- Observation: same-head forge facts only ------------------------
     const observation = input.ciObservation;
     if (observation === null || observation === undefined) {
       gaps.push({ code: "ci_observation_unavailable" });
@@ -291,7 +280,7 @@ export function assembleReviewEvidence(input: ReviewEvidenceInput): ReviewBounda
   }
 
   return {
-    mandatoryRequirements,
+    mandatoryRequirements: [],
     mandatoryObservations,
     priorFindings,
     trustedResolutions,
