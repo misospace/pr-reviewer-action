@@ -1,6 +1,6 @@
 # Generated from contracts/action-v3.yml by scripts/generate-action-yml.mjs.
 # Edit the contract, then regenerate.
-name: Miso PR Review
+name: Kanmon PR Review
 description: AI pull request reviews with any OpenAI- or Anthropic-compatible model, cloud or self-hosted, grounded in the code.
 author: misospace
 branding:
