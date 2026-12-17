@@ -1,8 +1,8 @@
 /**
  * #1636/#1973: the ONE model-facing definition of a merge-critical unknown.
- * The closing verdict instruction and the verdict schema embed this constant,
- * and the bundled system prompt carries the same bytes (a test pins it), so
- * the three declaration surfaces cannot state different bars. #1973: the bar
+ * The retained legacy verdict schema embeds this constant. The live v4
+ * terminal review uses its own unknowns field and equivalent materiality
+ * policy in the bundled system prompt. #1973: the bar
  * is whole-review criticality — a declared question prevents a defensible
  * judgment about the PR as a whole and commits the verdict to `incomplete`;
  * ordinary question-level uncertainty is advisory prose, never a verdict
