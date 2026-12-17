@@ -147,9 +147,9 @@ export function applySystemPromptFragments(
     // deterministic gate as every other fragment; an absent/malformed
     // triage keeps the full-set fragment (fail closed).
     const lockfileScoped = depEvidence && jqLockfileOnlyLowRisk(bytes === null ? "" : bytes.toString("utf8"));
-    sub("VERSION_BUMP_GUIDANCE", infra ? guidance(assets, "version_bump") : "");
+    sub("VERSION_BUMP_GUIDANCE", infra && !lockfileScoped ? guidance(assets, "version_bump") : "");
     sub("IMAGE_DIGEST_GUIDANCE", digest ? guidance(assets, "image_digest") : "");
-    sub("RELEASE_NOTES_GUIDANCE", infra || digest ? guidance(assets, "release_notes") : "");
+    sub("RELEASE_NOTES_GUIDANCE", (infra || digest) && !lockfileScoped ? guidance(assets, "release_notes") : "");
     sub("DEPENDENCY_EVIDENCE_GUIDANCE", depEvidence ? guidance(assets, lockfileScoped ? "dependency_evidence_lockfile_scoped" : "dependency_evidence") : "");
   } else {
     // Also runs on a replace-mode operator prompt: v2 strips these five

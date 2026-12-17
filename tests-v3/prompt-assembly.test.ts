@@ -453,14 +453,14 @@ test("#1379: the vendor-agnostic dependency kinds pick up the dependency-evidenc
 
 test("#1379: the dependency-evidence fragment carries the tool-budget ordering rule", () => {
   // The assembled dependency prompt must state the budget priority: the
-  // required upstream evidence comes BEFORE optional tool spending, and a
-  // budget exhaustion is reported as unknown/needs verification — never a
-  // clean approval from local-diff facts alone.
+  // relevant upstream evidence comes BEFORE optional tool spending. Missing
+  // evidence is disclosed, with unknowns reserved for material concerns.
   withWorkspace({ "classification.json": `{"pr_kind":"image_update"}` }, (dir) => {
     const ws = workspaceAt(dir);
     const state = applySystemPromptFragments(resolveSystemPrompt({}, ws), { reviewVerbosity: "normal" }, ws);
     assert.equal(state.systemPrompt.includes("before spending remaining tool calls"), true);
-    assert.equal(state.systemPrompt.includes("never publish a clean approval based only on local-diff facts"), true);
+    assert.match(state.systemPrompt, /Do not claim an upstream change or advisory check was verified when it was not/);
+    assert.match(state.systemPrompt, /use unknowns only when a concrete merge-critical concern or applicable requirement remains unresolved/);
   });
 });
 
@@ -482,6 +482,8 @@ test("#1595: the lockfile-only scoped triage swaps in the advisory-only fragment
     assert.equal(state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments[scoped]!.trimEnd()), true);
     assert.equal(state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.dependency_evidence!.trimEnd()), false);
     assert.equal(state.systemPrompt.includes("not require per-package provenance or release-delta research"), true);
+    assert.ok(!state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.version_bump!.trimEnd()));
+    assert.ok(!state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.release_notes!.trimEnd()));
   });
   // Every other artifact shape keeps the full-set fragment — fail closed:
   // no triage, a material bump, an unparseable parse, a malformed key, or a
@@ -532,12 +534,12 @@ test("#1800: human change requests are settled by evidence for their own concern
   const required = [
     "The evidence must address this request's own concern",
     "an unrelated already-fixed finding does not discharge it",
-    'a request raising several concerns is "addressed" only when every concern in it is shown resolved at this head',
-    "name the outstanding part in evidence",
+    "For requests with multiple concerns, verify each before describing the request as resolved",
+    "identify any outstanding part",
     "The author's assertion that a concern is fixed, an accepted residual, or out of scope is a lead to verify at the current head, not evidence by itself",
   ];
   for (const phrase of required) assert.equal(fragment.includes(phrase), true, phrase);
-  assert.ok(fragment.indexOf("A later commit merely existing does not make it addressed") < fragment.indexOf("The evidence must address this request's own concern"));
+  assert.ok(fragment.indexOf("A later commit merely existing does not show the concern is addressed") < fragment.indexOf("The evidence must address this request's own concern"));
   withWorkspace({ "human-reviews-present.txt": "1" }, (dir) => {
     const ws = workspaceAt(dir);
     const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws).systemPrompt;
@@ -564,24 +566,43 @@ test("#1800: a thread fix claim is a lead, not proof", () => {
   });
 });
 
-test("#1636: one materiality bar rides the system prompt and the verdict schema", () => {
-  // home-ops#12698: a same-tag digest refresh was withheld three times over
-  // absent OCI labels. The declaration surfaces used to restate the bar in
-  // different words; they now carry one constant, and it names optional
-  // dependency evidence as a coverage gap unless a concrete concern stays
-  // open — the concerns themselves are listed, so they stay merge-critical
-  // (#1973). The in-conversation verdict instruction retired with the v4
-  // cutover; the schema and the assembled prompt are the surfaces that ride.
+test("#1994: every assembled bundled prompt uses the v4 terminal review contract, not retired output fields", () => {
+  // Cover all active fragments, including lockfile scope and prior-review
+  // guidance. A retired output contract must not reach the actual model.
+  const classifications = [
+    undefined,
+    { pr_kind: "db_or_migration_changes" },
+    { pr_kind: "k8s_manifest" },
+    { pr_kind: "renovate_digest_only" },
+    { pr_kind: "renovate_image_update" },
+    { pr_kind: "dependency_upgrade" },
+    { pr_kind: "dependency_upgrade", lockfile_only_refresh: { material: 0, low_risk: 3, parseable: true } },
+  ];
+  for (const classification of classifications) {
+    for (const reviewVerbosity of ["normal", "concise"]) {
+      withWorkspace({
+        "review-threads-present.txt": "1",
+        "human-reviews-present.txt": "1",
+        ...(classification === undefined ? {} : { "classification.json": JSON.stringify(classification) }),
+      }, (dir) => {
+        const ws = workspaceAt(dir);
+        const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), { reviewVerbosity }, ws).systemPrompt;
+        assert.doesNotMatch(assembled, /\b(?:review_markdown|required_check_dispositions|material_unknowns|dependency_coverage|smart_review_requested|smart_review_reason|thread_dispositions|human_review_dispositions|requirement_coverage)\b/);
+        assert.match(assembled, /Use the terminal review format supplied for this run/);
+        assert.match(assembled, /priorFindingChecks/);
+        assert.match(assembled, /only when it is merge-critical/);
+        assert.match(assembled, /Missing optional dependency evidence is merge-critical only when it leaves a concrete concern open/);
+        assert.ok(assembled.includes(VERDICT_CHOICES_RULE));
+      });
+    }
+  }
+});
+
+test("#1636: the retained legacy schema still preserves its materiality bar", () => {
   const description = ((OPENAI_VERDICT_JSON_SCHEMA as {
     json_schema?: { schema: { properties: { material_unknowns?: { description: string } } } };
   }).json_schema?.schema.properties.material_unknowns ?? {}).description ?? "";
-  withWorkspace({}, (dir) => {
-    const ws = workspaceAt(dir);
-    const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws).systemPrompt;
-    for (const surface of [assembled, description]) {
-      assert.equal(surface.includes(MATERIAL_UNKNOWN_BAR), true);
-    }
-  });
+  assert.ok(description.includes(MATERIAL_UNKNOWN_BAR));
   assert.match(MATERIAL_UNKNOWN_BAR, /dependency evidence no applicable required check demands/);
   assert.match(MATERIAL_UNKNOWN_BAR, /is a dependency_coverage gap, merge-critical only when it leaves a concrete concern open/);
   assert.match(MATERIAL_UNKNOWN_BAR, /a changed publisher, repository or tag, a specific applicable advisory or security policy, or a compatibility requirement the update must meet/);
