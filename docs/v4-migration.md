@@ -9,7 +9,7 @@ migration only.
 
 ## Before you upgrade
 
-1. Remove the 66 retired inputs and six retired outputs from workflows and downstream consumers. See the [generated reference](inputs.md) for the current contract.
+1. Remove the 65 retired inputs and six retired outputs from workflows and downstream consumers. The counts come from comparing the published `v3.11.2` action metadata with v4. See the [generated reference](inputs.md) for the current contract.
 2. Make sure that the checkout has the exact base and head commits. Use `fetch-depth: 0` as shown in the quick start. If either commit is unavailable, the review refuses the snapshot.
 3. Run a fresh review before publishing from old artifacts. v4 requires an authoritative disposition tied to the reviewed commit. The selection signature also changes on upgrade, so an unchanged diff can receive a fresh review.
 
@@ -29,6 +29,15 @@ migration only.
 
 Remove `claim-falsification`, `derived-obligations`, `risk-obligations`,
 `requirement-trace`, and `non-blocking-finding-categories` from workflow inputs.
+
+## Added inputs
+
+v4 adds one input and no outputs: `allowed-source-hosts-mode` decides how a
+configured `allowed-source-hosts` list combines with the hosts the action
+ships by default. `overwrite` (the default) replaces the shipped list;
+`append` keeps it and adds to it. Any other value fails the run when the
+configuration loads. See the [generated reference](inputs.md) for the full
+contract.
 
 ## Removed outputs
 
@@ -73,15 +82,34 @@ verdict alone.
 
 ## Runtime and release requirements
 
-The GitHub Action still uses Node 24. For self-hosted runner requirements, see the [quick start](../README.md). Python is no longer needed for the repository checks or release tools.
+The GitHub Action still uses Node 24. For self-hosted runner requirements,
+see the [quick start](../README.md). Python is no longer needed for
+repository checks or release tools.
 
-After merge and green CI on `main`, use the [Manual Release workflow](../.github/workflows/manual-release.yml) for the major release. The workflow builds and smokes `dist/` before packaging it on the release tag commit. Do not add `dist/` to `main`.
+Release Please keeps a standing `release: X.Y.Z` pull request open and
+creates no tag or GitHub Release before you merge it. Merging that release
+PR is the release decision: the push to `main` triggers the
+[Release Please workflow](../.github/workflows/release-please.yaml), which
+builds `dist/` in a separate job, runs the AGPL compliance gate, and then
+commits the bundle on top of the release commit as a separate packaging
+commit, off `main`. The workflow smokes the bundle, points `vX.Y.Z` and
+`vX` at the packaging commit, and creates the GitHub Release. A stable
+release advances the floating major tag; a pre-release never does. Because
+`vX.Y.Z` lives off `main`, release-please tracks a `source-vX.Y.Z` anchor
+tag on the release commit instead (#906).
+
+The version tag points at the packaging commit, which carries `dist/`. The
+source release commit and the `source-vX.Y.Z` anchor do not, so never pin
+to them. Before you update a consumer pin, make sure the tagged commit
+contains the bundle. Do not add `dist/` to `main`. The
+[Manual Release workflow](../.github/workflows/manual-release.yml) stays as
+the dispatch path for repairs; it requires a version that matches
+`.release-please-manifest.json`.
 
 The release workflow no longer depends on a pinned Python interpreter:
-`scripts/forge_cli.py` steps run through the built action
-(`node dist/index.js forge ...`) instead. Operators do not configure
-this, but fork maintainers reviewing the release workflow will see the
-change.
+`scripts/forge_cli.py` is gone, and its steps run through the built action
+(`node dist/index.js forge ...`) instead. Operators do not configure this,
+but fork maintainers reviewing the release workflow see the change.
 
 ## After you upgrade
 
