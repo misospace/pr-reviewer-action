@@ -1619,19 +1619,43 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           throw new Error(`changed_file_diff unavailable for ${p}: ${ev.reason}`);
         }
         // Source-safe masking keeps the diff structure (line counts and
-        // prefixes) intact so inline anchors survive; the cap pass reports
-        // its own clipping and an explicit incompleteness note travels with
-        // every clipped payload (#1657 completeness-at-the-cap pattern).
+        // prefixes) intact so inline anchors survive.
         const full = maskAndTruncateSourceDetailed(ev.value, Number.MAX_SAFE_INTEGER, p);
-        const capped = maskAndTruncateSourceDetailed(full.text, cap, p);
+        // Line-window continuation: a file over the capture bound is paged by
+        // diff line, never silently prefix-clipped. `start_line` resumes at a
+        // 1-based diff line; every page that stops early names its resume
+        // line, so the full patch stays retrievable within the byte cap.
+        const rawStart = args.start_line;
+        const startLine = rawStart === undefined || rawStart === null
+          ? 1
+          : Math.max(1, Math.trunc(Number(rawStart)) || 1);
+        const lines = full.text.split("\n");
+        const selected: string[] = [];
+        let used = 0;
+        let idx = Math.min(startLine - 1, Math.max(0, lines.length - 1));
+        for (; idx < lines.length; idx++) {
+          const line = lines[idx] ?? "";
+          const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+          // One over-cap line is still returned whole: paging must always
+          // advance, never stall on a line larger than the cap.
+          if (used + lineBytes > cap && selected.length > 0) break;
+          used += lineBytes;
+          selected.push(line);
+        }
+        const hasMore = idx < lines.length;
+        const nextStart = startLine + selected.length;
         result = {
           path: p,
           head_sha: range.headSha,
           merge_base_sha: range.mergeBaseSha,
-          diff: capped.text,
-          truncated: capped.truncated || full.truncated,
-          ...(capped.truncated
-            ? { incomplete: `diff clipped at the ${cap}-byte tool cap — this is NOT the complete change for ${p}` }
+          start_line: startLine,
+          diff: selected.join("\n"),
+          truncated: hasMore,
+          ...(hasMore
+            ? {
+              next_start_line: nextStart,
+              incomplete: `diff for ${p} continues past this page — call changed_file_diff again with start_line=${nextStart} for the remainder`,
+            }
             : {}),
         };
         // A range diff is not the head blob's bytes: conservative

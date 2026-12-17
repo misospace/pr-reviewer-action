@@ -389,6 +389,13 @@ parameters: { type: "object", properties: { path: { type: "string", description:
           type: "integer",
           description: "Optional page size (default 50, max 200).",
         },
+        start_line: {
+          type: "integer",
+          description:
+            "Optional 1-based diff line to resume from (default 1). " +
+            "When a page reports truncated with next_start_line, call " +
+            "again with that value to retrieve the remainder.",
+        },
       },
       additionalProperties: false,
     },

@@ -1412,3 +1412,80 @@ test("changed_file_diff inventory pagination is bounded and discloses totals", a
   const p3 = await executeToolRequest("changed_file_diff", { inventory_page: 3 }, context);
   assert.ok("page_beyond_end" in (p3.result as Record<string, unknown>), "a page past the end is disclosed, not silently empty");
 }));
+
+test("changed_file_diff continuation pages a file larger than the capture cap (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // A file whose patch exceeds the tool cap must be retrievable in full by
+  // line-window continuation — prefix clipping alone is not paging.
+  fs.writeFileSync(path.join(root, "big.txt"), "line\n".repeat(4000));
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  git(["add", "-A"]); git(["commit", "-qm", "big-base"]);
+  const bigBase = git(["rev-parse", "HEAD"]).trim();
+  fs.writeFileSync(path.join(root, "big.txt"), "changed\n".repeat(4000));
+  git(["add", "-A"]); git(["commit", "-qm", "big-head"]);
+  const bigHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: bigBase, headSha: bigHead,
+      inventory: [{ filename: "big.txt", status: "modified", additions: 4000, deletions: 4000, previousFilename: null }],
+    },
+  });
+  const first = await executeToolRequest("changed_file_diff", { path: "big.txt" }, context);
+  assert.equal(first.status, "ok");
+  const r1 = first.result as Record<string, unknown>;
+  assert.equal(r1.truncated, true, "an over-cap file reports truncation");
+  assert.ok(typeof r1.next_start_line === "number" && (r1.next_start_line as number) > 1, "the clipped page names its resume line");
+  assert.match(String(r1.incomplete), /start_line=/, "the incompleteness note carries the resume instruction");
+  // Page through to the end; every page advances and the union covers the patch.
+  let next = r1.next_start_line as number;
+  let pages = 1;
+  let totalLines = String(r1.diff).split("\n").length;
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "big.txt", start_line: next }, context);
+    assert.equal(page.status, "ok");
+    const rp = page.result as Record<string, unknown>;
+    assert.equal(rp.start_line, next, "the requested resume line is echoed");
+    pages += 1;
+    if (rp.truncated !== true) break;
+    next = rp.next_start_line as number;
+    assert.ok(next > (pages - 1), "paging strictly advances");
+    totalLines += String(rp.diff).split("\n").length;
+    if (pages > 60) throw new Error("paging did not terminate");
+  }
+  assert.ok(pages >= 2, "the patch spanned multiple pages");
+  // The full patch line count (4000 removals + 4000 additions + headers) is reachable.
+  assert.ok(totalLines > 7000, `paged coverage reached ${totalLines} lines`);
+}));
+
+test("changed_file_diff continuation serves a deleted file's base side (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // A deleted file has no head blob; the range diff carries the base-side
+  // lines, so continuation works on deletion evidence too.
+  fs.writeFileSync(path.join(root, "del-big.txt"), "gone\n".repeat(4000));
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  git(["add", "-A"]); git(["commit", "-qm", "del-base"]);
+  const delBase = git(["rev-parse", "HEAD"]).trim();
+  fs.rmSync(path.join(root, "del-big.txt"));
+  git(["add", "-A"]); git(["commit", "-qm", "del-head"]);
+  const delHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: delBase, headSha: delHead,
+      inventory: [{ filename: "del-big.txt", status: "deleted", additions: 0, deletions: 4000, previousFilename: null }],
+    },
+  });
+  const first = await executeToolRequest("changed_file_diff", { path: "del-big.txt" }, context);
+  assert.equal(first.status, "ok");
+  const r1 = first.result as Record<string, unknown>;
+  assert.equal(r1.truncated, true);
+  assert.match(String(r1.diff), /^-gone/m, "the base-side content is visible on the first page");
+  const second = await executeToolRequest("changed_file_diff", { path: "del-big.txt", start_line: r1.next_start_line as number }, context);
+  assert.equal(second.status, "ok");
+  assert.ok(String((second.result as Record<string, unknown>).diff).includes("gone"), "the continuation carries more base-side lines");
+}));
