@@ -103,6 +103,7 @@ import {
   type ReviewLoopCounters,
   type ReviewLoopOutcome,
   type ReviewLoopUsage,
+  type ReviewTurnTelemetry,
   type ReviewToolDispatcher,
   type TerminalReviewVerdict,
 } from "../tools/review-loop.js";
@@ -1543,6 +1544,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let acceptedLaneSecrets: readonly (string | null | undefined)[] = [];
   let unavailableNotice: string | null = null;
   let unavailableCause: FinalDispositionInput["unavailableCause"] = sourceRefusal ? "source" : "no_usable_verdict";
+  const turnTelemetry: ReviewTurnTelemetry[] = [];
   let loopStats: {
     lane: "primary" | "fallback";
     counters: ReviewLoopCounters;
@@ -1783,6 +1785,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
           return reviewModelTurn(env, fallbackProfile, "recovery", { investigationTokens, turnTimeoutSec });
         },
+        onTurn: (row) => turnTelemetry.push(row),
         validateTerminal,
         // The fork lane advertises no tools and executes none: the trusted
         // base checkout is never the fork head's evidence surface, so there
@@ -1844,6 +1847,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         unavailableNotice = `the review loop could not produce a usable verdict (${loopOutcome.reason}${loopOutcome.invalidKind !== undefined ? `, ${loopOutcome.invalidKind}` : ""})`;
       }
     } else if (availabilityFailure !== null) {
+      loopStats = { lane: fallbackRelaunched ? "fallback" : "primary", counters: availabilityFailure.counters, usage: availabilityFailure.usage, budget, stopReason: "provider_failure" };
       const providerFailed = providerUnavailable(availabilityFailure.cause);
       if (providerFailed) unavailableCause = "availability";
       unavailableNotice = !providerFailed ? "the model turn failed without a usable verdict" : fallbackRelaunched
@@ -2111,7 +2115,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     version: 1,
     tool_loop_ran: loopStats !== null,
     enforcement_harness: null,
-    route: "primary",
+    route: loopStats?.lane ?? "primary",
     partial_coverage: null,
     required_checks: "none",
     required_check_fold_status: "none",
@@ -2129,6 +2133,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       tool_calls_refused: loopStats.counters.toolCallsRefused,
       tool_result_bytes: loopStats.counters.toolResultBytes,
       usage: loopStats.usage,
+      turn_telemetry: turnTelemetry,
       budget: { max_turns: loopStats.budget.maxTurns, max_tool_calls: loopStats.budget.maxToolCalls },
     })}\n`, "utf8"));
   }

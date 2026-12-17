@@ -1,4 +1,4 @@
-import { attachAnthropicReplay } from "../model/anthropic-replay.js";
+import { attachAnthropicReplay, readThinkingBlock } from "../model/anthropic-replay.js";
 import type { NormalizedModelResponse, NormalizedToolCall, NormalizedUsage } from "../model/types.js";
 
 /**
@@ -106,6 +106,7 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
   let promptTokens = 0;
   let cacheReadTokens = 0;
   let completionTokens = 0;
+  let reasoningTokens: number | undefined;
   let error: unknown;
   // #1047: counts only — reasoning segments (DeepSeek-style
   // reasoning_content / reasoning deltas, which proxy-translated thinking
@@ -184,6 +185,8 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
       const completion = chunk.usage.completion_tokens;
       if (typeof prompt === "number") promptTokens += prompt;
       if (typeof completion === "number") completionTokens += completion;
+      const completionDetails = chunk.usage.completion_tokens_details;
+      if (isRecord(completionDetails) && typeof completionDetails.reasoning_tokens === "number") reasoningTokens = completionDetails.reasoning_tokens;
       const details = isRecord(chunk.usage.prompt_tokens_details) ? chunk.usage.prompt_tokens_details : {};
       if (typeof details.cached_tokens === "number") cacheReadTokens += details.cached_tokens;
     }
@@ -194,6 +197,7 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
   // carried none) — the parser's empty-completion detection reads
   // usage.completion_tokens == 0, so an absent usage must not read as null.
   const usage = withCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, 0);
+  if (reasoningTokens !== undefined) usage.reasoningTokens = reasoningTokens;
   return withBlockCounts(
     { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason || "stop", usage, error), ...(toolUsePresent ? { toolUsePresent: true } : {}) },
     reasoningSegments,
@@ -241,6 +245,7 @@ interface AnthropicUsageState {
   outputTokens: AnthropicUsageField;
   cacheReadTokens: AnthropicUsageField;
   cacheWriteTokens: AnthropicUsageField;
+  reasoningTokens: AnthropicUsageField;
 }
 
 /** #1466: a usage field the provider has not reported yet. */
@@ -272,6 +277,8 @@ function resolvedUsageField(field: AnthropicUsageField): number | null {
 function readAnthropicUsage(usage: Record<string, unknown>, state: AnthropicUsageState): void {
   readUsageField(state.inputTokens, usage.input_tokens);
   readUsageField(state.outputTokens, usage.output_tokens);
+  const details = usage.output_tokens_details;
+  if (isRecord(details)) readUsageField(state.reasoningTokens, details.thinking_tokens);
   readUsageField(state.cacheReadTokens, usage.cache_read_input_tokens);
   readUsageField(state.cacheWriteTokens, usage.cache_creation_input_tokens);
 }
@@ -287,6 +294,7 @@ function reassembleAnthropic(text: string, retainReplay: boolean): NormalizedMod
   const usageState: AnthropicUsageState = {
     inputTokens: unreportedUsageField(),
     outputTokens: unreportedUsageField(),
+    reasoningTokens: unreportedUsageField(),
     cacheReadTokens: unreportedUsageField(),
     cacheWriteTokens: unreportedUsageField(),
   };
@@ -412,12 +420,16 @@ function reassembleAnthropic(text: string, retainReplay: boolean): NormalizedMod
   const cacheReadTokens = resolvedUsageField(usageState.cacheReadTokens);
   const cacheWriteTokens = resolvedUsageField(usageState.cacheWriteTokens);
   const usage = withReportedCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, cacheWriteTokens);
+  const thinkingTokens = resolvedUsageField(usageState.reasoningTokens);
+  if (thinkingTokens !== null) usage.reasoningTokens = thinkingTokens;
   const response = withBlockCounts(
     { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason, usage, error), ...(toolBlocks > 0 ? { toolUsePresent: true } : {}) },
     thinkingBlocks,
     textDeltas,
     toolBlocks,
   );
+  const signedCount = [...replayBlocks].filter(([index, block]) => stoppedBlocks.has(index) && readThinkingBlock(block) !== undefined).length;
+  if (signedCount > 0) response.signedBlocksReceived = signedCount;
   if (retainReplay && replayFramingValid && response.finishReason === "tool_calls" && replayBlocks.size === stoppedBlocks.size
       && [...replayBlocks.keys()].every((index) => stoppedBlocks.has(index))) {
     attachAnthropicReplay(response, [...replayBlocks].sort(([a], [b]) => a - b).map(([, block]) => block));

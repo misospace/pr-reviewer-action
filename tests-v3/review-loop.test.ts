@@ -697,6 +697,37 @@ test("an availability failure after completed turns reports the turns consumed",
 // Run deadline
 // ---------------------------------------------------------------------------
 
+test("an investigation timeout enters closing on the same model without resetting the budget", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const investigationDeadlineAtMs = Date.now() + 1750;
+  const deadlineAtMs = investigationDeadlineAtMs + 5000;
+  const turns: Array<Pick<ReviewLoopTurnRequest, "turnIndex" | "terminalOnly" | "deadlineAtMs">> = [];
+  const telemetry: Array<Parameters<NonNullable<ReviewLoopInput["onTurn"]>>[0]> = [];
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 2, maxToolCalls: 8, investigationDeadlineAtMs, deadlineAtMs },
+    modelTurn: async ({ turnIndex, terminalOnly, deadlineAtMs: turnDeadline, conversation }) => {
+      turns.push({ turnIndex, terminalOnly: Boolean(terminalOnly), deadlineAtMs: turnDeadline! });
+      if (turnIndex === 0) {
+        t.mock.timers.setTime(investigationDeadlineAtMs);
+        throw new TransportFailure("request_timeout", "synthetic timeout");
+      }
+      assert.match(turnNotes(conversation).map((note) => note.content).join("\n"), /Investigation allowance ended/);
+      return modelResponse({ content: verdictContent("approve") });
+    },
+    recoverModelTurn: () => assert.fail("investigation exhaustion is not provider unavailability"),
+    onTurn: (row) => telemetry.push(row),
+  }));
+  assert.equal(outcome.status, "verdict");
+  assert.deepEqual(turns, [
+    { turnIndex: 0, terminalOnly: false, deadlineAtMs: investigationDeadlineAtMs },
+    { turnIndex: 1, terminalOnly: true, deadlineAtMs },
+  ]);
+  assert.deepEqual(telemetry.map(({ lane, phase, failure }) => [lane, phase, failure]), [
+    ["primary", "investigation", "investigation_deadline"],
+    ["primary", "closing", null],
+  ]);
+});
+
 test("an elapsed deadline stops the run before any model turn", async () => {
   let called = 0;
   const outcome = await runReviewLoop(

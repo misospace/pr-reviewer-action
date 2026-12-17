@@ -1059,6 +1059,32 @@ function retryInput(baseUrl: string, slept: number[]) {
   };
 }
 
+test("a budget-limited request does not time out before the fractional deadline", async (t) => {
+  let onRequest!: () => void;
+  const arrived = new Promise<void>((resolve) => { onRequest = resolve; });
+  const server = await startMockServer(() => onRequest());
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  try {
+    const deadline = Date.now() + 1750;
+    let finished = false;
+    const pending = runChatRequest({
+      ...retryInput(server.url, []),
+      attemptBudgetSec: () => (deadline - Date.now()) / 1000,
+    }).then((result) => { finished = true; return result; });
+    await arrived;
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const failedEarly = finished;
+    t.mock.timers.tick(750);
+    const result = await pending;
+    assert.equal(failedEarly, false);
+    assert.equal(result.status === "failure" && result.failure.kind, "request_timeout");
+  } finally {
+    t.mock.timers.reset();
+    await server.close();
+  }
+});
+
 test("429 with Retry-After 0 is retried once and then succeeds", async () => {
   const { server, count } = await retryServer([429, 200], "0");
   const slept: number[] = [];

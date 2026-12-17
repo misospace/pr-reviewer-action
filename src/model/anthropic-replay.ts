@@ -8,7 +8,7 @@ export type AnthropicReplayBlock = ThinkingBlock
   | { type: "text"; text: string }
   | { type: "tool_use"; id: string };
 
-function readThinkingBlock(block: Record<string, unknown>): ThinkingBlock | undefined {
+export function readThinkingBlock(block: Record<string, unknown>): ThinkingBlock | undefined {
   if (block.type === "thinking" && typeof block.thinking === "string"
       && typeof block.signature === "string" && block.signature !== "") {
     return { type: "thinking", thinking: block.thinking, signature: block.signature };
