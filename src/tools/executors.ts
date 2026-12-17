@@ -765,8 +765,19 @@ function attachComparison(
   const comparisonProvenance = untrustedTextProvenance(provenance.file, provenance.redactionCount);
   const enriched = { ...result, comparison };
   const envelope = Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result: enriched, provenance: comparisonProvenance }), "utf8");
-  if (envelope > cap) return { result, provenance };
-  return { result: enriched, provenance: comparisonProvenance };
+  if (envelope <= cap) return { result: enriched, provenance: comparisonProvenance };
+  if (Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) <= cap) return { result, provenance };
+
+  // The source alone would be cut mid-JSON. Fit the masked prefix and comparison together.
+  const marker = "\n[truncated]";
+  const source = result.truncated && result.content.endsWith(marker) ? result.content.slice(0, -marker.length) : result.content;
+  const page = (chunk: string) => ({
+    ...enriched, content: chunk + marker, truncated: true,
+    ...(result.range ? { range: { ...result.range, lines: splitKeepEnds(chunk).length } } : {}),
+  });
+  const { chunk } = fitWindowToSerializedCap(Buffer.from(source), 0, cap, { tool, provenance: comparisonProvenance }, page);
+  if (!chunk) return { result, provenance };
+  return { result: page(chunk), provenance: comparisonProvenance };
 }
 
 function fileWindow(content: string, file: string, offset: number | null | undefined, limit: number | null | undefined, cap: number, local = false) {
