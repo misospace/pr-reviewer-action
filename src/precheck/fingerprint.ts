@@ -294,15 +294,6 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
   if ((env.REVIEW_VERBOSITY ?? "").toLowerCase() === "concise") {
     lines.push("REVIEW_VERBOSITY=concise");
   }
-  // #1635 (PR #1638 review): the compaction watermark changes what the
-  // native loop sends, so a CONFIGURED override must invalidate a cached
-  // review. But its contract default is "" and `stageEnvFromConfig` stages
-  // every input even when empty, so an exact key here would emit
-  // `TOOL_MAX_CONVERSATION_TOKENS=` for every installation and churn every
-  // cached review on upgrade. Conditional like the blocks above: an unset
-  // configuration contributes nothing and keeps the pre-feature hash.
-  const conversationTokens = (env.TOOL_MAX_CONVERSATION_TOKENS ?? "").trim();
-  if (conversationTokens !== "") lines.push(`TOOL_MAX_CONVERSATION_TOKENS=${conversationTokens}`);
   // #1929/#1934: the effective source-host allowlist decides which evidence a
   // review could actually READ, so a change to it must invalidate a cached
   // review instead of replaying one built on different authority. It is

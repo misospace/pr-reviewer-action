@@ -172,7 +172,7 @@ test("truncateText cuts on a safe newline boundary and never splits a multibyte 
   assert.equal(text, "x".repeat(9) + "\uFFFD");
 });
 
-test("openToolCallIds and approxTokens track the loop driver's contract", () => {
+test("openToolCallIds tracks the loop driver's contract", () => {
   const c = new Conversation();
   c.addAssistantToolCalls([
     { id: "a", name: "t", arguments: "{}" },
@@ -182,10 +182,6 @@ test("openToolCallIds and approxTokens track the loop driver's contract", () => 
   assert.deepEqual([...c.openToolCallIds()], ["b"]);
   c.addToolResult("b", "done");
   assert.equal(c.openToolCallIds().size, 0);
-  // ceil division: 1 byte → 1 token.
-  const tiny = new Conversation();
-  tiny.addUser("x");
-  assert.equal(tiny.approxTokens(), Math.ceil((16 + 1) / 4));
 });
 
 test("the strict verdict schema literal stays contractually identical", () => {

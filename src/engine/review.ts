@@ -29,7 +29,7 @@ import {
   renderSkillCatalog,
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
-import { envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
+import { declaredWindowTokens, envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
 import { endpointUrlCredentialOrEmpty, redactEndpointUrlCredential } from "../transport/http.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
 import { withCancellationSignal } from "../platform/http.js";
@@ -726,6 +726,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // #922: a declared window too small for the native loop fails up front,
   // like a too-small corpus window, rather than overflowing every turn.
   const contextLimits = loopContextLimits(env, "primary");
+  const primaryWindow = declaredWindowTokens(env, "primary");
   // #1598 (review): the fallback tier's native loop enforces the fallback
   // lane's own window, so a fallback window too small for the loop fails
   // up front too — before the failover would ever need it.
@@ -1768,7 +1769,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         system: env.SYSTEM_PROMPT ?? "",
         user: userMessage,
         budget,
-        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", { ...contextLimits, investigationTokens, turnTimeoutSec }),
+        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", { investigationTokens, turnTimeoutSec }),
         // ≥8-char floor: a short configured key can legitimately collide
         // with a tool-call id or name, and splicing the mask into it would
         // corrupt a call the loop must replay verbatim. Long keys still
@@ -1780,7 +1781,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           resultCap = fallbackContextLimits?.maxResponseBytes ?? contextLimits.maxResponseBytes;
           fallbackRelaunched = true;
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
-          return reviewModelTurn(env, fallbackProfile, "recovery", { ...(fallbackContextLimits ?? contextLimits), investigationTokens, turnTimeoutSec });
+          return reviewModelTurn(env, fallbackProfile, "recovery", { investigationTokens, turnTimeoutSec });
         },
         validateTerminal,
         // The fork lane advertises no tools and executes none: the trusted
@@ -2200,7 +2201,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRounds: loopStats.counters.turns,
       maxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
+      ...(primaryWindow !== null ? { contextBudget: primaryWindow } : {}),
       toolStopReason: loopStats.stopReason,
     } : {}),
     actionVersion: ACTION_VERSION,
@@ -2233,7 +2234,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRoundsUsed: loopStats.counters.turns,
       toolMaxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
+      ...(primaryWindow !== null ? { contextBudget: primaryWindow } : {}),
       toolStopReason: loopStats.stopReason,
     } : {}),
     // #726: the admission decision this run was admitted on. The verdict
