@@ -213,7 +213,7 @@ test("#1003: the published triage section fails closed on an unsubstantiated not
 
 test("#1003: buildPublishedBody is byte-identical when no triage block is supplied", () => {
   const options = { markers: MARKER, analysisEngine: "m (openai)", sanitizedMarkdown: "REVIEW", actionVersion: "" };
-  assert.equal(buildPublishedBody(options), `${MARKER}\nREVIEW\n`);
+  assert.equal(buildPublishedBody(options), `${MARKER}\n_Analysis engine: m (openai)_\n\nREVIEW\n`);
   assert.notEqual(buildPublishedBody({ ...options, triageBlock: "T" }), buildPublishedBody(options));
 });
 

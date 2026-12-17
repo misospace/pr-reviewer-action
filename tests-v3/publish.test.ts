@@ -305,7 +305,9 @@ test("comment publication upserts a marked body with verdict and sanitized markd
   assert.equal(api.sticky.length, 1);
   const body = api.sticky[0]!.body;
   assert.ok(body.startsWith(`${MARKER}\n`));
-  assert.ok(body.indexOf("**Approve**") < body.indexOf("Safe."));
+  assert.ok(body.includes("_Analysis engine: test-engine"));
+  assert.ok(body.indexOf("**Approve**") < body.indexOf("_Analysis engine:"));
+  assert.ok(body.indexOf("_Analysis engine:") < body.indexOf("Safe."));
   assert.ok(body.includes("upstream acme/lib PR 8"));
   assert.ok(!body.includes("/acme/lib/pull/8"));
   assert.ok(!body.includes("ai-pr-review-sha:forged"));
@@ -316,14 +318,16 @@ test("published body strips the analysis engine's base URL (#832)", async () => 
   const api = new MockPublishApi();
   await publishReview(input({ analysisEngine: "m@https://llm.internal.test/v1 (openai)" }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
+  assert.match(body, /_Analysis engine: m \(openai\)(?: · pr-reviewer-action [^\n]+)?_/);
+  assert.doesNotMatch(body, /llm\.internal/);
 });
 
 test("published body strips a base URL that carries internal whitespace whole (#1474)", async () => {
   const api = new MockPublishApi();
   await publishReview(input({ analysisEngine: analysisEngineBase("m", "https://llm.internal.test/v1 x", "openai") }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
+  assert.match(body, /_Analysis engine: m \(openai\)(?: · pr-reviewer-action [^\n]+)?_/);
+  assert.doesNotMatch(body, /llm\.internal/);
   // The endpoint URL leaves the published body whole: no fragment of it
   // survives next to the format group (#1474).
   assert.ok(!body.includes("llm.internal.test"));
@@ -336,8 +340,22 @@ test("published body strips a base URL that carries a parenthesis group whole (#
   // The endpoint token ends at the API-format group — the group that ends
   // the engine base — so the whole URL leaves and no fragment of it stays
   // behind (#1474).
-  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
+  assert.match(body, /_Analysis engine: m \(openai\)(?: · pr-reviewer-action [^\n]+)?_/);
+  assert.doesNotMatch(body, /llm\.internal/);
   assert.ok(!body.includes("llm.internal.test"));
+});
+
+test("published attribution names the actual fallback model without exposing the endpoint", async () => {
+  const api = new MockPublishApi();
+  const result = await publishReview(input({
+    mode: "review_verdict",
+    analysisEngine: "fallback-model@https://llm.internal.test/v1 (openai) — fallback (primary failed)",
+    finalDisposition: recordedDisposition(),
+  }), api, { diffText: "" });
+  assert.equal(result.status, "published");
+  assert.equal(api.submitted[0]!.event, "APPROVE");
+  assert.match(api.submitted[0]!.body, /_Analysis engine: fallback-model \(openai\) — fallback \(primary failed\)(?: · pr-reviewer-action [^\n]+)?_/);
+  assert.doesNotMatch(api.submitted[0]!.body, /llm\.internal/);
 });
 
 test("sticky publication failure returns failed status and error", async () => {
@@ -397,12 +415,14 @@ test("review_verdict submits commit-bound APPROVE and REQUEST_CHANGES events", a
   assert.equal(approved.status, "published");
   assert.equal(approving.submitted[0]!.event, "APPROVE");
   assert.equal(approving.submitted[0]!.commit_id, HEAD);
+  assert.match(approving.submitted[0]!.body, /_Analysis engine: test-engine/);
 
   const blocking = new MockPublishApi();
   const requested = await publishReview(input({ mode: "review_verdict", verdict: "request_changes", finalDisposition: disposition("request_changes") }), blocking, { diffText: "" });
   assert.equal(requested.status, "published");
   assert.equal(blocking.submitted[0]!.event, "REQUEST_CHANGES");
   assert.equal(blocking.submitted[0]!.commit_id, HEAD);
+  assert.match(blocking.submitted[0]!.body, /_Analysis engine: test-engine/);
 });
 
 test("#1161: review_verdict publishes the verdict natively — a clean same-repository approve is an APPROVE", async () => {

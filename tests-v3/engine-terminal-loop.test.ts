@@ -392,7 +392,9 @@ test("the review engine: a clean v4 review publishes APPROVE without a coverage 
     assert.equal(review.event, "APPROVE");
     assert.equal(review.commit_id, f.headSha);
     assert.match(review.body, /\*\*Approve\*\*/);
-    assert.doesNotMatch(review.body, /partial coverage|Review limits|Analysis engine|Evidence gaps/i);
+    assert.doesNotMatch(review.body, /partial coverage|Review limits|Evidence gaps/i);
+    assert.match(review.body, /_Analysis engine: m \(openai\) — primary route(?: · pr-reviewer-action [^\n]+)?_/);
+    assert.doesNotMatch(review.body, /127\.0\.0\.1/);
     assert.match(review.body, /<details>\n<summary>Review data for automation<\/summary>/);
     const metadata = parseMetadata(review.body);
     assert.equal(metadata?.review_result, "clean");
@@ -831,7 +833,7 @@ test("the review engine: classified quota exhaustion retires the primary lane; t
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(result.outputs.verdict, "approve");
-    assert.match(result.analysisEngine, /fallback/, "the accepted review reports the fallback lane");
+    assert.match(result.analysisEngine, /^fb@.* \(openai\) — fallback \(primary failed\)$/, "the accepted review reports the actual fallback model and lane");
     const outcome = readRunJson(f, "review-loop-outcome.json");
     assert.equal(outcome.lane, "fallback");
     assert.equal(outcome.stop_reason, "verdict");
