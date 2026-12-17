@@ -617,7 +617,7 @@ export function fitReviewProseToBytes(markdown: string, maxBytes: number): { tex
 const PROSE_TRUNCATED_NOTE = "_Some review text did not fit in this comment. See the review run for the full text._";
 const PROSE_OMITTED_NOTE = "_The review text did not fit in this comment. See the review run for the full text._";
 
-/** Build the published body: marker preamble + decision + the optional
+/** Build the published body: marker preamble + decision + engine line + the optional
  * action-owned #810 coverage notice + the strict state block (#811, when
  * present) + the optional #1003 human-review triage section + sanitized
  * review. Every block is action-owned and inserted AFTER sanitization (never
@@ -695,6 +695,9 @@ export function buildPublishedBody(options: {
   if (options.note) {
     lines.push(options.note, "");
   }
+  const actionVersion = options.actionVersion ?? ACTION_VERSION;
+  const versionSuffix = actionVersion === "" ? "" : ` · pr-reviewer-action ${actionVersion}`;
+  lines.push(`_Analysis engine: ${publicAnalysisEngine(options.analysisEngine) || "(not recorded)"}${versionSuffix}_`, "");
   if (options.coverageNotice) {
     lines.push(options.coverageNotice, "");
   }
@@ -719,7 +722,7 @@ export function buildPublishedBody(options: {
   if (untrimmedBytes <= MAX_PUBLISHED_BODY_BYTES) return untrimmed;
   // #1554: overflow — trim ONLY the model-authored prose. The byte cost of
   // everything else is fixed: the prefix (marker preamble, handoff container,
-  // header, note, coverage notice, state/triage/routing
+  // header, note, engine line, coverage notice, state/triage/routing
   // blocks), the two newlines that wrap the prose, the tail
   // block, and the disclosure note itself (reserved at its worst-case size,
   // so the note can never push the body back past the ceiling it just
