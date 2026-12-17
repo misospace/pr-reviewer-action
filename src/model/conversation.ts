@@ -313,13 +313,11 @@ parameters: { type: "object", properties: { path: { type: "string", description:
   {
     name: "git_grep",
     description:
-      "Search the repository's file contents with git grep. Returns up " +
-      "to 60 matching lines as file:lineno:content (fewer when " +
-      "max_results is set, at most 200). Patterns are extended " +
+      "Search repository contents. Returns file:lineno:content or matching " +
+      "line counts by text file. Patterns are extended " +
       "regular expressions ('a|b' alternates; escape '.', '(' etc. " +
       "to match literally); an invalid regex is retried as a fixed " +
-      "string. The optional path scopes the search to a repository " +
-      "subtree.",
+      "string.",
     parameters: {
       type: "object",
       properties: {
@@ -332,15 +330,17 @@ parameters: { type: "object", properties: { path: { type: "string", description:
         path: {
           type: "string",
           description:
-            "Optional repository-relative directory to search " +
+            "Optional repository-relative file or directory to search " +
             "(default: the whole repository). Must stay inside the " +
             "workspace; traversal, symlink escapes, and sensitive " +
             "paths are rejected.",
         },
+        mode: { type: "string", enum: ["matches", "counts"], description: "Return matches (default) or counts by file without source text." },
+        offset: { type: "integer", minimum: 1, description: "First match or file to return (1-based)." },
         max_results: {
           type: "integer",
           description:
-            "Optional maximum number of matching lines to return " +
+            "Maximum number of matches or files per page " +
             "(clamped to 1..200; default 60).",
         },
       },

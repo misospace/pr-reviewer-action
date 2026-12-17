@@ -134,6 +134,15 @@ test("#1657: a failed or truncated acquisition is recorded, never credited", () 
   assert.equal(ledger.receipts[1]!.complete, false);
 });
 
+test("file-scoped grep counts never prove a source read", () => {
+  const ledger = buildEvidenceLedger({
+    toolCalls: [{ tool: "git_grep", args: { mode: "counts", path: "src/a.ts" }, status: "ok" }],
+    toolResults: [{ status: "ok", result: { counts: [{ path: "src/a.ts", count: 5 }], truncated: false } }],
+  });
+  assert.equal(ledger.state, "valid");
+  assert.equal(ledger.receipts[0]?.capability, "discovery");
+});
+
 test("#1657: git_grep receipts carry the file-scoped path AND the matched paths", () => {
   const ledger = buildEvidenceLedger({
     toolCalls: [{ tool: "git_grep", args: { pattern: "sanitize", path: "src/paths.ts" }, status: "ok" }],

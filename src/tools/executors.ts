@@ -1030,26 +1030,20 @@ export function redactGrepRecord(
   return `${rec.path}:${rec.lineno}:[redacted: sensitive path]`;
 }
 
-export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS): Promise<Obj> {
+export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS, mode = "matches", offset = 1): Promise<Obj> {
+  if (mode !== "matches" && mode !== "counts") return { error: "Expected matches or counts" };
+  if (!Number.isSafeInteger(offset) || offset < 1) return { error: "Expected a positive offset" };
+  const start = offset - 1;
   const cap = clampGrepMaxResults(maxResults);
   // Extended regex: `a|b` alternates, the dialect models write. Under git's
   // basic-regex default `FOO|BAR` silently matched nothing. A pattern that is
   // not a valid ERE (`foo(`) is retried once as a fixed string, noted in the
   // result (port of `git_grep`).
-  const argv = ["git", "grep", "-n", "-z", "-E", "--", pattern];
-  // #1015: when the harness bound an exact revision, search THAT commit's
-  // tree (`git grep <pattern> <rev>`), not the working tree. The default
-  // (working-tree grep) reads bytes that may have been modified on disk and
-  // never committed, and stamping `committed_source` over those bytes would
-  // authorize literal claims that do not exist at the claimed revision. With
-  // a SHA, the `<rev>` position argument is a literal revision token; without
-  // one, the historical whole-worktree form is preserved byte-for-byte so the
-  // existing byte-exact tests stay green.
+  const argv = ["git", "grep", ...(mode === "counts" ? ["-c", "-I"] : ["-n"]), "-z", "-E", "--", pattern];
+  // Only the pinned tree can support committed-source claims.
   const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
   if (bound) argv.push(ctx.sourceRevision as string);
   if (scope === null || scope === undefined) {
-    // No explicit path: preserve the historical whole-worktree invocation
-    // byte-for-byte (single `--` before the pattern, `.` pathspec).
     argv.push(".");
   } else {
     const text = String(scope).trim();
@@ -1077,12 +1071,34 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
     r = fixed;
     note = "pattern is not a valid extended regex; searched as a fixed string";
   }
-  // Parse all raw -z records before applying max_results: a path may contain
-  // a newline, so line-splitting first could break a record before redaction.
-  const records = parseGrepZRecords(toText(r.stdout));
-  const matches = records.slice(0, cap).map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
-  const out: Obj = { matches, truncated: r.stdoutTruncated === true || records.length > cap };
-  if (!r.stdoutTruncated && records.length > cap) out.total = records.length;
+  const raw = toText(r.stdout);
+  const out: Obj = {};
+  let total = 0;
+  if (mode === "counts") {
+    // Git -c -z emits path NUL count LF. A path can itself contain LF.
+    const counts = [];
+    const row = /([^\0]+)\0(\d+)\n/y;
+    let consumed = 0;
+    for (let match; (match = row.exec(raw)); ) {
+      consumed = row.lastIndex;
+      if (total++ < start || counts.length >= cap) continue;
+      const file = stripRevisionPrefix(match[1]!);
+      counts.push(resolveWorkspacePath(file, ctx.workspaceRoot).error
+        ? { redacted: true } : { path: redactText(file), count: Number(match[2]) });
+    }
+    if (consumed !== raw.length && !r.stdoutTruncated) return { error: "Malformed grep counts" };
+    out.counts = counts;
+  } else {
+    const records = parseGrepZRecords(raw);
+    // A partial final record cannot be redacted reliably.
+    if (r.stdoutTruncated) records.pop();
+    total = records.length;
+    out.matches = records.slice(start, start + cap).map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
+  }
+  out.truncated = r.stdoutTruncated === true || start > 0 || total > cap;
+  if (!r.stdoutTruncated && out.truncated) out.total = total;
+  if (start + cap < total) out.next_offset = start + cap + 1;
+  if (r.stdoutTruncated) out.capture_truncated = true;
   if (note) out.note = note;
   return out;
 }
@@ -1495,11 +1511,25 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const pattern = args.pattern ?? "";
         if (!pattern) throw new Error("Missing 'pattern' argument");
         const maxResults = clampGrepMaxResults(args.max_results);
-        const res = await gitGrep(pattern, ctx, args.path, maxResults);
+        const offset = args.offset === undefined ? 1 : optInt(args.offset) ?? 0;
+        const res = await gitGrep(pattern, ctx, args.path, maxResults, args.mode, offset);
         if (res.error) throw new Error(res.error);
+        if (res.counts) {
+          result = res;
+          provenance = untrustedTextProvenance(null);
+          while (result.counts.length && Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) > cap) {
+            result.counts.pop();
+            result.truncated = true;
+            result.next_offset = offset + result.counts.length;
+          }
+          if (!result.counts.length && result.next_offset) throw new Error("File count exceeds response limit");
+          break;
+        }
         const det = maskAndTruncateSourceDetailed(res.matches.join("\n"), cap);
         result = { matches: res.matches.length ? det.text.split(/\r?\n/) : [], truncated: det.truncated || res.truncated === true };
         if (res.total !== undefined) result.total = res.total;
+        if (!det.truncated && res.next_offset) result.next_offset = res.next_offset;
+        if (res.capture_truncated) result.capture_truncated = true;
         if (res.note) result.note = res.note;
         // #1015: grep bound to the committed tree at `sourceRevision` returns
         // matches that exist at that revision; without a SHA, the matches came

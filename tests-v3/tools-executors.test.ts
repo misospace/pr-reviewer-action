@@ -1072,6 +1072,29 @@ function scriptedProcess(exitCodes: number[], stdout = "") {
   return { argvs, deps: { env: {}, runProcess } as any };
 }
 
+test("grep pages use one-based record offsets and keep sensitive file counts private", async () => fixture(async root => {
+  const file = "a\nb.ts";
+  fs.writeFileSync(path.join(root, file), "foo\nfoo\n");
+  fs.writeFileSync(path.join(root, ".env"), "foo\n");
+  const grep = (stdout: string, args: object) => executeToolRequest("git_grep", { pattern: "foo", ...args },
+    { workspaceRoot: root, deps: scriptedProcess([0], stdout).deps });
+  const raw = `.env\u00001\n${file}\u00002\n`;
+  const counts = await grep(raw, { mode: "counts" });
+  assert.equal(counts.provenance.representation, "untrusted_text");
+  assert.deepEqual(counts.result.counts, [{ redacted: true }, { path: file, count: 2 }]);
+  assert.deepEqual((await grep(raw, { mode: "counts", offset: 2 })).result,
+    { counts: [{ path: file, count: 2 }], truncated: true, total: 2 });
+  assert.deepEqual((await grep("a.ts\u00001\u0000foo\na.ts\u00002\u0000foo\n", { offset: 2 })).result,
+    { matches: ["a.ts:2:[redacted: sensitive path]"], truncated: true, total: 2 });
+  assert.equal((await grep(raw, { offset: 0 })).status, "error");
+  const rows = `${file}\u00002\n`.repeat(60);
+  const page = await executeToolRequest("git_grep", { pattern: "foo", mode: "counts", offset: 3 },
+    { workspaceRoot: root, maxResponseBytes: 512, deps: scriptedProcess([0], rows).deps });
+  assert.ok(page.result.counts.length > 0 && page.result.counts.length < 58);
+  assert.equal(page.result.next_offset, 3 + page.result.counts.length);
+  assert.ok(Buffer.byteLength(pyDumpsSorted(page)) <= 512);
+}));
+
 test("git grep distinguishes an empty result from a clipped match set", async () => fixture(async (root) => {
   fs.writeFileSync(path.join(root, "a.py"), "foo\nfoo\n");
   const grep = (stdout: string) => executeToolRequest("git_grep", { pattern: "foo", max_results: 1 },
@@ -1079,7 +1102,7 @@ test("git grep distinguishes an empty result from a clipped match set", async ()
   const line = "a.py\0" + "1\0foo\n";
   assert.deepEqual((await grep("")).result, { matches: [], truncated: false });
   assert.deepEqual((await grep(line)).result, { matches: ["a.py:1:foo"], truncated: false });
-  assert.deepEqual((await grep(line + line)).result, { matches: ["a.py:1:foo"], truncated: true, total: 2 });
+  assert.deepEqual((await grep(line + line)).result, { matches: ["a.py:1:foo"], truncated: true, total: 2, next_offset: 2 });
 }));
 
 test("git grep uses extended regex and retries an invalid pattern as a fixed string", async () => fixture(async (root) => {
@@ -1354,6 +1377,8 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     const grepRes = await gitGrep("CANARY", ctx4);
     assert.ok(!grepRes.error);
     assert.deepEqual(grepRes.matches, ["grep-target.ts:1:const CANARY = 'committed-grep-literal';"]);
+    const counts = await executeToolRequest("git_grep", { pattern: "CANARY", path: "grep-target.ts", mode: "counts" }, ctx4);
+    assert.deepEqual(counts.result.counts, [{ path: "grep-target.ts", count: 1 }]);
     const phantom = await gitGrep("PHANTOM", ctx4);
     assert.deepEqual(phantom.matches, [], "a literal that exists ONLY in the working tree must not surface from a bound grep");
 
