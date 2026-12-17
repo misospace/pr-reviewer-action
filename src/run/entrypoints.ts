@@ -282,16 +282,6 @@ export const FS_RUN_DIR_ARTIFACT_READER: RunDirArtifactReader = {
   hasFile: (path) => existsSync(path),
 };
 
-/** The result of resolving #810's coverage-gap record for the `publish` CLI
- * path. `unknown: true` (no explicit run dir, an unreadable/unrecognizable
- * artifact, or — when the tool loop ran — a harness pointer that can't be
- * trusted) is distinct from a confirmed-complete run: it means publish
- * could not confirm the coverage state at all, and must fail closed for
- * approval exactly as a confirmed gap does — see `partialCoverageFromRunDir`
- * below. `requiredChecks` is always a validated value (never ambient env,
- * never a normalization of an absent/invalid recorded value — that case is
- * `unknown: true` with the conservative "incomplete"): see
- * `validateRequiredChecks`. */
 interface CoverageResolution {
   partialCoverage: PartialCoverage | undefined;
   unknown: boolean;
@@ -324,31 +314,7 @@ function validateRequiredChecks(value: unknown): string | undefined {
 }
 
 
-/** #873 maintainer follow-up: the `publish` CLI subcommand is a separate
- * process from `run`, so it cannot hold `toolMode`/`enforcementHarness`/
- * `required_checks` in memory — and re-deriving any of them from ambient
- * stage env (`TOOL_MODE`, `REVIEW_ROUTE`, `REQUIRED_CHECKS`) is exactly the
- * hole this closes: any of those vars can be omitted, stale, or simply
- * wrong for the run actually being published, letting a partial run read
- * as clean (or a clean run's harness never get consulted). `run`
- * (`review.ts`) instead writes its own authoritative `review-coverage.json`
- * — the one file that always reflects what THIS run actually did — and
- * `publish` reads only that, from the same explicit, non-empty
- * `PR_REVIEWER_RUN_DIR` `isFileNonEmpty` above already requires (never
- * `GITHUB_WORKSPACE`/the process cwd — the reviewed checkout, per #838).
- *
- * Three coverage states, not two:
- * - no explicit run dir, or the artifact is missing/unparseable/
- *   structurally unrecognizable: UNKNOWN — `run` should always have
- *   written this file; publish fails closed rather than guess.
- * - `tool_loop_ran: false` (tool-mode was off for this run): no harness
- *   was ever expected, so there is no gap — a tools-off review can still
- *   approve.
- * - `tool_loop_ran: true`: the artifact's own recorded `partial_coverage`
- *   is authoritative on its own when it's a well-formed confirmed gap.
- *   Otherwise (no confirmed gap recorded) the run resolves UNKNOWN — v4
- *   writes no harness artifact that could settle the question, and UNKNOWN
- *   never reads as "must have been clean". */
+/** Read the run's recorded coverage, never ambient stage values or the checkout. */
 function partialCoverageFromRunDir(
   env: NodeJS.ProcessEnv,
   reader: RunDirArtifactReader = FS_RUN_DIR_ARTIFACT_READER,
@@ -375,13 +341,14 @@ function partialCoverageFromRunDir(
   const incompleteReason: IncompleteReason = recordedReason !== undefined && recordedReason !== "none"
     ? recordedReason
     : (requiredChecks === "incomplete" || recordedGap !== undefined) ? "execution" : "none";
-  if (!artifact.tool_loop_ran) return { partialCoverage: undefined, unknown: false, requiredChecks, incompleteReason };
-
-  if (recordedGap !== undefined) return { partialCoverage: recordedGap, unknown: false, requiredChecks, incompleteReason };
-
-  // v4 writes no harness artifact and no recorded gap: the run resolves
-  // UNKNOWN (fail closed) — disclosure, never a guess that the run was clean.
-  return { partialCoverage: undefined, unknown: true, requiredChecks, incompleteReason };
+  // An explicit null records no coverage gap. A missing or malformed field
+  // is unknown after a tool run; neither state depends on a harness file.
+  return {
+    partialCoverage: recordedGap,
+    unknown: recordedGap === undefined && artifact.partial_coverage !== null && artifact.tool_loop_ran,
+    requiredChecks,
+    incompleteReason,
+  };
 }
 
 /**

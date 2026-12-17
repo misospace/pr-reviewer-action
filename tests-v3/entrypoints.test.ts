@@ -861,24 +861,11 @@ test("#873/#838 regression: a partial primary harness is never hidden by an omit
   }
 });
 
-test("#873/#838 regression: harness files on disk never settle coverage — only the authoritative artifact does, and an unsettled run never reads clean", async () => {
-  // #873's core stays: coverage truth comes from the run's own published
-  // `review-coverage.json`, never ambient stage env or files the run dir
-  // happens to carry. Retired with the smart lane: the harness re-derivation
-  // — v4 writes no harness artifact that could settle coverage — so a
-  // tool-loop run whose artifact records no confirmed gap resolves UNKNOWN
-  // (fail closed), whatever harness bytes sit on disk (a complete primary
-  // harness beside a partial smart one, with the artifact naming the smart
-  // file). The ambient REVIEW_ROUTE — still never consulted — is omitted in
-  // one case and actively lies ("primary") in the other; neither may flip
-  // the resolution.
+test("harness files on disk cannot override recorded coverage or disposition", async () => {
   for (const routeOverride of [{}, { REVIEW_ROUTE: "primary" }]) {
     await withRunDirAsync(async (dir) => {
       writeFileSync(join(dir, "tool-harness.json"), COMPLETE_HARNESS);
       writeFileSync(join(dir, "tool-harness.smart.json"), PARTIAL_COVERAGE_HARNESS);
-      // The artifact's own partial_coverage field is left null on purpose:
-      // with no recorded gap the run must resolve UNKNOWN rather than read
-      // as clean — a harness file on disk cannot settle the question.
       writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.smart.json", route: "escalated" });
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
@@ -886,7 +873,7 @@ test("#873/#838 regression: harness files on disk never settle coverage — only
       writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...routeOverride }), "github");
       assert.equal(input.partialCoverage, undefined, JSON.stringify(routeOverride));
-      assert.equal(input.coverageUnknown, true, JSON.stringify(routeOverride));
+      assert.equal(input.coverageUnknown, undefined, JSON.stringify(routeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(routeOverride));
@@ -922,45 +909,24 @@ test("#873/#838 regression: an incomplete required_checks is never hidden by an 
   }
 });
 
-test("#873/#838 regression: tool_loop_ran:true with an unrecognized enforcement_harness (including null) always resolves coverage-unknown", async () => {
-  for (const enforcementHarness of [null, "", "tool-harness.txt", 42]) {
+test("#873/#838 regression: missing or malformed recorded coverage remains unknown after a tool run", async () => {
+  for (const partialCoverage of [undefined, "", {}, 42]) {
     await withRunDirAsync(async (dir) => {
-      writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: enforcementHarness as unknown as string | null });
+      writeCoverageArtifact(dir, { tool_loop_ran: true, partial_coverage: partialCoverage });
       writeDispositionArtifact(dir, withheldDisposition([
         dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
       ]), "a".repeat(40));
       writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
-      assert.equal(input.partialCoverage, undefined, JSON.stringify(enforcementHarness));
-      assert.equal(input.coverageUnknown, true, JSON.stringify(enforcementHarness));
+      assert.equal(input.partialCoverage, undefined, String(partialCoverage));
+      assert.equal(input.coverageUnknown, true, String(partialCoverage));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
-      assert.equal(result.status, "published", JSON.stringify(enforcementHarness));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(enforcementHarness));
-      assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/, JSON.stringify(enforcementHarness));
+      assert.equal(result.status, "published", String(partialCoverage));
+      assert.equal(api.submitted[0]!.event, "COMMENT", String(partialCoverage));
+      assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/, String(partialCoverage));
     });
   }
-});
-
-test("#873/#838 regression: tool_loop_ran:true naming a missing enforcement_harness file (partial_coverage null) resolves coverage-unknown", async () => {
-  await withRunDirAsync(async (dir) => {
-    // No tool-harness.json actually written — the artifact's own
-    // partial_coverage is null (no confirmed gap recorded), so the only
-    // way to confirm completeness would be reading the named harness.
-    writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.json", partial_coverage: null });
-    writeDispositionArtifact(dir, withheldDisposition([
-      dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
-    ]), "a".repeat(40));
-    writeEngineRecord(dir);
-    const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
-    assert.equal(input.partialCoverage, undefined);
-    assert.equal(input.coverageUnknown, true);
-    const api = new MinimalPublishApi("a".repeat(40));
-    const result = await publishReview(input, api, { diffText: "" });
-    assert.equal(result.status, "published");
-    assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/);
-  });
 });
 
 test("#873/#838 regression: an absent or invalid persisted required_checks is coverage-unknown (fail-closed state) and the verdict publishes with the gap noted", async () => {
@@ -1015,7 +981,7 @@ test("#873/#838 regression: a traversal-looking enforcement_harness value is nev
     // resolves to parentDir/x.json — plant a "clean" (no partial_coverage)
     // harness there so a buggy read would wrongly allow APPROVE.
     writeFileSync(join(parentDir, "x.json"), COMPLETE_HARNESS);
-    writeCoverageArtifact(runDir, { tool_loop_ran: true, enforcement_harness: "../x.json", partial_coverage: null });
+    writeCoverageArtifact(runDir, { tool_loop_ran: true, enforcement_harness: "../x.json", partial_coverage: undefined });
     writeDispositionArtifact(runDir, withheldDisposition([
       dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
     ]), "a".repeat(40));

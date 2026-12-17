@@ -25,8 +25,11 @@ import type { PlatformReadAdapter, ExternalCheck } from "../src/platform/types.j
 import { gitEnv } from "../src/acquisition/git-env.js";
 import { initRepo, sh, startGitHttpFixture } from "./acquisition-fixture.js";
 import { startMockServer, type MockServer } from "./helpers.js";
-import { buildReviewHandoff } from "../src/publish/handoff.js";
+import { buildReviewHandoff, parseReviewHandoffBlock } from "../src/publish/handoff.js";
 import { buildReviewBundle, parseReviewBundle } from "../src/publish/bundle.js";
+import { publishEnvFromReview, publishInputFromEnv, publishWithOutcome, reviewDerivedPublishFields } from "../src/run/entrypoints.js";
+import { GitHubPublishApi, type NativeReviewRequest } from "../src/platform/publish-api.js";
+import { parseMetadata } from "../src/metadata/markers.js";
 
 // ---------------------------------------------------------------------------
 // Git fixture: a real repo with a base commit and a head commit. The engine's
@@ -345,6 +348,60 @@ test("the review engine: clean natural verdict approves and certifies", async ()
     const artifact = readRunJson(f, "ai-output.json");
     assert.equal(artifact.verdict, "approve");
     assert.equal(server.requests.length, 1, "one model call: the verdict turn");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: a clean v4 review publishes APPROVE without a coverage gap", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url);
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(result.outputs.reviewResult, "clean");
+    assert.equal(result.outputs.requiredChecks, "none");
+    assert.equal(result.outputs.incompleteReason, "none");
+    const runDir = join(f.root, "run");
+    assert.equal(readRunJson(f, "review-coverage.json").tool_loop_ran, true);
+    assert.ok(!existsSync(join(runDir, "tool-harness.json")));
+    const env = publishEnvFromReview({
+      PR_REVIEWER_RUN_DIR: runDir, PUBLISH_MODE: "review_verdict", PR_NUMBER: "7",
+      COMMENT_MARKER: "<!-- ai-pr-reviewer -->",
+    }, result, f.headSha);
+    const input = {
+      ...publishInputFromEnv(env, "github"),
+      ...reviewDerivedPublishFields(result),
+      reviewId: "0123456789abcdef",
+    };
+    const submissions: NativeReviewRequest[] = [];
+    const api = new GitHubPublishApi({ repo: "o/r", prNumber: "7", fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repos/o/r/pulls/7" && init?.method === "GET") {
+        return new Response(JSON.stringify({ head: { sha: f.headSha } }));
+      }
+      if (path === "/repos/o/r/pulls/7/reviews" && init?.method === "POST") {
+        submissions.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: 1 }), { status: 201 });
+      }
+      return new Response("[]");
+    } });
+    const outcome = await publishWithOutcome(input, { api, platform: "github", diffProvider: async () => "" }, runDir);
+    assert.equal(outcome.status, "published");
+    assert.equal(submissions.length, 1);
+    const review = submissions[0]!;
+    assert.equal(review.event, "APPROVE");
+    assert.equal(review.commit_id, f.headSha);
+    assert.doesNotMatch(review.body, /partial coverage/i);
+    const metadata = parseMetadata(review.body);
+    assert.equal(metadata?.review_result, "clean");
+    assert.equal(metadata?.coverage, undefined);
+    assert.equal(metadata?.incomplete_reason, undefined);
+    const handoff = parseReviewHandoffBlock(review.body);
+    assert.equal(handoff?.head_sha, f.headSha);
+    assert.equal(handoff?.verdict, "approve");
+    assert.equal(handoff?.review_result, "clean");
+    assert.equal(handoff?.required_checks, "none");
+    assert.deepEqual(handoff?.unresolved_requirement_ids, []);
   } finally { await server.close(); f.cleanup(); }
 });
 

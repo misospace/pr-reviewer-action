@@ -2108,11 +2108,8 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // the publication read-back can prove WHICH head this disposition settled.
   ws.write("final-disposition.json", Buffer.from(`${pyJsonDumps({ ...finalDisposition, reviewedHeadSha: headSha })}\n`, "utf8"));
 
-  // This slice runs no required-check fold and no obligation fold: the
-  // coverage record says exactly that. `tool_loop_ran` is honest about the
-  // terminal loop having run, and no legacy harness artifact exists, so the
-  // standalone publish read-back resolves coverage UNKNOWN (fail closed) —
-  // a reported migration gap, never a silent "clean".
+  // The disposition records incomplete or unavailable reviews. This artifact
+  // records only independently observed coverage gaps and required-check status.
   const reviewCoverage = {
     version: 1,
     tool_loop_ran: loopStats !== null,

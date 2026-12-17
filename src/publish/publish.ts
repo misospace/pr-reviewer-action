@@ -157,13 +157,7 @@ export interface PublishInput {
    * and the metadata marker records `coverage: partial` with the stop
    * reason. Presentation beyond this notice is #811's. */
   partialCoverage?: PartialCoverage;
-  /** #873/#838: true when the caller could not determine the tool-loop
-   * coverage state at all (the standalone `publish` CLI path: no explicit,
-   * non-empty `PR_REVIEWER_RUN_DIR`, or its harness artifact was missing or
-   * unreadable — never a fallback to the checkout). Distinct from
-   * `partialCoverage` being absent (a confirmed-complete run): this means
-   * publish could not confirm completeness, so it fails closed exactly like
-   * a confirmed gap — see `markerReviewResult`. */
+  /** The run's coverage record is unavailable or invalid, not a confirmed gap. */
   coverageUnknown?: boolean;
   /** #978: whether the final verdict may bypass fail-on-request-changes. */
   degradedGateBypass?: boolean;
@@ -2122,9 +2116,7 @@ export async function publishReview(
     markerContext.coverage = "partial";
     markerContext.coverageStopReason = input.partialCoverage.stop_reason;
   } else if (input.coverageUnknown) {
-    // #873/#838: distinct from a confirmed #810 gap — the standalone
-    // `publish` CLI had no explicit run dir (or an unreadable harness) and
-    // so could not confirm coverage at all. No stop reason to report.
+    // No confirmed gap or stop reason to report.
     markerContext.coverage = "unknown";
   }
   const metadataMarker = buildRunMetadataMarker(markerContext);
