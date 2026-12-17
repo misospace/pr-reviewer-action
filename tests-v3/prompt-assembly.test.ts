@@ -482,6 +482,8 @@ test("#1595: the lockfile-only scoped triage swaps in the advisory-only fragment
     assert.equal(state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments[scoped]!.trimEnd()), true);
     assert.equal(state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.dependency_evidence!.trimEnd()), false);
     assert.equal(state.systemPrompt.includes("not require per-package provenance or release-delta research"), true);
+    assert.ok(!state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.version_bump!.trimEnd()));
+    assert.ok(!state.systemPrompt.includes(BUNDLED_PROMPT_ASSETS.fragments.release_notes!.trimEnd()));
   });
   // Every other artifact shape keeps the full-set fragment — fail closed:
   // no triage, a material bump, an unparseable parse, a malformed key, or a

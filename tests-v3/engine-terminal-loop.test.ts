@@ -1401,17 +1401,17 @@ test("the review engine: a sustained 30-turn review with 40 tool calls and cumul
 });
 
 test("the review engine: a near-window rendered request reaches the loopback server within the admission envelope and settles", async () => {
-  // A large PR body makes the rendered request sit far past a toy fixture
+  // A fixed-size system prompt makes the rendered request sit far past a toy fixture
   // but inside the 24000-token admission budget: it MUST cross the wire and
   // settle. This is the positive half of the seam — the refusal is a bound,
   // not a blanket block.
-  const largeBody = "Reviewer guidance paragraph. ".repeat(1500);
+  const largePrompt = "Reviewer guidance paragraph. ".repeat(1700);
   const f = gitFixture();
   const base = forgeAdapter(f.headSha, f.baseSha);
   const adapter = {
     ...base,
     getPr: async () => ({
-      number: 7, title: "Harden the request handler", body: largeBody, state: "open", draft: false,
+      number: 7, title: "Harden the request handler", body: "Review the handler change.", state: "open", draft: false,
       head: { sha: f.headSha, ref: "feature", repo: { full_name: "o/r" } },
       base: { sha: f.baseSha, ref: "main", repo: { full_name: "o/r" } },
       user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 1,
@@ -1423,13 +1423,14 @@ test("the review engine: a near-window rendered request reaches the loopback ser
     const result = await runEngine(f, server.url, {
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
       adapter,
+      extraInputs: { "system-prompt": largePrompt },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(result.outputs.verdict, "approve");
     assert.equal(server.requests.length, 1, "the near-window request was sent exactly once");
     const renderedBytes = Buffer.byteLength(server.requests[0]?.body ?? "", "utf8");
     const estimatedTokens = Math.ceil(renderedBytes / 3);
-    assert.ok(renderedBytes > 20000, `the near-window render actually crossed the wire (${renderedBytes} bytes)`);
+    assert.ok(renderedBytes >= Buffer.byteLength(largePrompt), `the near-window render actually crossed the wire (${renderedBytes} bytes)`);
     assert.ok(estimatedTokens < 24000, `estimate ${estimatedTokens} stays inside the 24000 admission budget`);
   } finally { await server.close(); f.cleanup(); }
 });
