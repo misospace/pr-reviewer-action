@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -12,6 +13,7 @@ import { USER_AGENT } from "../src/platform/user-agent.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { REDACTED_SOURCE } from "../src/context/redact.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 
 function fixture(fn: (root: string, outside: string) => Promise<void> | void): Promise<void> {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "tools-test-")), root = path.join(base, "x"), outside = path.join(base, "xy");
@@ -1313,4 +1315,100 @@ test("#726: a caller cancellation reaches the tool subprocess and fetch seams", 
   } finally {
     (globalThis as any).fetch = originalFetch;
   }
+}));
+
+// ---------------------------------------------------------------------------
+// #1994: changed_file_diff — bounded per-file diffs served from the verified
+// snapshot range. The tool reads the object database through real git, so
+// these cases build a real local repo (no mocks on the diff path).
+// ---------------------------------------------------------------------------
+
+function snapshotRepo(fn: (root: string, baseSha: string, headSha: string) => Promise<void>): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cfd-test-"));
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: {
+      ...gitEnv(),
+      GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid",
+      GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid",
+    },
+    encoding: "utf8",
+  });
+  try {
+    git(["init", "-q", "-b", "main", "."]);
+    fs.writeFileSync(path.join(root, "a.txt"), "one\n");
+    fs.writeFileSync(path.join(root, "del.txt"), "gone\n");
+    fs.writeFileSync(path.join(root, "cred.txt"), "token = ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n");
+    git(["add", "-A"]); git(["commit", "-qm", "base"]);
+    const baseSha = git(["rev-parse", "HEAD"]).trim();
+    fs.writeFileSync(path.join(root, "a.txt"), "two\n");
+    fs.rmSync(path.join(root, "del.txt"));
+    fs.writeFileSync(path.join(root, "cred.txt"), "token = ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n");
+    git(["add", "-A"]); git(["commit", "-qm", "head"]);
+    const headSha = git(["rev-parse", "HEAD"]).trim();
+    return Promise.resolve(fn(root, baseSha, headSha)).finally(() => fs.rmSync(root, { recursive: true, force: true }));
+  } catch (e) { fs.rmSync(root, { recursive: true, force: true }); throw e; }
+}
+
+const cfdInventory = () => ([
+  { filename: "a.txt", status: "modified", additions: 1, deletions: 1, previousFilename: null },
+  { filename: "del.txt", status: "deleted", additions: 0, deletions: 1, previousFilename: null },
+  { filename: "cred.txt", status: "modified", additions: 1, deletions: 1, previousFilename: null },
+]);
+
+test("changed_file_diff serves one file's verified-range diff with head binding", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "a.txt" }, context);
+  assert.equal(res.status, "ok");
+  const result = res.result as Record<string, unknown>;
+  assert.equal(result.head_sha, headSha);
+  assert.equal(result.merge_base_sha, baseSha);
+  assert.match(String(result.diff), /-one/);
+  assert.match(String(result.diff), /\+two/);
+  assert.equal(result.truncated, false);
+  assert.ok(!("incomplete" in result), "an unclipped diff carries no incompleteness marker");
+  assert.ok(!String(result.diff).includes("del.txt") && !String(result.diff).includes("cred.txt"), "only the requested path rides along");
+  assert.ok(res.provenance !== undefined, "the result carries provenance");
+}));
+
+test("changed_file_diff deletion evidence: the base-side content is visible for a removed file", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "del.txt" }, context);
+  assert.equal(res.status, "ok");
+  assert.match(String((res.result as Record<string, unknown>).diff), /-gone/, "head-only blobs cannot show this; the range diff does");
+}));
+
+test("changed_file_diff masks credential-shaped values in the diff (adversarial boundary)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "cred.txt" }, context);
+  assert.equal(res.status, "ok");
+  const diff = String((res.result as Record<string, unknown>).diff);
+  assert.ok(!diff.includes("ghp_B"), "the head-side credential value is masked");
+  assert.ok(!diff.includes("ghp_A"), "the base-side credential value is masked");
+}));
+
+test("changed_file_diff refuses non-inventory paths, empty paths, and missing ranges", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const range = { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() };
+  const withRange = ctx(root, { snapshotRange: range });
+  const outside = await executeToolRequest("changed_file_diff", { path: "outside.txt" }, withRange);
+  assert.equal(outside.status, "error");
+  assert.match(String((outside.result as Record<string, unknown>).error), /not in the reviewed change inventory/);
+  const traversal = await executeToolRequest("changed_file_diff", { path: "../escape" }, withRange);
+  assert.equal(traversal.status, "error");
+  const missing = await executeToolRequest("changed_file_diff", { path: "a.txt" }, ctx(root));
+  assert.equal(missing.status, "error");
+  assert.match(String((missing.result as Record<string, unknown>).error), /no verified snapshot range/);
+}));
+
+test("changed_file_diff inventory pagination is bounded and discloses totals", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const p1 = await executeToolRequest("changed_file_diff", { inventory_page: 1, inventory_page_size: 2 }, context);
+  assert.equal(p1.status, "ok");
+  const r1 = p1.result as Record<string, unknown>;
+  assert.equal((r1.files as unknown[]).length, 2);
+  assert.equal(r1.total_files, 3);
+  assert.equal(r1.total_pages, 2);
+  assert.equal(r1.truncated, true);
+  const p3 = await executeToolRequest("changed_file_diff", { inventory_page: 3 }, context);
+  assert.ok("page_beyond_end" in (p3.result as Record<string, unknown>), "a page past the end is disclosed, not silently empty");
 }));

@@ -11,7 +11,7 @@ import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "../src/acquisition/git-env.js";
-import { MAX_SNAPSHOT_DIFF_BYTES, readReviewSnapshot, ReviewSnapshotError, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
+import { MAX_SNAPSHOT_DIFF_BYTES, readFileDiff, readReviewSnapshot, ReviewSnapshotError, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
 
 const FIXTURE_IDENTITY = {
   GIT_AUTHOR_NAME: "fixture",
@@ -259,4 +259,57 @@ test("snapshot: repo-local textconv/external-diff config never executes", async 
   assert.match(snap.diff.value, /\+two/);
   await assert.rejects(lstat(markerTextconv), "textconv driver must not run");
   await assert.rejects(lstat(markerExt), "external diff driver must not run");
+});
+
+// ---------------------------------------------------------------------------
+// #1994 large-snapshot recovery: the bounded per-file diff seam.
+// ---------------------------------------------------------------------------
+
+test("readFileDiff: one file's patch over the verified range, other files absent", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "one\n"], ["b.txt", "keep\n"]], "base");
+  const head = await commit(dir, [["a.txt", "two\n"], ["c.txt", "fresh\n"]], "head");
+  const ev = await readFileDiff(dir, base, head, "a.txt");
+  assert.ok(ev.available, "per-file diff available");
+  if (!ev.available) return;
+  assert.match(ev.value, /-one/);
+  assert.match(ev.value, /\+two/);
+  assert.ok(!ev.value.includes("b.txt"), "the per-file diff carries only the requested path");
+  assert.ok(!ev.value.includes("c.txt"), "added files outside the path do not ride along");
+});
+
+test("readFileDiff: a deleted file serves its base-side content (deletion evidence)", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["gone.txt", "farewell\n"]], "base");
+  const head = await commit(dir, [["gone.txt", null]], "head");
+  const ev = await readFileDiff(dir, base, head, "gone.txt");
+  assert.ok(ev.available, "deletion diff available");
+  if (!ev.available) return;
+  assert.match(ev.value, /-farewell/, "the base-side line is visible as a removal");
+});
+
+test("readFileDiff: an unchanged path is confirmed-empty, distinct from unavailable", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "one\n"]], "base");
+  const head = await commit(dir, [["a.txt", "one\n"], ["b.txt", "new\n"]], "head");
+  const ev = await readFileDiff(dir, base, head, "a.txt");
+  assert.deepEqual(ev, { available: true, value: "" }, "empty available diff proves no change for the path");
+});
+
+test("readFileDiff: over the per-file bound reports too_large, never a truncated patch", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["big.txt", "x\n".repeat(500)]], "base");
+  const head = await commit(dir, [["big.txt", "y\n".repeat(500)]], "head");
+  const ev = await readFileDiff(dir, base, head, "big.txt", { maxBytes: 64 });
+  assert.deepEqual(ev, { available: false, reason: "too_large" });
+});
+
+test("readFileDiff: dash-prefixed and traversal paths are refused before git runs", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "one\n"]], "base");
+  const head = await commit(dir, [["a.txt", "two\n"]], "head");
+  for (const bad of ["-rf", "--output=/tmp/x", "../escape", "a/../../escape"]) {
+    const ev = await readFileDiff(dir, base, head, bad);
+    assert.deepEqual(ev, { available: false, reason: "read_failed" }, `path ${bad} refused`);
+  }
 });

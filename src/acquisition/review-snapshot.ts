@@ -34,6 +34,18 @@ export const MAX_SNAPSHOT_DIFF_BYTES = 8_388_608;
 export const MAX_SNAPSHOT_LIST_BYTES = 1_048_576;
 /** Bound for the merge-base candidate list (full SHAs only). */
 const MAX_MERGE_BASE_OUTPUT_BYTES = 65_536;
+/** #1994 large-snapshot recovery: per-file diff bound. One file's patch is
+ * bounded independently of the whole-range bound; over it the read reports
+ * `too_large`, never a truncated patch silently presented as the change. */
+export const MAX_SNAPSHOT_FILE_DIFF_BYTES = 262_144;
+
+/** The read-only diff subcommand shape shared by the whole-range and
+ * per-file reads: external-diff and textconv filters off so no repository
+ * configuration can execute anything over the reviewed bytes. */
+const SNAPSHOT_DIFF_ARGS: readonly string[] = [
+  "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
+  "--find-renames", "--ignore-submodules=none",
+];
 
 export type ReviewSnapshotFailureCode =
   | "invalid_sha"
@@ -297,11 +309,10 @@ export async function readReviewSnapshot(request: ReviewSnapshotRequest): Promis
   const mergeBaseSha = await resolveMergeBase(gitBinary, request.workspacePath, baseSha, headSha, supplied, signal);
 
   const range = [mergeBaseSha, headSha] as const;
-  const diffArgs = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames", "--ignore-submodules=none"];
   const [diffResult, rawResult, numstatResult] = await Promise.all([
-    runGit(gitBinary, request.workspacePath, [...diffArgs, "--patch", ...range, "--"], "diff", MAX_SNAPSHOT_DIFF_BYTES, signal),
-    runGit(gitBinary, request.workspacePath, [...diffArgs, "--raw", "-z", ...range, "--"], "diff raw", MAX_SNAPSHOT_LIST_BYTES, signal),
-    runGit(gitBinary, request.workspacePath, [...diffArgs, "--numstat", "-z", ...range, "--"], "diff numstat", MAX_SNAPSHOT_LIST_BYTES, signal),
+    runGit(gitBinary, request.workspacePath, [...SNAPSHOT_DIFF_ARGS, "--patch", ...range, "--"], "diff", MAX_SNAPSHOT_DIFF_BYTES, signal),
+    runGit(gitBinary, request.workspacePath, [...SNAPSHOT_DIFF_ARGS, "--raw", "-z", ...range, "--"], "diff raw", MAX_SNAPSHOT_LIST_BYTES, signal),
+    runGit(gitBinary, request.workspacePath, [...SNAPSHOT_DIFF_ARGS, "--numstat", "-z", ...range, "--"], "diff numstat", MAX_SNAPSHOT_LIST_BYTES, signal),
   ]);
 
   let diff: SnapshotEvidence<string>;
@@ -339,4 +350,47 @@ export async function readReviewSnapshot(request: ReviewSnapshotRequest): Promis
   }
 
   return { headSha, baseSha, mergeBaseSha, diff, files };
+}
+
+/** #1994 large-snapshot recovery: the bounded per-file diff of one verified
+ * range, read from the same object database with the same security envelope
+ * as `readReviewSnapshot` (read-only subcommands, allowlisted child env, no
+ * working-tree read). Callers pass the snapshot's resolved, object-verified
+ * `mergeBaseSha`/`headSha`; `filename` must be a literal inventory entry —
+ * a dash prefix or a `..` segment is refused before git runs, so the name
+ * can never become an argument. `unavailable` stays distinct from
+ * confirmed-empty: an available empty diff proves that path did not change
+ * over the range; `too_large` means the single-file patch exceeded
+ * `maxBytes` and must never be read as the whole change for that path. */
+export async function readFileDiff(
+  workspacePath: string,
+  baseSha: string,
+  headSha: string,
+  filename: string,
+  options: { gitBinary?: string; maxBytes?: number; signal?: AbortSignal } = {},
+): Promise<SnapshotEvidence<string>> {
+  const gitBinary = options.gitBinary ?? "git";
+  const maxBytes = options.maxBytes ?? MAX_SNAPSHOT_FILE_DIFF_BYTES;
+  if (filename === "" || filename.startsWith("-") || filename.split("/").includes("..")) {
+    return { available: false, reason: "read_failed" };
+  }
+  try {
+    const result = await runGit(
+      gitBinary,
+      workspacePath,
+      [...SNAPSHOT_DIFF_ARGS, "--patch", baseSha, headSha, "--", filename],
+      "file diff",
+      maxBytes,
+      options.signal,
+    );
+    if (result.status !== "exited" || result.exitCode !== 0) {
+      return { available: false, reason: "read_failed" };
+    }
+    if (result.stdoutTruncated) {
+      return { available: false, reason: "too_large" };
+    }
+    return { available: true, value: result.stdout.toString("utf8") };
+  } catch {
+    return { available: false, reason: "read_failed" };
+  }
 }

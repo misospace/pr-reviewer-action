@@ -626,6 +626,30 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const broadFingerprint = result.broad_fingerprint;
 
   if (!shouldReview) {
+    if (skipReason === "diff-unchanged" && diffContent.trim() === "") {
+      // #1994: an empty forge diff is "unavailable", never proof of "no
+      // change". The unchanged skip is trusted only when the PR itself
+      // reports zero changed files; a missing or over-limit diff fetch can
+      // then never silently skip a changed PR (fail closed to a fresh
+      // review). The extra read happens only on this rare path.
+      let reportedChangedFiles: number | null = null;
+      try {
+        const skipPr = await spec.adapter.getPr();
+        if (skipPr !== null && typeof skipPr === "object") {
+          const raw = skipPr as { changed_files?: unknown; changedFiles?: unknown };
+          if (typeof raw.changed_files === "number") reportedChangedFiles = raw.changed_files;
+          else if (typeof raw.changedFiles === "number") reportedChangedFiles = raw.changedFiles;
+        }
+      } catch {
+        reportedChangedFiles = null;
+      }
+      if (reportedChangedFiles !== 0) {
+        diagnostics(
+          "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
+        );
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha);
+      }
+    }
     if (skipReason === "diff-unchanged") {
       const carried = carriedVerdict(lastCommentBody);
       // One marker parse for both readers below: the #812 CI-stale

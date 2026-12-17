@@ -36,6 +36,7 @@ import { createToolFetch, resolvePublicAddresses, systemResolver, type Resolver 
 import { pyCodepointSlice } from "../platform/py.js";
 import { runProcess, type ProcessResult } from "../runtime/subprocess.js";
 import { pyDumpsCompact, pyDumpsSorted } from "../model/conversation.js";
+import { readFileDiff } from "../acquisition/review-snapshot.js";
 
 export const GH_DENY_SUBSTRINGS = [
   "/actions/secrets",
@@ -173,6 +174,23 @@ export type ToolContext = {
    * (the PR head SHA). `null` means "not an exact revision" — a branch or
    * default-branch read — and is carried through provenance unchanged. */
   sourceRevision?: string | null;
+  /** #1994 large-snapshot recovery: the verified snapshot range the
+   * `changed_file_diff` tool serves. Absent/empty → the tool fails closed
+   * with an error result. `inventory` is the literal allowlist of diffable
+   * paths plus the bounded manifest pages; every SHA here comes from the
+   * object-verified snapshot, never from forge metadata. */
+  snapshotRange?: {
+    workspacePath: string;
+    mergeBaseSha: string;
+    headSha: string;
+    inventory: readonly {
+      filename: string;
+      status: string;
+      additions: number | null;
+      deletions: number | null;
+      previousFilename: string | null;
+    }[];
+  } | null;
   /** #726 (engine cancellation): the run's cancellation signal. A tool
    * subprocess launched after an abort is refused fail-closed by `runProcess`,
    * an in-flight one is terminated, and tool HTTP fetches reject — every
@@ -1547,6 +1565,78 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           exit_code: res.exit_code,
           command: res.command,
         };
+        break;
+      }
+      case "changed_file_diff": {
+        const range = ctx.snapshotRange;
+        if (range === undefined || range === null) {
+          throw new Error("changed_file_diff unavailable: no verified snapshot range for this run");
+        }
+        const rawPage = args.inventory_page;
+        if (rawPage !== undefined && rawPage !== null) {
+          // Inventory pagination mode: bounded pages of the verified
+          // manifest, so names omitted from a truncated initial prompt stay
+          // retrievable. Page entries are PR-authored names; the loop's
+          // untrusted-data fence carries them.
+          const page = Math.max(1, Math.trunc(Number(rawPage)) || 1);
+          const rawSize = args.inventory_page_size;
+          const size = rawSize === undefined || rawSize === null
+            ? 50
+            : Math.min(200, Math.max(1, Math.trunc(Number(rawSize)) || 50));
+          const start = (page - 1) * size;
+          const slice = range.inventory.slice(start, start + size);
+          result = {
+            files: slice.map((file) => ({
+              filename: file.filename,
+              status: file.status,
+              additions: file.additions,
+              deletions: file.deletions,
+              changes: file.additions !== null && file.deletions !== null ? file.additions + file.deletions : null,
+              ...(file.previousFilename !== null ? { previous_filename: file.previousFilename } : {}),
+            })),
+            page,
+            page_size: size,
+            total_files: range.inventory.length,
+            total_pages: Math.max(1, Math.ceil(range.inventory.length / size)),
+            truncated: start + slice.length < range.inventory.length,
+          };
+          if (start >= range.inventory.length && range.inventory.length > 0) {
+            result.page_beyond_end = `page ${page} is past the last page (${result.total_pages})`;
+          }
+          provenance = untrustedTextProvenance("changed-file-inventory");
+          break;
+        }
+        const p = typeof args.path === "string" ? args.path : "";
+        if (p === "") throw new Error("Missing 'path' argument");
+        const entry = range.inventory.find((file) => file.filename === p);
+        if (entry === undefined) {
+          throw new Error(`path is not in the reviewed change inventory (literal match required): ${p}`);
+        }
+        const ev = await readFileDiff(range.workspacePath, range.mergeBaseSha, range.headSha, p, {
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        });
+        if (!ev.available) {
+          throw new Error(`changed_file_diff unavailable for ${p}: ${ev.reason}`);
+        }
+        // Source-safe masking keeps the diff structure (line counts and
+        // prefixes) intact so inline anchors survive; the cap pass reports
+        // its own clipping and an explicit incompleteness note travels with
+        // every clipped payload (#1657 completeness-at-the-cap pattern).
+        const full = maskAndTruncateSourceDetailed(ev.value, Number.MAX_SAFE_INTEGER, p);
+        const capped = maskAndTruncateSourceDetailed(full.text, cap, p);
+        result = {
+          path: p,
+          head_sha: range.headSha,
+          merge_base_sha: range.mergeBaseSha,
+          diff: capped.text,
+          truncated: capped.truncated || full.truncated,
+          ...(capped.truncated
+            ? { incomplete: `diff clipped at the ${cap}-byte tool cap — this is NOT the complete change for ${p}` }
+            : {}),
+        };
+        // A range diff is not the head blob's bytes: conservative
+        // untrusted_text provenance, never literal-claim authority.
+        provenance = untrustedTextProvenance(p);
         break;
       }
       default:

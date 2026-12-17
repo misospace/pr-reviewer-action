@@ -359,6 +359,40 @@ parameters: { type: "object", properties: { path: { type: "string", description:
       additionalProperties: false,
     },
   },
+  {
+    name: "changed_file_diff",
+    description:
+      "Bounded unified diff of ONE changed file, read from the verified " +
+      "review-snapshot range (merge base to reviewed head) in the " +
+      "repository object database — never from forge listings or " +
+      "working-tree bytes. `path` must exactly match a filename in the " +
+      "reviewed change inventory; deleted and renamed files are served " +
+      "with their base-side content visible, so deletion and rename " +
+      "evidence does not depend on head blobs. Output is capped and " +
+      "clipped output is explicitly marked incomplete. Alternative mode: " +
+      "`inventory_page`/`inventory_page_size` return a bounded page of " +
+      "the complete change inventory (path, status, counts, rename " +
+      "origin) for when the initial manifest was truncated. The two " +
+      "modes are mutually exclusive.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Exact filename from the reviewed change inventory to diff.",
+        },
+        inventory_page: {
+          type: "integer",
+          description: "Optional 1-based inventory page (default 1).",
+        },
+        inventory_page_size: {
+          type: "integer",
+          description: "Optional page size (default 50, max 200).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ]);
 
 /** Opt-in tool: advertised only when a search endpoint is configured.
