@@ -149,6 +149,7 @@ export interface DescribeTransportFailureOptions {
  * partially exposed), then `redactText` runs, then the bound applies.
  */
 function redactedBodyExcerpt(body: string, maxBodyChars: number, secrets: readonly (string | null | undefined)[]): string {
+  if (maxBodyChars === 0) return "";
   const withoutKnownSecrets = maskKnownSecrets(body.trim(), secrets);
   const redacted = redactText(withoutKnownSecrets);
   const points = Array.from(redacted);

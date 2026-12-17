@@ -1,3 +1,4 @@
+import type { AnthropicReplayBlock } from "./anthropic-replay.js";
 /**
  * Multi-turn conversation/request builder for native tool calling — the v3
  * port of `pr_reviewer/conversation.py` (#202, #678).
@@ -738,6 +739,20 @@ function markLatestAnthropicMessageCacheBreakpoint(messages: WireMessage[]): voi
 export class Conversation {
   system = "";
   events: ConversationEvent[] = [];
+  #anthropicReplay = new Map<ConversationEvent, { blocks: readonly AnthropicReplayBlock[]; replacesPreviousText: boolean }>();
+
+  rememberAnthropicToolTurn(blocks: readonly AnthropicReplayBlock[], replacesPreviousText: boolean): void {
+    const event = this.events.at(-1);
+    if (event?.kind === "assistant_tool_calls") this.#anthropicReplay.set(event, { blocks, replacesPreviousText });
+  }
+
+  clearAnthropicReplay(): void {
+    this.#anthropicReplay.clear();
+  }
+
+  hasAnthropicReplay(): boolean {
+    return this.#anthropicReplay.size > 0;
+  }
   /** Tool schemas advertised on every non-verdict turn. Defaults to the
    * built-in read-only set; callers can extend it (e.g. add
    * WEB_SEARCH_SCHEMA when a search endpoint is configured) without mutating
@@ -890,6 +905,13 @@ export class Conversation {
         totalBytes += Buffer.byteLength(e.content, "utf8");
       }
     }
+    for (const { blocks } of this.#anthropicReplay.values()) {
+      for (const block of blocks) {
+        if (block.type === "thinking" || block.type === "redacted_thinking") {
+          totalBytes += Buffer.byteLength(JSON.stringify(block), "utf8");
+        }
+      }
+    }
     return Math.ceil(totalBytes / APPROX_BYTES_PER_TOKEN);
   }
 
@@ -975,7 +997,7 @@ export class Conversation {
       }
     };
 
-    for (const e of this.events) {
+    for (const [index, e] of this.events.entries()) {
       if (e.kind === "user") {
         // A user turn straight after tool results (the verdict turn) rides in
         // the same message as a trailing text block — Anthropic rejects
@@ -986,6 +1008,8 @@ export class Conversation {
           messages.push({ role: "user", content: e.content });
         }
       } else if (e.kind === "assistant_text") {
+        const next = this.events[index + 1];
+        if (next !== undefined && this.#anthropicReplay.get(next)?.replacesPreviousText) continue;
         flushToolResults();
         messages.push({
           role: "assistant",
@@ -1017,7 +1041,10 @@ export class Conversation {
           });
         }
         if (blocks.length > 0) {
-          messages.push({ role: "assistant", content: blocks });
+          const replay = this.#anthropicReplay.get(e);
+          const content = replay === undefined ? blocks : replay.blocks.map((block) =>
+            block.type === "tool_use" ? blocks.find((call) => call.id === block.id)! : { ...block });
+          messages.push({ role: "assistant", content });
         }
       } else if (e.kind === "tool_result") {
         const block: Record<string, unknown> = {

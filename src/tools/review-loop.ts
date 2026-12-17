@@ -30,6 +30,7 @@
  * `unavailable` outcome instead of throwing.
  */
 
+import { takeAnthropicReplay } from "../model/anthropic-replay.js";
 import { Conversation, TOOL_RESULT_MAX_BYTES, type ToolSchema } from "../model/conversation.js";
 import { SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { redactText } from "../context/redact.js";
@@ -448,7 +449,14 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   conversation.system = input.system;
   conversation.addUser(input.user);
   if (input.toolSchemas !== undefined) conversation.toolSchemas = [...input.toolSchemas];
+  try {
+    return await driveReviewLoop(input, conversation);
+  } finally {
+    conversation.clearAnthropicReplay();
+  }
+}
 
+async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conversation): Promise<ReviewLoopOutcome<T>> {
   const counters: ReviewLoopCounters = {
     turns: 0,
     toolCallsIssued: 0,
@@ -571,6 +579,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
+          conversation.clearAnthropicReplay();
           providerRecoveryUsed = true;
           modelTurn = replacement;
           continue;
@@ -649,6 +658,22 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       }
 
       conversation.addAssistantToolCalls(unique);
+      const replay = takeAnthropicReplay(response);
+      if (replay !== undefined && unique.length > 0) {
+        const replayIds = replay.flatMap((block) => block.type === "tool_use" ? [block.id] : []);
+        const sanitize = input.sanitizeReplayText ?? ((value: string) => value);
+        const replayText = replay.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+        const unchanged = (value: string) => sanitize(value) === value;
+        // A filtered or sanitized turn is no longer the provider's original turn.
+        if (rawCalls.length === unique.length && replayIds.length === unique.length && unique.every((call, index) =>
+          replayIds[index] === call.id && call.function.name === rawCalls[index]?.function.name
+          && call.function.arguments === rawCalls[index]?.function.arguments)
+          && replayText === text && unchanged(text)
+          && replay.every((block) => block.type === "text" || block.type === "tool_use"
+            || (block.type === "thinking" ? unchanged(block.thinking) && unchanged(block.signature) : unchanged(block.data)))) {
+          conversation.rememberAnthropicToolTurn(replay, text !== "");
+        }
+      }
 
       const dispatch = input.dispatch;
       const allowed = Math.max(0, Math.min(unique.length, input.budget.maxToolCalls - counters.toolCallsExecuted));

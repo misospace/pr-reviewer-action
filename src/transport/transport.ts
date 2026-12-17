@@ -1,3 +1,4 @@
+import { attachAnthropicReplay } from "../model/anthropic-replay.js";
 import type { ApiFormat, NormalizedModelResponse, OpenAiWireBody, TokensParam, TransportWirePayload } from "../model/types.js";
 import { reassembleSse } from "./sse.js";
 import { runHttpRequest, endpointUrlCredentialOrEmpty, TransportFailure } from "./http.js";
@@ -20,6 +21,8 @@ export interface ChatRequestInput {
   anthropicVersion: string;
   requestTimeoutSec: number;
   connectTimeoutSec: number;
+  /** Keep native thinking only for the in-memory review loop. */
+  retainAnthropicReplay?: boolean;
   /** Response-byte ceiling; defaults to DEFAULT_MAX_RESPONSE_BYTES (#745). */
   maxResponseBytes?: number;
   /** Backoff sleep, injectable for tests; defaults to a setTimeout wait. */
@@ -635,6 +638,7 @@ function inBandProviderError(bodyText: string): TransportFailure {
  */
 export async function runChatRequestOnce(input: ChatRequestInput): Promise<ChatRequestOutcome> {
   const streaming = input.payload.body.stream === true;
+  const retainReplay = input.apiFormat === "anthropic" && input.retainAnthropicReplay === true;
   try {
     const result = await runHttpRequest({
       baseUrl: input.baseUrl,
@@ -664,7 +668,7 @@ export async function runChatRequestOnce(input: ChatRequestInput): Promise<ChatR
       // projection alike. The property is non-enumerable, so the persisted
       // response body stays byte-identical to what the provider sent.
       if (parsed !== null && typeof parsed === "object") attachTransportTiming(parsed, result.timing);
-      const response = attachTransportTiming(normalizeNonStreamedResponse(parsed), result.timing);
+      const response = attachTransportTiming(normalizeNonStreamedResponse(parsed, retainReplay), result.timing);
       // The conversion boundary is the loop's own consumption view (a
       // truthy `error` is the error it would throw): a falsy error key
       // (`null`, `false`, absent) stays a success, byte-for-byte as before.
@@ -673,9 +677,9 @@ export async function runChatRequestOnce(input: ChatRequestInput): Promise<ChatR
         attachTransportTiming(failure, result.timing);
         return { status: "failure", failure };
       }
-      return { status: "ok", response, raw: parsed, timing: result.timing };
+      return { status: "ok", response, raw: retainReplay ? response : parsed, timing: result.timing };
     }
-    const response = attachTransportTiming(reassembleSse(result.body, input.apiFormat), result.timing);
+    const response = attachTransportTiming(reassembleSse(result.body, input.apiFormat, retainReplay), result.timing);
     if (response.error) {
       const failure = inBandProviderError(JSON.stringify({ error: response.error }));
       attachTransportTiming(failure, result.timing);
@@ -703,7 +707,7 @@ function contentBlocksText(value: unknown): string {
  * protocol-native shape exactly like v2; this projection only feeds
  * consumers that want one provider-neutral shape.
  */
-export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelResponse {
+export function normalizeNonStreamedResponse(parsed: unknown, retainReplay = false): NormalizedModelResponse {
   const record = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
     ? parsed as Record<string, unknown>
     : {};
@@ -750,7 +754,7 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
     }
     finishReason = typeof record.stop_reason === "string" ? record.stop_reason : "stop";
   }
-  return {
+  const response: NormalizedModelResponse = {
     id: typeof record.id === "string" ? record.id : "",
     object: "chat.completion",
     model: typeof record.model === "string" ? record.model : "",
@@ -761,4 +765,10 @@ export function normalizeNonStreamedResponse(parsed: unknown): NormalizedModelRe
     usage: usageRecord ? { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens } : null,
     error: record.error ?? undefined,
   };
+  if (retainReplay && finishReason === "tool_use" && Array.isArray(record.content)) {
+    if (record.content.every((block) => block !== null && typeof block === "object" && !Array.isArray(block))) {
+      attachAnthropicReplay(response, record.content);
+    }
+  }
+  return response;
 }

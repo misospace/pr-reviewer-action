@@ -361,6 +361,7 @@ export function reviewModelTurn(
         return runChatRequest({
           baseUrl: profile.baseUrl,
           apiFormat: wireFormat,
+          retainAnthropicReplay: wireFormat === "anthropic",
           payload: {
             endpointPath: wireFormat === "anthropic" ? "/messages" : "/chat/completions",
             body: payload as unknown as TransportWirePayload["body"],
@@ -387,8 +388,10 @@ export function reviewModelTurn(
     // back). No body ever crosses the seam unredacted.
     if (outcome.status === "failure") {
       if (isContextRefusal(outcome.failure)) throw new ContextLimitRefusedError();
+      // A provider can quote signed blocks in a request-validation error.
       const failure = describedTransportFailure(outcome.failure, {
         secrets,
+        ...(wireFormat === "anthropic" ? { maxBodyChars: 0 } : {}),
       });
       const terminal = classifyTerminalProviderFailure(outcome.failure);
       if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);
