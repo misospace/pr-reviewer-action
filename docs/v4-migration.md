@@ -1,5 +1,13 @@
 # Migrating from v3 to v4
 
+> The product is becoming Kanmon. The 4.0.0 release continues to use
+> `misospace/pr-reviewer-action`, so no path change is required for v4. A
+> future move to `misospace/kanmon` will require updating the `uses:`
+> references in your workflows, including SHA pins. GitHub does not
+> redirect Action calls after a repository rename. See the [repository
+> rename docs](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository).
+> No date or replacement SHA has been announced.
+
 The v4 cutover replaces the multi-lane review with one native tool-loop
 review. This guide is the operator-facing upgrade path: what was removed,
 what changed in behavior, and what to do before and after upgrading. The
