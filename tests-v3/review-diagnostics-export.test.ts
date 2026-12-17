@@ -244,11 +244,74 @@ test("only an exact tracked file or directory verifies as a public path", () => 
   }
 });
 
+test("v4 diagnostics preserve the settled loop, fallback identity and aggregate usage without exporting text", () => {
+  const loop = {
+    version: 1, lane: "fallback", stop_reason: "verdict", turns: 20,
+    tool_calls_issued: 31, tool_calls_executed: 31, tool_calls_refused: 0,
+    tool_result_bytes: 70123,
+    usage: { promptTokens: 876138, completionTokens: 43617, totalTokens: 919755, cacheReadTokens: 798976, cacheWriteTokens: 0 },
+    budget: { max_turns: 34, max_tool_calls: 40 },
+  };
+  const trace = buildDiagnostics(runDir({
+    "tool-harness.json": "",
+    "review-loop-outcome.json": JSON.stringify({
+      ...loop, prompt: "PROMPT-BODY",
+      usage: { ...loop.usage, response: "RESPONSE-BODY" },
+      budget: { ...loop.budget, secret: CONFIDENTIAL },
+    }),
+    "analysis_engine.txt": "review-model-b@v1@https://llm.internal.example/v1 (openai) — fallback (primary failed)",
+    "review-coverage.json": JSON.stringify({ tool_loop_ran: true, route: "fallback" }),
+  }), {
+    ...CONTEXT, configuredModels: ["review-model-a", "review-model-b@v1"],
+    outputs: { verdict: "approve", verdict_source: "model", review_route: "fallback" },
+  }) as any;
+  assert.deepEqual(trace.review_loop, loop);
+  assert.equal(trace.identity.model, "review-model-b@v1");
+  assert.equal(trace.identity.api_format, "openai");
+  assert.equal(trace.outputs.review_route, "fallback");
+  assert.equal(trace.coverage.route, "fallback");
+  assert.deepEqual(trace.harness, { primary: null, fallback: null, smart: null });
+  const serialized = JSON.stringify(trace);
+  for (const sentinel of SENTINELS) assert.ok(!serialized.includes(sentinel), "v4 trace leaked a confidential sentinel");
+});
+
+test("v4 loop diagnostics reject unknown versions and redact malformed fields", () => {
+  for (const raw of ["{not json", JSON.stringify({ version: 2, lane: "primary" })]) {
+    const trace = buildDiagnostics(runDir({ "review-loop-outcome.json": raw }), CONTEXT) as any;
+    assert.equal(trace.review_loop, null);
+  }
+  const trace = buildDiagnostics(runDir({
+    "review-loop-outcome.json": JSON.stringify({
+      version: 1, lane: OPAQUE_KEY, stop_reason: CONFIDENTIAL, turns: -1,
+      usage: { promptTokens: OPAQUE_KEY, completionTokens: 10 },
+    }),
+  }), CONTEXT) as any;
+  assert.deepEqual(trace.review_loop, {
+    version: 1, lane: OTHER, stop_reason: OTHER, turns: null,
+    usage: { promptTokens: null, completionTokens: 10 },
+  });
+});
+
+test("#1987: v4 verdict provenance survives export; unknown values remain other", () => {
+  for (const [verdict, verdict_source] of [
+    ["approve", "model"], ["request_changes", "model"], ["incomplete", "model"],
+    ["unavailable", "none"], ["approve", "carry_forward"],
+  ]) {
+    const trace = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { verdict, verdict_source } }) as any;
+    assert.equal(trace.outputs.verdict, verdict);
+    assert.equal(trace.outputs.verdict_source, verdict_source);
+  }
+  const unknown = buildDiagnostics(runDir(), { ...CONTEXT, outputs: { verdict: OPAQUE_KEY, verdict_source: CONFIDENTIAL } }) as any;
+  assert.equal(unknown.outputs.verdict, OTHER);
+  assert.equal(unknown.outputs.verdict_source, OTHER);
+});
+
 test("a run that failed before the harness wrote anything still exports a well-formed trace", () => {
   const trace = buildDiagnostics((name) => (name === "tool-harness.json" ? "{not json" : null), {}) as any;
   assert.equal(trace.schema, DIAGNOSTICS_SCHEMA);
   assert.deepEqual(trace.harness, { primary: null, fallback: null, smart: null });
   assert.equal(trace.final_disposition, null);
   assert.equal(trace.coverage, null);
+  assert.equal(trace.review_loop, null);
   assert.deepEqual(trace.obligations, []);
 });

@@ -744,6 +744,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // `pr.diff` reuse this retires was itself a stale-authority path: a shared
   // run dir could otherwise review one head's diff under another's identity.)
   ws.remove("final-disposition.json");
+  ws.remove("review-loop-outcome.json");
   ws.remove("pr.diff");
   ws.remove("pr-files.json");
   ws.remove("finding-outcomes.json");
@@ -2106,11 +2107,13 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
 
   // The disposition records incomplete or unavailable reviews. This artifact
   // records only independently observed coverage gaps and required-check status.
+  // Report the settled execution lane, not the initial routing strategy.
+  const finalLane = loopStats?.lane ?? "";
   const reviewCoverage = {
     version: 1,
     tool_loop_ran: loopStats !== null,
     enforcement_harness: null,
-    route: "primary",
+    route: finalLane,
     partial_coverage: null,
     required_checks: "none",
     required_check_fold_status: "none",
@@ -2145,7 +2148,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       openFindings: openBlockingFindings,
     }),
     incompleteReason: "none",
-    reviewRoute: "primary",
+    reviewRoute: finalLane,
     // Triage and reviewer routing have no producer on this path yet; ""
     // means "did not run", distinct from the fail-closed `unknown`.
     reviewTriageDecision: "",
@@ -2215,7 +2218,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     marker,
     artifacts: ws.snapshot(),
     reviewArtifact: reviewRecord,
-    route: "primary",
+    route: finalLane,
     routeReason: "terminal-loop",
     analysisEngine,
     classification: classificationArtifact,

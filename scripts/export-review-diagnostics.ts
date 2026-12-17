@@ -21,6 +21,7 @@ import {
   MATERIAL_DISPOSITION_CODES,
 } from "../src/disposition/final.js";
 import { ACTION_VERSION } from "../src/version.js";
+import { publicAnalysisEngine } from "../src/prompt/failure.js";
 
 export const DIAGNOSTICS_SCHEMA = "review-diagnostics/v2";
 export const OTHER = "other";
@@ -101,7 +102,7 @@ const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   // #1994: the verdict set is the three semantic verdicts plus the canonical
   // machine `unavailable` outcome; verdict_source names `none` for it.
   verdict: vocabulary("approve", "request_changes", "incomplete", "unavailable"),
-  verdict_source: vocabulary("model", "policy", "carried", "notice", "none"),
+  verdict_source: vocabulary("model", "policy", "carried", "notice", "none", "carry_forward"),
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),
@@ -391,6 +392,29 @@ function dispositionEvidence(value: unknown): Json[] {
   });
 }
 
+/** The current review loop owns a single content-free outcome record.
+ * Project only its actual fields; never copy the artifact wholesale. */
+function reviewLoop(value: unknown): Json {
+  if (!isRec(value) || value.version !== 1) return null;
+  return pick(value, {
+    version: boundedInt,
+    lane: oneOf(vocabulary("primary", "fallback")),
+    stop_reason: oneOf(vocabulary("verdict", "budget_exhausted", "invalid_format", "cancelled", "deadline_exceeded", "context_limit_exceeded")),
+    turns: boundedInt,
+    tool_calls_issued: boundedInt,
+    tool_calls_executed: boundedInt,
+    tool_calls_refused: boundedInt,
+    tool_result_bytes: boundedInt,
+    usage: (usage) => pick(usage, {
+      promptTokens: boundedInt, completionTokens: boundedInt, totalTokens: boundedInt,
+      cacheReadTokens: boundedInt, cacheWriteTokens: boundedInt,
+    }),
+    budget: (budget) => pick(budget, {
+      max_turns: boundedInt, max_tool_calls: boundedInt,
+    }),
+  });
+}
+
 function finalDisposition(value: unknown): Json {
   if (!isRec(value)) return null;
   return {
@@ -467,6 +491,10 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
   // `model@base-url (format)`: only the model, and only when it is a configured one.
   const engine = (read("analysis_engine.txt") ?? "").trim();
   const models = vocabulary((context.configuredModels ?? []).filter((model): model is string => typeof model === "string" && model !== ""));
+  // The existing engine redactor removes the endpoint while keeping the wire
+  // family and route annotation. Match the configured model exactly, including
+  // aliases containing @, and never export the raw engine string.
+  const engineParts = /^(.*?) \(([a-z]+)\)(?: — .*)?$/.exec(publicAnalysisEngine(engine));
   const outputs: { [key: string]: Json } = {};
   for (const [key, allowed] of Object.entries(OUTPUT_VOCABULARIES)) outputs[key] = oneOf(allowed)(context.outputs?.[key]);
   return {
@@ -477,8 +505,8 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
       pr_number: contextInt(context.prNumber),
       base_sha: sha(base.sha) ?? sha(context.baseSha),
       head_sha: sha(head.sha) ?? sha(context.headSha),
-      model: engine === "" ? null : oneOf(models)(engine.split("@")[0]),
-      api_format: oneOf(API_FORMATS)(/\(([a-z]+)\)$/.exec(engine)?.[1]),
+      model: engine === "" ? null : oneOf(models)(engineParts?.[1] ?? engine.split("@")[0]),
+      api_format: oneOf(API_FORMATS)(engineParts?.[2]),
       action_version: typeof context.actionVersion === "string" && VERSION_RE.test(context.actionVersion) ? context.actionVersion : null,
       run_id: contextInt(context.runId),
       run_attempt: contextInt(context.runAttempt),
@@ -486,6 +514,7 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
     outputs,
     final_disposition: finalDisposition(json("final-disposition.json")),
     coverage: coverage(json("review-coverage.json"), paths),
+    review_loop: reviewLoop(json("review-loop-outcome.json")),
     obligations: obligations(json("required-evidence-state.json")),
     harness: {
       primary: harnessTrace(json("tool-harness.json"), paths),

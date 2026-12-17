@@ -89,6 +89,6 @@ configured by `ai-base-url` / `ai-model`, with the `ai-fallback-*` lane as
 availability recovery only. There is no post-primary escalation and no
 deterministic route to a second model.
 
-The `review-route` output still exists and reports the model route used for
-the review. It remains part of the step summary and the managed metadata
-marker.
+The `review-route` output and managed metadata marker report the final
+recorded lane (`primary` or `fallback`), not the configured initial route.
+If no loop outcome records a lane, the route is unset.

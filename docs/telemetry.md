@@ -23,7 +23,7 @@ Every key below is the literal JSON key in the marker.
 | `base_sha` | string | PR base SHA at review time. |
 | `review_result` | string | `clean`, `findings`, `partial`, or `issues` — derived from the same still-open findings and coverage the published review shows. `partial` means the review's own coverage is incomplete (required checks or the tool-loop investigation — see `incomplete_reason` for which); `verdict: approve` with this is **not** an approval — gate merges on both, never on the verdict alone. |
 | `required_checks` | string, omitted | `complete` or `incomplete` — present only when required-check validation ran (omitted for `none`). |
-| `review_route` | string, omitted | Model route used. Current runs always record `primary`: the v4 cutover removed the escalation routes, and the engine stamps the route itself. Pre-v4 markers may carry `escalated` (or `smart` from pre-#965 markers); omitted for `legacy`. |
+| `review_route` | string, omitted | Final recorded review lane (`primary` or `fallback`). Omitted when no loop outcome records a lane, or for a legacy route. Pre-v4 markers may carry `escalated` or `smart`. |
 | `cache_hit_ratio` | number, omitted | Prompt-cache hit ratio for this review, `0.0`–`1.0`. As of v3.1.0 this is **cache reads divided by total prompt tokens** for the run (cached prompt tokens over total prompt tokens, rounded to 3 decimals; `0.0` when there were no prompt tokens to divide by). Omitted when unavailable. |
 | `coverage` | string, omitted | `"partial"` when the review's coverage is an unconfirmed gap. The terminal review loop records no coverage gap on its own (the engine writes `partial_coverage: null`), so current runs omit this key; the publication boundary still carries it for a run whose publish input reports an unusable execution stop, and pre-v4 markers may carry loop-budget and `harness-unreadable` (#899) gaps. `"unknown"` is the standalone `publish` CLI's #873/#838 fail-closed value: no run artifact could confirm coverage at all, so no stop reason exists to report. |
 | `coverage_stop_reason` | string, omitted | The stop reason behind a `coverage: "partial"` value, from the run's loop outcome (`budget_exhausted`, `deadline_exceeded`, `invalid_format`, or the legacy `harness-unreadable`). `coverage: "unknown"` carries no stop reason. Omitted alongside `coverage`. |
@@ -68,7 +68,7 @@ a partition omits the key instead of guessing a number.
 | `tool-calls` | JSON array of the loop's executed tool calls: lane (`primary` or `fallback`), tool name, and status (`ok` or `error`). |
 | `review-result` | Same value as the marker's `review_result`. |
 | `incomplete-reason` | Same value as the marker's `incomplete_reason` key (`none` when the run completed with complete coverage; omitted on a carried skip whose marker carries no reason). |
-| `review-route` | Same value as the marker's `review_route` key. Current runs stamp `primary`; `legacy` when the marker field is omitted. |
+| `review-route` | Final recorded review lane, matching the marker when present. Empty when no loop outcome records a lane; `legacy` for the skipped/legacy path. |
 | `required-checks` | Same value as the marker's `required_checks` key (`none` when omitted from the marker). |
 
 ## Step summary
@@ -101,9 +101,9 @@ the metadata marker, e.g.:
 <!-- ai-pr-review-sha:a1b2c3d4e5f6... -->
 ```
 
-(A current run also carries `review_route` right after `review_result` —
-always `"primary"` since the v4 cutover removed the escalation routes — plus
-`"tool_budget_source"` and `"tool_stop_reason":"verdict"` when the loop ran.)
+(A current run with a settled loop outcome also carries `review_route`,
+`"primary"` or `"fallback"`, plus `"tool_budget_source"` and
+`"tool_stop_reason":"verdict"` when the loop produced its verdict.)
 
 Reading this marker: the review found open findings (not clean, not
 partial — full coverage), and the terminal review loop spent 11 of a
@@ -154,7 +154,8 @@ The terminal review loop writes one record for the whole run:
 `review-loop-outcome.json` in the run directory. It carries:
 
 - `lane` (`primary` or `fallback`) and `stop_reason` (`verdict`,
-  `budget_exhausted`, `invalid_format`, or `deadline_exceeded`).
+  `budget_exhausted`, `invalid_format`, `deadline_exceeded`, or
+  `context_limit_exceeded`).
 - Turn and tool counters: `turns`, `tool_calls_issued`,
   `tool_calls_executed`, `tool_calls_refused`, `tool_result_bytes`.
 - Aggregated `usage`: prompt, completion, and total tokens, plus the cache
@@ -226,14 +227,15 @@ Everything else is reduced to its byte size.
 | `outputs` | the action's verdict, review-result, required-checks, incomplete-reason and route tokens |
 | `coverage` | coverage gap from `review-coverage.json` |
 | `final_disposition` | kind, reason, native event and evidence codes |
+| `review_loop` | final lane, stop reason, aggregate usage, counters and budget from `review-loop-outcome.json` |
 | `harness.<lane>.tool_calls` / `.loop` / `.closing_verdict` | ordered calls, budgets, usage, and closing-verdict records — read from `tool-harness.json` and its siblings |
 
 The `harness.*` and `obligations` sections read artifacts the terminal loop
 no longer writes (`tool-harness.json`, `tool-harness.smart.json`,
-`required-evidence-state.json`), so on current runs they export empty. The
-loop's real counters live in `review-loop-outcome.json`, which the export
-script does not read yet. Pre-v4 run directories still export the full
-shape.
+`required-evidence-state.json`), so on current runs they export empty.
+`review_loop` exposes the current content-free aggregate counters; it is null
+when no loop outcome was written. Pre-v4 run directories still export the
+legacy shape.
 
 Tool arguments follow an explicit per-tool table in the script. Local read
 paths and numeric ranges and limits are kept. Search patterns, web queries,

@@ -803,6 +803,8 @@ test("the review engine: a generic HTTP 400 does not invoke the fallback lane â€
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 1, "the fallback lane was never invoked");
     assert.equal(result.outputs.verdict, "unavailable", "the notice settles the run, never an approval");
+    assert.equal(result.outputs.reviewRoute, "");
+    assert.equal(readRunJson(f, "review-coverage.json").route, "");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.ok(!existsSync(join(f.root, "run", "review-loop-outcome.json")), "the loop never produced an outcome");
   } finally { await server.close(); f.cleanup(); }
@@ -834,6 +836,10 @@ test("the review engine: classified quota exhaustion retires the primary lane; t
     assert.match(result.analysisEngine, /fallback/, "the accepted review reports the fallback lane");
     const outcome = readRunJson(f, "review-loop-outcome.json");
     assert.equal(outcome.lane, "fallback");
+    assert.equal(result.outputs.reviewRoute, "fallback");
+    assert.equal(result.route, "fallback");
+    assert.equal(readRunJson(f, "review-coverage.json").route, "fallback");
+    assert.equal(parseMetadata(result.marker)?.review_route, "fallback");
     assert.equal(outcome.stop_reason, "verdict");
     const outcomeBudget = outcome.budget as { max_turns?: unknown } | undefined;
     assert.equal(outcomeBudget?.max_turns, 34, "the shared default allowance (the recovery lane uses the same keys, #1598)");
@@ -865,6 +871,10 @@ test("the review engine: classified model retirement relaunches the fallback lan
     assert.equal(result.outputs.verdict, "approve");
     const outcome = readRunJson(f, "review-loop-outcome.json");
     assert.equal(outcome.lane, "fallback");
+    assert.equal(result.outputs.reviewRoute, "fallback");
+    assert.equal(result.route, "fallback");
+    assert.equal(readRunJson(f, "review-coverage.json").route, "fallback");
+    assert.equal(parseMetadata(result.marker)?.review_route, "fallback");
     assert.equal(server.requests.length, 2, "one failed primary turn + one accepted fallback turn");
     assert.equal(result.finalDisposition?.kind, "approve");
   } finally { await server.close(); f.cleanup(); }
