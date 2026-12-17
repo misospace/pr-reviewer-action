@@ -2900,11 +2900,11 @@ test("the analysis runs the JS alert-suppression query so the in-source justific
   };
   assert.deepEqual(
     [...strategy.matrix.language].sort(),
-    ["javascript-typescript", "python"],
+    ["javascript-typescript"],
     "the analysis matrix arms pinned by this test",
   );
   for (const language of strategy.matrix.language) {
-    // BOTH arms keep the explicit security-and-quality pin (#621).
+    // The arm keeps the explicit security-and-quality pin (#621).
     const queries = resolve(String(init.with.queries ?? ""), language);
     assert.match(
       queries,

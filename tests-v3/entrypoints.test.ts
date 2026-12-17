@@ -8,13 +8,13 @@ import { TangledNotImplementedError } from "../src/platform/tangled.js";
 import { buildAdapter, buildPublishApi, publishInputFromEnv, publishMain, publishWithOutcome, readEvent } from "../src/run/entrypoints.js";
 import type { PlatformReadAdapter } from "../src/platform/types.js";
 import { publishReview } from "../src/publish/publish.js";
-import { buildRunMetadataMarker } from "../src/metadata/markers.js";
 import { parseInlineFindingsMax } from "../src/publish/inline-findings.js";
 import { buildEvidenceLedger, checkEvidenceTagsFromArtifact } from "../src/enforcement/evidence-receipts.js";
 import { evaluateRequiredCheckCoverage, isMergeAffectingRowClass, requiredCheckCoverageToArtifact } from "../src/enforcement/required-checks.js";
 import { applyRequiredCheckValidation } from "../src/enforcement/completeness.js";
 import { parseHeadBoundCiEvidenceValue } from "../src/enforcement/required-check-ci.js";
 import { boundedIdListWithTotal } from "../src/context/id-lists.js";
+import { computeFinalDisposition, dispositionEvidence, type DispositionEvidence, type FinalDisposition } from "../src/disposition/final.js";
 import type { NativeReviewRequest, NativeReviewSurface, PublishCommentRef, PublishPlatformApi, PublishReviewRef } from "../src/platform/publish-api.js";
 
 function mockAdapter(): PlatformReadAdapter {
@@ -293,6 +293,7 @@ test("tangled publish seam fails closed when ATProto configuration is missing (#
 class MinimalPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   submitted: NativeReviewRequest[] = [];
   constructor(private readonly head: string) {}
   async getHeadSha(): Promise<string | null> { return this.head; }
@@ -378,6 +379,42 @@ function writeCoverageArtifact(dir: string, overrides: Partial<{
   writeFileSync(join(dir, "review-coverage.json"), JSON.stringify(artifact));
 }
 
+/** The run-dir artifact the engine writes at disposition time (#1656): the
+ * authoritative record the publish boundary consumes for the recommendation,
+ * the native event and the withheld-approval notices. The legacy scalars
+ * (`partialCoverage`, `coverageUnknown`, `requiredChecks`, ...) carry only
+ * the marker/body disclosures and the cleanup-completeness reading.
+ * `reviewedHeadSha` rides the record exactly as the engine binds it. */
+function writeDispositionArtifact(dir: string, disposition: FinalDisposition, headSha: string): void {
+  writeFileSync(join(dir, "final-disposition.json"), JSON.stringify({ ...disposition, reviewedHeadSha: headSha }));
+}
+
+/** The engine's disposition input for a same-repo, exact-head, verdict-bearing
+ * approve run with no blocking findings; the coverage state a test models
+ * overrides it (material evidence withholds certification). */
+function dispositionInput(overrides: Partial<Parameters<typeof computeFinalDisposition>[0]> = {}) {
+  return {
+    reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
+    exactHead: true, publicationHeadBound: true, blockingFindingOpen: false,
+    evidenceProviderBlocker: false, provenUnmetRequirement: false, verdictBearing: true,
+    approvalScopeAllowed: true, evidence: [],
+    ...overrides,
+  };
+}
+
+/** A clean certified approval — the record the engine writes for a complete,
+ * grounded, same-repo approve run. */
+function approvedDisposition(): FinalDisposition {
+  return computeFinalDisposition(dispositionInput());
+}
+
+/** An approval-withheld record: the verdict was approve, but the material
+ * unknowns the test models withhold certification — a COMMENT event with the
+ * INCOMPLETE recommendation line naming the clause. */
+function withheldDisposition(evidence: readonly DispositionEvidence[]): FinalDisposition {
+  return computeFinalDisposition(dispositionInput({ evidence: [...evidence] }));
+}
+
 test("#954: publishInputFromEnv carries valid incomplete reasons and derives execution for legacy artifacts", () => {
   withRunDir((dir) => {
     writeCoverageArtifact(dir, { required_checks: "incomplete", incomplete_reason: "requirement_trace" });
@@ -452,130 +489,6 @@ test("#873: a missing, empty, or structurally unrecognizable review-coverage.jso
   });
 });
 
-// ---------------------------------------------------------------------------
-// #1455: the standalone `publish` CLI must publish the verifier's telemetry
-// too. The values ride the run dir's own `confidence-score.json` artifact,
-// so both publish paths publish ONE record.
-// ---------------------------------------------------------------------------
-
-/** Writes the verifier artifact the review stage produces. */
-function writeConfidenceArtifact(dir: string, overrides: Partial<{
-  version: number;
-  status: string;
-  cause: string;
-  latency_ms: number;
-  usage: Record<string, number>;
-}> = {}): void {
-  const artifact = {
-    version: 2,
-    rubric: "merge-safety-v1",
-    status: "unscored",
-    score: null,
-    risk: "unknown",
-    reason: "",
-    concerns: [],
-    model: "scorer-model",
-    cause: "http_429",
-    caps: [],
-    parser_notes: [],
-    latency_ms: 250,
-    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-    ...overrides,
-  };
-  writeFileSync(join(dir, "confidence-score.json"), JSON.stringify(artifact));
-}
-
-test("#1455: the standalone publish path reads the verifier's telemetry from the run dir artifact", () => {
-  withRunDir((dir) => {
-    writeConfidenceArtifact(dir);
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.deepEqual(input.confidenceTelemetry, {
-      status: "unscored",
-      cause: "http_429",
-      latencyMs: 250,
-      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
-    });
-  });
-});
-
-test("#1455: the standalone publish path publishes the telemetry even when no confidence status reached the environment", () => {
-  // The telemetry carries the status it was measured under, so the marker
-  // does not depend on an ambient CONFIDENCE_STATUS that may be absent or
-  // stale: the standalone CLI publishes what the composite action publishes
-  // for the same run.
-  withRunDir((dir) => {
-    writeConfidenceArtifact(dir);
-    for (const env of [
-      { PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" },
-      { PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", CONFIDENCE_STATUS: "unscored" },
-      // A stale status that contradicts the record: the marker must not
-      // carry a cause beside a "scored" claim.
-      { PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", CONFIDENCE_STATUS: "scored" },
-    ]) {
-      const input = publishInputFromEnv(env as NodeJS.ProcessEnv, "github");
-      // The publish seam builds the marker from the confidence block and the
-      // telemetry exactly as the composite path does.
-      const marker = buildRunMetadataMarker({
-        headSha: "a".repeat(40),
-        baseSha: "b".repeat(40),
-        reviewResult: "clean",
-        ...(input.confidence && input.confidence.status !== ""
-          ? { confidenceStatus: input.confidence.status === "scored" || input.confidence.status === "unscored" ? input.confidence.status : "" }
-          : {}),
-        ...(input.confidenceTelemetry !== undefined ? { confidenceTelemetry: input.confidenceTelemetry } : {}),
-      });
-      assert.match(marker, /"confidence_latency_ms":250/, `marker: ${marker}`);
-      assert.match(marker, /"confidence_prompt_tokens":10/, `marker: ${marker}`);
-      assert.match(marker, /"confidence_total_tokens":15/, `marker: ${marker}`);
-      if (env.CONFIDENCE_STATUS === "scored") {
-        assert.doesNotMatch(marker, /confidence_cause/, "a scored marker carries no cause");
-      } else {
-        assert.match(marker, /"confidence_cause":"http_429"/, `marker: ${marker}`);
-      }
-    }
-  });
-});
-
-test("#1455: a missing, unreadable, or version-mismatched confidence artifact publishes no telemetry", () => {
-  withRunDir((dir) => {
-    // No artifact at all.
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").confidenceTelemetry, undefined);
-  });
-  withRunDir((dir) => {
-    writeFileSync(join(dir, "confidence-score.json"), "not json");
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").confidenceTelemetry, undefined);
-  });
-  withRunDir((dir) => {
-    // A version-1 artifact is a pre-#1369 prose-quality confidence grade:
-    // its semantics are not comparable, so it is trusted for nothing.
-    writeConfidenceArtifact(dir, { version: 1 });
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").confidenceTelemetry, undefined);
-  });
-  withRunDir((dir) => {
-    // A run whose verifier measured no latency and no usage still carries
-    // its unscored cause — that is the fact the collector needs most.
-    writeConfidenceArtifact(dir, { latency_ms: undefined as unknown as number, usage: undefined as unknown as Record<string, number> });
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.confidenceTelemetry?.status, "unscored");
-    assert.equal(input.confidenceTelemetry?.cause, "http_429");
-    assert.equal(input.confidenceTelemetry?.latencyMs, null);
-    assert.equal(input.confidenceTelemetry?.usage, null);
-  });
-  withRunDir((dir) => {
-    // A record the verifier never ran for publishes nothing.
-    writeConfidenceArtifact(dir, { status: "disabled" });
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").confidenceTelemetry, undefined);
-  });
-});
-
-test("#1455: a cause that is not a conservative machine token never leaves the artifact", () => {
-  withRunDir((dir) => {
-    writeConfidenceArtifact(dir, { cause: "provider said: rate limited" });
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.confidenceTelemetry?.cause, "");
-  });
-});
-
 test("#873/#838: no explicit PR_REVIEWER_RUN_DIR (absent or empty) fails closed, never falling back to cwd/GITHUB_WORKSPACE", () => {
   for (const env of [
     { PUBLISH_MODE: "comment" },
@@ -604,17 +517,26 @@ test("#873/#1447: the CLI publish path (publishInputFromEnv + publishReview) wit
       COMMENT_MARKER: "<!-- ai-pr-review -->",
       REVIEW_MARKDOWN: "Looks fine.",
     } as NodeJS.ProcessEnv;
+    // #1656: the withholding rides the run's recorded disposition — the
+    // partial-coverage record the engine settled for this run (material
+    // unknown: an affected path stayed unread). The run dir carries it.
+    writeDispositionArtifact(dir, withheldDisposition([
+      dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
+    ]), head);
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(env, "github");
     assert.ok(input.partialCoverage);
+    assert.ok(input.finalDisposition);
 
     const api = new MinimalPublishApi(head);
     const result = await publishReview(input, api, { diffText: "" });
     assert.equal(result.status, "published");
     assert.equal(api.submitted.length, 1);
-    // #1447: the persisted fail-closed state is authoritative; incomplete
-    // coverage withholds the native approval.
+    // #1447 under the recorded-disposition contract: the withheld approval
+    // publishes as a non-approve COMMENT whose recommendation line names the
+    // material unknown that withheld it.
     assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /Approval withheld by incomplete review coverage/);
+    assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/);
   });
 });
 
@@ -638,6 +560,10 @@ function publishVerdictEnv(overrides: Partial<Record<string, string>> = {}): Nod
 test("#1161: the CLI publish path publishes the verdict natively, whatever the deprecated allow-approve input says", async () => {
   await withRunDirAsync(async (dir) => {
     writeCoverageArtifact(dir, { tool_loop_ran: false });
+    // A clean run's recorded disposition: the native event is the record's,
+    // and `allow-approve` is inert either way.
+    writeDispositionArtifact(dir, approvedDisposition(), "a".repeat(40));
+    writeEngineRecord(dir);
     const events: string[] = [];
     for (const allowApprove of [null, "false", "true"]) {
       const env = publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir });
@@ -681,6 +607,19 @@ function inlineFindingsEnv(overrides: Partial<Record<string, string>> = {}): Nod
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
+
+test("native verdict publication refuses a scalar-only review before reading the forge", async () => {
+  const input = publishInputFromEnv(inlineFindingsEnv({ PUBLISH_MODE: "review_verdict", VERDICT: "approve" }), "forgejo");
+  const api = new MinimalPublishApi("a".repeat(40));
+  const outcome = await publishWithOutcome(input, {
+    api,
+    platform: "forgejo",
+    diffProvider: async () => { throw new Error("unexpected forge read"); },
+  });
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.exitCode, 1);
+  assert.equal(api.submitted.length, 0);
+});
 
 test("#1520: publishWithOutcome hands the run-dir reviewed diff to publishReview on GitHub (no fresh forge read)", async () => {
   await withRunDirAsync(async (dir) => {
@@ -729,9 +668,11 @@ test("#1520: a present-but-empty pr.diff IS the reviewed diff — no fallback re
   });
 });
 
-test("#1520: without a run-dir pr.diff the historical per-platform sources still apply", async () => {
-  // GitHub (empty-diff path): the finding can never anchor, no fresh read
-  // exists for it, and the review still publishes body-only.
+test("#1520: without a run-dir pr.diff no platform builds inline anchors — the fresh-read fallback is retired", async () => {
+  // The run-dir `pr.diff` is the ONLY source of inline anchors now: a fresh
+  // forge read could anchor a comment on content this run never reviewed.
+  // GitHub (no run dir at all): the finding can never anchor, and the review
+  // still publishes body-only.
   {
     const input = publishInputFromEnv(inlineFindingsEnv(), "github");
     const api = new MinimalPublishApi("a".repeat(40));
@@ -740,17 +681,18 @@ test("#1520: without a run-dir pr.diff the historical per-platform sources still
     // The empty diff cannot anchor anything, so no findings review is emitted.
     assert.equal(api.submitted.length, 0);
   }
-  // Forgejo (fresh-read fallback): the historical diffProvider is consulted,
-  // and the built comment carries the Forgejo position.
+  // Forgejo (run dir WITHOUT the artifact): the historical fresh-read
+  // fallback is gone — the seam's diffProvider is not consulted for anchors,
+  // and the review publishes body-only like every other platform.
   await withRunDirAsync(async (dir) => {
     const input = publishInputFromEnv(inlineFindingsEnv({ PR_REVIEWER_RUN_DIR: dir }), "forgejo");
     const api = new MinimalPublishApi("a".repeat(40));
-    const seam = { api, platform: "forgejo", diffProvider: async (): Promise<string> => ANCHORED_DIFF };
+    let freshReads = 0;
+    const seam = { api, platform: "forgejo", diffProvider: async (): Promise<string> => { freshReads += 1; return ANCHORED_DIFF; } };
     const outcome = await publishWithOutcome(input as never, seam as never, dir);
     assert.equal(outcome.status, "published");
-    const comments = api.submitted[0]!.comments ?? [];
-    assert.equal(comments.length, 1);
-    assert.equal(typeof (comments[0] as { new_position?: unknown }).new_position, "number");
+    assert.equal(freshReads, 0, "the retired fresh-read fallback is never consulted");
+    assert.equal(api.submitted.length, 0, "no inline anchors without the reviewed diff");
   });
 });
 
@@ -789,29 +731,30 @@ test("#1520: the forgejo publish seam's diff provider takes the run dir from the
 // directory at that coordinate — never crash the publish step and never
 // follow a link out of the (trusted, private) run dir.
 
-test("#1520: a NUL byte in the run-dir path fails closed to the historical fallback", async () => {
+test("#1520: a NUL byte in the run-dir path fails closed to no anchors on every platform", async () => {
   // Every fs call rejects paths containing NUL; the read must be "no
   // reviewed diff available", not a thrown ERR_INVALID_ARG_VALUE escaping
-  // the publish step.
+  // the publish step. With the fresh-read fallback retired, "unavailable"
+  // means body-only publication on every platform.
   const nullDir = "/run/pr-7\x00";
   {
-    // GitHub: the fallback is "" and the (never-existing here) fresh read
-    // stays untouched; the review still publishes body-only.
+    // GitHub: the read resolves "" and the review publishes body-only.
     const input = publishInputFromEnv(inlineFindingsEnv(), "github");
     const api = new MinimalPublishApi("a".repeat(40));
     const outcome = await publishWithOutcome(input as never, { api, platform: "github", diffProvider: async () => "" } as never, nullDir);
     assert.equal(outcome.status, "published");
     assert.equal(api.submitted.length, 0);
   }
-  // Forgejo: the historical fresh-read fallback IS consulted and anchors.
+  // Forgejo: the same fail-closed reading — the NUL path never crashes the
+  // step and never anchors; the retired fresh-read fallback is not consulted.
   const input = publishInputFromEnv(inlineFindingsEnv(), "forgejo");
   const api = new MinimalPublishApi("a".repeat(40));
-  const seam = { api, platform: "forgejo", diffProvider: async (): Promise<string> => ANCHORED_DIFF };
+  let freshReads = 0;
+  const seam = { api, platform: "forgejo", diffProvider: async (): Promise<string> => { freshReads += 1; return ANCHORED_DIFF; } };
   const outcome = await publishWithOutcome(input as never, seam as never, nullDir);
   assert.equal(outcome.status, "published");
-  const comments = api.submitted[0]!.comments ?? [];
-  assert.equal(comments.length, 1);
-  assert.equal(typeof (comments[0] as { new_position?: unknown }).new_position, "number");
+  assert.equal(freshReads, 0);
+  assert.equal(api.submitted.length, 0);
 });
 
 test("#1520: a symlink at the pr.diff coordinate is refused, never followed", async () => {
@@ -839,6 +782,46 @@ test("#1520: a symlink at the pr.diff coordinate is refused, never followed", as
   });
 });
 
+test("the disposition authority read is bounded no-follow: a symlinked final-disposition.json is refused, never followed", async () => {
+  // The disposition is the publish boundary's authority record: it reads
+  // through the SAME bounded no-follow reader as the reviewed diff. A link
+  // planted at the artifact coordinate is refused at the open — the authority
+  // reads as ABSENT (the publisher's single unreadable-record path abstains),
+  // never as the target's bytes.
+  await withRunDirAsync(async (dir) => {
+    const targetDir = mkdtempSync(join(tmpdir(), "v3-publish-entry-outside-"));
+    try {
+      // The merge-gating read only runs for a real engine record.
+      writeFileSync(join(dir, "analysis_engine.txt"), "test-model\n");
+      const disposition = {
+        kind: "approve",
+        reason: "approval_certified",
+        nativeEvent: "APPROVE",
+        blockerProven: false,
+        approvalCertified: true,
+        materialUnknowns: [],
+        advisoryDiagnostics: [],
+        recommendation: "rec",
+        statement: "stmt",
+      };
+      // Positive control: the regular-file record IS the publish authority.
+      writeFileSync(join(dir, "final-disposition.json"), JSON.stringify(disposition));
+      const real = publishInputFromEnv({ ...inlineFindingsEnv(), PR_REVIEWER_RUN_DIR: dir }, "github");
+      assert.equal(real.finalDisposition?.kind, "approve");
+      // The same coordinate as a symlink: refused, never followed out of the
+      // run dir.
+      const target = join(targetDir, "real-disposition.json");
+      writeFileSync(target, JSON.stringify(disposition));
+      rmSync(join(dir, "final-disposition.json"));
+      symlinkSync(target, join(dir, "final-disposition.json"));
+      const linked = publishInputFromEnv({ ...inlineFindingsEnv(), PR_REVIEWER_RUN_DIR: dir }, "github");
+      assert.equal(linked.finalDisposition, undefined, "the symlinked disposition reads as absent, never through the link");
+    } finally {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+});
+
 test("#1520: a directory at the pr.diff coordinate falls back like a missing artifact", async () => {
   // Non-regular files are not the reviewed-diff artifact; the read must
   // resolve to "unavailable" (fallback), never an EISDIR crash.
@@ -860,39 +843,42 @@ test("#873/#838 regression: a partial primary harness is never hidden by an omit
   for (const toolModeOverride of [{}, { TOOL_MODE: "off" }]) {
     await withRunDirAsync(async (dir) => {
       writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.json", partial_coverage: PARTIAL_COVERAGE });
+      // #1656: the withheld approval rides the run's recorded disposition
+      // (material unknown: an affected path stayed unread); the ambient env
+      // never reaches the event.
+      writeDispositionArtifact(dir, withheldDisposition([
+        dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
+      ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...toolModeOverride }), "github");
       assert.ok(input.partialCoverage, JSON.stringify(toolModeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(toolModeOverride));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(toolModeOverride));  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /Approval withheld by incomplete review coverage/, JSON.stringify(toolModeOverride));
+      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(toolModeOverride));
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/, JSON.stringify(toolModeOverride));
     });
   }
 });
 
-test("#873/#838 regression: a complete primary harness never hides a partial smart harness behind an omitted or stale ambient REVIEW_ROUTE", async () => {
-  // The other maintainer-flagged bug: the escalated run's artifact names
-  // the SMART harness as its enforcement_harness (and, belt-and-braces,
-  // the smart file on disk reports the real gap); a stray complete
-  // PRIMARY harness sits alongside it, and ambient REVIEW_ROUTE — no
-  // longer consulted at all — is omitted in one case and actively lies
-  // ("primary") in the other.
+test("harness files on disk cannot override recorded coverage or disposition", async () => {
   for (const routeOverride of [{}, { REVIEW_ROUTE: "primary" }]) {
     await withRunDirAsync(async (dir) => {
       writeFileSync(join(dir, "tool-harness.json"), COMPLETE_HARNESS);
       writeFileSync(join(dir, "tool-harness.smart.json"), PARTIAL_COVERAGE_HARNESS);
-      // The artifact's own partial_coverage field is left null here on
-      // purpose, to prove the belt-and-braces re-derivation from the
-      // named harness — not just the artifact's own field — closes the gap.
       writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.smart.json", route: "escalated" });
+      writeDispositionArtifact(dir, withheldDisposition([
+        dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
+      ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...routeOverride }), "github");
-      assert.ok(input.partialCoverage, JSON.stringify(routeOverride));
+      assert.equal(input.partialCoverage, undefined, JSON.stringify(routeOverride));
+      assert.equal(input.coverageUnknown, undefined, JSON.stringify(routeOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(routeOverride));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(routeOverride));  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /Approval withheld by incomplete review coverage/, JSON.stringify(routeOverride));
+      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(routeOverride));
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/, JSON.stringify(routeOverride));
     });
   }
 });
@@ -908,48 +894,39 @@ test("#873/#838 regression: an incomplete required_checks is never hidden by an 
       // tool_loop_ran:false here on purpose: proves this is REQUIRED_CHECKS
       // alone closing the gap, independent of any tool-loop coverage state.
       writeCoverageArtifact(dir, { tool_loop_ran: false, required_checks: "incomplete" });
+      writeDispositionArtifact(dir, withheldDisposition([
+        dispositionEvidence("mandatory_requirement_unresolved", "deterministic", "material", "required-checks"),
+      ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir, ...requiredChecksOverride }), "github");
       assert.equal(input.requiredChecks, "incomplete", JSON.stringify(requiredChecksOverride));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(requiredChecksOverride));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(requiredChecksOverride));  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /Approval withheld by incomplete review coverage/, JSON.stringify(requiredChecksOverride));
+      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(requiredChecksOverride));
+      assert.match(api.submitted[0]!.body, /A required condition remains unverified/, JSON.stringify(requiredChecksOverride));
     });
   }
 });
 
-test("#873/#838 regression: tool_loop_ran:true with an unrecognized enforcement_harness (including null) always resolves coverage-unknown", async () => {
-  for (const enforcementHarness of [null, "", "tool-harness.txt", 42]) {
+test("#873/#838 regression: missing or malformed recorded coverage remains unknown after a tool run", async () => {
+  for (const partialCoverage of [undefined, "", {}, 42]) {
     await withRunDirAsync(async (dir) => {
-      writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: enforcementHarness as unknown as string | null });
+      writeCoverageArtifact(dir, { tool_loop_ran: true, partial_coverage: partialCoverage });
+      writeDispositionArtifact(dir, withheldDisposition([
+        dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
+      ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
-      assert.equal(input.partialCoverage, undefined, JSON.stringify(enforcementHarness));
-      assert.equal(input.coverageUnknown, true, JSON.stringify(enforcementHarness));
+      assert.equal(input.partialCoverage, undefined, String(partialCoverage));
+      assert.equal(input.coverageUnknown, true, String(partialCoverage));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
-      assert.equal(result.status, "published", JSON.stringify(enforcementHarness));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(enforcementHarness));  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /could not be verified/, JSON.stringify(enforcementHarness));
+      assert.equal(result.status, "published", String(partialCoverage));
+      assert.equal(api.submitted[0]!.event, "COMMENT", String(partialCoverage));
+      assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/, String(partialCoverage));
     });
   }
-});
-
-test("#873/#838 regression: tool_loop_ran:true naming a missing enforcement_harness file (partial_coverage null) resolves coverage-unknown", async () => {
-  await withRunDirAsync(async (dir) => {
-    // No tool-harness.json actually written — the artifact's own
-    // partial_coverage is null (no confirmed gap recorded), so the only
-    // way to confirm completeness would be reading the named harness.
-    writeCoverageArtifact(dir, { tool_loop_ran: true, enforcement_harness: "tool-harness.json", partial_coverage: null });
-    const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
-    assert.equal(input.partialCoverage, undefined);
-    assert.equal(input.coverageUnknown, true);
-    const api = new MinimalPublishApi("a".repeat(40));
-    const result = await publishReview(input, api, { diffText: "" });
-    assert.equal(result.status, "published");
-    assert.equal(api.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-    assert.match(api.submitted[0]!.body, /could not be verified/);
-  });
 });
 
 test("#873/#838 regression: an absent or invalid persisted required_checks is coverage-unknown (fail-closed state) and the verdict publishes with the gap noted", async () => {
@@ -968,14 +945,18 @@ test("#873/#838 regression: an absent or invalid persisted required_checks is co
   ]) {
     await withRunDirAsync(async (dir) => {
       writeFileSync(join(dir, "review-coverage.json"), JSON.stringify(artifact));
+      writeDispositionArtifact(dir, withheldDisposition([
+        dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
+      ]), "a".repeat(40));
+      writeEngineRecord(dir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
       assert.equal(input.coverageUnknown, true, JSON.stringify(artifact));
       assert.equal(input.requiredChecks, "incomplete", JSON.stringify(artifact));
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(artifact));
-      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(artifact));  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /could not be verified/, JSON.stringify(artifact));
+      assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(artifact));
+      assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/, JSON.stringify(artifact));
     });
   }
 });
@@ -1000,15 +981,19 @@ test("#873/#838 regression: a traversal-looking enforcement_harness value is nev
     // resolves to parentDir/x.json — plant a "clean" (no partial_coverage)
     // harness there so a buggy read would wrongly allow APPROVE.
     writeFileSync(join(parentDir, "x.json"), COMPLETE_HARNESS);
-    writeCoverageArtifact(runDir, { tool_loop_ran: true, enforcement_harness: "../x.json", partial_coverage: null });
+    writeCoverageArtifact(runDir, { tool_loop_ran: true, enforcement_harness: "../x.json", partial_coverage: undefined });
+    writeDispositionArtifact(runDir, withheldDisposition([
+      dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
+    ]), "a".repeat(40));
+    writeEngineRecord(runDir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: runDir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, true);
     const api = new MinimalPublishApi("a".repeat(40));
     const result = await publishReview(input, api, { diffText: "" });
     assert.equal(result.status, "published");
-    assert.equal(api.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-    assert.match(api.submitted[0]!.body, /could not be verified/);
+    assert.equal(api.submitted[0]!.event, "COMMENT");
+    assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/);
   } finally {
     rmSync(parentDir, { recursive: true, force: true });
   }
@@ -1017,6 +1002,8 @@ test("#873/#838 regression: a traversal-looking enforcement_harness value is nev
 test("#873/#838 regression: a tools-off run (artifact says tool_loop_ran:false) still APPROVEs", async () => {
   await withRunDirAsync(async (dir) => {
     writeCoverageArtifact(dir, { tool_loop_ran: false });
+    writeDispositionArtifact(dir, approvedDisposition(), "a".repeat(40));
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, undefined);
@@ -1029,14 +1016,18 @@ test("#873/#838 regression: a tools-off run (artifact says tool_loop_ran:false) 
 
 test("#873/#838 regression: a missing review-coverage.json resolves fail-closed unknown; the verdict still publishes with the note (#1145)", async () => {
   await withRunDirAsync(async (dir) => {
+    writeDispositionArtifact(dir, withheldDisposition([
+      dispositionEvidence("investigation_unavailable", "deterministic", "material", "review-coverage"),
+    ]), "a".repeat(40));
+    writeEngineRecord(dir);
     const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: dir }), "github");
     assert.equal(input.partialCoverage, undefined);
     assert.equal(input.coverageUnknown, true);
     const api = new MinimalPublishApi("a".repeat(40));
     const result = await publishReview(input, api, { diffText: "" });
     assert.equal(result.status, "published");
-    assert.equal(api.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-    assert.match(api.submitted[0]!.body, /could not be verified/);
+    assert.equal(api.submitted[0]!.event, "COMMENT");
+    assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/);
   });
 });
 
@@ -1062,21 +1053,26 @@ test("#873/#838 cross-process regression: publish reads the real state from an e
     process.chdir(checkoutDir);
 
     // 1. Explicit PR_REVIEWER_RUN_DIR: publish reads the REAL (partial)
-    // state (#1447: persisted partial coverage withholds trusted approval).
+    // state, and the run's recorded disposition withholds the approval.
     {
+      writeDispositionArtifact(runDir, withheldDisposition([
+        dispositionEvidence("unread_affected_path", "deterministic", "material", "a.ts"),
+      ]), "a".repeat(40));
+      writeEngineRecord(runDir);
       const input = publishInputFromEnv(publishVerdictEnv({ PR_REVIEWER_RUN_DIR: runDir }), "github");
       assert.ok(input.partialCoverage);
       assert.equal(input.coverageUnknown, undefined);
       const api = new MinimalPublishApi("a".repeat(40));
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published");
-      assert.equal(api.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-      assert.match(api.submitted[0]!.body, /Approval withheld by incomplete review coverage/);
+      assert.equal(api.submitted[0]!.event, "COMMENT");
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/);
     }
 
     // 2. No explicit PR_REVIEWER_RUN_DIR (absent, and the empty-string
-    // form): publish must fail closed on STATE (coverageUnknown, never read
-    // from the checkout) regardless of what the checkout contains.
+    // form): there is no run-dir disposition record to publish from, so
+    // the native-verdict boundary REFUSES outright — and the forged
+    // checkout artifact is never consulted for anything.
     for (const variant of checkoutVariants) {
       variant.seed();
       for (const runDirValue of [undefined, ""]) {
@@ -1084,11 +1080,12 @@ test("#873/#838 cross-process regression: publish reads the real state from an e
         const input = publishInputFromEnv(env, "github");
         assert.equal(input.partialCoverage, undefined, variant.name);
         assert.equal(input.coverageUnknown, true, variant.name);
+        assert.equal(input.finalDisposition, undefined, variant.name);
         const api = new MinimalPublishApi("a".repeat(40));
         const result = await publishReview(input, api, { diffText: "" });
-        assert.equal(result.status, "published", variant.name);
-        assert.equal(api.submitted[0]!.event, "COMMENT", variant.name);  // #1447: incomplete/unknown coverage withholds trusted approval
-        assert.match(api.submitted[0]!.body, /could not be verified/, variant.name);
+        assert.equal(result.status, "failed", variant.name);
+        assert.match(result.error ?? "", /recorded disposition/, variant.name);
+        assert.equal(api.submitted.length, 0, variant.name);
       }
     }
   } finally {
@@ -1262,11 +1259,14 @@ test("readEvent degrades a junky issue_comment payload gracefully (never throws)
 
 // ---------------------------------------------------------------------------
 // #1537: the standalone `publish` path must carry the merge-gating members
-// the Action path derives in memory — the blocking obligation rows, the open
-// requirement ids, and the unresolved required-check ids — read back from the
-// run's own artifacts. A run the obligation gate blocked with request_changes
-// must never publish a handoff whose empty lists read as "nothing blocked the
-// review", and an unreadable member stays absent rather than becoming a guess.
+// the Action path derives in memory — the blocking obligation rows and the
+// unresolved required-check ids — read back from the run's own artifacts.
+// A run the obligation gate blocked with request_changes must never publish
+// a handoff whose empty lists read as "nothing blocked the review", and an
+// unreadable member stays absent rather than becoming a guess. (The open
+// requirement-ids read-back was retired with the requirement-trace surface;
+// the in-memory Action path still carries them, covered by the bundle and
+// handoff suites.)
 // ---------------------------------------------------------------------------
 
 const ENGINE_OK = "openai:review-model (primary)";
@@ -1276,100 +1276,6 @@ const ENGINE_OK = "openai:review-model (primary)";
 function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
   writeFileSync(join(dir, "analysis_engine.txt"), `${engine}\n`);
 }
-
-test("#1537: publishInputFromEnv names the blocking obligation rows from the run dir", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [
-        { id: "mc-1", source: "must_check", text: "Verify the auth path", status: "unmet", cause: null },
-        { id: "tb-2", source: "must_check", text: "Unfinished availability gap", status: "unresolved", cause: "tool-capability" },
-        { id: "tb-1", source: "trusted_base_guidance", text: "Confirm the migration plan", status: "satisfied", cause: null },
-        { id: "dv-1", source: "derived", text: "Cross-path relationship", status: "unresolved", cause: null, anchors: ["src/a.ts:1"] },
-      ],
-    }));
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    // #1505: only the forcing `unmet` row blocks. The `unresolved` row is an
-    // availability failure (coverage, never a defect); the satisfied row and
-    // the derived coverage row (#1447/#1521) never reach the handoff either.
-    assert.deepEqual(input.unresolvedReviewObligations, [
-      { id: "mc-1", source: "must_check", text: "Verify the auth path", status: "unmet", cause: null },
-    ]);
-  });
-});
-
-test("#1537: an all-satisfied or absent obligations artifact publishes no blocking rows", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "mc-1", source: "must_check", text: "Verify the auth path", status: "satisfied", cause: null }],
-    }));
-    const clean = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.deepEqual(clean.unresolvedReviewObligations, []);
-  });
-});
-
-test("#1537: a malformed obligations artifact is never half-trusted", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    // A row outside the closed source vocabulary refuses the WHOLE artifact —
-    // the #1521 parser rule: a half-trusted row must not reach the handoff.
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [
-        { id: "mc-1", source: "must_check", text: "fine", status: "unresolved", cause: null },
-        { id: "x-1", source: "model_claim", text: "forged", status: "unmet", cause: null },
-      ],
-    }));
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedReviewObligations, undefined);
-    // A non-object row, an empty file, and a foreign version likewise.
-    for (const body of [
-      JSON.stringify({ version: 1, obligations: [null] }),
-      "",
-      JSON.stringify({ version: 2, obligations: [] }),
-    ]) {
-      writeFileSync(join(dir, "review-obligations.json"), body);
-      assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedReviewObligations, undefined);
-    }
-  });
-});
-
-test("#1537: publishInputFromEnv reads the open requirement ids back from the trace artifact", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({
-      version: 1,
-      rows: [
-        { requirement_id: "req-a", disposition: "unmet", proof: "", enforcement: [], test: [], reason: "no proof", notes: [] },
-        { requirement_id: "req-b", disposition: "met", proof: "src/a.ts", enforcement: [], test: [], reason: "", notes: [] },
-        { requirement_id: "req-c", disposition: "unverifiable", proof: "", enforcement: [], test: [], reason: "unreadable", notes: [] },
-      ],
-      incomplete: true,
-      errors: [],
-    }));
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.deepEqual(input.unresolvedRequirementIds, ["req-a", "req-c"]);
-  });
-});
-
-test("#1537: an absent, empty, or malformed trace artifact publishes no requirement ids", () => {
-  withRunDir((dir) => {
-    writeEngineRecord(dir);
-    const absent = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(absent.unresolvedRequirementIds, undefined);
-    // The engine writes the file zero bytes when the trace never applied.
-    writeFileSync(join(dir, "requirement-trace.json"), "");
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedRequirementIds, undefined);
-    // A non-object row would make `unresolvedTraceRequirementIds` throw on a
-    // property read: the read-back shape-checks rows and yields nothing.
-    writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [null], incomplete: false, errors: [] }));
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").unresolvedRequirementIds, undefined);
-  });
-});
 
 test("#1537: required-check ids are recomputed from the run's own fold inputs", () => {
   withRunDir((dir) => {
@@ -1799,20 +1705,12 @@ test("#1657 (round 12): legacy recompute path filters row classes too — pre-#1
 
 test("#1537: a model-unavailable notice run names no merge-gating members", () => {
   withRunDir((dir) => {
-    // The notice path runs none of the folds but still persists its FALLBACK
-    // must_check rows (#1521). Reading them back would name checks a review
-    // that never reached the model never performed.
     writeEngineRecord(dir, "(model unavailable)");
     writeCoverageArtifact(dir, { required_checks: "incomplete" });
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "obligation-1", source: "must_check", text: "Check the auth path", status: "unresolved", cause: null }],
-    }));
     writeFileSync(join(dir, "classification.json"), JSON.stringify({ must_check: ["Check the auth path"] }));
     writeFileSync(join(dir, "ai-output.json"), JSON.stringify({ verdict: "request_changes" }));
     writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [{ requirement_id: "req-a", disposition: "unmet" }], incomplete: true, errors: [] }));
     const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
     assert.equal(input.unresolvedRequirementIds, undefined);
     assert.equal(input.unresolvedRequiredChecks, undefined);
   });
@@ -1820,22 +1718,16 @@ test("#1537: a model-unavailable notice run names no merge-gating members", () =
 
 test("#1537: no run dir (or no engine record) means no merge-gating state", () => {
   const noRunDir = publishInputFromEnv({ PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-  assert.equal(noRunDir.unresolvedReviewObligations, undefined);
   assert.equal(noRunDir.unresolvedRequirementIds, undefined);
   assert.equal(noRunDir.unresolvedRequiredChecks, undefined);
   withRunDir((dir) => {
     // Every artifact is present and readable, but a run dir without the
     // engine's own tail record cannot prove which path produced them.
     writeCoverageArtifact(dir, { required_checks: "incomplete" });
-    writeFileSync(join(dir, "review-obligations.json"), JSON.stringify({
-      version: 1,
-      obligations: [{ id: "mc-1", source: "must_check", text: "x", status: "unresolved", cause: null }],
-    }));
     writeFileSync(join(dir, "requirement-trace.json"), JSON.stringify({ version: 1, rows: [{ requirement_id: "req-a", disposition: "unmet" }], incomplete: true, errors: [] }));
     writeFileSync(join(dir, "classification.json"), JSON.stringify({ must_check: ["x"] }));
     writeFileSync(join(dir, "ai-output.json"), JSON.stringify({ verdict: "request_changes" }));
     const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
-    assert.equal(input.unresolvedReviewObligations, undefined);
     assert.equal(input.unresolvedRequirementIds, undefined);
     assert.equal(input.unresolvedRequiredChecks, undefined);
   });

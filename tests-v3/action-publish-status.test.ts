@@ -13,19 +13,32 @@
  * standalone `publishMain` CLI against the same seam. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actionMain } from "../src/run/action.js";
 import { publishMain } from "../src/run/entrypoints.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import { startMockServer, type CapturedRequest } from "./helpers.js";
 
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+/** The terminal review contract's clean approve — the shape `runReviewLoop`
+ * accepts and settles on its own merits (the legacy `verdict`/
+ * `review_markdown` shape is malformed to the live loop). */
 function verdictBody(): string {
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings: [], requirement_coverage: null, required_check_dispositions: [],
+      decision: "approve",
+      summary: "The change is a contained fixture edit; no defect or merge-critical unknown found.",
+      findings: [], unknowns: [], priorFindingChecks: [],
     }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
   });
@@ -44,8 +57,10 @@ function readOutputs(file: string): Record<string, string> {
 
 /** GitHub mock for PR 7 whose current head is mutable: `flipHead` changes
  * what every subsequent `GET /repos/o/r/pulls/7` reports, which is how the
- * tests model "a newer push landed after the review stage read the head". */
-async function startGithubMock(): Promise<{
+ * tests model "a newer push landed after the review stage read the head".
+ * `initial` pins the PR's base/head SHAs (the workspace-repo fixture below);
+ * unset keeps the synthetic placeholders the CLI tests use. */
+async function startGithubMock(initial?: { headSha: string; baseSha: string }): Promise<{
   url: string;
   requests: CapturedRequest[];
   reviewPosts: string[];
@@ -53,7 +68,8 @@ async function startGithubMock(): Promise<{
   flipHead: (sha: string) => void;
   close: () => Promise<void>;
 }> {
-  let headSha = "a".repeat(40);
+  let headSha = initial?.headSha ?? "a".repeat(40);
+  const baseSha = initial?.baseSha ?? "b".repeat(40);
   const reviewPosts: string[] = [];
   const commentPosts: string[] = [];
   const server = await startMockServer((req, body, res) => {
@@ -100,7 +116,7 @@ async function startGithubMock(): Promise<{
         title: "Update README",
         body: "",
         head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
-        base: { sha: "b".repeat(40), ref: "main", repo: { full_name: "o/r" } },
+        base: { sha: baseSha, ref: "main", repo: { full_name: "o/r" } },
         user: { login: "someone" },
         changed_files: 1,
         additions: 1,
@@ -124,6 +140,32 @@ async function startGithubMock(): Promise<{
       headSha = sha;
     },
   };
+}
+
+/** The engine's review-authority stage anchors the reviewed range in the
+ * workspace's object database (the review snapshot), so an action-level run
+ * needs a real repo holding the base and head commits the mock PR reports.
+ * Returns their real SHAs — git cannot mint the synthetic a…/b… placeholders. */
+function initWorkspaceRepo(workspace: string): { baseSha: string; headSha: string } {
+  const dir = realpathSync(workspace);
+  // The ambient global git config (GPG/SSH signing agents, credential
+  // helpers) must not reach fixture commits — the same neutralization the
+  // acquisition policy forces on controller git invocations (#732).
+  const git = (...args: string[]): string => execFileSync(
+    "git",
+    args,
+    { cwd: dir, encoding: "utf8", env: { ...gitEnv(), ...FIXTURE_IDENTITY } },
+  ).trim();
+  git("init", "--initial-branch=main");
+  writeFileSync(join(dir, "README.md"), "hello\n");
+  git("add", "README.md");
+  git("commit", "-m", "base");
+  const baseSha = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "README.md"), "hello\nworld\n");
+  git("add", "README.md");
+  git("commit", "-m", "head");
+  const headSha = git("rev-parse", "HEAD");
+  return { baseSha, headSha };
 }
 
 /** Minimal env for the action entry: never `{ ...process.env, ... }` (the
@@ -187,13 +229,19 @@ async function captureStdout(): Promise<{ lines: string[]; restore: () => void }
 }
 
 test("#1257: a head change after the review stage publishes nothing and reports publish-status=superseded (exit stays 0)", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "publish-status-superseded-workspace-"));
+  // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
+  // /var symlink and git refuses symlinked workspace roots (the snapshot
+  // authority gate reads this repo's object database).
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "publish-status-superseded-workspace-")));
   const runnerTemp = mkdtempSync(join(tmpdir(), "publish-status-superseded-temp-"));
-  const github = await startGithubMock();
+  // The review-authority stage needs the reviewed commits in the workspace's
+  // object database before any inference runs.
+  const repo = initWorkspaceRepo(workspace);
+  const github = await startGithubMock(repo);
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   // The push lands exactly when the model answers: admission and the review
-  // stage saw head aaaa…, the publication boundary sees cccc….
+  // stage saw the fixture's head commit, the publication boundary sees cccc….
   let modelAnswered = false;
   const model = await startMockServer((_req, _body, res) => {
     modelAnswered = true;
@@ -230,9 +278,10 @@ test("#1257: a head change after the review stage publishes nothing and reports 
 });
 
 test("#1257: a published review reports publish-status=published", async () => {
-  const workspace = mkdtempSync(join(tmpdir(), "publish-status-published-workspace-"));
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "publish-status-published-workspace-")));
   const runnerTemp = mkdtempSync(join(tmpdir(), "publish-status-published-temp-"));
-  const github = await startGithubMock();
+  const repo = initWorkspaceRepo(workspace);
+  const github = await startGithubMock(repo);
   const eventPath = join(runnerTemp, "event.json");
   writeCommentEvent(eventPath, "/ai-review");
   const model = await startMockServer((_req, _body, res) => {
@@ -337,5 +386,35 @@ test("#1257: the standalone publish CLI writes publish-status=failed and exits 1
   } finally {
     await github.close();
     rmSync(runnerTemp, { recursive: true, force: true });
+  }
+});
+
+test("standalone native publication cannot attach a recorded approval to a different head", async () => {
+  const { computeFinalDisposition } = await import("../src/disposition/final.js");
+  const runDir = mkdtempSync(join(tmpdir(), "publish-head-binding-"));
+  const github = await startGithubMock();
+  const outputFile = join(runDir, "gh-output.txt");
+  try {
+    writeFileSync(join(runDir, "final-disposition.json"), JSON.stringify({
+      ...computeFinalDisposition({
+        reviewProduced: true, validVerdict: true, verdict: "approve", degraded: false,
+        exactHead: true, publicationHeadBound: true, blockingFindingOpen: false,
+        evidenceProviderBlocker: false, provenUnmetRequirement: false, verdictBearing: true,
+        approvalScopeAllowed: true, evidence: [],
+      }),
+      reviewedHeadSha: "b".repeat(40),
+    }));
+    const exitCode = await publishMain({
+      REPO: "o/r", PR_NUMBER: "7", PUBLISH_MODE: "review_verdict", HEAD_SHA: "a".repeat(40),
+      VERDICT: "approve", REVIEW_MARKDOWN: "ok", GH_TOKEN: "tok", GITHUB_API_URL: github.url,
+      GITHUB_OUTPUT: outputFile, PR_REVIEWER_RUN_DIR: runDir,
+    });
+    assert.equal(exitCode, 1);
+    assert.equal(readOutputs(outputFile)["publish-status"], "failed");
+    assert.deepEqual(github.reviewPosts, []);
+    assert.deepEqual(github.commentPosts, []);
+  } finally {
+    await github.close();
+    rmSync(runDir, { recursive: true, force: true });
   }
 });

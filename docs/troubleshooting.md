@@ -56,27 +56,26 @@ If the endpoint rejects the request after enabling this (HTTP 400 mentioning `re
 
 Fireworks/LiteLLM note: grammar-constrained decoding under `json_schema` can cause some models (e.g. `glm-4p5`, `qwen3-coder`) to under-emit `\n` inside the `review_markdown` string, producing a single-line wall of bolded headings. The action detects a payload with multiple `## ` heading markers but no newlines and fails it into the retry path — but the reliable fix is `ai-response-format: json_object` for those endpoints.
 
-### Per-lane `ai-{primary,smart,fallback}-response-format` overrides (#1009)
+### Per-lane `ai-{primary,fallback}-response-format` overrides (#1009)
 
-A single global `ai-response-format` cannot fit heterogeneous deployments: a primary model behind a proxy that rejects `response_format` would force the value off for every lane, even though the smart or fallback lane supports `json_schema`. The base setting stays request-byte compatible with existing workflows, and each lane can be pinned independently:
+A single global `ai-response-format` cannot fit heterogeneous deployments: a primary model behind a proxy that rejects `response_format` would force the value off for every lane, even though the fallback lane supports `json_schema`. The base setting stays request-byte compatible with existing workflows, and each lane can be pinned independently:
 
 ```yaml
 ai-response-format: json_object          # base / default
 ai-primary-response-format: ""            # inherits json_object (default)
-ai-smart-response-format: json_schema     # smart re-review uses structured output
-ai-fallback-response-format: ""           # inherits json_object (default)
+ai-fallback-response-format: json_schema  # fallback lane uses structured output
 ```
 
-Override only the lanes that need it; an empty/unset value never coerces `off` and is never silently translated between modes — the inherited base value is used. Changing an effective lane value changes the request byte sequence, so the unchanged-diff skip will not hide it.
+Override only the lanes that need it; an empty/unset value never coerces `off` and is never silently translated between modes — the inherited base value is used. Changing an effective lane value changes the request byte sequence, so the unchanged-diff skip will not hide it. The v4 cutover removed the smart lane and its `ai-smart-response-format` override.
 
 ### Anthropic-format lanes: what `ai-response-format` actually does (#1047)
 
 The Anthropic Messages API has no `response_format` parameter. Its native structured output is a different field with a different shape (`output_config.format` carrying a bare JSON schema), and not every Anthropic-compatible backend implements it — a wire family is no proof a proxy supports the family's optional features. The action therefore treats the two formats honestly instead of pretending:
 
 - **`json_object` is prompt-only on Anthropic, always.** There is no Anthropic-native equivalent to translate it into, and the action never invents one. The run logs a warning saying the JSON contract is prompted, not enforced.
-- **`json_schema` is enforced only with an explicit opt-in**: `ai-anthropic-structured-output-support` (base/primary lane), `ai-smart-anthropic-structured-output-support`, or `ai-fallback-anthropic-structured-output-support`. Each lane asserts its own endpoint; an opt-in never crosses lanes. When the opt-in is off, the parameter is NOT sent — the request bytes are identical to `off` — and the run logs exactly that rather than implying enforcement.
+- **`json_schema` is enforced only with an explicit opt-in**: `ai-anthropic-structured-output-support` (base/primary lane) or `ai-fallback-anthropic-structured-output-support`. Each lane asserts its own endpoint; an opt-in never crosses lanes. When the opt-in is off, the parameter is NOT sent — the request bytes are identical to `off` — and the run logs exactly that rather than implying enforcement.
 - **A wrong assertion degrades safely.** If an opted-in endpoint rejects the parameter (HTTP 400 naming `response_format`/`output_config`/`json_schema`), the same request is retried once without it, and the review continues with prompted JSON instead of failing.
-- **It works together with tool use.** On a native tool-loop run the closing verdict request sends `tools` and `output_config.format` at the same time. Anthropic documents the two features as compatible in one request; only citations and a prefilled assistant turn conflict with the schema, and this action sends neither. The verdict turn can still answer with a tool call instead of the schema, so the run rejects that answer and uses its normal retry path.
+- **It works together with tool use.** On a terminal review-loop run the model turns send `tools` and `output_config.format` at the same time. Anthropic documents the two features as compatible in one request; only citations and a prefilled assistant turn conflict with the schema, and this action sends neither. A verdict reply can still answer with a tool call instead of the schema; the loop's one bounded format recovery handles that.
 
 ```yaml
 # MiniMax-M3.1 (or another Anthropic-compatible endpoint) confirmed to accept
@@ -98,11 +97,11 @@ Primary: parse/validate failures exhausted (Expected JSON object but got NoneTyp
 
 `response_class` is the diagnosis: `zero-output` (nothing came back), `reasoning-only` (the whole budget went to the thinking channel before any text — raise `ai-max-tokens` or the model's reasoning effort), `truncated` (token cap; raise `ai-max-tokens`), `malformed-json` (text arrived but does not decode), `sse-framing-loss` (tokens were billed but the payload frames were lost behind a proxy), `http-error`/`timeout` (transport), or `endpoint-error` (a 200 body carrying an error). The line contains counts, stop reasons, and token figures only — never reply text, reasoning content, or credentials.
 
-When the failure shape shows the token cap destroyed the verdict (a truncation, or a reasoning-only reply), the single retry that follows automatically uses a raised completion budget (4x `ai-max-tokens`, capped at 32768) — no extra model call is spent, and the line reports the raise as `completion_budget_raised_to`. The native tool loop's final verdict turn gets the same bounded treatment, recorded in `tool-harness.json` as `native_loop_verdict_diagnostics` and rendered in the step summary's Native verdict row; tools and evidence already gathered are never re-collected.
+When the failure shape shows the token cap destroyed the verdict (a truncation, or a reasoning-only reply), the single retry that follows automatically uses a raised completion budget (4x `ai-max-tokens`, capped at 32768) — no extra model call is spent, and the line reports the raise as `completion_budget_raised_to`. The terminal review loop's verdict turn gets the same bounded treatment; the diagnostics ride the model call's response record. The v4 cutover removed `tool-harness.json`, so the harness-era Native verdict summary row does not render on current runs; tools and evidence already gathered are never re-collected.
 
 ### Timeouts, streaming, and retries
 
-- **Slow prompt eval** (big corpus, CPU offload): raise `ai-request-timeout-sec` (default 300). Each `tool-mode: native_loop` model turn has its own `tool-turn-timeout-sec` — raise it too if loop turns time out.
+- **Slow prompt evaluation:** raise `tool-turn-timeout-sec` if one model turn times out. Raise `tool-loop-wall-clock-sec` if the full review runs out of time.
 - **Proxies with idle-read timeouts** (e.g. Cloudflare's ~100s edge timer): keep `ai-stream: "true"` (the default) so bytes flow before the timer fires.
 - **Models that reject sampling params**: set `ai-temperature: ""` to omit the field entirely; set `ai-tokens-param: max_completion_tokens` for newer OpenAI reasoning models.
 - **Endpoint not always up** (homelab): configure `ai-fallback-base-url`/`ai-fallback-model` (e.g. a small cloud model), or set `on-model-failure: notice` so the PR gets a visible explanation instead of a bare red check.
@@ -119,36 +118,28 @@ on-model-failure: notice   # visible explanation instead of a long red check
 | --- | --- | --- |
 | `ECONNREFUSED`, `ENOTFOUND` or a connect timeout in the model-call error | endpoint unreachable from the runner | check `ai-base-url`, runner network, server is listening |
 | HTTP 404 from the endpoint | base URL missing `/v1` (ollama) or wrong `ai-api-format` | use the OpenAI-compatible base path |
-| HTTP 404 from the endpoint, model only served in Anthropic format | `ai-api-format` (and/or `ai-fallback-api-format`/`ai-primary-api-format`/`ai-smart-api-format`) left at the `openai` default | set the matching input(s) to `ai-api-format: anthropic` so the action posts to `/messages` instead of `/chat/completions` |
-| Run stops with `must be one of: openai, anthropic` | `ai-api-format`, `ai-primary-api-format`, `ai-smart-api-format`, `ai-fallback-api-format`, or `ai-confidence-api-format` holds a value outside `openai` or `anthropic` | set the input named in the error to `openai` or `anthropic` |
+| HTTP 404 from the endpoint, model only served in Anthropic format | `ai-api-format` (and/or `ai-fallback-api-format`/`ai-primary-api-format`) left at the `openai` default | set the matching input(s) to `ai-api-format: anthropic` so the action posts to `/messages` instead of `/chat/completions` |
+| Run stops with `must be one of: openai, anthropic` | `ai-api-format`, `ai-primary-api-format`, or `ai-fallback-api-format` holds a value outside `openai` or `anthropic` | set the input named in the error to `openai` or `anthropic` |
 | `context length exceeded` in the logged error body | corpus exceeds the served window | set `model-context-tokens` (and/or lower `ai-max-tokens`) |
 | Verdict parse failures, retries, then fallback | model wraps JSON in prose | set `ai-response-format: json_object` |
 | Reviews time out behind a proxy | idle-read timer on non-streamed response | keep `ai-stream: "true"` |
 | HTTP 400 mentioning `temperature` | model rejects non-default sampling | `ai-temperature: ""` |
-| Independent verifier reports `unscored` with `http_403` | the provider refused the call: the verifier model name is not the provider's exact name, or the key does not cover that model | set `ai-confidence-model` to the provider's exact name, letter case included, and check that the key covers it |
+| `commit_not_found` in the review-snapshot error | the workflow's `actions/checkout` used `fetch-depth: 1` and the PR's head or base commit is not present in the shallow clone | set `fetch-depth: 0` so the action can resolve the exact head and base commits |
 
 ## Thinking models need `ai-max-tokens` headroom
 
-`ai-max-tokens` (default `16384`) caps completion tokens for the primary and fallback final review calls, and is required by Anthropic-compatible APIs. Reasoning/thinking models (those that emit a thinking channel, e.g. Gemma's reasoning variants) spend part of that cap on the hidden reasoning before ever writing the verdict JSON. Set it too low and the model's visible content comes back empty with `finish_reason=length` — the verdict JSON fails to parse, and the review needlessly escalates or fails.
+`ai-max-tokens` (default `16384`) caps completion tokens for the primary and fallback final review calls, and is required by Anthropic-compatible APIs. Reasoning/thinking models (those that emit a thinking channel, e.g. Gemma's reasoning variants) spend part of that cap on the hidden reasoning before ever writing the verdict JSON. Set it too low and the model's visible content comes back empty with `finish_reason=length` — the verdict JSON fails to parse, and the review needlessly fails.
 
 Raise `ai-max-tokens` to `16000`+ (or higher) for verbose reasoners so there's room left for the actual `verdict`/`review_markdown` output after reasoning tokens are spent.
 
 ## Reverse-proxy timeouts on long verdict turns
 
-A long native-loop turn (big corpus, slow local hardware, a thinking model chewing through reasoning) can outlast a reverse proxy's idle-read timeout — for example Cloudflare's HTTP 524 on a connection that goes quiet too long. `ai-stream: "true"` (the default) mitigates this for the main review call by keeping bytes flowing before the timer fires.
+A long review-loop turn (big corpus, slow local hardware, a thinking model chewing through reasoning) can outlast a reverse proxy's idle-read timeout — for example Cloudflare's HTTP 524 on a connection that goes quiet too long. `ai-stream: "true"` (the default) mitigates this for the main review call by keeping bytes flowing before the timer fires.
 
-If the native-loop's in-conversation verdict turn still fails outright (timeout, dropped connection, or any transport error), the harness logs it and the run doesn't fail: the standard (non-tool-loop) review call synthesizes the verdict as a separate, fresh request instead. You lose the inline tool-conversation framing for that one turn, but you still get a published verdict.
-
-## Independent verifier reports `unscored` with `http_403`
-
-The independent merge-safety verifier reports `confidence-status=unscored` with cause `http_403` when the provider refuses the call. A provider refuses a call for two usual reasons. The model name is not the name the provider knows, or the key does not cover that model.
-
-A provider treats a model name as a case-sensitive identifier, so a name that differs from the provider's name only in letter case is a name the provider does not know. Check that `ai-confidence-model` matches the provider's name exactly, letter case included. Then check that the key covers the model.
-
-The action sends the configured name as written, apart from surrounding whitespace, and never rewrites it. When two names that go to the same endpoint differ only in letter case, the run logs a warning that names both.
+If the terminal review loop's verdict turn still fails outright (timeout, dropped connection, or any transport error), the loop does not silently synthesize a verdict from a separate request: one availability-only fallback relaunch runs first when a fallback lane is configured, and an unavailable review then settles through the `on-model-failure` policy — a visible notice on the PR, or a hard failure.
 
 ## Common misconfigurations
 
-- **Wrong `ai-api-format` gives 404s**: the default is `openai`, posting to `/chat/completions`. If your model is only served over an Anthropic-style `/messages` endpoint, every one of the format inputs that applies to that model slot must say so — `ai-api-format`, and the matching `ai-fallback-api-format`/`ai-primary-api-format`/`ai-smart-api-format` for any slot that isn't inheriting the primary's format.
-- **Missing `checks: read`**: `ci-status-check: "true"` (the default) polls the Checks API for the PR head SHA before reviewing. Without `checks: read` in the workflow's `permissions`, the wait degrades (it can't see check status) rather than hard-failing — but you won't get CI results folded into the review corpus as evidence. Grant `checks: read` alongside `pull-requests: write` if you want CI evidence in the review.
+- **Wrong `ai-api-format` gives 404s**: the default is `openai`, posting to `/chat/completions`. If your model is only served over an Anthropic-style `/messages` endpoint, every one of the format inputs that applies to that model slot must say so — `ai-api-format`, and the matching `ai-fallback-api-format`/`ai-primary-api-format` for any slot that isn't inheriting the primary's format.
+- **Missing `checks: read`**: `ci-status-check: "true"` (the default) polls the Checks API for the PR head SHA before reviewing. Without `checks: read` in the workflow's `permissions`, the wait degrades (it can't see check status) rather than hard-failing — but you won't get CI results in the review. Grant `checks: read` alongside `pull-requests: write` if you want CI evidence in the review.
 - **`branches:` filters that skip stacked PRs**: a workflow trigger scoped with `on.pull_request.branches: [main]` only fires for PRs targeting `main`. A stacked PR chain (PR B targeting PR A's branch, not `main`) never matches that filter and silently gets no review at all. If you review stacked PRs, either drop the `branches:` filter or list every branch the stack can target.

@@ -16,8 +16,8 @@
  *  3. the real engine boundary: with NO host-supplied `IS_FORK_PR`, the flag
  *     the engine DERIVES from the Gitea-served object (admission → fold →
  *     `review-request.json`) lands the same deterministic fork restrictions
- *     (tool harness skipped `fork-pr`, evidence providers off) that the
- *     existing fork tests pin for the GitHub path.
+ *     the v4 review path pins for every family: the fork lane advertises no
+ *     tool surface, and a fork's clean approval is never certified.
  *
  * No Gitea-specific fork policy exists anywhere in src/: there is no fork
  * branch keyed on the declared identity, and these tests pin the
@@ -26,24 +26,30 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runReview } from "../src/run/review.js";
+import { runReviewEngine } from "../src/engine/review.js";
 import { deriveFork } from "../src/run/stages.js";
 import { deriveIsFork } from "../src/platform/pr.js";
 import { createGiteaPlatform } from "../src/platform/gitea.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { runPrecheck } from "../src/precheck/decide.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
+import { initRepo, startGitHttpFixture } from "./acquisition-fixture.js";
 import { startMockServer, type MockServer } from "./helpers.js";
 
 const REPO = "acme/widgets";
 const DIFF = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n";
 
 /** A pull object shaped as upstream Gitea's `GET /api/v1/repos/{owner}/{repo}/pulls/{n}`
- * answers (GitHub-compatible `head.repo.full_name` / `base.repo.full_name`). */
-function giteaPr(overrides: { head?: string } = {}): Record<string, unknown> {
+ * answers (GitHub-compatible `head.repo.full_name` / `base.repo.full_name`).
+ * `headSha`/`baseSha` override the commit SHAs the object vouches for — the
+ * engine tests pass the real fixture SHAs; the derivation tests need no
+ * commits at all. */
+function giteaPr(overrides: { head?: string; headSha?: string; baseSha?: string } = {}): Record<string, unknown> {
   return {
     id: 42,
     number: 7,
@@ -55,13 +61,13 @@ function giteaPr(overrides: { head?: string } = {}): Record<string, unknown> {
     html_url: `https://gitea.example/${REPO}/pulls/7`,
     user: { id: 3, login: "dev" },
     head: {
-      sha: "b".repeat(40),
+      sha: overrides.headSha ?? "b".repeat(40),
       ref: "widget-mode",
       label: `${overrides.head ?? "someone/other-widgets"}:widget-mode`,
       repo: { id: 8, name: "other-widgets", full_name: overrides.head ?? "someone/other-widgets" },
     },
     base: {
-      sha: "a".repeat(40),
+      sha: overrides.baseSha ?? "a".repeat(40),
       ref: "main",
       label: `${REPO}:main`,
       repo: { id: 9, name: "widgets", full_name: REPO },
@@ -95,7 +101,7 @@ async function startGiteaInstance(pr: unknown): Promise<MockServer & { paths: st
     }
     if (url.endsWith("/pulls/7/files")) {
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify([{ filename: "README.md", status: "modified", additions: 4, deletions: 1, changes: 5 }]));
+      res.end(JSON.stringify([{ filename: "README.md", status: "modified", additions: 1, deletions: 0, changes: 1 }]));
       return;
     }
     if (url.endsWith("/pulls/7")) {
@@ -212,6 +218,16 @@ test("#1678: an authorized /ai-review on a Gitea-served fork PR is deferred (com
 
 // --- 3. the engine boundary: the DERIVED flag lands the exact fork restrictions --
 
+/** The terminal review contract's clean approve — the shape `runReviewEngine`
+ * accepts and settles on its own merits. */
+const CLEAN_APPROVE = {
+  decision: "approve",
+  summary: "The change is contained; no defect or merge-critical unknown found.",
+  findings: [],
+  unknowns: [],
+  priorFindingChecks: [],
+};
+
 function verdictBody(verdict: Record<string, unknown>): string {
   return JSON.stringify({
     id: "c1",
@@ -222,82 +238,163 @@ function verdictBody(verdict: Record<string, unknown>): string {
   });
 }
 
-const baseVerdict = (): Record<string, unknown> => ({
-  verdict: "approve",
-  review_markdown: "Looks fine.\n",
-  smart_review_requested: false,
-  smart_review_reason: null,
-  findings: [],
-  requirement_coverage: null,
-  required_check_dispositions: [],
-});
+// The engine's snapshot authority gate re-verifies the reviewed head against
+// the workspace's OWN object database before any model call, so the engine
+// run needs a real repo holding the commits the PR object vouches for — a
+// plain temp directory refuses authority and settles without a model call.
 
-test("#1678: with no host-supplied IS_FORK_PR, the engine derives the flag from the Gitea-served pull and gates forks identically", async () => {
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...gitEnv(), ...FIXTURE_IDENTITY },
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as string;
+}
+
+interface LocalRepo {
+  root: string;
+  baseSha: string;
+  headSha: string;
+  cleanup(): void;
+}
+
+/** A real repo with a base commit and a head commit (the same README change
+ * the mock Gitea instance serves as the pull diff). The real path, not the
+ * tmpdir() spelling: the fork lane's bare-object cache root refuses symlinked
+ * path components (fail-closed chain check). */
+function localRepo(): LocalRepo {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "gitea-fork-")));
+  gitIn(root, ["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(root, "README.md"), "hello\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(root, "README.md"), "hello\nworld\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "head"]);
+  const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  return { root, baseSha, headSha, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+type EngineResult = Awaited<ReturnType<typeof runReviewEngine>>;
+
+test("#1678: with no host-supplied IS_FORK_PR, the engine derives the flag from the Gitea-served pull and gates forks identically", async (t) => {
+  // A real smart-HTTP forge serves the fork head over the canonical PR ref;
+  // the Gitea-served PR object vouches for the SAME real commits, so the
+  // snapshot authority gate and the bare-store acquisition read one identity.
+  const forge = await startGitHttpFixture();
+  t.after(() => forge.close());
+  const forgeBase = await initRepo(forge, REPO);
+  await forge.updateRef(REPO, "refs/heads/feature", forgeBase);
+  const forgeHead = await forge.commit(REPO, "README.md", "hello\nworld\n", "head", "refs/heads/feature");
+  await forge.updateRef(REPO, "refs/pull/7/head", forgeHead);
+
   const model = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody(baseVerdict()));
+    res.end(verdictBody(CLEAN_APPROVE));
   });
-  const runOne = async (pr: unknown): Promise<{ forkFlag: unknown; runDir: string }> => {
+  t.after(() => model.close());
+  const repo = localRepo();
+  t.after(repo.cleanup);
+
+  /** One engine run against a fresh Gitea instance. NO `IS_FORK_PR` anywhere
+   * (the request carries no flag): the engine must derive it from the object
+   * this Gitea instance serves, exactly as the family path does. */
+  const runOne = async (pr: unknown, headSha: string, runName: string): Promise<{ forkFlag: unknown; result: EngineResult }> => {
     const instance = await startGiteaInstance(pr);
-    const runDir = mkdtempSync(join(tmpdir(), "v3-gitea-fork-"));
     try {
-      const result = await runReview({
-        // NO IS_FORK_PR anywhere: the engine must derive the flag from the
-        // object this Gitea instance serves, exactly as the family path does.
-        env: {
-          PLATFORM: "gitea",
-          FORGEJO_API_URL: instance.url,
-          GITHUB_REPOSITORY: REPO,
-          PR_NUMBER: "7",
-        },
+      const runDir = join(repo.root, runName);
+      mkdirSync(runDir, { recursive: true });
+      const result = await runReviewEngine({
+        repository: REPO,
+        prNumber: "7",
+        headSha,
+        baseRef: "",
+        isForkPr: "",
+        platform: "gitea",
+        forgejoApiUrl: forge.baseUrl,
+        ciChecksFile: join(runDir, "ci-checks.md"),
         inputs: {
           "github-token": "tok",
+          "forgejo-token": "gitea-token",
           repo: REPO,
           "pr-number": "7",
           platform: "gitea",
-          "forgejo-api-url": instance.url,
+          "forgejo-api-url": forge.baseUrl,
           "ai-base-url": model.url,
           "ai-model": "m",
           "ai-stream": "false",
           "ai-api-key": "k",
-          "tool-mode": "native_loop",
+          "publish-mode": "review_verdict",
+          "ci-interval-sec": "1",
+          "ci-timeout-sec": "30",
         },
+        ambient: {},
+        triggerReason: "manual",
+        forceRereview: false,
+      }, {
+        workspace: repo.root,
         runDir,
-        workspace: runDir,
-        platformAdapter: createGiteaPlatform({ repo: REPO, prNumber: "7", baseUrl: instance.url, token: "gitea-token" }),
+        outputsSink: "/dev/null",
+        stepSummaryPath: join(repo.root, "summary.md"),
+        adapter: createGiteaPlatform({ repo: REPO, prNumber: "7", baseUrl: instance.url, token: "gitea-token" }),
+        persistArtifacts: true,
         quiet: true,
+        log: () => {},
+        error: () => {},
+        annotate: () => {},
       });
-      assert.equal(result.outputs.verdict, "approve");
       const request = JSON.parse(readFileSync(join(runDir, "review-request.json"), "utf8")) as Record<string, unknown>;
-      return { forkFlag: request.is_fork_pr, runDir };
-    } catch (error) {
-      rmSync(runDir, { recursive: true, force: true });
-      throw error;
+      return { forkFlag: request.is_fork_pr, result };
     } finally {
       await instance.close();
     }
   };
 
-  const fork = await runOne(giteaPr());
-  try {
-    assert.equal(fork.forkFlag, "true", "the flag the engine recorded was DERIVED from the Gitea-served pull object");
-    // The same deterministic restrictions the GitHub-path fork tests pin:
-    // the tool harness refuses to run against the privileged checkout…
-    const harness = JSON.parse(readFileSync(join(fork.runDir, "tool-harness.json"), "utf8")) as Record<string, unknown>;
-    assert.equal(harness.skip_reason, "fork-pr");
-    // …and evidence providers stay off.
-    const evidence = JSON.parse(readFileSync(join(fork.runDir, "evidence-providers.json"), "utf8")) as Record<string, unknown>;
-    assert.equal(evidence.configured, false);
-  } finally {
-    rmSync(fork.runDir, { recursive: true, force: true });
+  const fork = await runOne(
+    giteaPr({ head: "someone/other-widgets", headSha: forgeHead, baseSha: forgeBase }),
+    forgeHead,
+    "run-fork",
+  );
+  assert.equal(fork.forkFlag, "true", "the flag the engine recorded was DERIVED from the Gitea-served pull object");
+  assert.equal(fork.result.outputs.verdict, "approve");
+  // The fork restrictions the v4 review path pins: the fork lane advertises
+  // no tool surface on the wire…
+  const forkRequestCount = model.requests.length;
+  assert.ok(forkRequestCount >= 1, "the fork run reached the model");
+  for (const turn of model.requests.slice(0, forkRequestCount)) {
+    const forkWire = JSON.parse(turn.body) as { tools?: unknown };
+    assert.ok(
+      forkWire.tools === undefined || (Array.isArray(forkWire.tools) && forkWire.tools.length === 0),
+      "the fork lane advertises no tools",
+    );
   }
+  // …and a fork's clean approval is never certified without the operator's
+  // explicit scope: the disposition withholds it.
+  assert.equal(fork.result.finalDisposition?.kind, "incomplete");
+  assert.equal(fork.result.finalDisposition?.reason, "approval_withheld");
+  assert.equal(fork.result.reviewedHeadSha, forgeHead, "the reviewed head is the commit Gitea vouched for");
 
-  const control = await runOne(giteaPr({ head: REPO }));
-  try {
-    assert.equal(control.forkFlag, "false", "a same-repository Gitea pull is not a fork — the identity grants no extra trust either");
-  } finally {
-    rmSync(control.runDir, { recursive: true, force: true });
+  const control = await runOne(giteaPr({ head: REPO, headSha: repo.headSha, baseSha: repo.baseSha }), repo.headSha, "run-control");
+  assert.equal(control.forkFlag, "false", "a same-repository Gitea pull is not a fork — the identity grants no extra trust either");
+  assert.equal(control.result.outputs.verdict, "approve");
+  assert.equal(control.result.finalDisposition?.kind, "approve");
+  assert.equal(control.result.finalDisposition?.reason, "approval_certified");
+  const controlRequests = model.requests.slice(forkRequestCount);
+  assert.ok(controlRequests.length >= 1, "the control run reached the model");
+  for (const turn of controlRequests) {
+    const controlWire = JSON.parse(turn.body) as { tools?: unknown };
+    assert.ok(
+      Array.isArray(controlWire.tools) && controlWire.tools.length > 0,
+      "the same-repository lane advertises its tools — the fork restriction is the fork's, not a blanket disable",
+    );
   }
-
-  await model.close();
 });

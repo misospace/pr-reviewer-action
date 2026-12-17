@@ -10,7 +10,7 @@
  * / public-IP checks (`host_allowed` and friends) are fetch policy and live
  * in `src/platform/safe-fetch.ts`. */
 
-import { pySplitLines } from "../requirements/ledger.js";
+import { pySplitLines, pyStrip } from "../platform/py.js";
 
 // --- URL extraction ---------------------------------------------------------
 
@@ -50,6 +50,13 @@ export function normalizeUrl(url: string): string {
 export function parseAllowedHosts(raw: string): Set<string> {
   if (!raw) return new Set();
   return new Set(raw.split(",").filter((host) => host.trim() !== "").map((host) => host.trim().toLowerCase()));
+}
+
+/** `run_enrichment._parse_allowed_repos` (TOOL_ALLOWED_GH_API_REPOS). */
+export function parseAllowedRepos(raw: string | null | undefined): Set<string> | null {
+  if (!raw) return null;
+  const items = new Set(raw.replaceAll("\n", ",").split(",").map((part) => pyStrip(part)).filter((part) => part !== ""));
+  return items.size > 0 ? items : null;
 }
 
 /** Lowercase hostname of a URL (empty string when unparseable). */

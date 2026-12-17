@@ -168,7 +168,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # `all` (the default) runs every scenario the harness owns. `parity`
 # runs only the engine-parity family: scenarios 17 to 21 (the four
 # routes over one head, compared byte for byte) and scenarios 22 to 25
-# (the offline eval-suite re-runs against the same engine build).
+# (the v3 qualification suites re-run against the same engine build).
 #
 # The parity family needs NO operator credential: its model calls reach
 # the harness-owned stub model server, and its forge is the disposable
@@ -3524,7 +3524,7 @@ scenario_engine_parity_route_d_kubernetes_executor() {
 # The parity routes, by artifact family: every one of them reviews the
 # same head, and every one of them must produce a normalized artifact
 # the comparison reads. The repository gate
-# (tests/test_self_hosted_qualification.py) keeps this list complete: a
+# (tests-v3/workflow-structure.test.ts) keeps this list complete: a
 # route that stops being compared is a silent narrowing of the
 # qualification.
 PARITY_ARTIFACT_FAMILIES=(a b c d)
@@ -3566,42 +3566,16 @@ scenario_engine_parity_artifacts_byte_identical() {
   echo "PASS: engine parity held byte-for-byte across the Action adapter and the self-hosted local, worker-image and Kubernetes-executor routes (repo ${SCENARIO_REPO}, PR ${PARITY_PR_NUMBER}, head ${PARITY_HEAD_SHA})"
 }
 
-# ── scenario 22: the deterministic eval suites against the engine build ──
-scenario_eval_suites_rerun_against_engine_build() {
-  local label="eval suites against the engine build"
-  if [[ ! -f "$ROOT_DIR/dist/index.js" ]]; then
-    echo "$label scenario: dist/index.js is missing" >&2
-    return 1
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "SKIP: the eval-suite scenario needs python3 on PATH (the dispatched runner provides it); see docs/self-hosted-qualification.md known limits"
-    return 0
-  fi
-  mkdir -p "$TMP/semantic-eval-report"
-  if ! (
-    cd "$ROOT_DIR"
-    python3 scripts/run_semantic_eval_ci.py \
-      --corpus evals/corpus-historical-dogfood.json \
-      --output "$TMP/semantic-eval-report/report.json"
-  ) >"$TMP/semantic-eval.log" 2>&1; then
-    echo "$label scenario: the deterministic eval gate failed; last log lines:" >&2
-    tail -n 30 "$TMP/semantic-eval.log" >&2 || true
-    return 1
-  fi
-  echo "PASS: the deterministic eval suites re-ran from the tree that produced the self-hosted engine build (report $TMP/semantic-eval-report/report.json)"
-}
-
 # ── the v3 qualification suites re-run against the engine build ──
 # The suites below are the repository's own v3 qualification suites,
 # re-run from the SAME source tree that produced the engine build the
 # self-hosted workers run (dist/index.js). The bundle-level suites
-# (bundle, gate-workloads) and the eval-corpus replay drive
-# dist/index.js itself; the other node suites run against the compiled
-# runtime.
+# (bundle, gate-workloads) drive dist/index.js itself; the other node
+# suites run against the compiled runtime.
 
 # Each name is a compiled test file under .test-build/tests-v3/; the
 # source of truth is tests-v3/<name>.test.ts. The repository gate
-# (tests/test_self_hosted_qualification.py) fails when a declared suite
+# (tests-v3/workflow-structure.test.ts) fails when a declared suite
 # file is renamed or removed, and when a new adversarial-boundary suite
 # whose file name carries one of its vocabulary tokens appears that the
 # list does not cover, so the list cannot rot silently.
@@ -3610,7 +3584,6 @@ QUALIFICATION_PARITY_SUITES=(
   bundle
   entrypoints
   gate-workloads
-  golden-replay
   platform
 )
 
@@ -3635,15 +3608,6 @@ QUALIFICATION_SECURITY_SUITES=(
   secret-shape
   tools-executors
   worker-main
-)
-
-# The shipped eval corpora that carry a retained real-PR fixture
-# (#1609). The scenario replays those fixtures offline through the
-# built bundle, and every named corpus must contribute: a corpus that
-# loses its fixture fails the qualification instead of narrowing it.
-EVAL_CORPUS_FILES=(
-  evals/corpus-human-findings.json
-  evals/corpus-real-prs.json
 )
 
 # The compiled v3 test build is produced once per harness run: the
@@ -3674,11 +3638,9 @@ ensure_test_build() {
 }
 
 # Runs a command with the harness's credentials scrubbed out of its
-# environment. The qualification suites and the eval replay must never
-# reach a live model endpoint or a live forge, and no credential may
-# travel into a child process that has no business holding one: the
-# suites are offline, and the replay drives the engine against the eval
-# harness's own closed loopback port with a dummy key.
+# environment. The qualification suites must never reach a live model
+# endpoint or a live forge, and no credential may travel into a child
+# process that has no business holding one.
 run_without_credentials() {
   env -u AI_API_KEY -u AI_BASE_URL -u AI_MODEL \
     -u PR_REVIEWER_CREDENTIAL_MODEL -u PR_REVIEWER_CREDENTIAL_FORGEJO \
@@ -3743,153 +3705,6 @@ scenario_v3_security_suites_rerun_against_engine_build() {
   echo "PASS: the v3 security suites re-ran from the tree that produced the self-hosted engine build (${#QUALIFICATION_SECURITY_SUITES[@]} suites; log $TMP/security-suites.log)"
 }
 
-# ── scenario 25: the broader eval corpus against the engine build ──
-# The shipped eval corpora carry a retained real-PR fixture each
-# (#1609): the fixture replays offline through the built bundle, with
-# the review context assembled. The replay does not skip the model
-# call: it drives the engine at a closed loopback port with every
-# lane's retries at 0, so the transport's connect attempt is refused
-# before any request is transmitted — no inference runs, no token is
-# spent, and no live endpoint is contacted. The report's per-row
-# model_verdict field (true only when the runtime wrote its
-# ai-output.json verdict artifact) is what proves it, so the check
-# below requires it to be false for every row. An entry WITHOUT a
-# retained fixture needs a live forge clone, which this harness never
-# does, so the scenario covers the retained-fixture entries and says so.
-scenario_eval_corpus_replay_against_engine_build() {
-  local label="eval corpus replay against the engine build"
-  if [[ ! -f "$ROOT_DIR/dist/index.js" ]]; then
-    echo "$label scenario: dist/index.js is missing" >&2
-    return 1
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "SKIP: the eval-corpus scenario needs python3 on PATH (the dispatched runner provides it); see docs/self-hosted-qualification.md known limits"
-    return 0
-  fi
-  local corpus_dir="$TMP/eval-corpus"
-  mkdir -p "$corpus_dir"
-  # Build the fixture-only corpus. The retained fixture travels with
-  # it: the corpus loader resolves a fixture ref under the corpus
-  # file's own directory and verifies its sha256.
-  if ! (
-    cd "$ROOT_DIR"
-    EVAL_CORPUS_DIR="$corpus_dir" \
-      EVAL_CORPUS_LIST="$(printf '%s\n' "${EVAL_CORPUS_FILES[@]}")" \
-      "$NODE_BIN" -e '
-const fs = require("fs");
-const path = require("path");
-const dir = process.env.EVAL_CORPUS_DIR;
-const corpora = (process.env.EVAL_CORPUS_LIST || "").split("\n").filter(Boolean);
-let kept = 0;
-for (const name of corpora) {
-  const data = JSON.parse(fs.readFileSync(name, "utf8"));
-  const block = data.real_pr_corpus || {};
-  const pinned = (list) => (list || []).filter(
-    (entry) => entry && typeof entry === "object" && entry.fixture
-  );
-  const vulnerable = pinned(block.vulnerable);
-  const clean = pinned(block.clean);
-  const entries = [...vulnerable, ...clean];
-  if (!entries.length) {
-    console.error(name + " carries no retained fixture");
-    process.exit(1);
-  }
-  const target = path.join(
-    dir, path.basename(name).replace(/\.json$/, "") + "-fixtures.json"
-  );
-  fs.writeFileSync(target, JSON.stringify({
-    real_pr_corpus: { vulnerable, clean },
-    metadata: { note: "retained-fixture subset of " + name },
-  }, null, 2));
-  for (const entry of entries) {
-    const reference = entry.fixture.path;
-    const root = path.resolve(path.dirname(name));
-    const source = path.resolve(root, reference);
-    if (source !== root && !source.startsWith(root + path.sep)) {
-      console.error(name + " pins a fixture outside its corpus directory: " + reference);
-      process.exit(1);
-    }
-    const destination = path.join(dir, reference);
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.copyFileSync(source, destination);
-  }
-  kept += entries.length;
-}
-if (!kept) {
-  console.error("no shipped eval corpus carries a retained fixture");
-  process.exit(1);
-}
-'
-  ) >"$TMP/eval-corpus-build.log" 2>&1; then
-    echo "$label scenario: the retained-fixture corpus could not be built; last log lines:" >&2
-    tail -n 30 "$TMP/eval-corpus-build.log" >&2 || true
-    return 1
-  fi
-  local corpus report status replayed=0
-  for corpus in "$corpus_dir"/*-fixtures.json; do
-    report="${corpus%.json}-report.json"
-    set +e
-    (
-      cd "$ROOT_DIR"
-      # The operator's credentials never reach the replay: the
-      # environment is scrubbed, and the eval harness drives the engine
-      # against its own closed loopback port with a dummy key.
-      run_without_credentials python3 scripts/eval_harness.py \
-        --corpus "$corpus" --context-only --output "$report"
-    ) >"${corpus%.json}.log" 2>&1
-    status=$?
-    set -e
-    if [[ "$status" != 0 ]]; then
-      echo "$label scenario: the eval corpus replay failed for $corpus; last log lines:" >&2
-      tail -n 30 "${corpus%.json}.log" >&2 || true
-      return 1
-    fi
-    # The replay must have assembled the review context from the
-    # retained fixture, with the defect file still in the diff, and no
-    # model verdict: the engine ran at a closed loopback port, so the
-    # report must carry model_verdict false for every row.
-    if ! (
-      cd "$ROOT_DIR"
-      EVAL_REPORT="$report" "$NODE_BIN" -e '
-const fs = require("fs");
-const report = JSON.parse(fs.readFileSync(process.env.EVAL_REPORT, "utf8"));
-const rows = report.per_scenario || [];
-if (!rows.length) {
-  console.error("the replay report carries no scenario row");
-  process.exit(1);
-}
-for (const row of rows) {
-  if (row.fixture !== true || row.context_built !== true) {
-    console.error(
-      "the retained fixture did not reach the review context: " + JSON.stringify(row)
-    );
-    process.exit(1);
-  }
-  if (row.kind === "vulnerable" && row.defect_file_in_diff !== true) {
-    console.error("the retained fixture lost its defect file: " + JSON.stringify(row));
-    process.exit(1);
-  }
-  if (row.model_verdict !== false) {
-    console.error(
-      "the replay produced a model verdict, so it was not model-free: " + JSON.stringify(row)
-    );
-    process.exit(1);
-  }
-}
-'
-    ) >"${corpus%.json}-check.log" 2>&1; then
-      echo "$label scenario: the eval corpus replay did not assemble the review context, or a model answered; last log lines:" >&2
-      tail -n 30 "${corpus%.json}-check.log" >&2 || true
-      return 1
-    fi
-    replayed=$((replayed + 1))
-  done
-  if [[ "$replayed" != "${#EVAL_CORPUS_FILES[@]}" ]]; then
-    echo "$label scenario: ${#EVAL_CORPUS_FILES[@]} corpora were declared, but $replayed replayed" >&2
-    return 1
-  fi
-  echo "PASS: the broader eval corpus re-ran against the self-hosted engine build (${replayed} retained-fixture corpora replayed offline through the built bundle, no model verdict produced)"
-}
 # ── engine parity runner (#1484) ──
 # The stub's loopback port must not collide with any other loopback
 # service this harness binds: all derive from the validated numeric
@@ -3922,8 +3737,6 @@ scenario_engine_parity_route_d_kubernetes_executor
 echo "RUN: engine parity — the four produced artifacts agree byte-for-byte"
 scenario_engine_parity_artifacts_byte_identical
 
-echo "RUN: the deterministic eval suites re-run from the tree that produced the engine build"
-scenario_eval_suites_rerun_against_engine_build
 
 echo "RUN: the v3 parity suites re-run against the same engine build"
 scenario_v3_parity_suites_rerun_against_engine_build
@@ -3931,8 +3744,6 @@ scenario_v3_parity_suites_rerun_against_engine_build
 echo "RUN: the v3 security suites re-run against the same engine build"
 scenario_v3_security_suites_rerun_against_engine_build
 
-echo "RUN: the broader eval corpus re-runs against the same engine build"
-scenario_eval_corpus_replay_against_engine_build
 
 # ── adversarial security-boundary scenarios (#1485) ──
 # The family runs LAST on a webhook daemon of its own: the revocation

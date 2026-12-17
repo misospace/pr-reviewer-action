@@ -13,7 +13,7 @@ name: Fork AI Review
 #   `ai-review-fork` label (labeling requires write/triage permission, so a
 #   fork author can never self-authorize a review).
 #
-# SECURITY INVARIANTS (pinned by tests/test_fork_review_workflow.py):
+# SECURITY INVARIANTS (pinned by tests-v3/fork-review-workflow.test.ts):
 #
 # - Every checkout is `ref: ${{ github.sha }}` — a commit on THIS
 #   repository (workflow_run: the default branch; pull_request_target: the
@@ -64,7 +64,8 @@ jobs:
       (github.event_name == 'pull_request_target' &&
         github.event.label.name == 'ai-review-fork')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # The gate builds the trusted bundle (npm ci + build) before deciding.
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -81,6 +82,21 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Set up Node 26
+        # Builds the gate bundle from the trusted checkout on the repo's
+        # Node pin; no fork code is ever checked out or executed.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Build the action bundle
+        env:
+          PR_REVIEWER_BUILD_STAMP: dev
+          PR_REVIEWER_BUILD_SHA: ${{ github.sha }}
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build
+
       - name: Decide whether the fork review is authorized
         id: gate
         env:
@@ -88,9 +104,9 @@ jobs:
         run: |
           set -euo pipefail
           # Emits proceed/pr_number/head_sha/reason into GITHUB_OUTPUT.
-          # pr_number and head_sha are strictly validated by the script;
+          # pr_number and head_sha are strictly validated by the gate;
           # untrusted PR text (title, body, branch, ref) is never emitted.
-          python3 scripts/fork_review_gate.py gate --event-file "${GITHUB_EVENT_PATH}"
+          node dist/index.js fork-gate gate --event-file "${GITHUB_EVENT_PATH}"
 
   review:
     needs: gate
@@ -118,7 +134,7 @@ jobs:
 
       - name: Require pinned fork model configuration
         # The fork reviewer must never silently inherit the org-level
-        # PRIMARY_*/SMART_*/FALLBACK_* dogfood configuration (which is not
+        # PRIMARY_*/FALLBACK_* dogfood configuration (which is not
         # local-model-pinned). Missing pins fail loudly; there is no
         # fallback path. The check includes FORK_LITELLM_API_KEY: without
         # the model-scoped secret a review would silently issue unauthenticated
@@ -127,23 +143,39 @@ jobs:
         env:
           FORK_PRIMARY_MODEL: ${{ vars.FORK_PRIMARY_MODEL }}
           FORK_PRIMARY_FORMAT: ${{ vars.FORK_PRIMARY_FORMAT }}
-          FORK_SMART_MODEL: ${{ vars.FORK_SMART_MODEL }}
-          FORK_SMART_FORMAT: ${{ vars.FORK_SMART_FORMAT }}
           LITELLM_URL: ${{ vars.LITELLM_URL }}
           FORK_LITELLM_API_KEY: ${{ secrets.FORK_LITELLM_API_KEY }}
         run: |
           set -euo pipefail
           missing=0
-          for name in FORK_PRIMARY_MODEL FORK_PRIMARY_FORMAT FORK_SMART_MODEL FORK_SMART_FORMAT LITELLM_URL FORK_LITELLM_API_KEY; do
+          for name in FORK_PRIMARY_MODEL FORK_PRIMARY_FORMAT LITELLM_URL FORK_LITELLM_API_KEY; do
             if [ -z "${!name:-}" ]; then
               echo "::error::Fork AI review is not configured: ${name} is unset."
               missing=1
             fi
           done
           if [ "$missing" -ne 0 ]; then
-            echo "::error::Set the missing repo variable(s)/secret (FORK_PRIMARY_MODEL, FORK_PRIMARY_FORMAT, FORK_SMART_MODEL, FORK_SMART_FORMAT, LITELLM_URL, FORK_LITELLM_API_KEY — see docs/fork-review.md). The fork reviewer deliberately does not read the org-level PRIMARY_*/SMART_*/FALLBACK_* variables, so a missing pin must fail loudly instead of inheriting the dogfood model policy."
+            echo "::error::Set the missing repo variable(s)/secret (FORK_PRIMARY_MODEL, FORK_PRIMARY_FORMAT, LITELLM_URL, FORK_LITELLM_API_KEY — see docs/fork-review.md). The fork reviewer deliberately does not read the org-level PRIMARY_*/FALLBACK_* variables, so a missing pin must fail loudly instead of inheriting the dogfood model policy."
             exit 1
           fi
+
+      - name: Set up Node 26
+        # Builds the bundle from the trusted checkout on the repo's Node pin;
+        # the action runs on the runner's own node24 (`runs.using: node24`).
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Build the action bundle
+        env:
+          # #915: dogfood builds review PR source; stamp vX.Y.Z-dev+<short sha> so each review names the commit that produced it.
+          PR_REVIEWER_BUILD_STAMP: dev
+          # Match the trusted checkout above: the base-repo commit this job
+          # builds, named explicitly rather than trusting ambient GITHUB_SHA.
+          PR_REVIEWER_BUILD_SHA: ${{ github.sha }}
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build
 
       - name: Generate bot token
         # Short-lived installation token for publication; only trusted,
@@ -166,28 +198,9 @@ jobs:
           GATE_HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
         run: |
           set -euo pipefail
-          python3 scripts/fork_review_gate.py verify \
+          node dist/index.js fork-gate verify \
             --pr-number "$GATE_PR_NUMBER" \
             --expected-sha "$GATE_HEAD_SHA"
-
-      - name: Set up Node 26
-        # Only to build the bundle from the trusted checkout on the repo's
-        # Node pin; the action runs on the runner's own node24
-        # (`runs.using: node24`).
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-
-      - name: Build the action bundle
-        env:
-          # #915: dogfood builds review PR source; stamp vX.Y.Z-dev+<short sha> so each review names the commit that produced it.
-          PR_REVIEWER_BUILD_STAMP: dev
-          # Match the trusted checkout above: the base-repo commit this job
-          # builds, named explicitly rather than trusting ambient GITHUB_SHA.
-          PR_REVIEWER_BUILD_SHA: ${{ github.sha }}
-        run: |
-          npm ci --no-audit --no-fund --ignore-scripts
-          npm run build
 
       - name: Review fork PR with the trusted reviewer
         # `./` is the action code checked out in the step above — trusted
@@ -199,12 +212,12 @@ jobs:
           pr-number: ${{ needs.gate.outputs.pr_number }}
 
           # ── Local-model-only policy (pinned) ──────────────────────────
-          # Primary and smart models come exclusively from the FORK_* repo
-          # variables. The org-level PRIMARY_MODEL/SMART_MODEL/
-          # FALLBACK_MODEL variables are deliberately NOT referenced: the
-          # dogfood config is not local-only and drifts over time.
-          # FORK_LITELLM_API_KEY is a LiteLLM virtual key scoped to exactly
-          # the two fork models — a credential-level backstop so even a
+          # The primary model comes exclusively from the FORK_* repo
+          # variables. The org-level PRIMARY_MODEL/FALLBACK_MODEL variables
+          # are deliberately NOT referenced: the dogfood config is not
+          # local-only and drifts over time. FORK_LITELLM_API_KEY is a
+          # LiteLLM virtual key scoped to the fork model — a credential-level
+          # backstop so even a
           # routing mistake cannot reach another model.
           ai-base-url: ${{ vars.LITELLM_URL }}
           ai-extra-headers: |
@@ -230,26 +243,11 @@ jobs:
           ai-max-tokens: "16384"
           context-limit-mode: low
 
-          # Smart escalation: the reviewer-requested post-primary path
-          # (#721) is the only way the smart model is reached; heuristic
-          # escalation is telemetry-only. One smart call at most — no
-          # repeated or recursive escalation exists in the pipeline.
-          review-routing-mode: auto
-          ai-smart-base-url: ${{ vars.LITELLM_URL }}
-          ai-smart-api-format: ${{ vars.FORK_SMART_FORMAT }}
-          ai-smart-model: ${{ vars.FORK_SMART_MODEL }}
-          ai-smart-api-key: ${{ secrets.FORK_LITELLM_API_KEY }}
-          smart-model-context-tokens: ${{ vars.FORK_SMART_CONTEXT_TOKENS }}
 
           # ── Fork feature policy (explicitly pinned) ───────────────────
-          # Native tool calling is OFF: the tool surface executes repository
-          # content against a checked-out workspace, and the workspace here
-          # is the trusted base checkout rather than the fork head, so tool
-          # results could only mislead. Every enrichment path that reads a
-          # checked-out workspace or private credentials is disabled.
-          tool-mode: "off"
-          tool-enable-for-forks: "false"
-          evidence-enable-for-forks: "false"
+          # The tool surface never runs on a fork (the engine disables it by
+          # rule, whatever the config says). The enrichment opt-in below
+          # reads private credentials, so it stays pinned off here too.
           linear-enable-for-forks: "false"
 
           # Linked-source URL fetching disabled outright: fork-controlled
@@ -270,11 +268,6 @@ jobs:
           # CI already completed — that completion is what triggered this
           # run. Do not spend wall-clock re-polling the Checks API.
           ci-status-check: "false"
-
-          # Deep review: classifier-driven specialist selection (possibly
-          # zero roles), bounded below by deep_review_timeout_sec.
-          deep-review: "auto"
-          deep-review-timeout-sec: "300"
 
           # ── Publication (no native approvals for forks) ───────────────
           # Blockers-only mode: a review with blockers publishes a native

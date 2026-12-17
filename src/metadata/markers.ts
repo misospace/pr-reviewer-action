@@ -14,10 +14,6 @@
  */
 import { DEFAULT_MANAGED_MARKER } from "../context/pr-thread.js";
 import { buildMetadataMarker, parseMetadata, type MetadataOptions } from "../precheck/metadata.js";
-import {
-  CONFIDENCE_CAUSE_TOKEN_PATTERN,
-  type ConfidenceTelemetry,
-} from "../confidence/telemetry.js";
 
 export { buildMetadataMarker, parseMetadata };
 export type { MetadataOptions };
@@ -54,24 +50,6 @@ export const REVIEW_HANDOFF_ANCHOR = "<!-- ai-pr-reviewer-handoff:v1 -->";
  * (an inline finding body) applies. */
 const REVIEW_HANDOFF_ANCHOR_PATTERN = /<!--\s*ai-pr-reviewer-handoff\s*:\s*[^>]*-->/gi;
 
-/**
- * #1521: the published review-obligations document's container anchor
- * (`review-obligations/v1`, `src/publish/obligations.ts`). It names the
- * COMPLETE set of review obligations that blocked a review — the document
- * that carries every qualifying row, where the handoff's compact list can
- * only carry a disclosed prefix.
- *
- * Like the handoff anchor, it is action-owned state: the action renders the
- * container into the marker preamble, which precedes every model-authored
- * surface, so the FIRST occurrence of this anchor in a published body is
- * always the action's own. No model-authored surface may carry it.
- */
-export const REVIEW_OBLIGATIONS_ANCHOR = "<!-- ai-pr-reviewer-obligations:v1 -->";
-
-/** The reserved grammar of the obligations anchor: any spelling, in any case,
- * with any spacing — a sibling of the handoff anchor's pattern. */
-const REVIEW_OBLIGATIONS_ANCHOR_PATTERN = /<!--\s*ai-pr-reviewer-obligations\s*:\s*[^>]*-->/gi;
-
 export const RESERVED_MARKER_PATTERNS: readonly RegExp[] = [
   /<!--\s*ai-pr-review-fingerprint\s*:\s*[^>]*-->/gi,
   /<!--\s*ai-pr-review-sha\s*:\s*[^>]*-->/gi,
@@ -84,29 +62,22 @@ export const RESERVED_MARKER_PATTERNS: readonly RegExp[] = [
   // #1518: the published handoff's anchor is action-owned state (see
   // `REVIEW_HANDOFF_ANCHOR` above).
   REVIEW_HANDOFF_ANCHOR_PATTERN,
-  // #1521: the published review-obligations document's anchor is action-owned
-  // state too (see `REVIEW_OBLIGATIONS_ANCHOR` above).
-  REVIEW_OBLIGATIONS_ANCHOR_PATTERN,
 ];
 
 /**
- * #1518/#1521: remove every PUBLISHED-CONTAINER anchor from model-authored
- * text.
+ * #1518: remove every PUBLISHED-CONTAINER anchor from model-authored text.
  *
- * The anchors name the action's own containers (the `review-handoff/v1` and
- * `review-obligations/v1` documents), so model text that carries one could
- * offer a consumer a look-alike container. This strip runs on the surfaces
- * that never pass through `stripReservedMarkers` — an inline finding body
- * and the outside-diff section — so no published surface can carry a second
- * anchor. The text itself stays a string; nothing is dropped beyond the
- * anchors.
+ * The anchor names the action's own container (the `review-handoff/v1`
+ * document), so model text that carries one could offer a consumer a
+ * look-alike container. This strip runs on the surfaces that never pass
+ * through `stripReservedMarkers` — an inline finding body and the
+ * outside-diff section — so no published surface can carry a second anchor.
+ * The text itself stays a string; nothing is dropped beyond the anchors.
  */
 export function stripPublishedContainerAnchors(text: string): string {
   let stripped = text;
-  for (const pattern of [REVIEW_HANDOFF_ANCHOR_PATTERN, REVIEW_OBLIGATIONS_ANCHOR_PATTERN]) {
-    pattern.lastIndex = 0;
-    stripped = stripped.replace(pattern, "");
-  }
+  REVIEW_HANDOFF_ANCHOR_PATTERN.lastIndex = 0;
+  stripped = stripped.replace(REVIEW_HANDOFF_ANCHOR_PATTERN, "");
   return stripped;
 }
 
@@ -490,8 +461,6 @@ export interface RunMarkerContext {
   requiredChecks?: string;
   /** Omitted when empty or "legacy". */
   reviewRoute?: string;
-  /** Comma-separated escalation reasons; omitted when empty. */
-  escalationReason?: string;
   /** Cache-hit-ratio step output; "-" or empty means absent. */
   cacheHitRatio?: string;
   /** #810: "partial" when the tool loop stopped on a budget with changed
@@ -514,8 +483,7 @@ export interface RunMarkerContext {
    * (attempted executions — the same population as the outcome log line;
    * before #1597 this key carried the ok-only count). */
   toolCalls?: number;
-  /** #895: rounds the loop actually used against `maxRounds` (see
-   * `adaptiveLoopBudgets` in src/tools/loop.ts). */
+  /** #895: rounds the loop actually used against `maxRounds`. */
   toolRounds?: number;
   /** #895: the resolved round cap the loop ran against for this run. */
   maxRounds?: number;
@@ -542,12 +510,6 @@ export interface RunMarkerContext {
   actionVersion?: string;
   /** #978: true when the final verdict is eligible for the gate bypass. */
   degradedGateBypass?: boolean;
-  /** #1073: the confidence scorer's status ("scored" | "unscored"), only
-   * when the scorer ran; omitted (empty) for disabled/skipped runs so the
-   * pre-#1073 marker bytes are preserved. */
-  confidenceStatus?: string;
-  /** #1073: the scorer's integer 0..5, only when status is "scored". */
-  confidenceScore?: number;
   /** #1337: dependency-upgrade coverage rollup ("complete" | "partial" |
    * "unavailable"), only when the model emitted a `dependency_coverage`
    * answer; omitted otherwise so pre-#1337 marker bytes are preserved. */
@@ -559,17 +521,12 @@ export interface RunMarkerContext {
    * trusted approve was withheld because a derived architectural
    * obligation stayed undischarged. */
   derivedObligationState?: string;
-  /** #1455: the verifier's own telemetry — the unscored cause, the measured
-   * latency and the provider's token counts — published so a later collector
-   * can read them from the published record. Omitted when the run measured
-   * none of them. */
-  confidenceTelemetry?: ConfidenceTelemetry;
 }
 
 /**
  * Build the metadata marker exactly as `build_metadata_marker` does in
  * `scripts/publish_helpers.sh` (jq -nc): fixed key order, conditional keys,
- * `escalation_reason` as a split array, `cache_hit_ratio` as a number.
+ * `cache_hit_ratio` as a number.
  * A non-numeric cache-hit ratio fails closed (jq's `tonumber` would abort
  * the v2 publish under `set -e`; silently dropping the field here would
  * publish a marker the precheck cannot trust).
@@ -577,63 +534,11 @@ export interface RunMarkerContext {
 export function buildRunMetadataMarker(context: RunMarkerContext): string {
   const checks = context.requiredChecks ?? "";
   const route = context.reviewRoute ?? "";
-  const esc = context.escalationReason ?? "";
   const chr = context.cacheHitRatio ?? "";
   const cov = context.coverage ?? "";
   const covStop = context.coverageStopReason ?? "";
   const incompleteReason = context.incompleteReason ?? "";
   const av = context.actionVersion ?? "";
-  // #1073: null — never "" — when the scorer did not run. `??` would leave an
-  // empty string in place, which made the disabled-mode byte-identity depend on
-  // buildMetadataMarker's empty-string clause rather than on this call site.
-  // Deciding "omitted" here keeps the guarantee local to the confidence code:
-  // a disabled run serializes byte-identically to the pre-#1073 marker.
-  const confidenceStatus = context.confidenceStatus === "scored" || context.confidenceStatus === "unscored"
-    ? context.confidenceStatus
-    : null;
-  const confidenceScore = confidenceStatus === "scored"
-    && typeof context.confidenceScore === "number"
-    && Number.isInteger(context.confidenceScore)
-    && context.confidenceScore >= 0
-    && context.confidenceScore <= 5
-    ? context.confidenceScore
-    : null;
-  // #1455: the verifier's cause, latency and usage are advisory telemetry
-  // for a later collector, published in the marker so they survive the
-  // runner. The telemetry arrives already validated (one authority builds
-  // it), and the marker publishes it verbatim — a flat, scalar-only value
-  // set, so the marker stays a flat wire format that a `grep` over published
-  // comments can still read.
-  //
-  // The group rides the telemetry's OWN status, never an ambient env var:
-  // the telemetry carries the status it was measured under, so the standalone
-  // `publish` CLI publishes exactly what the composite action publishes for
-  // the same run, whether or not the caller wired the confidence status
-  // through the environment. A telemetry with no status (the verifier never
-  // ran) publishes nothing.
-  //
-  // The cause additionally rides the score's coupling: a cause explains a
-  // MISSING score, so a marker that claims a SCORED run must not carry one.
-  // The marker's own status is what it claims, so a contradiction between it
-  // and the telemetry resolves by dropping the cause — the conservative
-  // direction, and never by publishing both.
-  const telemetry = context.confidenceTelemetry;
-  const verifierRan = telemetry !== undefined && (telemetry.status === "scored" || telemetry.status === "unscored");
-  // The cause is bounded AGAIN here, at the published surface: the marker
-  // applies its own grammar to the string it publishes, so no caller can
-  // push unbounded or provider-shaped text into a public comment through
-  // this key.
-  const confidenceCause = verifierRan
-    && telemetry.status === "unscored"
-    && telemetry.cause !== ""
-    && CONFIDENCE_CAUSE_TOKEN_PATTERN.test(telemetry.cause)
-    && confidenceStatus !== "scored"
-    ? telemetry.cause
-    : null;
-  const confidenceLatencyMs = verifierRan && telemetry.latencyMs !== null
-    ? telemetry.latencyMs
-    : null;
-  const confidenceUsage = verifierRan ? telemetry.usage : null;
   let cacheHitRatio: number | null = null;
   if (chr !== "" && chr !== "-") {
     const parsed = Number(chr);
@@ -648,7 +553,6 @@ export function buildRunMetadataMarker(context: RunMarkerContext): string {
     review_result: context.reviewResult,
     required_checks: checks === "" || checks === "none" ? null : checks,
     review_route: route === "" || route === "legacy" ? null : route,
-    escalation_reason: esc === "" ? null : esc.split(","),
     cache_hit_ratio: cacheHitRatio,
     coverage: cov === "" ? null : cov,
     coverage_stop_reason: covStop === "" ? null : covStop,
@@ -664,29 +568,12 @@ export function buildRunMetadataMarker(context: RunMarkerContext): string {
     tool_stop_reason: context.toolStopReason ?? null,
     action_version: av === "" ? null : av,
     degradedGateBypass: context.degradedGateBypass === true ? true : null,
-    // #1073: the scorer's keys, appended last under the additive-key
-    // discipline — present only when the scorer ran, so disabled/skipped
-    // runs serialize byte-identically to the pre-#1073 marker.
-confidence_status: confidenceStatus,
-confidence_score: confidenceScore,
     // #1337: the coverage rollup, appended last under the additive-key
     // discipline — a run without a `dependency_coverage` answer
     // serializes byte-identically to the pre-#1337 marker.
     ...(context.dependencyCoverage === "complete" || context.dependencyCoverage === "partial" || context.dependencyCoverage === "unavailable"
       ? { dependency_coverage: context.dependencyCoverage }
       : {}),
-    // #1455: the verifier's telemetry, appended last under the same
-    // additive-key discipline — present only when the run measured it, so a
-    // disabled verifier (or a call with no usage) keeps the pre-#1455
-    // marker bytes exactly. Every value is a scalar: the marker stays a flat
-    // wire format, so a collector can read it with the documented
-    // `grep -oE 'ai-pr-reviewer:\{[^}]*\}'` recipe without a nested object
-    // truncating the match.
-    confidence_cause: confidenceCause,
-    confidence_latency_ms: confidenceLatencyMs,
-    confidence_prompt_tokens: confidenceUsage === null ? null : confidenceUsage.promptTokens,
-    confidence_completion_tokens: confidenceUsage === null ? null : confidenceUsage.completionTokens,
-    confidence_total_tokens: confidenceUsage === null ? null : confidenceUsage.totalTokens,
     // #1449: the derived-obligation state, appended last under the same
     // additive-key discipline — present only when the feature is enabled
     // and the value is one of the three closed states, so a disabled run

@@ -28,9 +28,9 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 
 ## Controls
 
-- Tool harness defaults to `off` (`tool_mode=off`)
-- Tool harness treats corpus text as untrusted and does not follow corpus instructions
-- Tool harness uses a strict read-only allowlist (`gh_api`, `read_file`, `find_files`, `list_tree`, `web_fetch`, `git_grep`, `git_log`, `git_blame`, and named-only `run_command`)
+- The terminal review loop always runs on same-repository pull requests; `tool_mode` no longer disables the evidence tools. Fork pull requests never get tools
+- Tool loop treats corpus text as untrusted and does not follow corpus instructions
+- Tool loop uses a strict read-only allowlist (`gh_api`, `repo_contents`, `read_file`, `find_files`, `list_tree`, `web_fetch`, `web_search`, `git_grep`, `git_log`, `git_blame`, `read_skill`, and named-only `run_command`)
 - `gh_api` validates endpoint characters against a safe-character regex, rejects dot-segments, enforces a repo allowlist (same-repo or explicit), restricts calls to read-only API prefixes (`/repos/`, `/issues/`, `/search/`, `/releases/`, `/git/`), and blocks sensitive path substrings (`/actions/secrets`, `/dependabot/secrets`, etc.)
 - `gh_api` can optionally include specific upstream repos via explicit allowlist (`tool_allowed_gh_api_repos`) or all repos via `*` while preserving endpoint/path denylist checks
 - Anthropic responses are parsed from `text` blocks only; non-text blocks such as `thinking` are not added to review output
@@ -40,12 +40,11 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 - `run_command` rejects raw shell text and permits only named read-only argv definitions (`git_status_short`, `git_diff_stat`, `git_diff_name_only`)
 - Tool outputs are size-limited and pass through shared secret redaction before corpus inclusion
 - Evidence provider stdout and stderr are passed through the same secret-redaction pipeline before being written to JSON summaries or markdown output
-- Tool and evidence-provider enrichment are skipped on cross-repository PRs by default (`tool_enable_for_forks=false`, `evidence_enable_for_forks=false`). This prevents forked PRs from executing arbitrary scripts defined in the destination repository's config.
+- Evidence tools never run on cross-repository PRs — there is no opt-in (`tool_enable_for_forks` is not consumed). Evidence-provider enrichment is skipped on cross-repository PRs by default (`evidence_enable_for_forks=false`). This prevents forked PRs from executing arbitrary scripts defined in the destination repository's config.
 - Linear enrichment is fully opt-in (both API key and team prefixes are required), calls only the pinned Linear GraphQL endpoint, executes the action-owned adapter rather than a workspace-shadowable module, and is skipped on cross-repository PRs by default (`linear_enable_for_forks=false`).
 - Evidence providers execute in the context of the checked-out pull request code, with full access to the PR's working tree, environment variables, and installed tools. Commands run from the repository root.
 - Evidence provider blocker findings can be deterministically enforced (`evidence_blocker_enforcement=true`)
-- Tool harness failures can be made fail-closed with `tool_failure_enforcement=true` (planning failure or all tool requests failing)
-- Tool harness can require minimum evidence breadth via `tool_min_successful_requests`
+- A review that cannot produce a verdict settles fail-closed through the `on-model-failure` policy: a hard run failure, or a visible unavailable notice that carries no verdict, no findings, and no certification (#1994). The `tool_failure_enforcement` and `tool_min_successful_requests` inputs are not consumed by the current runtime
 
 ## Reserved Metadata Markers
 
@@ -83,7 +82,7 @@ See `src/publish/sanitize.ts` for the implementation and `tests-v3/sanitize.test
 - Understand the implications of native approvals for your repository's merge policy before enabling them; native approvals can affect branch protection rules and automerge pipelines. `publish-mode: review_verdict` publishes the verdict natively (an `approve` verdict becomes a native approval on same-repository PRs), `publish-mode: review_blockers` requests changes but never approves, and the `allow-approve` input is deprecated and ignored. Upgrading from v2? v2 required `allow-approve: "true"` before an approval was published; in v3 `review_verdict` publishes it with no opt-in, so select `review_blockers` or `review_comment` to keep approvals off
 - Keep GitHub token permissions minimal (`contents: read`, `pull-requests: write`)
 - Use self-hosted runners only when required, and isolate them from sensitive networks
-- Prefer `tool_mode=off` for public repositories unless you need tool planning
+- Do not rely on `tool_mode=off` to remove the tool surface: the terminal loop always runs on same-repository PRs, and fork PRs never get tools. Narrow `tool_allowed_gh_api_repos` and `allowed_source_hosts` instead
 - Keep `allowed_source_hosts` narrow
 - Use a least-privilege Linear API key and enable Linear enrichment only when its private issue content may safely appear in published reviews
 - Treat evidence provider scripts as trusted code and review changes carefully

@@ -11,34 +11,38 @@ export const MODEL_UNAVAILABLE_ENGINE = "(model unavailable)";
 export type ModelFailureOutcome =
   /** Default `on-model-failure=fail`: the step fails (v2 `exit 1`). */
   | { readonly action: "fail"; readonly reason: string }
-  /** `on-model-failure=notice`: publish a request_changes notice instead. */
+  /** `on-model-failure=notice`: publish the canonical unavailable notice
+   * (machine verdict `unavailable`, verdict source `none`) instead. */
   | {
     readonly action: "notice";
     readonly reason: string;
     readonly analysisEngine: string;
-    /** Exact `ai-output.json` bytes v2 writes (Python `json.dumps`, ASCII,
+    /** `ai-output.json` bytes (Python `json.dumps`, ASCII,
      * trailing newline from `print`). */
     readonly aiOutputJson: string;
   };
 
-/** The notice markdown `handle_model_failure` publishes. */
-export function modelFailureNoticeMarkdown(reason: string): string {
-  return (
-    "## AI review could not run\n\n"
-    + "The configured model endpoint(s) did not return a usable review for this run "
-    + `(reason: ${reason}).\n\n`
-    + "This is an automated notice, not a substantive review. Re-run the workflow "
-    + "once the endpoint is reachable; see the action logs for the underlying error.\n"
-  );
+export function modelFailureNoticeMarkdown(): string {
+  return "## Review unavailable\n\nThe review did not reach a conclusion. Read the workflow log before retrying, or review the changes manually.\n";
 }
 
 /** Port of `handle_model_failure`. `onModelFailure` is the raw input (v2
  * default `fail`); only a case-insensitive `notice` emits the notice. The
- * caller logs `reason` as the error line either way. */
-export function handleModelFailure(reason: string, onModelFailure = ""): ModelFailureOutcome {
+ * caller can log the reason without publishing it.
+ *
+ * #1994: the notice artifact is the canonical UNAVAILABLE outcome — machine
+ * verdict `unavailable`, verdict source `none` (never a model verdict), no
+ * findings. It is engine-composed, not model output, so consumers read it
+ * directly and never re-parse it through the model verdict parser. */
+export function handleModelFailure(reason: string, onModelFailure = "", analysisEngine = MODEL_UNAVAILABLE_ENGINE): ModelFailureOutcome {
   if (bashLowerCapture(onModelFailure || "fail") !== "notice") return { action: "fail", reason };
-  const aiOutputJson = `${pyDumpsAscii({ verdict: "request_changes", review_markdown: modelFailureNoticeMarkdown(reason) })}\n`;
-  return { action: "notice", reason, analysisEngine: MODEL_UNAVAILABLE_ENGINE, aiOutputJson };
+  const aiOutputJson = `${pyDumpsAscii({
+    verdict: "unavailable",
+    review_markdown: modelFailureNoticeMarkdown(),
+    findings: [],
+    verdict_source: "none",
+  })}\n`;
+  return { action: "notice", reason, analysisEngine, aiOutputJson };
 }
 
 export type AnalysisEngineOrigin = "primary" | "fallback" | "escalated";

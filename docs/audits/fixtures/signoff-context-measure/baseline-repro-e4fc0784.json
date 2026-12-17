@@ -1,0 +1,1329 @@
+{
+  "generatedAt": "2026-12-15T06:47:10.195Z",
+  "node": "v26.15.0",
+  "trees": {
+    "main": "e4fc0784 (worktree base)",
+    "sar": "single-agent-review @ 8cc1193a"
+  },
+  "results": [
+    {
+      "scenario": "app-code",
+      "apiFormat": "openai",
+      "fixture": {
+        "corpusBytes": 2466,
+        "corpusSections": [
+          "PR Metadata",
+          "PR Classification",
+          "Repository Map",
+          "Related Code Context",
+          "Linked Issue Context",
+          "CI Check Results",
+          "PR Files",
+          "Version Hints from Diff",
+          "PR Diff",
+          "Evidence Providers"
+        ],
+        "note": "invented fixture content; shapes follow production artifacts"
+      },
+      "systemPrompt": {
+        "assembledBytes": 9201,
+        "stages": [
+          {
+            "stage": "resolveSystemPrompt (bundled default)",
+            "bytes": 8724,
+            "delta": 8724
+          },
+          {
+            "stage": "applySystemPromptFragments",
+            "bytes": 9201,
+            "delta": 477
+          },
+          {
+            "stage": "applySupersededDiscussionFragment",
+            "bytes": 9201,
+            "delta": 0
+          },
+          {
+            "stage": "applySpecialistLeadsFragment",
+            "bytes": 9201,
+            "delta": 0
+          },
+          {
+            "stage": "applyReviewTriageFragment (off)",
+            "bytes": 9201,
+            "delta": 0
+          }
+        ],
+        "toolUsePreambleBytes": 2130,
+        "nativeLoopSystemFallbackBytes": 1303
+      },
+      "tools": {
+        "advertisedCount": 10,
+        "payloadToolsBytes": 8214,
+        "perTool": {
+          "openai": [
+            {
+              "name": "read_skill",
+              "bytes": 415
+            },
+            {
+              "name": "gh_api",
+              "bytes": 965
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1131
+            },
+            {
+              "name": "read_file",
+              "bytes": 702
+            },
+            {
+              "name": "find_files",
+              "bytes": 1189
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1091
+            },
+            {
+              "name": "git_log",
+              "bytes": 480
+            },
+            {
+              "name": "git_blame",
+              "bytes": 596
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 585
+            },
+            {
+              "name": "git_grep",
+              "bytes": 1011
+            },
+            {
+              "name": "run_command",
+              "bytes": 453
+            }
+          ],
+          "anthropic": [
+            {
+              "name": "read_skill",
+              "bytes": 386
+            },
+            {
+              "name": "gh_api",
+              "bytes": 936
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1102
+            },
+            {
+              "name": "read_file",
+              "bytes": 673
+            },
+            {
+              "name": "find_files",
+              "bytes": 1160
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1062
+            },
+            {
+              "name": "git_log",
+              "bytes": 451
+            },
+            {
+              "name": "git_blame",
+              "bytes": 567
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 556
+            },
+            {
+              "name": "git_grep",
+              "bytes": 982
+            },
+            {
+              "name": "run_command",
+              "bytes": 424
+            }
+          ],
+          "webSearchOpenAi": 510
+        }
+      },
+      "planning": {
+        "budgetBytes": 50000,
+        "textBytes": 4168,
+        "truncated": false,
+        "sections": [
+          {
+            "title": "Planning Notes",
+            "bytes": 377
+          },
+          {
+            "title": "Claims to Falsify",
+            "bytes": 279
+          },
+          {
+            "title": "Required Review Evidence",
+            "bytes": 764
+          },
+          {
+            "title": "PR Metadata",
+            "bytes": 474
+          },
+          {
+            "title": "PR Classification",
+            "bytes": 197
+          },
+          {
+            "title": "Linked Issue Context",
+            "bytes": 273
+          },
+          {
+            "title": "Related Code Context",
+            "bytes": 238
+          },
+          {
+            "title": "Repository Map",
+            "bytes": 183
+          },
+          {
+            "title": "Equivalent Paths to Compare",
+            "bytes": 89
+          },
+          {
+            "title": "PR Files",
+            "bytes": 353
+          },
+          {
+            "title": "Version Hints from Diff",
+            "bytes": 52
+          },
+          {
+            "title": "Repository Standards and Conventions",
+            "bytes": 343
+          },
+          {
+            "title": "PR Diff",
+            "bytes": 534
+          }
+        ]
+      },
+      "overlap": {
+        "dedupeVerdictCorpus": {
+          "corpusBytes": 2466,
+          "planningBytes": 4168,
+          "dedupedBytes": 909,
+          "droppedSections": 8,
+          "savedBytes": 1557
+        }
+      },
+      "contract": null,
+      "closing": {
+        "closingInstructionBytes": 310,
+        "lastUserBytes": 2977
+      },
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 24674,
+          "systemBytes": 11331,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 3,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            11331,
+            4489,
+            252
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 25608,
+          "systemBytes": 11331,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 6,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            11331,
+            4489,
+            252,
+            109,
+            605,
+            63
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 26254,
+          "systemBytes": 11331,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 9,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            11331,
+            4489,
+            252,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63
+          ]
+        },
+        {
+          "index": 3,
+          "totalBytes": 21085,
+          "systemBytes": 11331,
+          "toolsBytes": null,
+          "toolCount": null,
+          "responseFormatBytes": null,
+          "messageCount": 10,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            11331,
+            4489,
+            252,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63,
+            2977
+          ]
+        }
+      ],
+      "harnessResult": {
+        "mode": "native_loop",
+        "stop_reason": "model-stopped",
+        "executed_request_count": 2,
+        "native_loop_verdict_produced": true,
+        "native_loop_verdict_status": "accepted",
+        "native_loop_verdict_transport": "non-streamed",
+        "native_loop_verdict_reason": null
+      },
+      "oneShotReviewCall": {
+        "openaiBodyBytes": 19501,
+        "anthropicBodyBytes": 12021,
+        "openaiSystemBytes": 9201,
+        "openaiUserCorpusBytes": 2522
+      },
+      "schema": {
+        "openaiVerdictSchemaBytes": 7442,
+        "runPinnedSchemaBytes": 8299
+      },
+      "artifactBytes": {
+        "tool-harness.json": 6594,
+        "ai-response.primary.json": 235,
+        "review-obligations-candidates.json": 215,
+        "tool-harness.md": 885
+      }
+    },
+    {
+      "scenario": "app-code",
+      "apiFormat": "anthropic",
+      "fixture": {
+        "corpusBytes": 2466,
+        "corpusSections": [
+          "PR Metadata",
+          "PR Classification",
+          "Repository Map",
+          "Related Code Context",
+          "Linked Issue Context",
+          "CI Check Results",
+          "PR Files",
+          "Version Hints from Diff",
+          "PR Diff",
+          "Evidence Providers"
+        ],
+        "note": "invented fixture content; shapes follow production artifacts"
+      },
+      "systemPrompt": {
+        "assembledBytes": 9201,
+        "stages": [
+          {
+            "stage": "resolveSystemPrompt (bundled default)",
+            "bytes": 8724,
+            "delta": 8724
+          },
+          {
+            "stage": "applySystemPromptFragments",
+            "bytes": 9201,
+            "delta": 477
+          },
+          {
+            "stage": "applySupersededDiscussionFragment",
+            "bytes": 9201,
+            "delta": 0
+          },
+          {
+            "stage": "applySpecialistLeadsFragment",
+            "bytes": 9201,
+            "delta": 0
+          },
+          {
+            "stage": "applyReviewTriageFragment (off)",
+            "bytes": 9201,
+            "delta": 0
+          }
+        ],
+        "toolUsePreambleBytes": 2130,
+        "nativeLoopSystemFallbackBytes": 1303
+      },
+      "tools": {
+        "advertisedCount": 10,
+        "payloadToolsBytes": 7961,
+        "perTool": {
+          "openai": [
+            {
+              "name": "read_skill",
+              "bytes": 415
+            },
+            {
+              "name": "gh_api",
+              "bytes": 965
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1131
+            },
+            {
+              "name": "read_file",
+              "bytes": 702
+            },
+            {
+              "name": "find_files",
+              "bytes": 1189
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1091
+            },
+            {
+              "name": "git_log",
+              "bytes": 480
+            },
+            {
+              "name": "git_blame",
+              "bytes": 596
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 585
+            },
+            {
+              "name": "git_grep",
+              "bytes": 1011
+            },
+            {
+              "name": "run_command",
+              "bytes": 453
+            }
+          ],
+          "anthropic": [
+            {
+              "name": "read_skill",
+              "bytes": 386
+            },
+            {
+              "name": "gh_api",
+              "bytes": 936
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1102
+            },
+            {
+              "name": "read_file",
+              "bytes": 673
+            },
+            {
+              "name": "find_files",
+              "bytes": 1160
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1062
+            },
+            {
+              "name": "git_log",
+              "bytes": 451
+            },
+            {
+              "name": "git_blame",
+              "bytes": 567
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 556
+            },
+            {
+              "name": "git_grep",
+              "bytes": 982
+            },
+            {
+              "name": "run_command",
+              "bytes": 424
+            }
+          ],
+          "webSearchOpenAi": 510
+        }
+      },
+      "planning": {
+        "budgetBytes": 50000,
+        "textBytes": 4168,
+        "truncated": false,
+        "sections": [
+          {
+            "title": "Planning Notes",
+            "bytes": 377
+          },
+          {
+            "title": "Claims to Falsify",
+            "bytes": 279
+          },
+          {
+            "title": "Required Review Evidence",
+            "bytes": 764
+          },
+          {
+            "title": "PR Metadata",
+            "bytes": 474
+          },
+          {
+            "title": "PR Classification",
+            "bytes": 197
+          },
+          {
+            "title": "Linked Issue Context",
+            "bytes": 273
+          },
+          {
+            "title": "Related Code Context",
+            "bytes": 238
+          },
+          {
+            "title": "Repository Map",
+            "bytes": 183
+          },
+          {
+            "title": "Equivalent Paths to Compare",
+            "bytes": 89
+          },
+          {
+            "title": "PR Files",
+            "bytes": 353
+          },
+          {
+            "title": "Version Hints from Diff",
+            "bytes": 52
+          },
+          {
+            "title": "Repository Standards and Conventions",
+            "bytes": 343
+          },
+          {
+            "title": "PR Diff",
+            "bytes": 534
+          }
+        ]
+      },
+      "overlap": {
+        "dedupeVerdictCorpus": {
+          "corpusBytes": 2466,
+          "planningBytes": 4168,
+          "dedupedBytes": 909,
+          "droppedSections": 8,
+          "savedBytes": 1557
+        }
+      },
+      "contract": null,
+      "closing": {
+        "closingInstructionBytes": 310,
+        "lastUserBytes": 3586
+      },
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 24526,
+          "systemBytes": 11400,
+          "toolsBytes": 7961,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 2,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            4489,
+            316
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 25425,
+          "systemBytes": 11400,
+          "toolsBytes": 7961,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 4,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            4489,
+            252,
+            86,
+            816
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 26061,
+          "systemBytes": 11400,
+          "toolsBytes": 7961,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 6,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            4489,
+            252,
+            86,
+            779,
+            77,
+            537
+          ]
+        },
+        {
+          "index": 3,
+          "totalBytes": 29112,
+          "systemBytes": 11400,
+          "toolsBytes": 7961,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 6,
+          "firstUserBytes": 4489,
+          "perMessageBytes": [
+            4489,
+            252,
+            86,
+            779,
+            77,
+            3586
+          ]
+        }
+      ],
+      "harnessResult": {
+        "mode": "native_loop",
+        "stop_reason": "model-stopped",
+        "executed_request_count": 2,
+        "native_loop_verdict_produced": true,
+        "native_loop_verdict_status": "accepted",
+        "native_loop_verdict_transport": "non-streamed",
+        "native_loop_verdict_reason": null
+      },
+      "oneShotReviewCall": {
+        "openaiBodyBytes": 19501,
+        "anthropicBodyBytes": 12021,
+        "openaiSystemBytes": 9201,
+        "openaiUserCorpusBytes": 2522
+      },
+      "schema": {
+        "openaiVerdictSchemaBytes": 7442,
+        "runPinnedSchemaBytes": 8299
+      },
+      "artifactBytes": {
+        "tool-harness.json": 6554,
+        "ai-response.primary.json": 206,
+        "review-obligations-candidates.json": 215,
+        "tool-harness.md": 885
+      }
+    },
+    {
+      "scenario": "dependency-upgrade",
+      "apiFormat": "openai",
+      "fixture": {
+        "corpusBytes": 2410,
+        "corpusSections": [
+          "PR Metadata",
+          "PR Classification",
+          "Repository Map",
+          "Related Code Context",
+          "Linked Issue Context",
+          "CI Check Results",
+          "PR Files",
+          "Version Hints from Diff",
+          "PR Diff",
+          "Evidence Providers"
+        ],
+        "note": "invented fixture content; shapes follow production artifacts"
+      },
+      "systemPrompt": {
+        "assembledBytes": 13066,
+        "stages": [
+          {
+            "stage": "resolveSystemPrompt (bundled default)",
+            "bytes": 8724,
+            "delta": 8724
+          },
+          {
+            "stage": "applySystemPromptFragments",
+            "bytes": 13066,
+            "delta": 4342
+          },
+          {
+            "stage": "applySupersededDiscussionFragment",
+            "bytes": 13066,
+            "delta": 0
+          },
+          {
+            "stage": "applySpecialistLeadsFragment",
+            "bytes": 13066,
+            "delta": 0
+          },
+          {
+            "stage": "applyReviewTriageFragment (off)",
+            "bytes": 13066,
+            "delta": 0
+          }
+        ],
+        "toolUsePreambleBytes": 2130,
+        "nativeLoopSystemFallbackBytes": 1303
+      },
+      "tools": {
+        "advertisedCount": 10,
+        "payloadToolsBytes": 8214,
+        "perTool": {
+          "openai": [
+            {
+              "name": "read_skill",
+              "bytes": 415
+            },
+            {
+              "name": "gh_api",
+              "bytes": 965
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1131
+            },
+            {
+              "name": "read_file",
+              "bytes": 702
+            },
+            {
+              "name": "find_files",
+              "bytes": 1189
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1091
+            },
+            {
+              "name": "git_log",
+              "bytes": 480
+            },
+            {
+              "name": "git_blame",
+              "bytes": 596
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 585
+            },
+            {
+              "name": "git_grep",
+              "bytes": 1011
+            },
+            {
+              "name": "run_command",
+              "bytes": 453
+            }
+          ],
+          "anthropic": [
+            {
+              "name": "read_skill",
+              "bytes": 386
+            },
+            {
+              "name": "gh_api",
+              "bytes": 936
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1102
+            },
+            {
+              "name": "read_file",
+              "bytes": 673
+            },
+            {
+              "name": "find_files",
+              "bytes": 1160
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1062
+            },
+            {
+              "name": "git_log",
+              "bytes": 451
+            },
+            {
+              "name": "git_blame",
+              "bytes": 567
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 556
+            },
+            {
+              "name": "git_grep",
+              "bytes": 982
+            },
+            {
+              "name": "run_command",
+              "bytes": 424
+            }
+          ],
+          "webSearchOpenAi": 510
+        }
+      },
+      "planning": {
+        "budgetBytes": 50000,
+        "textBytes": 4329,
+        "truncated": false,
+        "sections": [
+          {
+            "title": "Planning Notes",
+            "bytes": 377
+          },
+          {
+            "title": "Claims to Falsify",
+            "bytes": 279
+          },
+          {
+            "title": "Required Review Evidence",
+            "bytes": 981
+          },
+          {
+            "title": "PR Metadata",
+            "bytes": 462
+          },
+          {
+            "title": "PR Classification",
+            "bytes": 380
+          },
+          {
+            "title": "Linked Issue Context",
+            "bytes": 273
+          },
+          {
+            "title": "Related Code Context",
+            "bytes": 238
+          },
+          {
+            "title": "Repository Map",
+            "bytes": 183
+          },
+          {
+            "title": "Equivalent Paths to Compare",
+            "bytes": 89
+          },
+          {
+            "title": "PR Files",
+            "bytes": 353
+          },
+          {
+            "title": "Version Hints from Diff",
+            "bytes": 71
+          },
+          {
+            "title": "Repository Standards and Conventions",
+            "bytes": 343
+          },
+          {
+            "title": "PR Diff",
+            "bytes": 288
+          }
+        ]
+      },
+      "overlap": {
+        "dedupeVerdictCorpus": {
+          "corpusBytes": 2410,
+          "planningBytes": 4329,
+          "dedupedBytes": 909,
+          "droppedSections": 8,
+          "savedBytes": 1501
+        }
+      },
+      "contract": null,
+      "closing": {
+        "closingInstructionBytes": 310,
+        "lastUserBytes": 3194
+      },
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 28814,
+          "systemBytes": 15196,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 3,
+          "firstUserBytes": 4650,
+          "perMessageBytes": [
+            15196,
+            4650,
+            347
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 29748,
+          "systemBytes": 15196,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 6,
+          "firstUserBytes": 4650,
+          "perMessageBytes": [
+            15196,
+            4650,
+            347,
+            109,
+            605,
+            63
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 30394,
+          "systemBytes": 15196,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 9,
+          "firstUserBytes": 4650,
+          "perMessageBytes": [
+            15196,
+            4650,
+            347,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63
+          ]
+        },
+        {
+          "index": 3,
+          "totalBytes": 25444,
+          "systemBytes": 15196,
+          "toolsBytes": null,
+          "toolCount": null,
+          "responseFormatBytes": null,
+          "messageCount": 10,
+          "firstUserBytes": 4650,
+          "perMessageBytes": [
+            15196,
+            4650,
+            347,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63,
+            3194
+          ]
+        }
+      ],
+      "harnessResult": {
+        "mode": "native_loop",
+        "stop_reason": "model-stopped",
+        "executed_request_count": 2,
+        "native_loop_verdict_produced": true,
+        "native_loop_verdict_status": "accepted",
+        "native_loop_verdict_transport": "non-streamed",
+        "native_loop_verdict_reason": null
+      },
+      "oneShotReviewCall": {
+        "openaiBodyBytes": 23327,
+        "anthropicBodyBytes": 15847,
+        "openaiSystemBytes": 13066,
+        "openaiUserCorpusBytes": 2466
+      },
+      "schema": {
+        "openaiVerdictSchemaBytes": 7442,
+        "runPinnedSchemaBytes": 8299
+      },
+      "artifactBytes": {
+        "tool-harness.json": 7157,
+        "ai-response.primary.json": 235,
+        "review-obligations-candidates.json": 548,
+        "tool-harness.md": 885
+      }
+    },
+    {
+      "scenario": "threads-ledger",
+      "apiFormat": "openai",
+      "fixture": {
+        "corpusBytes": 3198,
+        "corpusSections": [
+          "PR Metadata",
+          "PR Classification",
+          "Repository Map",
+          "Related Code Context",
+          "Linked Issue Context",
+          "Unresolved Review Threads",
+          "Resolved Prior Findings (Investigation Leads)",
+          "Outstanding Human Change Requests",
+          "CI Check Results",
+          "PR Files",
+          "Version Hints from Diff",
+          "PR Diff",
+          "Evidence Providers",
+          "Explicit Requirement Ledger"
+        ],
+        "note": "invented fixture content; shapes follow production artifacts"
+      },
+      "systemPrompt": {
+        "assembledBytes": 17757,
+        "stages": [
+          {
+            "stage": "resolveSystemPrompt (bundled default)",
+            "bytes": 8724,
+            "delta": 8724
+          },
+          {
+            "stage": "applySystemPromptFragments",
+            "bytes": 14676,
+            "delta": 5952
+          },
+          {
+            "stage": "applySupersededDiscussionFragment",
+            "bytes": 15090,
+            "delta": 414
+          },
+          {
+            "stage": "applySpecialistLeadsFragment",
+            "bytes": 15090,
+            "delta": 0
+          },
+          {
+            "stage": "applyRequirementTraceFragment (scoped)",
+            "bytes": 17757,
+            "delta": 2667
+          },
+          {
+            "stage": "applyReviewTriageFragment (off)",
+            "bytes": 17757,
+            "delta": 0
+          }
+        ],
+        "toolUsePreambleBytes": 2130,
+        "nativeLoopSystemFallbackBytes": 1303
+      },
+      "tools": {
+        "advertisedCount": 10,
+        "payloadToolsBytes": 8214,
+        "perTool": {
+          "openai": [
+            {
+              "name": "read_skill",
+              "bytes": 415
+            },
+            {
+              "name": "gh_api",
+              "bytes": 965
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1131
+            },
+            {
+              "name": "read_file",
+              "bytes": 702
+            },
+            {
+              "name": "find_files",
+              "bytes": 1189
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1091
+            },
+            {
+              "name": "git_log",
+              "bytes": 480
+            },
+            {
+              "name": "git_blame",
+              "bytes": 596
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 585
+            },
+            {
+              "name": "git_grep",
+              "bytes": 1011
+            },
+            {
+              "name": "run_command",
+              "bytes": 453
+            }
+          ],
+          "anthropic": [
+            {
+              "name": "read_skill",
+              "bytes": 386
+            },
+            {
+              "name": "gh_api",
+              "bytes": 936
+            },
+            {
+              "name": "repo_contents",
+              "bytes": 1102
+            },
+            {
+              "name": "read_file",
+              "bytes": 673
+            },
+            {
+              "name": "find_files",
+              "bytes": 1160
+            },
+            {
+              "name": "list_tree",
+              "bytes": 1062
+            },
+            {
+              "name": "git_log",
+              "bytes": 451
+            },
+            {
+              "name": "git_blame",
+              "bytes": 567
+            },
+            {
+              "name": "web_fetch",
+              "bytes": 556
+            },
+            {
+              "name": "git_grep",
+              "bytes": 982
+            },
+            {
+              "name": "run_command",
+              "bytes": 424
+            }
+          ],
+          "webSearchOpenAi": 510
+        }
+      },
+      "planning": {
+        "budgetBytes": 50000,
+        "textBytes": 4886,
+        "truncated": false,
+        "sections": [
+          {
+            "title": "Planning Notes",
+            "bytes": 486
+          },
+          {
+            "title": "Claims to Falsify",
+            "bytes": 279
+          },
+          {
+            "title": "Required Review Evidence",
+            "bytes": 771
+          },
+          {
+            "title": "PR Metadata",
+            "bytes": 482
+          },
+          {
+            "title": "PR Classification",
+            "bytes": 204
+          },
+          {
+            "title": "Linked Issue Context",
+            "bytes": 273
+          },
+          {
+            "title": "Unresolved Review Threads",
+            "bytes": 314
+          },
+          {
+            "title": "Resolved Prior Findings (Investigation Leads)",
+            "bytes": 144
+          },
+          {
+            "title": "Outstanding Human Change Requests",
+            "bytes": 126
+          },
+          {
+            "title": "Related Code Context",
+            "bytes": 238
+          },
+          {
+            "title": "Repository Map",
+            "bytes": 183
+          },
+          {
+            "title": "Equivalent Paths to Compare",
+            "bytes": 89
+          },
+          {
+            "title": "PR Files",
+            "bytes": 353
+          },
+          {
+            "title": "Version Hints from Diff",
+            "bytes": 52
+          },
+          {
+            "title": "Repository Standards and Conventions",
+            "bytes": 343
+          },
+          {
+            "title": "PR Diff",
+            "bytes": 534
+          }
+        ]
+      },
+      "overlap": {
+        "dedupeVerdictCorpus": {
+          "corpusBytes": 3198,
+          "planningBytes": 4886,
+          "dedupedBytes": 1379,
+          "droppedSections": 11,
+          "savedBytes": 1819
+        }
+      },
+      "contract": null,
+      "closing": {
+        "closingInstructionBytes": 310,
+        "lastUserBytes": 3454
+      },
+      "payloads": [
+        {
+          "index": 0,
+          "totalBytes": 34039,
+          "systemBytes": 19887,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 3,
+          "firstUserBytes": 5207,
+          "perMessageBytes": [
+            19887,
+            5207,
+            252
+          ]
+        },
+        {
+          "index": 1,
+          "totalBytes": 34973,
+          "systemBytes": 19887,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 6,
+          "firstUserBytes": 5207,
+          "perMessageBytes": [
+            19887,
+            5207,
+            252,
+            109,
+            605,
+            63
+          ]
+        },
+        {
+          "index": 2,
+          "totalBytes": 35619,
+          "systemBytes": 19887,
+          "toolsBytes": 8214,
+          "toolCount": 10,
+          "responseFormatBytes": null,
+          "messageCount": 9,
+          "firstUserBytes": 5207,
+          "perMessageBytes": [
+            19887,
+            5207,
+            252,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63
+          ]
+        },
+        {
+          "index": 3,
+          "totalBytes": 30937,
+          "systemBytes": 19887,
+          "toolsBytes": null,
+          "toolCount": null,
+          "responseFormatBytes": null,
+          "messageCount": 10,
+          "firstUserBytes": 5207,
+          "perMessageBytes": [
+            19887,
+            5207,
+            252,
+            109,
+            605,
+            63,
+            100,
+            328,
+            63,
+            3454
+          ]
+        }
+      ],
+      "harnessResult": {
+        "mode": "native_loop",
+        "stop_reason": "model-stopped",
+        "executed_request_count": 2,
+        "native_loop_verdict_produced": true,
+        "native_loop_verdict_status": "accepted",
+        "native_loop_verdict_transport": "non-streamed",
+        "native_loop_verdict_reason": null
+      },
+      "oneShotReviewCall": {
+        "openaiBodyBytes": 28884,
+        "anthropicBodyBytes": 21404,
+        "openaiSystemBytes": 17757,
+        "openaiUserCorpusBytes": 3254
+      },
+      "schema": {
+        "openaiVerdictSchemaBytes": 7442,
+        "runPinnedSchemaBytes": 8299
+      },
+      "artifactBytes": {
+        "tool-harness.json": 6680,
+        "ai-response.primary.json": 235,
+        "review-obligations-candidates.json": 222,
+        "tool-harness.md": 885
+      }
+    }
+  ]
+}

@@ -208,8 +208,20 @@ export const FINAL_DISPOSITION_REASONS = [
   "approval_withheld",
   /** The review stage ran but produced no usable verdict. */
   "no_verdict",
-  /** The review never produced a semantic assessment at all. */
+  /** Historical generic failure; not proof of an outage. */
   "review_failed",
+  /** Confirmed provider or transport failure. */
+  "provider_unavailable",
+  /** #1994: the review could not even acquire its source (the verified
+   * snapshot/authority was withheld — over-bound diff with no retrievable
+   * excerpt, disabled fork tool surface, missing identity or inventory). No
+   * model call was dispatched, so this is an ACQUISITION failure, never a
+   * provider outage; it must not attest `model_unavailable`. */
+  "source_unavailable",
+  /** #1994: request-size admission or the provider context window ended the
+   * run before a usable verdict (`context_limit_exceeded`). A capacity limit,
+   * not a provider outage; it must not attest `model_unavailable`. */
+  "context_limit",
   /** The verdict came from a degraded fallback with no evidence gathered. */
   "degraded_no_evidence",
   /** The run's serialized disposition artifact was present but unreadable
@@ -256,6 +268,42 @@ export interface FinalDisposition {
   readonly recommendation: string;
   /** The plain-language statement of the disposition (no emoji/bold). */
   readonly statement: string;
+  /** #1994: the bounded source-acquisition detail this disposition records
+   * when — and only when — `reason` is `source_unavailable`. Absent for every
+   * other reason. It projects the engine's in-memory refusal meta onto the
+   * persisted `final-disposition.json`, so the WHY of an acquisition refusal
+   * is durable and not only in the passive `review-authority.json` sidecar. */
+  readonly sourceRefusal?: FinalDispositionSourceRefusal;
+}
+
+/** #1994: the bounded, typed source-acquisition refusal detail. Mirrors the
+ * engine's in-memory `authorityRefusalMeta` so the terminal settlement passes
+ * it straight into the disposition. A closed code plus numeric limits only —
+ * never a raw upstream error string. Unknown totals stay absent, never an
+ * estimate. */
+export interface FinalDispositionSourceRefusal {
+  /** Which acquisition guard withheld the source. Closed vocabulary. */
+  readonly code: "source_unavailable" | "inventory_unavailable" | "authority_refused";
+  /** Bounded numeric limits describing what was and was not retrievable. */
+  readonly reason?: string;
+  readonly numbers: FinalDispositionSourceRefusalNumbers;
+}
+
+/** The bounded numeric limits one source refusal may carry. Every numeric
+ * field is a non-negative safe integer (or an explicit `null` / closed-token
+ * state for the two fields that permit it); `parseFinalDisposition` refuses
+ * anything outside these bounds, so the persisted projection stays bounded. */
+export interface FinalDispositionSourceRefusalNumbers {
+  readonly files_total?: number;
+  readonly manifest_rendered_lines?: number;
+  readonly manifest_omitted?: number;
+  readonly excerpts_retrieved?: number;
+  readonly excerpt_files_omitted?: number;
+  readonly diff_capture_bytes?: number | null;
+  readonly diff_reason?: "read_failed" | "too_large" | null;
+  readonly render_budget_bytes?: number;
+  readonly diff_limit_bytes?: number;
+  readonly diff_lower_bound_bytes?: number;
 }
 
 /**
@@ -271,6 +319,25 @@ export interface FinalDispositionInput {
    * could certify (a review ran; the model-unavailable notice never sets
    * it) — the "meaningful semantic review actually completed" floor. */
   reviewProduced: boolean;
+  /** #1994: WHY the review is unavailable, when it produced no assessment —
+   * the closed classification the final reason carries. Only `"availability"`
+   * (a real provider/transport outage) attests `model_unavailable`; the other
+   * causes are distinct and never do.
+   * `"source"` — authority withheld before any model call (acquisition).
+   * `"availability"` — the model lane itself was unreachable (provider outage).
+   * `"context_limit"` — request-size admission / context window ended the run.
+   * `"no_usable_verdict"` — the loop ran but produced no usable verdict
+   * (invalid reply, budget or deadline exhaustion).
+   * Absent keeps the historical mapping (`review_failed` when nothing was
+   * produced), so callers without the distinction are unchanged. */
+  unavailableCause?: "source" | "availability" | "context_limit" | "no_usable_verdict";
+  /** #1994: the bounded, typed source-acquisition detail the engine authors in
+   * memory (its `authorityRefusalMeta`) and passes DIRECTLY when
+   * `unavailableCause` is `"source"`. Carried onto the disposition only under
+   * reason `source_unavailable`, so the persisted `final-disposition.json` —
+   * not just the passive `review-authority.json` sidecar — records WHY the
+   * source was withheld. Ignored for every other cause. */
+  sourceRefusal?: FinalDispositionSourceRefusal;
   /** True when the run produced a parseable final verdict. */
   validVerdict: boolean;
   /** #1678 round 3: a corpus lane CLOSED on the closing-verdict
@@ -342,6 +409,18 @@ export function dispositionEvidence(
   subject: string,
 ): DispositionEvidence {
   return { code, ruledBy, materiality, subject: boundDispositionSubject(subject) };
+}
+
+function unavailableReasonForCause(
+  cause: FinalDispositionInput["unavailableCause"],
+): FinalDispositionReason {
+  switch (cause) {
+    case "source": return "source_unavailable";
+    case "context_limit": return "context_limit";
+    case "no_usable_verdict": return "no_verdict";
+    case "availability": return "provider_unavailable";
+    default: return "review_failed";
+  }
 }
 
 /**
@@ -456,7 +535,15 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
     reason = "material_unknown";
   } else if (!input.reviewProduced || !input.validVerdict) {
     kind = "unavailable";
-    reason = input.reviewProduced ? "no_verdict" : "review_failed";
+    // #1994 closed-code unavailable classification. The cause is read ONLY
+    // when the review produced no assessment; a review that ran but yielded no
+    // valid verdict is `no_verdict`. Only `"availability"` (a real provider
+    // outage) reaches `provider_unavailable`; acquisition,
+    // context-limit and no-usable-verdict causes carry distinct reasons.
+    // Absent cause keeps the historical map (`review_failed`).
+    reason = input.reviewProduced
+      ? "no_verdict"
+      : unavailableReasonForCause(input.unavailableCause);
   } else if (input.degraded) {
     kind = "unavailable";
     reason = "degraded_no_evidence";
@@ -544,6 +631,10 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
       : kind === "approve"
         ? APPROVE_WORDING
         : reason === "degraded_no_evidence" ? DEGRADED_NO_EVIDENCE_WORDING : NO_VERDICT_WORDING;
+  // #1994: the bounded source detail rides ONLY under `source_unavailable`,
+  // so the persisted disposition never carries acquisition detail for a cause
+  // that did not withhold the source.
+  const sourceRefusal = reason === "source_unavailable" ? input.sourceRefusal : undefined;
   return {
     kind,
     reason,
@@ -558,6 +649,7 @@ export function computeFinalDisposition(input: FinalDispositionInput): FinalDisp
     advisoryDiagnostics,
     recommendation: wording.recommendation,
     statement: wording.statement,
+    ...(sourceRefusal !== undefined ? { sourceRefusal } : {}),
   };
 }
 
@@ -611,6 +703,13 @@ export function parseFinalDisposition(value: unknown): FinalDisposition | null {
   const evidence = parseEvidenceList(record.materialUnknowns, "material");
   const advisory = parseEvidenceList(record.advisoryDiagnostics, "advisory");
   if (evidence === null || advisory === null) return null;
+  // #1994: the bounded source-refusal projection. Present-but-malformed is
+  // refused whole (fail closed); it is valid ONLY under `source_unavailable`,
+  // so acquisition detail can never ride another reason.
+  const sourceRefusalPresent = record.sourceRefusal !== undefined;
+  const sourceRefusal = parseSourceRefusal(record.sourceRefusal);
+  if (sourceRefusalPresent && sourceRefusal === null) return null;
+  if (sourceRefusal !== null && reason !== "source_unavailable") return null;
   // Coherence with the decision table's own outputs.
   if (kind === "request_changes" && (!record.blockerProven || evidence.length > 0)) return null;
   if (kind === "incomplete" && record.blockerProven) return null;
@@ -619,7 +718,7 @@ export function parseFinalDisposition(value: unknown): FinalDisposition | null {
   if (reason === "material_unknown" && (kind !== "incomplete" || evidence.length === 0)) return null;
   if (reason === "approval_withheld" && (kind !== "incomplete" || evidence.length > 0)) return null;
   if (reason === "disposition_unreadable" && kind !== "unavailable") return null;
-  if ((reason === "no_verdict" || reason === "review_failed" || reason === "degraded_no_evidence") && kind !== "unavailable") return null;
+  if ((reason === "no_verdict" || reason === "review_failed" || reason === "provider_unavailable" || reason === "source_unavailable" || reason === "context_limit" || reason === "degraded_no_evidence") && kind !== "unavailable") return null;
   if ((reason === "blocker_proven" || reason === "requirement_unmet") && kind !== "request_changes") return null;
   // The certification flag is strictly DERIVED: kind `approve` — and only
   // kind `approve` — is certified, and it always carries the APPROVE event.
@@ -643,6 +742,7 @@ export function parseFinalDisposition(value: unknown): FinalDisposition | null {
     advisoryDiagnostics: advisory,
     recommendation: record.recommendation,
     statement: record.statement,
+    ...(sourceRefusal !== null ? { sourceRefusal } : {}),
   };
 }
 
@@ -652,6 +752,56 @@ function isFinalDispositionKind(value: string): value is FinalDispositionKind {
 
 function isFinalDispositionReason(value: string): value is FinalDispositionReason {
   return (FINAL_DISPOSITION_REASONS as readonly string[]).includes(value);
+}
+
+/** #1994: closed acquisition-guard codes the typed source refusal may carry. */
+const SOURCE_REFUSAL_CODES: readonly string[] = ["source_unavailable", "inventory_unavailable", "authority_refused"];
+/** Numeric-limit fields, each a non-negative safe integer when present. */
+const SOURCE_REFUSAL_NUMBER_FIELDS: readonly string[] = [
+  "files_total", "manifest_rendered_lines", "manifest_omitted", "excerpts_retrieved",
+  "excerpt_files_omitted", "diff_capture_bytes", "render_budget_bytes", "diff_limit_bytes", "diff_lower_bound_bytes",
+];
+const SOURCE_REFUSAL_DIFF_REASONS: readonly string[] = ["read_failed", "too_large"];
+
+/** Fail-closed parse of the bounded source-refusal projection: a closed code,
+ * a `numbers` object whose present numeric fields are non-negative safe
+ * integers (or explicit `null` for the one nullable count), and a closed
+ * `diff_reason` token when present. Anything else is `null` — never a
+ * lenient partial. `undefined` (absent) is also `null`; the caller treats a
+ * present-but-`null` result as a refusal. */
+function parseSourceRefusal(value: unknown): FinalDispositionSourceRefusal | null {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.code !== "string" || !SOURCE_REFUSAL_CODES.includes(record.code)) return null;
+  const numbers = record.numbers;
+  if (numbers === null || typeof numbers !== "object" || Array.isArray(numbers)) return null;
+  const source = numbers as Record<string, unknown>;
+  const parsed: Record<string, number | null | string> = {};
+  for (const field of SOURCE_REFUSAL_NUMBER_FIELDS) {
+    if (!(field in source)) continue;
+    const v = source[field];
+    if (v === null) {
+      // Only the byte count permits an explicit null (unknown total).
+      if (field !== "diff_capture_bytes") return null;
+      parsed[field] = null;
+    } else if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER) {
+      parsed[field] = v;
+    } else {
+      return null;
+    }
+  }
+  if ("diff_reason" in source) {
+    const dr = source.diff_reason;
+    if (dr === null) parsed.diff_reason = null;
+    else if (typeof dr === "string" && SOURCE_REFUSAL_DIFF_REASONS.includes(dr)) parsed.diff_reason = dr;
+    else return null;
+  }
+  return {
+    code: record.code as FinalDispositionSourceRefusal["code"],
+    ...(typeof record.reason === "string" && record.reason.length <= 512 ? { reason: record.reason } : {}),
+    numbers: parsed as FinalDispositionSourceRefusalNumbers,
+  };
 }
 
 /** Parse one evidence list under a REQUIRED polarity: every entry must

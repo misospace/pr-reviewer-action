@@ -148,7 +148,7 @@ input that isn't marked) is a no-op with a visible warning, never a crash or
 a partial application of the rest of the file.
 
 Credentials, endpoints/models, network/host allowlists, and anything that
-gates tool/MCP/command/fork/approval authority (including `evidence-providers-file`, whose providers run commands) are never repo-configurable — those
+gates tool/MCP/command/fork/approval authority are never repo-configurable — those
 stay operator-only workflow inputs. `src/config/contract.ts` enforces this
 structurally: `validateContract` rejects a contract where a `required`
 input, or an input in `SECRET_INPUTS`, is marked `repo-configurable`.
@@ -163,41 +163,34 @@ still also set them as a workflow `with:` input:
 | `fail-on-request-changes` | boolean | operator-explicit wins |
 | `fail-on-degraded-review` | boolean | operator-explicit wins |
 | `verdict-policy` | enum | operator-explicit wins |
-| `non-blocking-finding-categories` | string (CSV) | operator-explicit wins |
 | `inline-findings` | boolean | operator-explicit wins |
 | `inline-findings-max` | integer | ceiling |
 | `validate-required-checks` | enum | operator-explicit wins |
 | `required-check-validation-mode` | enum | operator-explicit wins |
 | `related-code-context` | boolean | operator-explicit wins |
+| `related-code-max-bytes` | integer | ceiling |
 | `harness-obligations` | boolean | operator-explicit wins |
+| `equivalent-paths` | boolean | operator-explicit wins |
+| `equivalent-paths-max-bytes` | integer | ceiling |
+| `syntax-context` | boolean | operator-explicit wins |
+| `syntax-context-max-bytes` | integer | ceiling |
+| `syntax-context-provider` | string | operator-explicit wins |
 | `system-prompt-mode` | enum | operator-explicit wins |
 | `review-verbosity` | enum | operator-explicit wins |
 | `standards-file` | string (path) | operator-explicit wins |
 | `context-limit-mode` | enum | operator-explicit wins |
 | `repo-map-context` | boolean | operator-explicit wins |
-| `pr-thread-context` | boolean | operator-explicit wins |
-| `review-threads-context` | boolean | operator-explicit wins |
-| `deep-review` | enum | operator-explicit wins |
-| `deep-review-timeout-sec` | integer | ceiling |
-| `deep-review-max-tokens` | integer | ceiling |
-| `enrichment-budget-sec` | integer | ceiling |
-| `image-digest-budget-sec` | integer | ceiling |
-| `npm-package-budget-sec` | integer | ceiling |
-| `sarif-max-findings` | integer | ceiling |
-| `evidence-provider-timeout-sec` | integer | ceiling |
-| `evidence-provider-max-output-bytes` | integer | ceiling |
-| `evidence-provider-parallelism` | integer | ceiling |
-| `evidence-blocker-enforcement` | boolean | operator-explicit wins |
-| `related-code-max-bytes` | integer | ceiling |
 | `repo-map-max-bytes` | integer | ceiling |
+| `pr-thread-context` | boolean | operator-explicit wins |
 | `pr-thread-max-bytes` | integer | ceiling |
+| `review-threads-context` | boolean | operator-explicit wins |
 | `review-threads-max-bytes` | integer | ceiling |
-| `deep-review-corpus-max-bytes` | integer | ceiling |
+| `enrichment-budget-sec` | integer | ceiling |
 | `tool-max-response-bytes` | integer | ceiling |
 
-`primary-tool-max-requests` and `smart-tool-max-requests` are deliberately
-**not** repo-configurable: their contract default is an empty string on
-purpose (a tier-aware budget resolved at harness time, not a fixed number),
+`primary-tool-max-requests` is deliberately **not** repo-configurable: its
+contract default is an empty string on purpose (a tier-aware budget resolved
+at loop time, not a fixed number; the v4 cutover removed the `smart-*` siblings),
 so there is no config-time value to narrow against. Falling back to the
 type's hard 1..50 range as a synthetic ceiling would let a repository config
 file *raise* a budget the operator's workflow never set — the operator's
@@ -238,9 +231,8 @@ simply not marking that input `repo-configurable` in the first place.
 
 Inputs marked `repo-policy` in the contract change what blocks a merge or
 what the reviewer is told, not just how much work it does:
-`fail-on-request-changes`, `fail-on-degraded-review`, `verdict-policy`, `non-blocking-finding-categories`,
-`validate-required-checks`, `required-check-validation-mode`,
-`evidence-blocker-enforcement`, and `system-prompt-mode`. Under rule 2 a
+`fail-on-request-changes`, `fail-on-degraded-review`, `verdict-policy`, `validate-required-checks`,
+`required-check-validation-mode`, and `system-prompt-mode`. Under rule 2 a
 repository could loosen them whenever the workflow leaves them unset, which
 matters when one team owns the workflow and another owns the repository. So
 they are ignored (with a warning) unless the operator sets

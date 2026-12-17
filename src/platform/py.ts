@@ -169,3 +169,37 @@ export function pyCodepointSlice(text: string, limit: number): string {
   const points = Array.from(text);
   return points.length <= limit ? text : points.slice(0, limit).join("");
 }
+
+/** Python `str.splitlines()` replica: splits on \n, \r, \r\n, \v, \f,
+ * \x1c, \x1d, \x1e, \x85, U+2028, U+2029 and drops the terminators — so
+ * hostile input cannot smuggle lines past a plain `\n` split. */
+export function pySplitLines(text: string): string[] {
+  if (text === "") return [];
+  const lines: string[] = [];
+  let start = 0;
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const code = text.charCodeAt(i);
+    const isBreak =
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x0b ||
+      code === 0x0c ||
+      code === 0x1c ||
+      code === 0x1d ||
+      code === 0x1e ||
+      code === 0x85 ||
+      code === 0x2028 ||
+      code === 0x2029;
+    if (isBreak) {
+      lines.push(text.slice(start, i));
+      i = code === 0x0d && text.charCodeAt(i + 1) === 0x0a ? i + 2 : i + 1;
+      start = i;
+    } else {
+      i += 1;
+    }
+  }
+  if (start < n) lines.push(text.slice(start));
+  return lines;
+}

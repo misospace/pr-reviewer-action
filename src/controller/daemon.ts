@@ -189,10 +189,11 @@ export interface ControllerForgeCapability {
    * verdict-publication envelope (#1926) renders through the shared
    * publisher as a native review bound to `resultHeadSha`. `retry` marks
    * a pass after an earlier pending one, so an ambiguous landed write is
-   * probed before a second submission. `nativeUnbound` discloses that the
-   * verdict review landed through the body-only fallback (#1249) — no
-   * commit binding — so the durable record never claims a head-bound
-   * verdict it cannot prove. */
+   * probed before a second submission. `nativeUnbound` discloses an
+   * ADVISORY review that landed without a verified commit binding — an
+   * authoritative verdict never publishes unbound (it settles terminally
+   * with disclosure), so the durable record only carries this flag for a
+   * COMMENT event whose landing the seam cannot attest. */
   publish(input: {
     readonly job: ReviewJob;
     readonly resultPayload: string;

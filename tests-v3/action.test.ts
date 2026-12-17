@@ -30,8 +30,6 @@ test("action stage env: only endpoint + model given, everything else derived", (
     assert.equal(stage.GH_TOKEN, "tok");
     assert.equal(stage.FORGEJO_API_URL, "");
     // The agreed drop-in defaults reach the stages.
-    assert.equal(stage.TOOL_MODE, "native_loop");
-    assert.equal(stage.DEEP_REVIEW, "auto");
     assert.equal(stage.CI_STATUS_CHECK, "true");
     assert.equal(stage.PUBLISH_MODE, "review_comment");
     assert.equal(stage.ON_MODEL_FAILURE, "notice");

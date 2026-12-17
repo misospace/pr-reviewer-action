@@ -36,30 +36,12 @@ export {
   extractVersionHints,
   normalizeUrl,
   parseAllowedHosts,
+  parseAllowedRepos,
   selectTargetVersion,
   urlClassificationToArtifact,
   urlHost,
   type UrlClassification,
 } from "./enrichment.js";
-export {
-  DEFAULT_MAX_DEPTH,
-  DEFAULT_MAX_ENTRIES,
-  DEFAULT_MAX_FILES_PER_CATEGORY,
-  FENCE,
-  MAX_PATH_DISPLAY_CHARS,
-  TRUST_FRAMING_PREFIX,
-  RepoMapError,
-  buildRepoMap,
-  generateRepoMap,
-  listTrackedFiles,
-  languageOf,
-  reframeForCorpus,
-  renderRepoMapJson,
-  renderRepoMapMarkdown,
-  repoMapToArtifact,
-  trustFramingOverhead,
-  type RepoMap,
-} from "./repo-map.js";
 export {
   AUTHORITATIVE_CONTEXT_NOTE,
   DEFAULT_MANAGED_MARKER,
@@ -106,24 +88,6 @@ export {
   type OutstandingHumanReview,
 } from "./human-reviews.js";
 export {
-  DEFAULT_GIT_TIMEOUT_SEC,
-  MAX_JSON_BYTES,
-  MAX_MARKDOWN_BYTES,
-  MAX_SNIPPET_CHARS,
-  MAX_SYMBOLS,
-  MAX_TESTS_PER_FILE,
-  CLIP_MARKER,
-  buildRelatedContext,
-  clipMarkdown,
-  clipRelatedCodeMarkdown,
-  fenceSafeLength,
-  gitGrepReferences,
-  relatedContextToArtifact,
-  renderRelatedContextJson,
-  renderRelatedContextMarkdown,
-  type RelatedContext,
-} from "./related-context.js";
-export {
   MANIFEST_ACCEPT,
   buildImageProvenanceContext,
   fetchAllMetadata,
@@ -140,15 +104,6 @@ export {
   type HttpJson,
   type RegistryTokenCache,
 } from "./image-provenance.js";
-export {
-  CURL_MAX_TIME_SEC,
-  MAX_REDIRECTS,
-  buildImageProvenanceFromNetwork,
-  createImageHttpJson,
-  imageDigestDeadline,
-  imageTransportAllows,
-  type ImageTransportOptions,
-} from "./image-transport.js";
 export {
   MAX_NPM_COMPARISONS,
   MAX_NPM_DELTA_ROWS,
@@ -179,17 +134,6 @@ export {
   type PackageManifest,
 } from "./npm-package-provenance.js";
 export {
-  DEFAULT_NPM_PACKAGE_BUDGET_SEC,
-  MAX_NPM_JSON_BYTES,
-  NPM_FETCH_MAX_TIME_MS,
-  createNpmFetches,
-  npmPackageDeadline,
-  npmTransportAllowsTarball,
-  npmTransportAllowsVersionDoc,
-  type NpmFetches,
-  type NpmTransportOptions,
-} from "./npm-package-transport.js";
-export {
   MAX_DEPENDENCY_CHANGES,
   buildDependencyCoverageContext,
   dependencyCoverageKindEnabled,
@@ -198,23 +142,6 @@ export {
   type DependencyChange,
 } from "./dependency-coverage.js";
 export { redactText } from "./redact.js";
-export {
-  ARTIFACT_VERSION as CHANGE_ANCHORS_ARTIFACT_VERSION,
-  changeAnchorsCli,
-  detectLanguage as changeAnchorLanguage,
-  extractChangeAnchors,
-  loadFileList as loadChangeAnchorFileList,
-  readHeadLines as readChangeAnchorHeadLines,
-  renderChangeAnchorsJson,
-  type ChangeAnchor,
-  type ChangeAnchorCounterpart,
-  type ChangeAnchorFile,
-  type ChangeAnchorKey,
-  type ChangeAnchorsArtifact,
-  type ChangeAnchorsCliResult,
-  type ChangeAnchorSymbol,
-  type ExtractChangeAnchorsOptions,
-} from "./change-anchors.js";
 export { pyJsonDump, pyJsonDumpsLine } from "./py-json.js";
 export {
   MANIFEST_DISCOVERY_MAX_TOTAL_BYTES,
@@ -265,16 +192,3 @@ export { workspaceFsPath, workspacePathExists, workspaceRegularFile } from "./wo
 export { linearIssueToV2, renderLinearMarkdown } from "../precheck/linear.js";
 export { BudgetTracker, DeadlineBudget } from "./budget.js";
 export { looksLikeHtml, pyDecodeUtf8Ignore, pyHtmlUnescape, reduceSource, stripHtml, stripSourceToText } from "./strip-source-text.js";
-export {
-  SKIP_FETCH_HOSTS,
-  defaultLinkedSourcesDeps,
-  githubRepoKey,
-  parseAllowedRepos,
-  pyJsonDumpsIndent2,
-  renderLinkedSources,
-  repoAllowed,
-  type ForgejoEnrichApi,
-  type GitHubEnrichApi,
-  type LinkedSourcesDeps,
-  type LinkedSourcesInput,
-} from "./linked-sources.js";

@@ -4,6 +4,14 @@ Canonical contract for the deterministic `must_check` checklist and its
 structured dispositions. This is the contract #678 (conversation/verdict
 routing) consumes and #680 (enforcement migration) cuts over to.
 
+The v4 cutover moved mandatory-requirement settlement out of the review path: the
+deterministic review boundary (`src/disposition/review-boundary.ts`) and the
+review evidence feed (`src/disposition/review-evidence.ts`, fed by the
+trusted CI test-jobs configuration) now settle what must be settled at the
+exact reviewed head. See [docs/review-pipeline.md](review-pipeline.md). The `must_check`
+ledger, the verdict contract field, and the standalone-publish coverage
+evaluation remain; the review-obligation layer (#1381) was removed.
+
 ## What `must_check` is
 
 `must_check` items come from the deterministic classifier
@@ -116,13 +124,10 @@ The public `required-checks` output vocabulary is unchanged
   unresolved checks, each with its deterministic per-row rejection reason
   (and, for an uncovered dependency row, the per-cell
   `kind:slug` gap — #1822); the completeness pass itself never flips the
-  verdict
-  (but see #1381 below — the review-obligation gate does, and it is not
-  governed by this mode);
+  verdict;
 - `fail` — additionally forces `request_changes` through the completeness
   pass itself;
-- `metadata_only` — record only (again, the completeness pass; the #1381
-  obligation gate below is independent of this mode).
+- `metadata_only` — record only (the completeness pass).
 
 Structured dispositions, when present, are authoritative for this decision;
 no keyword mention can substitute for a missing or malformed disposition.
@@ -148,37 +153,26 @@ version-backed dependency settlement. Malformed raw-version arrays,
 unrecognized spellings, and cap overflow fail closed; no partial prefix is
 authoritative.
 
-## Review-owned obligations (#1381)
+## Review-owned obligations (#1381) — removed
 
-Once represented as review-obligation rows (`src/enforcement/review-obligations.ts`),
-deterministic `must_check` items share one approval semantics with extracted
-trusted-base approval prerequisites. Forcing is **status-based** (#1505):
-an **`unmet`** row — the check was performed and the requirement confirmed
-NOT satisfied — is a confirmed negative and is a real blocking result
-exactly like a blocker/major finding: it forces `request_changes` through
-the enforcement overlays, and a native APPROVE never certifies it. #1657
-(review) narrows this by row class: an `unmet` on a tagged review-prompt
-row records the semantic negative for accounting but does NOT force — only
-an explicitly-objective mandatory requirement (and untagged `legacy` rows)
-keeps the forcing semantics. An
-**`unresolved`** row — the evidence was never gathered — is an availability
-failure, never a defect: it marks the review partial/incomplete, withholds
-the trusted native APPROVE at the publish boundary (the native event
-becomes a `COMMENT`, never a blocking `REQUEST_CHANGES`), and does not
-manufacture a blocking request out of an incomplete review. Real blocking
-findings still force `request_changes` as before — only the unresolved
-coverage distinction changed. Disposition identity follows each source's contract: `must_check`
-rows fold ONLY on the exact check text (identity parity with #750's
-completeness fold, which recognizes only the deterministic check text — an
-`obligation-<n>` echo never discharges one), while `trusted_base_guidance`
-rows fold on the obligation id or the exact text.
-`required-check-validation-mode` keeps owning the completeness markdown and
-metadata; it no longer decides whether approval may publish. The single
-operator opt-out is `VALIDATE_REQUIRED_CHECKS=false` (the public
-`validate-required-checks` input): it removes `must_check` rows from the
-obligation contract at both layers, so the model is not shown — and the
-engine does not enforce — rows the operator disabled.
+The v4 cutover deleted the review-obligation layer
+(`src/enforcement/review-obligations.ts`): deterministic `must_check` items
+no longer become review-obligation rows, and no separate obligation gate
+forces or withholds approval. Mandatory-requirement settlement now happens
+in one place: the deterministic review boundary settles proven-unmet
+mandatory requirements as `request_changes`, and an unsettled applicable
+mandatory requirement settles the review `incomplete`. See
+[docs/review-pipeline.md](review-pipeline.md).
 
+The historical semantics (kept for readers of older run artifacts): an
+**`unmet`** row — the check was performed and the requirement confirmed NOT
+satisfied — forced `request_changes` like a real blocking finding, while an
+**`unresolved`** row — evidence never gathered — marked the review
+partial/incomplete and withheld the trusted native approve at the publish
+boundary (the native event became `COMMENT`, never a blocking
+`REQUEST_CHANGES`). Disposition identity folded `must_check` rows only on
+exact check text; `trusted_base_guidance` rows folded on obligation id or
+exact text.
 ## v2/v3 coexistence (until #680) — historical
 
 The v2 pipeline kept a shallow keyword matching fallback
@@ -191,16 +185,14 @@ table, `validate_review`, and the duplicated concept table) was deleted by
 #1252; see `docs/v3-migration.md`. The v3 evaluator treats a missing field
 conservatively (all checks unresolved).
 
-## Escalation authority (#721) is unchanged
+## Escalation authority (#721) — removed
 
-Required-check incompleteness — including `unresolved` dispositions,
-missing/malformed coverage, and every other completeness outcome — is
-**never** an escalation trigger. The only post-primary smart trigger remains
-the literal structured `smart_review_requested === true` from a successful
-primary review (`escalation.py::reviewer_requested_escalation`). The
-`should_escalate` heuristics they once fed were removed with the keyword
-table (#1252); telemetry, where it still exists, follows the same
-structured-first contract so a grounded N/A is not misreported.
+The v4 cutover removed smart escalation. There is no post-primary escalation
+trigger: the `smart_review_requested` verdict field is gone, and the
+escalation router (`src/routing/escalation.ts`) was deleted. Required-check
+completeness never triggered a second review either, and it still does not:
+a completeness outcome settles the review through the boundary and the
+disposition, never through a second model lane.
 
 ## What #678 consumes
 
@@ -233,8 +225,8 @@ trusted CI evidence instead of a model disposition. The CI gate
 (`src/gates/ci-wait.ts`) already reads the exact reviewed head's check list;
 on a finalized wait it records that list as a head-bound `ci_checks_evidence`
 gate-output artifact (never a published action output, never an extra forge
-call). `src/enforcement/required-check-ci.ts` reconciles it into both the
-#750 coverage rows and the #1381 obligation rows, keyed on identical row text:
+call). `src/enforcement/required-check-ci.ts` reconciles it into the
+#750 coverage rows, keyed on identical row text:
 
 - **discharge**: a check whose name is a delimited `test`/`tests` word —
   and no disqualifier token (coverage/report/upload/publish/deploy/image/
@@ -264,12 +256,11 @@ call). `src/enforcement/required-check-ci.ts` reconciles it into both the
   leg collapsed to state `success`, keeps it unresolved beside a green
   sibling (the explicit conclusion is required, and one leg that did not run
   means the suite did not run). The row records the CI provenance
-  (`reason: ci-evidence` / obligation `resolvedBy`), deterministically — no
+  (`reason: ci-evidence`), deterministically — no
   model re-invocation.
 - **contradiction**: the reviewer narrative completed the row (`satisfied`,
-  or a grounded `not_applicable` — the obligation fold #1381 folds both into
-  a satisfied row, so the coverage fold downgrades both together to keep the
-  two artifacts in agreement) but a matching head-bound test-execution check
+  or a grounded `not_applicable` — the coverage fold downgrades both
+  together) but a matching head-bound test-execution check
   concluded negative — the row becomes `unresolved` with reason
   `ci-evidence-contradiction` and the published review carries the mismatch
   explicitly, never both claims. A row the model never dispositioned keeps
@@ -284,9 +275,10 @@ call). `src/enforcement/required-check-ci.ts` reconciles it into both the
   `-test-check-not-success`):
   capability, missing-source, transport, budget and timeout shaped failures
   are coverage, never satisfaction.
-- **derived rows and `unmet` (forcing) rows are never reconciled** by CI
-  evidence (#1449/#1505/#1381 semantics unchanged — discharge only from
-  validated evidence, contradiction only strengthens the approval fence).
+- **derived rows are gone**: the v4 cutover deleted the derived-obligation layer
+  (#1449), so no derived row reaches this fold. The #1505 `unmet` forcing
+  semantics belonged to the removed review-obligation layer (#1381);
+  mandatory-requirement settlement now happens at the review boundary.
 - **no evidence, no change**: with no evidence artifact (or an unusable one,
   refused by the strict parser) every output is byte-identical to pre-#1594.
 - **producer obeys the consumer without losing decision evidence**: the gate
@@ -334,12 +326,10 @@ call). `src/enforcement/required-check-ci.ts` reconciles it into both the
   so same-app same-name rows are indistinguishable from retries. A final
   strict-parser round-trip means an oversized or malformed artifact is never
   emitted.
-- **publish re-folds agree with the review**: the engine persists its
-  RECONCILED fold to the run dir (`required-check-coverage.json`,
-  version-tagged, rows carrying the canonical nested `evidence` projection —
-  #1822 round 2); the standalone `publish` CLI reads it back (strictly,
-  through the same shared `rowEvidenceStateFromArtifact` validator the
-  obligations artifact uses, and only when its status matches the recorded
+- **publish re-folds agree with the review**: the standalone `publish` CLI
+  reads a run dir's `required-check-coverage.json` back (strictly,
+  through the same shared `rowEvidenceStateFromArtifact` validator, and
+  only when its status matches the recorded
   `required_check_fold_status`) instead of recomputing the raw #750
   coverage — which would re-list a CI-discharged row as unresolved and omit
   a contradicted one. A run dir without the artifact keeps the pre-#1594
@@ -552,6 +542,16 @@ reconciliation above is unchanged for every repository that does not opt in.
   a matching configured identity.
 
 ## Evidence classes and objective provenance (#1657)
+
+> **v4 status.** The v4 cutover removed the evidence-receipts ledger from the
+> engine review path: the engine no longer builds or persists
+> `evidence-receipts.json`, and the receipts gate no longer certifies rows
+> in the main review path. The receipts vocabulary survives in the
+> dependency-scope types (`src/enforcement/evidence-receipts.ts`) and in
+> the loop's evidence-settlement records, which the review evidence feed
+> consumes as objective provenance. The standalone `publish` CLI still reads
+> receipt-validated coverage from older run directories. The mechanics
+> below describe that surviving vocabulary.
 
 #1657 replaces the #1627/#1634 call-ID citation gate (a cited `call-<n>` plus
 argument-token overlap was treated as consumable proof, one executed call

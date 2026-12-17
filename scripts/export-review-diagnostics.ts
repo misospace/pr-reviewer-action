@@ -20,19 +20,6 @@ import {
   FINAL_DISPOSITION_REASONS,
   MATERIAL_DISPOSITION_CODES,
 } from "../src/disposition/final.js";
-import { STOP_HARNESS_UNREADABLE } from "../src/tools/coverage.js";
-import {
-  STOP_BUDGET,
-  STOP_INVESTIGATION_COMPLETE,
-  STOP_MAX_ROUNDS,
-  STOP_MODEL_DONE,
-  STOP_NO_TOOL_CALLS,
-  STOP_OBLIGATIONS_SETTLED,
-  STOP_REQUEST_ERROR,
-  STOP_WALL_CLOCK,
-  STOP_WALL_CLOCK_RESERVE,
-} from "../src/tools/loop.js";
-import { STREAMED_ATTEMPT_FAILURE_REASONS } from "../src/tools/stream-attempt.js";
 import { ACTION_VERSION } from "../src/version.js";
 
 export const DIAGNOSTICS_SCHEMA = "review-diagnostics/v2";
@@ -62,10 +49,19 @@ function vocabulary(...values: Array<string | Iterable<string>>): ReadonlySet<st
   return out;
 }
 
+/** Wire vocabulary of the retired native tool loop's stop reasons (#810) and
+ * streamed-attempt classifier (#1628). No live loop emits them; persisted
+ * diagnostics artifacts from older runs still carry them, so the exporter
+ * keeps classifying them instead of importing retired modules. */
 const STOP_REASONS = vocabulary(
-  STOP_MODEL_DONE, STOP_NO_TOOL_CALLS, STOP_MAX_ROUNDS, STOP_BUDGET, STOP_WALL_CLOCK, STOP_WALL_CLOCK_RESERVE,
-  STOP_REQUEST_ERROR, STOP_INVESTIGATION_COMPLETE, STOP_OBLIGATIONS_SETTLED, STOP_HARNESS_UNREADABLE,
+  "model-stopped", "no-tool-calls", "max-rounds", "tool-call-budget-exhausted",
+  "wall-clock-exceeded", "wall-clock-verdict-reserve", "request-error",
+  "investigation-complete", "obligations-settled", "harness-unreadable",
 );
+const STREAMED_ATTEMPT_FAILURE_REASONS = new Set<string>([
+  "http_status", "transport_timeout", "connection_closed", "cancelled",
+  "sse_malformed", "provider_error_object", "empty_completion", "unknown",
+]);
 const CALL_STATUSES = vocabulary("ok", "error");
 const MODES = vocabulary("native_loop", "off");
 const TIERS = vocabulary("primary", "smart", "fallback");
@@ -102,8 +98,10 @@ const API_FORMATS = vocabulary("openai", "anthropic");
 const COMMANDS = vocabulary("git_status_short", "git_diff_stat", "git_diff_name_only");
 
 const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
-  verdict: vocabulary("approve", "request_changes"),
-  verdict_source: vocabulary("model", "policy", "carried", "notice"),
+  // #1994: the verdict set is the three semantic verdicts plus the canonical
+  // machine `unavailable` outcome; verdict_source names `none` for it.
+  verdict: vocabulary("approve", "request_changes", "incomplete", "unavailable"),
+  verdict_source: vocabulary("model", "policy", "carried", "notice", "none"),
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),

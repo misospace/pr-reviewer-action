@@ -586,6 +586,10 @@ should keep two coupled settings in mind:
 - a durable claim left behind is released, not sticky: a failed enqueue
   re-mints on the next delivery.
 
+Run one controller daemon per runs root. Nothing in the code enforces the
+single-controller assumption, and two daemons sharing one runs root on the
+local executor could in theory dispatch the same attempt into one directory.
+
 ### Checkpoint recovery (#1855)
 
 `PR_REVIEWER_CHECKPOINTS=1` (chart `controller.checkpoints: true`) enables

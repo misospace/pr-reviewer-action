@@ -16,14 +16,14 @@
 
 ---
 
-The action reviews each pull request with the model you point it at. It collects the diff, linked issues, CI results, repository standards and evidence; lets the model read the checkout through a bounded, read-only tool loop; and publishes structured findings with a verdict derived from them, as a native review or a sticky comment.
+The action reviews each pull request at one verified head. One model reviewer examines the change through a bounded, read-only tool loop. Deterministic checks ground material findings, apply trusted requirements, and record one final disposition for publication as a native review or sticky comment.
 
 ## ✨ Highlights
 
 - 🏠 **Local-model-first**: ollama, llama.cpp, vLLM, LiteLLM, or any OpenAI/Anthropic-compatible endpoint, with an optional fallback model.
-- 🔎 **Gathers its own evidence**: a native tool loop reads files, greps, follows git history and calls GitHub APIs or MCP servers before the verdict, with a budget that scales with the PR.
-- 🧭 **Deterministic classification**: rule-based risk flags and required checks keep smaller models focused; specialist passes run only when the change warrants them.
-- ⚖️ **Verdicts you can audit**: request changes only for open blocker/major findings, and a review that couldn't read everything says so and never approves.
+- 🔎 **Gathers its own evidence**: a native tool loop reads files, greps, follows git history and calls GitHub APIs and allowlisted web pages before the verdict.
+- 🧭 **One reviewer, clear authority**: the reviewer judges defects and material uncertainty; deterministic checks ground citations, apply trusted requirements, and enforce objective policy.
+- ⚖️ **One recorded result**: every publication surface uses the same exact-head disposition. A materially relevant unknown stays incomplete; optional missing evidence does not by itself veto a completed review.
 - 💸 **Token-saving**: an unchanged diff skips the model entirely and carries the prior verdict forward.
 - 🛡️ **Safe by default**: standards and prompts read from the base branch, read-only tools, secret redaction, approvals off unless you select `publish-mode: review_verdict`, cross-repository approvals off unless `approve-forks: true`, fork PRs isolated.
 
@@ -58,70 +58,20 @@ jobs:
           ai-model: ${{ vars.AI_MODEL }}
 ```
 
-That is the whole setup: an OpenAI-compatible endpoint (set `ai-api-format: anthropic` for an Anthropic-compatible one), its key, and a model. The defaults are the recommended configuration: the native tool loop gathers evidence from the checkout, specialist leads run when the change warrants them, CI results are folded in as evidence, and findings post as a non-blocking review anchored to the diff. `github-token` defaults to the job token. The `if:` guard on the job is a cheap early exit, not the authority — the action's precheck skips draft PRs deterministically, so a workflow that forgot it still never reviews a draft.
-
-### Specialist model overrides
-
-Deep-review specialists inherit the primary model by default. These workflow inputs opt into a shared specialist profile and optional model-only role overrides; the profile's endpoint and credentials are shared by all three roles.
-
-| Input | Purpose |
-|---|---|
-| `ai-specialist-model` | Enable a specialist model profile; blank keeps the current primary-profile behavior. |
-| `ai-specialist-base-url` | Optional profile endpoint; blank inherits the primary endpoint. Requires `ai-specialist-model`. |
-| `ai-specialist-api-format` | Optional profile format (`openai` or `anthropic`); blank inherits the primary format. Requires `ai-specialist-model`. |
-| `ai-specialist-api-key` | Optional profile key; blank inherits the primary key. Requires `ai-specialist-model`. |
-| `ai-specialist-correctness-model` | Model-only override for the correctness role. |
-| `ai-specialist-security-model` | Model-only override for the security role. |
-| `ai-specialist-tests-model` | Model-only override for the tests role. |
-
-Role overrides share the profile transport and are ignored with a warning for `DEEP_REVIEW_EXECUTION=combined_scout`, which makes a single shared model call. See [Models and routing](docs/models-and-routing.md#specialist-profile-overrides) for precedence and examples.
+That is the whole setup: an OpenAI-compatible endpoint (set `ai-api-format: anthropic` for an Anthropic-compatible one), its key, and a model. The defaults are the recommended configuration: the native tool loop gathers evidence from the checkout, CI results are folded in as evidence, and findings post as a non-blocking review anchored to the diff. `github-token` defaults to the job token. The `if:` guard on the job is a cheap early exit, not the authority — the action's precheck skips draft PRs deterministically, so a workflow that forgot it still never reviews a draft.
 
 **Requirements:** it is a JavaScript action (`runs.using: node24`), so GitHub-hosted runners need nothing installed; the runner provides Node. The repository under review must be checked out (`fetch-depth: 0` gives the history context). `checks: read` lets the review wait for CI; without it the CI evidence is skipped. On Forgejo, use runner 9 or newer with a job image that has Node 22+ and `git`.
-
-### Independent confidence scorer (opt-in)
-
-Set `ai-confidence-model` and the review runs one extra, bounded model call. It independently verifies whether the change is safe to merge, and reports a merge-readiness score from 0 to 5 with a risk band. Default off: without the model the scorer costs nothing and nothing confidence-related appears anywhere.
-
-| Input | Purpose |
-|---|---|
-| `ai-confidence-model` | Enable the scorer; blank (default) keeps every confidence surface off. |
-| `ai-confidence-base-url` | Optional scorer endpoint; blank inherits the primary endpoint. |
-| `ai-confidence-api-format` | `openai` or `anthropic`; blank (default) inherits the primary format — except under `require-dedicated`, where the family is dedicated configuration and a blank is refused (`unscored`, cause `dedicated_format_missing`, #1481). |
-| `ai-confidence-api-key` | Scorer endpoint key. A distinct endpoint never inherits the primary key. |
-| `ai-confidence-isolation` | `inherit-primary` (default) or `require-dedicated`. `require-dedicated` refuses the same-endpoint inheritance: a scorer model without its own `ai-confidence-base-url` publishes `confidence-status: unscored` (cause `dedicated_config_missing`) instead of silently dialing the primary endpoint under the primary credential. The mode likewise refuses a missing dedicated model (`dedicated_model_missing`) and a missing dedicated wire family (`dedicated_format_missing`, #1481). The review itself is unaffected. |
-| `ai-confidence-tokens-param` | OpenAI token-limit field for the verifier's requests: `max_tokens` or `max_completion_tokens` (ignored on the anthropic wire). Explicit always wins; blank under `inherit-primary` keeps the run's `ai-tokens-param` convention, and blank under `require-dedicated` resolves the verifier-owned `max_tokens` — the dedicated verifier never inherits the review lane's field (#1481). |
-| `ai-confidence-timeout-sec` | Wall-clock budget for the scorer call, default 120. |
-| `ai-confidence-reasoning-effort` | Optional effort token; blank omits the field entirely. |
-| `ai-confidence-max-tokens` | Completion budget for the scorer's answer, default 4096. Reasoning models spend part of it thinking, so it must leave room for the hidden reasoning *and* the final JSON answer. |
-| `ai-confidence-prompt-tokens` | Prompt budget for the scorer's one call, default 98304 (~96k). The estimate is bytes/4; the diff is truncated in-band when the prompt exceeds it, and the call is refused (`unscored`) rather than sent over the budget. |
-| `ai-confidence-model-context-tokens` | Optional declared context window of the scorer model. When set, both budgets are clamped so prompt + completion fit the window; a window too small for even the smallest real request disables the scorer with a warning. |
-| `ai-confidence-anthropic-effort-support` | Operator-only assertion that an Anthropic-format scorer endpoint accepts `output_config.effort`. Never inferred from the model name and never inherited from another lane; unasserted, the effort bytes are simply absent and the run says so. |
-| `ai-confidence-structured-output-support` | Operator-only assertion that the scorer endpoint accepts structured output with the scorer's own JSON schema, on either wire format. Unasserted (default), the request bytes are unchanged. |
-| `ai-confidence-enable-for-forks` | Operator-only; default `false` keeps the scorer off cross-repository (fork) PRs, because the prompt carries the review's own privileged output to a separate endpoint under a privileged credential. |
-
-**Local models:** point `ai-confidence-base-url` at your server's OpenAI-compatible URL (e.g. `http://localhost:11434/v1` for ollama) with `ai-confidence-api-format: openai`; Anthropic-compatible local proxies take `ai-confidence-api-format: anthropic`. A keyless scorer endpoint may only be loopback (`localhost`, `127.0.0.1`, `::1`) — any other distinct endpoint must set `ai-confidence-api-key`, because the primary lane's key never rides a different URL.
-
-**Cost ceilings:** exactly one extra model call per published review — bounded (`ai-confidence-max-tokens` completion, default 4096; `ai-confidence-prompt-tokens` prompt, default ~96k; no tools, no corpus), one wire attempt, no retries. The call is capped by `ai-confidence-timeout-sec` (default 120s). Any failure — timeout, HTTP 429/5xx, malformed answer, or a prompt that does not fit the declared budgets — degrades to `confidence-status: unscored`. The review itself is unchanged — same verdict, findings, required checks, and approval — but the published body gains the additive advisory `Independent confidence` section and the review marker gains the confidence keys.
-
-**What a score means:** an independent merge-safety verification of *the change*, not a self-assessment of how well the review covered its own conclusions. The verifier reads the PR description and the diff itself. It asks whether the change is safe to merge, from the evidence the review carries. The score answers that question, and it is not a probability that the code is correct. `cannot_verify` fails closed to `unscored`: when the supplied evidence is too incomplete to verify, the verifier declines instead of guessing a score. The score never changes the verdict, the findings, the required checks, or publication. Deterministic caps outrank the model. A blocker finding caps the score at 2. A major finding or incomplete review coverage caps it at 3. A concern the verifier itself raises caps it at 4.
-
-**Independence:** the scorer resolving to the same endpoint and model that wrote the review is correlated self-grading, not independent evidence — the action warns about it. Point `ai-confidence-base-url` at a different backend for a genuine second opinion. Workflows that REQUIRE that independence set `ai-confidence-isolation: require-dedicated` (#1478): the verifier's endpoint, credential, model, wire family, and OpenAI token-limit field then resolve only from the workflow's own dedicated configuration (#1481) — a missing dedicated endpoint (`dedicated_config_missing`), model (`dedicated_model_missing`), or wire family (`dedicated_format_missing`) fails visibly as `unscored` instead of silently inheriting the primary transport, and the dedicated verifier's token field defaults to the verifier-owned `max_tokens` rather than the review lane's `ai-tokens-param`.
-
-**Where results appear:** the five `confidence-*` step outputs, an `Independent confidence` row in the step summary, an advisory section in the published review, the additive confidence keys in the review marker, and the `confidence-score.json` / `confidence-request.json` / `confidence-response.json` run artifacts. Disabled runs keep all of it absent.
-
-The review marker also carries the verifier's own evidence. `confidence_cause` says why the verifier did not score, for example a timeout or a rate limit. `confidence_latency_ms` says how long the provider took to answer the verifier's call. `confidence_prompt_tokens`, `confidence_completion_tokens`, and `confidence_total_tokens` say how many tokens the call used. A key is absent when the run has no value for it.
 
 ## ⚙️ How it works
 
 ```mermaid
 flowchart LR
     A[Precheck<br/>diff fingerprint] -->|unchanged| Z[Skip review 💤]
-    A -->|changed| B[CI wait + specialist passes<br/><i>in parallel</i>]
-    B --> C[Collect context<br/>diff · issues · standards · evidence]
-    C --> D[Tool loop<br/>read-only evidence gathering]
-    D --> E[Review<br/>primary / smart / fallback model]
-    E --> F[Enforce<br/>strict verdict · coverage]
-    F --> G[Publish<br/>native review / comment]
+    A -->|changed| B[Collect context<br/>diff · issues · standards · evidence]
+    B --> C[Review loop<br/>read-only evidence gathering<br/><i>CI observation in parallel</i>]
+    C --> D[Boundary<br/>grounded findings · requirement evidence]
+    D --> E[Disposition recorded<br/>bound to reviewed head]
+    E --> F[Publish<br/>native review / comment]
 ```
 
 ## 🖥️ Platform support
@@ -139,8 +89,7 @@ The action works on **GitHub** and **Forgejo** (1.4.x). **Tangled** support is e
 | Cleanup: minimizeComment (hide outdated) | ✅ Full | ⚠️ Incomplete-replacement path: author-side deletion of superseded non-verdict (COMMENTED/DISMISSED) non-official reviews that carry no inline findings (REST); verdict reviews degrade to dismissal and are never deleted (verdict deletion could reactivate a stale verdict upstream); findings-bearing reviews stay visible (no GraphQL) | ❌ Unsupported — Tangled has no review cleanup surface |
 | CI status check polling | ✅ Full | ✅ Commit-status polling (Forgejo REST; own single-job status auto-discovered by run-jobs API) | ❌ Unsupported — the runner turns the CI gate off |
 | Evidence providers | ✅ Full | ✅ Full | ⚠️ Degraded — the provider commands read the checkout. A provider that calls the GitHub API does not work |
-| Tool harness | ✅ Full | ✅ Full | ⚠️ Degraded — the `gh_api` and `repo_contents` tools fail |
-| Reviewer-requested smart escalation | ✅ Full | ✅ Full | ✅ Full — the engine path is shared, and a Tangled run reaches a verdict |
+| Tool loop | ✅ Full | ✅ Full | ⚠️ Degraded — the `gh_api` and `repo_contents` tools fail |
 
 Forgejo Authorized Integrations can reuse managed sticky comments with repository and issue permissions; `read:user` is not required. The action matches the integration owner's ID from its Forgejo-generated audience against comment author IDs. If a prior managed comment has no usable author ID and ownership cannot be established, publication fails closed.
 
@@ -184,18 +133,18 @@ Primary: transport failures exhausted (HTTP 429: …) [terminal quota_exhausted 
 Primary: terminal=quota_exhausted; bypassing retries; trying fallback: <model> @ <base-url> (openai)
 ```
 
-No Action input controls this: the signatures are a fixed allowlist. Every failure the classifier leaves alone (an unrecognized 429, a 5xx, a network/timeout failure) is **ambiguous**, and ambiguous primary failures are hard-bounded (#1305): at most **one short retry** (tier sleeps capped at 5 s), then the run hands off promptly to the configured fallback (`ai-fallback-model`). `ai-primary-retries` remains a total-attempt cap but can no longer buy more than that allowance, and `ai-primary-retry-delay-sec` is honoured only when smaller than the 5 s cap — primary-to-fallback latency never depends on classifying provider prose correctly. Residual per-attempt latency is the transport's own same-request retry tree (3 attempts, 1 s/2 s, a provider `Retry-After` honoured up to 30 s) and each attempt's configured `ai-request-timeout-sec`. Specialist lanes latch too — once an endpoint/model/format/credential lane answers terminally, later calls on that same lane short-circuit without a wire request (`lane terminally unavailable (<reason>)`). The credential is part of the lane key (as a truncated digest, never the key), because quota exhaustion is an account condition: a differently keyed lane against the same endpoint has its own budget and is not latched.
+No Action input controls this: the signatures are a fixed allowlist. Every failure the classifier leaves alone (an unrecognized 429, a 5xx, a network/timeout failure) is **ambiguous**, and ambiguous primary failures are hard-bounded (#1305): at most **one short retry** (tier sleeps capped at 5 s), then the run hands off promptly to the configured fallback (`ai-fallback-model`). `ai-primary-retries` remains a total-attempt cap but can no longer buy more than that allowance, and `ai-primary-retry-delay-sec` is honoured only when smaller than the 5 s cap — primary-to-fallback latency never depends on classifying provider prose correctly. Residual per-attempt latency is the transport's own same-request retry tree (3 attempts, 1 s/2 s, a provider `Retry-After` honoured up to 30 s) and each attempt's configured `ai-request-timeout-sec`.
 
 ## 📚 Documentation
 
 | Topic | Page |
 |---|---|
 | Every input and output, with defaults | [Inputs and outputs](docs/inputs.md) |
+| What the v4 cutover changed and how to migrate | [Review pipeline](docs/review-pipeline.md) |
 | What the reviewer sees and how to steer it (standards, prompts, evidence, CI) | [Context and evidence](docs/context-and-evidence.md) |
-| The native tool loop, budgets and partial coverage | [Tool loop](docs/tool-loop.md) |
-| Specialist passes and `deep-review: auto` | [Deep review](docs/deep-review.md) |
+| The terminal review loop, its tools and budgets | [Tool loop](docs/tool-loop.md) |
 | Verdict policies, publish modes, re-reviews | [Verdicts and publishing](docs/verdicts-and-publishing.md) |
-| Endpoints, fallback and fast/smart routing | [Models and routing](docs/models-and-routing.md) |
+| Endpoints and fallback routing | [Models and routing](docs/models-and-routing.md) |
 | Review marker fields and the step summary | [Telemetry](docs/telemetry.md) |
 | Default-off experimental features | [Opt-in features](docs/opt-in-features.md) |
 | Local model issues and common misconfigurations | [Troubleshooting](docs/troubleshooting.md) |
@@ -204,6 +153,7 @@ No Action input controls this: the signatures are a fixed allowlist. Every failu
 | Reviewing on GitLab (the controller daemon serves it) | [GitLab](docs/gitlab.md) |
 | Reviewing pull requests from forks | [Fork reviews](docs/fork-review.md) |
 | Upgrading from v2 | [v2 → v3 migration](docs/v3-migration.md) |
+| Upgrading from v3 | [v3 → v4 migration](docs/v4-migration.md) |
 
 Copyable workflows: [`examples/workflow-self-hosted.yml`](examples/workflow-self-hosted.yml) and [`examples/workflow-cloud.yml`](examples/workflow-cloud.yml).
 
@@ -232,11 +182,9 @@ Published release notes get rewritten from the raw changelog — see [`docs/rele
 
 Subscribe to [GitHub Releases](https://github.com/misospace/pr-reviewer-action/releases) to follow changes.
 
-### 🚚 v3 breaking changes
+### 🚚 v2 to v3 migration history
 
-If you used `review_scope: auto|incremental|full` in v2, remove the input in v3. There is no replacement: every changed review uses the full current PR. Keep `skip-if-diff-unchanged` for the zero-token unchanged-review skip; it retains the prior overall verdict. The `ai-review` label, a `/ai-review` PR comment, or `force-review: "true"` still forces a fresh full review. Comment re-review is for triage-or-higher commenters only (fork PRs get a reply pointing at the fork review workflow) and an empty `rereview-command` disables it — see [Verdicts and publishing](docs/verdicts-and-publishing.md#comment-command).
-
-Stop reading the removed incremental outputs (`effective_review_scope`, `previous_head_sha`, `previous_base_sha`, `baseline_clean`) and remove `escalate_on_dirty_baseline` if configured. Previous findings and evidence are not carried into a new review. No replacement scope or dirty-baseline setting is needed.
+The earlier v2-to-v3 migration changed review scope and removed legacy outputs. Those notes describe that migration, not the current review contract. See [v2 to v3 migration](docs/v3-migration.md) for the historical mapping and [the review pipeline](docs/review-pipeline.md) for current behavior.
 
 ## 🧪 Development
 
@@ -252,18 +200,14 @@ The Node version pin lives in [`.mise/config.toml`](.mise/config.toml), where it
 
 ```bash
 mise run check   # fast static validation (typecheck)
-mise run test    # the shipped v3 runtime, end-to-end against mock platform and model servers
+mise run test    # the action runtime, end-to-end against mock platform and model servers
 ```
 
 `npm ci && npm run typecheck && npm test` stays authoritative for CI and for anyone without mise (as does `npm run build` for the release bundle — `dist/` is not committed).
 
-The Python suites are auxiliary tooling, not the shipped action, and their interpreter is not part of the bootstrap contract. Run them on the same 3.14 interpreter CI pins — `setup-python` installs `requirements.txt` into the user-scoped mise directory on demand, and `test-python` runs the suites:
+The project uses TypeScript and `node --test`. `npm test` covers the action runtime, repository structural gates, and the deterministic offline semantic corpus.
 
-```bash
-mise run setup-python && mise run test-python
-```
-
-Contributor and agent docs (code map, architecture, eval runbooks) start at [`AGENTS.md`](AGENTS.md); evaluation is in [`docs/evals.md`](docs/evals.md).
+Contributor and agent docs (code map, architecture, review pipeline) start at [`AGENTS.md`](AGENTS.md).
 
 ## 🔐 Security
 

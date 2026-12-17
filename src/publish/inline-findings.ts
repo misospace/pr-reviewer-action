@@ -9,9 +9,9 @@ import { findingIdentityFromRecord, renderFindingIdentityMarker, stripFindingIde
 import { sanitizeMarkdown } from "./sanitize.js";
 
 const HUNK_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
-/** Exported for the outside-diff summary renderer (v3-only, `../enforcement/outside-diff.js`
- * pairs it with `diffPositions` below) so severity labels never drift between the
- * two finding-rendering call sites. */
+/** Shared severity labels (the inline-finding renderer and the step-summary
+ * findings table pair them with `diffPositions` below) so severity labels
+ * never drift between the finding-rendering call sites. */
 export const SEVERITY_LABELS: Record<string, string> = {
   blocker: "🛑 Blocker",
   major: "⚠️ Major",

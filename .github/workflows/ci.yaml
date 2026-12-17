@@ -5,6 +5,16 @@ on:
   push:
     branches: ["main"]
 
+# Superseded pull-request SHAs stop holding runners: only PR runs cancel
+# each other, and pushes to main never cancel (a cancelled main run leaves
+# the tree unvalidated and nothing re-runs it). The aggregate `validate`
+# gate is unaffected by cancellation: it runs with always() and compares
+# every dependency result to the literal `success`, so a cancelled run
+# simply reports no success for its SHA (fail closed).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -17,12 +27,12 @@ jobs:
   validate:
     needs:
       - validate-typescript
-      - validate-python
       - validate-static
       - validate-bash
       - validate-runtime-floor
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Require every validation job to pass
         # Each dependency is checked by name: a skipped, cancelled, or
@@ -33,7 +43,6 @@ jobs:
           fail=0
           for job_result in \
             "validate-typescript ${{ needs.validate-typescript.result }}" \
-            "validate-python ${{ needs.validate-python.result }}" \
             "validate-static ${{ needs.validate-static.result }}" \
             "validate-bash ${{ needs.validate-bash.result }}" \
             "validate-runtime-floor ${{ needs.validate-runtime-floor.result }}"; do
@@ -49,28 +58,38 @@ jobs:
 
   validate-typescript:
     runs-on: ubuntu-latest
-    # Disposable PostgreSQL for the #736 control-plane conformance battery
-    # (tests-v3/state-postgres.test.ts): its transaction/CAS/race semantics
-    # are only exercised against a real server, so CI provides one instead
-    # of leaving the battery skipped. The battery TRUNCATES every cp_ table
-    # — this database is ephemeral to the job and holds nothing.
-    services:
-      postgres:
-        image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
-        env:
-          POSTGRES_USER: pr_reviewer
-          POSTGRES_PASSWORD: pr_reviewer
-          POSTGRES_DB: pr_reviewer_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U pr_reviewer -d pr_reviewer_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
+    # Measured uncontended: 136-159 s (suite 127 s + Postgres init + builds).
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Disposable PostgreSQL for the #736 control-plane conformance battery
+      # (tests-v3/state-postgres.test.ts): its transaction/CAS/race semantics
+      # are only exercised against a real server, so CI provides one instead
+      # of leaving the battery skipped. Installed from the runner's distro
+      # packages rather than a Docker Hub service image: the Hub rate-limits
+      # unauthenticated runner IPs (429), and the battery needs only a real
+      # disposable server. The battery TRUNCATES every cp_ table — this
+      # database is ephemeral to the job and holds nothing.
+      - name: Install disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql
+          sudo service postgresql start
+          ready=0
+          for _ in $(seq 1 30); do
+            if sudo -u postgres pg_isready --quiet; then ready=1; break; fi
+            sleep 1
+          done
+          if [[ "$ready" != "1" ]]; then
+            echo "::error::PostgreSQL did not become ready within 30s"
+            exit 1
+          fi
+          # The migration conformance test creates two scratch databases.
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -qc "CREATE ROLE pr_reviewer LOGIN CREATEDB NOSUPERUSER PASSWORD 'pr_reviewer'"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -qc "CREATE DATABASE pr_reviewer_test OWNER pr_reviewer"
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -87,73 +106,10 @@ jobs:
           npm run typecheck
           npm test
 
-  validate-python:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # Pinned to 3.14 to match the local dev interpreter — a version skew
-          # between local and CI is how the duplicate-key regression test first
-          # shipped broken (passed on local 3.9, ModuleNotFoundError on CI 3.x).
-          python-version: '3.14'
-          # #1058: this is the critical-path job and the hashed install was its
-          # largest non-test step (4-14s measured); the wheel cache makes it
-          # the cheap step. Keyed on the pinned set, so a changed pin refetches.
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install test dependencies
-        run: pip install --require-hashes -r requirements.txt
-
-      - name: Set up Node.js
-        # The semantic-eval dataflow gate compiles tsconfig.test.json with tsc
-        # and runs node --test; retained runtime integration tests also use Node.
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Build v3 bundle
-        # dist/ is not committed; retained runtime integration tests need it.
-        run: npm ci && npm run build
-
-      - name: Check Python scripts
-        run: find scripts pr_reviewer tests -name '*.py' -print0 | xargs -0 python3 -m py_compile
-
-      - name: Run offline semantic regression gate
-        run: |
-          mkdir -p semantic-eval-report
-          python3 scripts/run_semantic_eval_ci.py \
-            --corpus evals/corpus-historical-dogfood.json \
-            --output semantic-eval-report/report.json
-
-      - name: Upload semantic regression report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: semantic-eval-report
-          path: semantic-eval-report/report.json
-          if-no-files-found: warn
-
-      # Coverage is scoped to pr_reviewer/ and scripts/ — the retained
-      # repository tooling (eval, harvest, fork gate, judge); the shipped
-      # runtime is TypeScript and covered by npm test. Measured 85% after
-      # the #706 wave-2 teardown; gated at 80.
-      - name: Run Python tests (auto-discover)
-        run: |
-          COV_FAIL_UNDER=80
-          pytest tests/ -v --tb=short \
-            --cov=pr_reviewer --cov=scripts \
-            --cov-report=term-missing:skip-covered \
-            --cov-fail-under="$COV_FAIL_UNDER"
-
   validate-static:
     runs-on: ubuntu-latest
+    # Measured uncontended: 50 s.
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,10 +118,15 @@ jobs:
           # just the PR merge ref of a shallow checkout.
           fetch-depth: 0
 
-      - name: Install lint dependencies
-        # Same pinned set as validate-python; this job only needs yamllint
-        # from it. Keeping one requirements file means one supply-chain pin.
-        run: pip install --require-hashes -r requirements.txt
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install YAML check dependency
+        run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Validate action metadata YAML
         run: ruby -e 'require "yaml"; YAML.load_file("action.yml")'
@@ -177,18 +138,31 @@ jobs:
       # time ("'X' is already defined") — but ruby/python YAML loaders silently
       # keep the last value, so the loads above pass on a manifest the runner
       # would reject. This shipped the broken v1.2.10 (duplicate PLATFORM in
-      # three env: blocks, #255). yamllint's key-duplicates rule catches the
-      # whole class at any nesting depth, across the manifest and every workflow.
+      # three env: blocks, #255). The yaml package's uniqueKeys check catches
+      # the whole class at any nesting depth, across the manifest and workflows.
       - name: Lint for duplicate YAML keys
-        run: |
-          yamllint -d "{rules: {key-duplicates: enable}}" \
-            action.yml \
-            contracts/action-v3.yml \
-            .github/workflows/*.yaml \
-            examples/*.yml
+        run: node scripts/check-yaml-keys.mjs action.yml contracts/action-v3.yml .github/workflows/*.yaml .github/workflows/*.yml examples/*.yml
 
+      # Pinned actionlint release binary from GitHub Releases, sha256-verified
+      # against the digest pinned below, instead of the rhysd/actionlint Docker
+      # action: the action builds its container from Docker Hub (golang,
+      # alpine, koalaman/shellcheck-alpine) and the Hub rate-limits
+      # unauthenticated runner IPs (429). shellcheck installs here so
+      # actionlint's workflow shell-snippet checks stay equivalent to the
+      # Docker flavor's bundled copy; the repo-wide shellcheck step below is
+      # unchanged.
       - name: Lint GitHub Actions workflows
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          ver=1.7.12
+          base="https://github.com/rhysd/actionlint/releases/download/v${ver}"
+          curl -fsSLO "${base}/actionlint_${ver}_linux_amd64.tar.gz"
+          curl -fsSLO "${base}/actionlint_${ver}_checksums.txt"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_${ver}_linux_amd64.tar.gz" | sha256sum -c -
+          tar -xzf "actionlint_${ver}_linux_amd64.tar.gz" actionlint
+          ./actionlint
 
       # Secret scan: this action forwards operator PATs and AI_API_KEYs, so a
       # hardcoded credential in a committed diff is exactly the regression class
@@ -221,24 +195,24 @@ jobs:
 
   validate-bash:
     runs-on: ubuntu-latest
+    # Measured uncontended: 72 s (suites total 61 s); each suite is also
+    # bounded individually by the timeout wrapper below.
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Same pinned interpreter as validate-python so bash suites that shell
-          # out to python3 see the same version (see the skew note above).
-          python-version: '3.14'
-          # #1058: same hashed install as validate-python; cache it here too.
-          cache: pip
-          cache-dependency-path: requirements.txt
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Install test dependencies
-        # Some suites import PyYAML in inline python (it arrives transitively
-        # via yamllint in requirements.txt).
-        run: pip install --require-hashes -r requirements.txt
+      - name: Build the Node bundle for the bash suites
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build
 
       # Auto-discover every bash suite so a new (or previously unlisted)
       # suite cannot silently stay out of CI.
@@ -248,7 +222,9 @@ jobs:
           failed=0
           for t in tests/test_*.sh; do
             echo "::group::$t"
-            if ! bash "$t"; then
+            # Per-suite bound so one wedged suite fails fast instead of
+            # holding the runner (audit Phase 1; suites measure 61 s total).
+            if ! timeout 120 bash "$t"; then
               echo "::error::$t failed"
               failed=1
             fi
@@ -264,6 +240,9 @@ jobs:
   # on Node 24.
   validate-runtime-floor:
     runs-on: ubuntu-latest
+    # Measured uncontended: 128 s (same suite as validate-typescript, Node 24,
+    # no Postgres).
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -3,22 +3,28 @@
 # incomplete and repaired idempotently, piece by piece.
 #
 # The forge API calls are driven against a local stub HTTP server
-# (tests/_lib/forge_stub_server.py) through the real CLI adapter
-# (scripts/forge_cli.py): the stub records every request, so the assertions
-# below check the exact calls the script made instead of a fake forge CLI.
+# (tests/_lib/forge_stub_server.mjs) through the real CLI adapter
+# (node dist/index.js forge): the stub records every request in memory behind
+# a token-gated loopback control path, so the assertions below check the exact
+# calls the script made instead of a fake forge CLI. Nothing HTTP-derived is
+# written to disk.
 set -euo pipefail
 
 # Prerequisite, checked before any scenario runs: the script shells out to
-# python3 for the forge CLI adapter. Fail fast with an actionable message
+# node for the forge CLI adapter. Fail fast with an actionable message
 # instead of dying mid-suite with exit 127.
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "python3 is required to run this suite (the forge CLI adapter)" >&2
+if ! command -v node >/dev/null 2>&1; then
+  echo "node is required to run this suite (the forge CLI adapter)" >&2
   exit 1
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/scripts/release/converge.sh"
-STUB="$ROOT/tests/_lib/forge_stub_server.py"
+STUB="$ROOT/tests/_lib/forge_stub_server.mjs"
+if [ ! -f "$ROOT/dist/index.js" ]; then
+  echo "dist/index.js is required to run this suite (run npm run build)" >&2
+  exit 1
+fi
 PASS=0
 FAIL=0
 check() { if eval "$2"; then echo "  PASS: $1"; PASS=$((PASS + 1)); else echo "  FAIL: $1"; FAIL=$((FAIL + 1)); fi; }
@@ -42,33 +48,53 @@ export GITHUB_TOKEN=dummy-test-token
 # used.
 export GH_TOKEN=gh-token-must-win
 
-# The forge stub: its answers live in a state file it re-reads on every
-# request, and every request it served is recorded in a log file.
+# The forge stub: its answers live in a state file the harness reloads
+# explicitly, and every request it served is recorded in memory. The harness
+# reads and clears the capture through the stub's loopback control path,
+# authenticated with an ephemeral token it generates and passes by environment
+# variable (never argv, never a file).
 STATE="$WORK/state.json"
-LOG="$WORK/requests.log"
-: > "$LOG"
-python3 "$STUB" serve --state "$STATE" --log "$LOG" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
+CONTROL_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))')"
+FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node "$STUB" serve --state "$STATE" --port-file "$WORK/port" >"$WORK/stub.out" 2>&1 &
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.1; done
 [ -s "$WORK/port" ] || { echo "the forge stub did not start" >&2; exit 1; }
-GITHUB_API_URL="http://127.0.0.1:$(cat "$WORK/port")"
+PORT="$(cat "$WORK/port")"
+[[ "$PORT" =~ ^[0-9]+$ ]] || { echo "the forge stub did not report a numeric port" >&2; exit 1; }
+GITHUB_API_URL="http://127.0.0.1:$PORT"
 export GITHUB_API_URL
 
 # requests: every forge request the script made, as "METHOD PATH BODY".
-requests() { python3 "$STUB" dump --log "$LOG"; }
+requests() { FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node "$STUB" dump --port "$PORT"; }
 # writes: only the requests that changed something on the forge.
 writes() { requests | grep -E '^(POST|DELETE) ' || true; }
 # auth_headers: the Authorization header of every recorded request.
 auth_headers() {
-  python3 - "$LOG" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    for line in handle:
-        if line.strip():
-            print(json.loads(line)["headers"].get("authorization", ""))
-PY
+  FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node - "$PORT" <<'JS'
+process.stdout.on("error", (err) => { if (err.code === "EPIPE") process.exit(0); throw err; });
+const port = process.argv[2];
+const token = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+if (!/^[0-9]+$/.test(port) || !token) { process.stderr.write("auth_headers: bad port or missing token\n"); process.exit(1); }
+fetch(`http://127.0.0.1:${port}/__stub-control/requests`, { headers: { "x-stub-control-token": token } })
+  .then(async (res) => {
+    if (!res.ok) throw new Error(`control requests failed: ${res.status}`);
+    for (const entry of await res.json()) {
+      process.stdout.write((entry.headers.authorization || "") + "\n");
+    }
+  })
+  .catch((err) => { process.stderr.write(`${err.message}\n`); process.exit(1); });
+JS
+}
+# stub_control <METHOD> <path>: one harness-only loopback control call.
+stub_control() {
+  FORGE_STUB_CONTROL_TOKEN="$CONTROL_TOKEN" node - "$PORT" "$1" "$2" <<'JS'
+const [port, method, path] = process.argv.slice(2);
+const token = process.env.FORGE_STUB_CONTROL_TOKEN || "";
+if (!/^[0-9]+$/.test(port) || !token) { process.stderr.write(`control ${path}: bad port or missing token\n`); process.exit(1); }
+fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "x-stub-control-token": token } })
+  .then((res) => { if (!res.ok) { process.stderr.write(`control ${path} failed: ${res.status}\n`); process.exit(1); } })
+  .catch((err) => { process.stderr.write(`control ${path} failed: ${err.message}\n`); process.exit(1); });
+JS
 }
 
 git init -q --bare "$WORK/remote.git"
@@ -85,31 +111,31 @@ OLD="$(git rev-parse HEAD)"
 
 # write_state <json-overrides>: the stub's answers for the next scenario.
 write_state() {
-  python3 - "$STATE" "$BUILD" "$1" <<'PY'
-import json
-import sys
-
-path, build, overrides = sys.argv[1], sys.argv[2], sys.argv[3]
-state = {
-    "commit_pulls": {},
-    "labels": {},
-    "releases": [],
-    "open_prs": {},
-    "tag_refs": {"v3.0.0": build, "v3.1.0-rc.1": build},
-    "commit_parents": {},
-    "fail_paths": [],
-    "reflect_token": False,
-    "next_pr_number": 900,
-}
-state.update(json.loads(overrides))
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(state, handle, indent=2)
-PY
+  node - "$STATE" "$BUILD" "$1" <<'JS'
+const fs = require("fs");
+const [path, build, overrides] = process.argv.slice(2);
+const state = {
+  commit_pulls: {},
+  labels: {},
+  releases: [],
+  open_prs: {},
+  tag_refs: { "v3.0.0": build, "v3.1.0-rc.1": build },
+  commit_parents: {},
+  fail_paths: [],
+  reflect_token: false,
+  next_pr_number: 900,
+  ...JSON.parse(overrides),
+};
+fs.writeFileSync(path, JSON.stringify(state, null, 2));
+JS
+  # The stub keeps fixture state in memory: reload it so the trusted file the
+  # harness just wrote is what the next request sees.
+  stub_control POST /__stub-control/reload
 }
 
 reset_state() {
   write_state "{}"
-  : > "$LOG"
+  stub_control POST /__stub-control/clear
   for t in v3.0.0 v3 v3.1.0-rc.1 source-v3.0.0 source-v3.1.0-rc.1; do git push -q origin --delete "$t" 2>/dev/null || true; done
 }
 published() { git push -q origin "$BUILD:refs/tags/v3.0.0" "$BUILD:refs/tags/v3" "$BASE:refs/tags/source-v3.0.0"; write_state "{\"commit_pulls\": {\"$BASE\": 42}, \"releases\": [\"v3.0.0\"]}"; }
@@ -131,7 +157,7 @@ check "no rebuild needed" '[ "$(state needs_build)" = false ]'
 check "major tag reported stale" '[ "$(state major_ok)" = false ]'
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "floating tag moved to the version tag's commit" '[ "$(git ls-remote origin refs/tags/v3 | cut -f1)" = "$BUILD" ]'
-check "Release created" 'writes | grep -q "^POST /repos/o/r/releases .*\"tag_name\": \"v3.0.0\""'
+check "Release created" 'writes | grep -qE "^POST /repos/o/r/releases .*\"tag_name\": ?\"v3.0.0\""'
 check "release PR marked tagged" 'writes | grep -q "^POST /repos/o/r/issues/42/labels .*\"autorelease: tagged\""'
 check "now complete" '[ "$(state complete)" = true ]'
 
@@ -154,7 +180,7 @@ check "only relabels the PR" '! writes | grep -q "^POST /repos/o/r/releases " &&
 check "complete afterwards" '[ "$(state complete)" = true ]'
 
 echo "=== fully published: finish is a no-op ==="
-: > "$LOG"
+stub_control POST /__stub-control/clear
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "no writes" '[ -z "$(writes)" ]'
 
@@ -213,7 +239,7 @@ check "idempotent" '[ "$(git ls-remote origin refs/tags/source-v3.0.0 | cut -f1)
 echo "=== PR already tagged: complete, finish is a no-op ==="
 reset_state; published; write_state "{\"commit_pulls\": {\"$BASE\": 42}, \"labels\": {\"42\": [\"autorelease: tagged\"]}, \"releases\": [\"v3.0.0\"]}"
 check "complete" '[ "$(state complete)" = true ]'
-: > "$LOG"
+stub_control POST /__stub-control/clear
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "no writes" '[ -z "$(writes)" ]'
 

@@ -17,14 +17,19 @@ import type { TransportFailure } from "./http.js";
  * recognized permanent conditions, not the only latency guard.
  *
  * Shape of the rule, deliberately narrow and evidence-gated:
- * - only an `http_status` failure carries provider evidence; network,
- *   connect/request-timeout and oversize failures have no body and can never
- *   match (they always return null);
+ * - only an `http_status` or `provider_in_band_error` failure carries
+ *   provider evidence (the former's error body, the latter's in-band error
+ *   envelope); network, connect/request-timeout, cancellation and oversize
+ *   failures have no provider body and can never match (they always return
+ *   null);
  * - the scan is bounded to the first 64 KiB of the body;
  * - a decision is either an EXACT structured token from a small allowlist of
- *   key paths (any status), or an allowlisted literal PHRASE in a provider
- *   message (4xx only — see the status gate below). A bare substring, a
- *   heuristic, or "the body sounds negative" never decides;
+ *   key paths (either kind), or an allowlisted literal PHRASE in a provider
+ *   message (`http_status` kind, 4xx only — see the kind and status gates
+ *   below). An in-band failure classifies through structured tokens ONLY:
+ *   its envelope rides a successful wire, so phrase evidence there is not
+ *   provider-constructed. A bare substring, a heuristic, or "the body sounds
+ *   negative" never decides;
  * - a phrase may require a COMPANION anchor in the SAME text, so a generic
  *   sentence (a plan-upgrade remediation clause) decides only beside the
  *   provider-specific wording it belongs to;
@@ -55,8 +60,11 @@ import type { TransportFailure } from "./http.js";
  * accepted as the provider's own claim. Rejecting an echo structurally would
  * need a leading-sentence or delimiter heuristic, and no such heuristic can be
  * told apart from a real provider message without reintroducing the false
- * negative this module exists to prevent. The 5xx echo channel — the one a
- * passthrough gateway actually opens — is closed by the status gate below. The
+ * negative this module exists to prevent. The 5xx echo channel — and the
+ * in-band 2xx envelope a passthrough gateway composes by echoing request
+ * content into a successful wire's error body — are both closed: the phrase
+ * step gates on `http_status` with a non-5xx status, and in-band failures
+ * never reach a phrase at all. The
  * residual's consequence is bounded by design: an immediate, truthfully-logged
  * fallback (availability recovery), never a verdict change, a gate bypass, or
  * a fabricated outcome.
@@ -341,7 +349,13 @@ function terminal(reason: TerminalProviderReason, signature: string, failure: Tr
  * transient.
  */
 export function classifyTerminalProviderFailure(failure: TransportFailure): TerminalProviderFailure | null {
-  if (failure.kind !== "http_status") return null;
+  // Both kinds carry provider evidence — an http_status error body, an
+  // in-band error envelope on a successful wire — and share the structured
+  // token grammar below. Phrase evidence is `http_status`-ONLY: an in-band
+  // envelope rides a 2xx wire, and a passthrough gateway can echo PR text
+  // inside it exactly as it echoes text into a 5xx body, so phrase evidence
+  // there is not provider-constructed and may never latch a lane terminal.
+  if (failure.kind !== "http_status" && failure.kind !== "provider_in_band_error") return null;
   const body = failure.body;
   if (body === undefined || body === "") return null;
 
@@ -361,15 +375,21 @@ export function classifyTerminalProviderFailure(failure: TransportFailure): Term
     }
   }
 
-  // 2. Phrase evidence: 4xx only, and vetoable. A 5xx body is server-side text
-  // a gateway or proxy composes — frequently by echoing request content back
-  // (an upstream error surfaced through a passthrough, or a validation error
-  // that quotes the caller's payload) — so PR-controlled text could otherwise
-  // flip a deterministic failover decision and cancel a retry budget that
-  // exists precisely for 5xx (#1006). Structured exact-token evidence above is
-  // unaffected: a provider must CONSTRUCT `insufficient_quota` to send it,
-  // and PR content cannot. For a non-JSON body the phrase is matched against
-  // the bounded body text itself.
+  // 2. Phrase evidence: 4xx http_status ONLY, and vetoable. A 5xx body is
+  // server-side text a gateway or proxy composes — frequently by echoing
+  // request content back (an upstream error surfaced through a passthrough,
+  // or a validation error that quotes the caller's payload) — so PR-controlled
+  // text could otherwise flip a deterministic failover decision and cancel a
+  // retry budget that exists precisely for 5xx (#1006). An in-band failure
+  // never reaches a phrase either: the wire SUCCEEDED, so the envelope's
+  // provenance is the gateway's passthrough as much as the provider's — a
+  // passthrough can echo PR text inside a 2xx error envelope just as it
+  // echoes it into a 5xx body. In-band errors classify only through the
+  // structured token paths above: a provider must CONSTRUCT
+  // `insufficient_quota` to send it, and PR content cannot.
+  // For a non-JSON body the phrase is matched against the bounded body text
+  // itself.
+  if (failure.kind !== "http_status") return null;
   const status = failure.status;
   if (status !== undefined && status >= 500) return null;
   const texts: string[] = [];

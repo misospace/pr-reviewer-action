@@ -90,6 +90,15 @@ export const REVIEW_ATTESTATION_REASON_CODES = [
   /** Every model route failed and the run published the model-unavailable
    * notice (on-model-failure=notice). */
   "model_unavailable",
+  /** #1994: the review never acquired its source (authority withheld before
+   * any model call — over-bound diff, disabled fork tools, missing identity
+   * or inventory). An ACQUISITION failure, distinct from a provider outage;
+   * it must never read as `model_unavailable`. */
+  "source_unavailable",
+  /** #1994: request-size admission or the provider context window ended the
+   * run before a usable verdict (`context_limit_exceeded`). A capacity limit,
+   * not a provider outage; it must never read as `model_unavailable`. */
+  "context_limit",
   /** The verdict came from a degraded fallback with no evidence gathered —
    * the primary review capability was effectively unavailable. */
   "degraded_no_evidence",
@@ -141,6 +150,8 @@ export const REVIEW_ATTESTATION_CONCLUSION_REASONS: Readonly<
   superseded_head: ["incomplete"],
   run_crashed: ["unavailable"],
   model_unavailable: ["unavailable"],
+  source_unavailable: ["unavailable"],
+  context_limit: ["unavailable"],
   degraded_no_evidence: ["unavailable"],
   no_verdict: ["unavailable"],
   native_approval_failed: ["unavailable"],
@@ -197,8 +208,10 @@ export interface ReviewAttestationSignals {
    * review surface carry verdict-bearing events). */
   publication?: {
     status: "published" | "superseded" | "failed";
-    /** `fellBack` marks the body-only plain-review fallback (#1249): the
-     * event landed without a `commit_id`, so it binds no head. */
+    /** `fellBack` marks a landing WITHOUT a verified commit binding (the
+     * #1249 disclosed body-only fallback): the event binds no head. A
+     * commit-bound landing — including a body-only retry on a seam that
+     * verifiably binds — never sets it. */
     native?: { event: string; submitted: boolean; fellBack?: boolean };
   };
 }
@@ -228,7 +241,9 @@ export function computeReviewAttestation(signals: ReviewAttestationSignals): Rev
     if (disposition.kind === "unavailable") {
       return finish("unavailable",
         disposition.reason === "degraded_no_evidence" ? "degraded_no_evidence"
-          : disposition.reason === "review_failed" ? "model_unavailable"
+          : disposition.reason === "source_unavailable" ? "source_unavailable"
+          : disposition.reason === "context_limit" ? "context_limit"
+          : disposition.reason === "provider_unavailable" ? "model_unavailable"
           : "no_verdict");
     }
     if (disposition.kind === "incomplete") {

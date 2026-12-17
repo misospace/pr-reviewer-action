@@ -4,8 +4,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { buildPlanningContext } from "../src/tools/harness.js";
-import { candidateRowsToObligations, foldObligationDispositions } from "../src/enforcement/review-obligations.js";
 import { evaluateRequiredCheckCoverage } from "../src/enforcement/required-checks.js";
 import { npmReviewInventory } from "../src/context/npm-review-inventory.js";
 import { registryEncodedName } from "../src/context/npm-package-provenance.js";
@@ -162,71 +160,6 @@ test("a snapshot churn verdict keeps the #1595 scoped lane even when the hunk tr
   assert.equal(dependencyTags.length, 1, "only the #1595 scoped advisory row rides an all-churn inventory");
   assert.deepEqual(dependencyTags[0]!.obligations, ["security_advisory"]);
   assert.deepEqual(dependencyTags[0]!.dependencyScope, [{ slug: "left-pad", versions: ["1.0.0", "1.0.1"], raw_versions: ["1.0.0", "1.0.1"] }]);
-});
-
-test("a direct addition carries the addition marker", async () => {
-  const root = mkdtempSync(join(tmpdir(), "npm-review-addition-"));
-  git(root, "init", "-q");
-  file(root, "package.json", JSON.stringify({ dependencies: { app: "*" } }));
-  file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*" } }, "node_modules/app": pkg("app", "1.0.0") } }));
-  git(root, "add", "."); git(root, "commit", "-qm", "base");
-  file(root, "package.json", JSON.stringify({ dependencies: { app: "*", "new-dep": "^1.0.0" } }));
-  file(root, "package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { app: "*", "new-dep": "^1.0.0" } }, "node_modules/app": pkg("app", "1.0.0"), "node_modules/new-dep": pkg("new-dep", "1.0.0") } }));
-  git(root, "add", "."); git(root, "commit", "-qm", "head");
-  const result = await npmReviewInventory({ workspace: root, baseSha: git(root, "rev-parse", "HEAD~1"), headSha: git(root, "rev-parse", "HEAD"), files: [changed("package.json"), changed("package-lock.json")], total: 2, diffScope: { available: true, entries: [] } });
-  assert.ok(result && result.scope.available && result.primaryUpdate);
-  assert.deepEqual(result.scope.entries, [{ slug: "new-dep", versions: ["1.0.0"], raw_versions: ["1.0.0"], addition: true }]);
-  assert.equal(result.comparisons, null);
-  const classified = classifyPr({ prFiles: [changed("package.json"), changed("package-lock.json")], authoritativeChangedFiles: 2, diffText: "", dependencyScope: result.scope, npmPrimaryUpdate: result.primaryUpdate });
-  const artifact = JSON.parse(JSON.stringify(classificationToArtifact(classified))) as Record<string, unknown>;
-  const tags = checkEvidenceTagsFromArtifact(artifact.must_check_evidence).filter((tag) => tag.gate === "dependency-evidence");
-  assert.equal(tags.length, 3);
-  assert.ok(tags.every((tag) => tag.dependencyScope[0]?.addition === true));
-  const ledger = buildEvidenceLedger({
-    toolCalls: [
-      { tool: "web_fetch", args: { url: "https://registry.npmjs.org/new-dep" }, status: "ok" },
-      { tool: "web_search", args: { query: "new-dep 1.0.0 security advisory CVE" }, status: "ok" },
-    ],
-    toolResults: [
-      { status: "ok", result: { content: '{"name":"new-dep"}', truncated: false } },
-      { status: "ok", result: { results: '[{"title":"new-dep 1.0.0 security advisory CVE"}]', truncated: false } },
-    ],
-  });
-  for (const tag of tags) assert.equal(evaluateRowEvidence(tag, tag.text, ledger).state, "receipt-backed", tag.text);
-  const written = new Map<string, string>();
-  buildPlanningContext(60000, {
-    readText: (name) => name === "classification.json" ? JSON.stringify(artifact) : name === "review-corpus.truncated.md" ? "# PR Diff\n+ change\n" : null,
-    env: {},
-    writeArtifact: (name, body) => { written.set(name, body); },
-  }, "review-corpus.truncated.md");
-  const candidates = JSON.parse(written.get("review-obligations-candidates.json")!) as { injected: boolean; obligations: unknown[] };
-  assert.equal(candidates.injected, true);
-  const obligations = candidateRowsToObligations(candidates.obligations, []);
-  const deltaObligation = obligations.find((row) => row.obligations?.includes("release_delta"));
-  assert.ok(deltaObligation);
-  assert.equal(deltaObligation.dependencyScope?.[0]?.addition, true);
-  const deltaTag = tags.find((tag) => tag.obligations.includes("release_delta"))!;
-  const dispositions = [{ check: deltaTag.text, status: "satisfied" as const, rationale: "No previous version exists for this addition." }];
-  const required = evaluateRequiredCheckCoverage([deltaTag.text], dispositions, ledger, tags);
-  assert.equal(required.checks[0]?.status, "satisfied");
-  assert.equal(required.checks[0]?.evidence?.state, "receipt-backed");
-  const folded = foldObligationDispositions(obligations, dispositions, ledger);
-  const foldedDelta = folded.find((row) => row.id === deltaObligation.id);
-  assert.equal(foldedDelta?.status, "satisfied");
-  assert.equal(foldedDelta?.evidence?.state, "receipt-backed");
-
-  const delta = tags.find((tag) => tag.obligations.includes("release_delta"))!;
-  const update = { slug: "other", versions: ["1.0.0", "2.0.0"], raw_versions: ["1.0.0", "2.0.0"] };
-  const mixed = { ...delta, dependencyScope: [...delta.dependencyScope, update] };
-  const mixedResult = evaluateRowEvidence(mixed, delta.text, ledger);
-  assert.notEqual(mixedResult.state, "receipt-backed");
-  assert.deepEqual(mixedResult.uncoveredCells, ["release_delta:other"]);
-  const noAdvisory = buildEvidenceLedger({ toolCalls: [{ tool: "web_fetch", args: { url: "https://registry.npmjs.org/new-dep" }, status: "ok" }], toolResults: [{ status: "ok", result: { content: '{"name":"new-dep"}', truncated: false } }] });
-  const advisory = tags.find((tag) => tag.obligations.includes("security_advisory"))!;
-  assert.notEqual(evaluateRowEvidence(advisory, advisory.text, noAdvisory).state, "receipt-backed");
-  const provenance = tags.find((tag) => tag.obligations.includes("provenance"))!;
-  const noProvenance = buildEvidenceLedger({ toolCalls: [{ tool: "web_search", args: { query: "new-dep 1.0.0 security advisory CVE" }, status: "ok" }], toolResults: [{ status: "ok", result: { results: '[]', truncated: false } }] });
-  assert.notEqual(evaluateRowEvidence(provenance, provenance.text, noProvenance).state, "receipt-backed");
 });
 
 test("a merged inventory overflowing the entry cap fails closed", async () => {

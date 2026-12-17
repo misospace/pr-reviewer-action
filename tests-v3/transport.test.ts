@@ -12,11 +12,13 @@ import {
   TransportFailure,
   classifySocketError,
   describeTransportFailure,
+  describedTransportFailure,
   DEFAULT_MAX_RESPONSE_BYTES,
   OVERSIZE_ERROR_BODY_PREFIX_BYTES,
 } from "../src/transport/http.js";
 import { KNOWN_SECRET_REDACTED, maskKnownSecrets, redactText } from "../src/context/redact.js";
 import { HTTP_RETRY_ATTEMPTS, parseStatedTokenCap, runChatRequest } from "../src/transport/transport.js";
+import { classifyTerminalProviderFailure } from "../src/transport/terminal.js";
 import { callKnownSecrets, ExtraHeadersError } from "../src/transport/headers.js";
 import { startMockServer, sseResponse } from "./helpers.js";
 import type { TransportWirePayload } from "../src/model/types.js";
@@ -2575,6 +2577,133 @@ test("#726: an abort during retry backoff ends the loop instead of firing again"
     assert.equal(outcome.status, "failure");
     if (outcome.status === "failure") assert.equal(outcome.failure.kind, "cancelled");
     assert.equal(attempts, 1, "the aborted backoff never schedules another attempt");
+  } finally {
+    await server.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// In-band provider errors: a 2xx whose BODY declares a provider error becomes
+// a typed transport failure at the seam — no consumer ever receives a
+// "successful" response carrying a raw error body.
+// ---------------------------------------------------------------------------
+
+test("a 200 body carrying an error envelope surfaces as a typed in-band failure, without spending a retry", async () => {
+  const server = await startMockServer((_req, _body, res) => {
+    res.statusCode = 200;
+    res.end(JSON.stringify({ error: { message: "The model is overloaded, please try again later.", type: "server_error" } }));
+  });
+  try {
+    const outcome = await runChatRequest({
+      baseUrl: server.url,
+      apiFormat: "openai",
+      payload: payload({ model: "m", stream: false, messages: [] }),
+      apiKey: "sk-test",
+      anthropicVersion: "2023-06-01",
+      requestTimeoutSec: 5,
+      connectTimeoutSec: 5,
+    });
+    assert.equal(outcome.status, "failure");
+    if (outcome.status !== "failure") return;
+    assert.equal(outcome.failure.kind, "provider_in_band_error");
+    // The wire succeeded — no HTTP status is claimed.
+    assert.equal(outcome.failure.status, undefined);
+    // The provider's error text rides the failure for the terminal classifier.
+    assert.ok(outcome.failure.body?.includes("overloaded"));
+    // The 429/5xx loop must NOT retry it: the wire answered.
+    assert.equal(server.requests.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a streamed 200 carrying an SSE error event surfaces as the same typed in-band failure", async () => {
+  const server = await startMockServer(sseResponse([
+    'data: {"error":{"message":"The model is overloaded, please try again later.","type":"server_error"}}',
+  ]));
+  try {
+    const outcome = await runChatRequest({
+      baseUrl: server.url,
+      apiFormat: "openai",
+      payload: payload({ model: "m", stream: true, messages: [] }),
+      apiKey: "sk-test",
+      anthropicVersion: "2023-06-01",
+      requestTimeoutSec: 5,
+      connectTimeoutSec: 5,
+    });
+    assert.equal(outcome.status, "failure");
+    if (outcome.status !== "failure") return;
+    assert.equal(outcome.failure.kind, "provider_in_band_error");
+    // The captured error value rides a synthesized envelope the classifier's
+    // own grammar reads.
+    assert.ok(outcome.failure.body?.includes("overloaded"));
+    assert.equal(server.requests.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("in-band terminal evidence classifies exactly like the same body on an HTTP error", async () => {
+  const server = await startMockServer((_req, _body, res) => {
+    res.statusCode = 200;
+    res.end(JSON.stringify({ error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota" } }));
+  });
+  try {
+    const outcome = await runChatRequest({
+      baseUrl: server.url,
+      apiFormat: "openai",
+      payload: payload({ model: "m", stream: false, messages: [] }),
+      apiKey: "sk-test",
+      anthropicVersion: "2023-06-01",
+      requestTimeoutSec: 5,
+      connectTimeoutSec: 5,
+    });
+    assert.equal(outcome.status, "failure");
+    if (outcome.status !== "failure") return;
+    const terminal = classifyTerminalProviderFailure(outcome.failure);
+    assert.ok(terminal !== null, "an in-band quota error must classify terminal");
+    assert.equal(terminal.reason, "quota_exhausted");
+    assert.equal(terminal.signature, "openai_insufficient_quota");
+    // #1080 parity: the terminal decision returns on the FIRST attempt —
+    // same-request retries bypassed, exactly as for the HTTP error body.
+    assert.equal(server.requests.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("the in-band failure description masks the configured key the error body echoes back", async () => {
+  const apiKey = "sk-live-echoed-000111222333";
+  const server = await startMockServer((_req, _body, res) => {
+    res.statusCode = 200;
+    res.end(JSON.stringify({ error: { message: `invalid api key provided: ${apiKey}`, type: "invalid_request_error" } }));
+  });
+  try {
+    const outcome = await runChatRequest({
+      baseUrl: server.url,
+      apiFormat: "openai",
+      payload: payload({ model: "m", stream: false, messages: [] }),
+      apiKey,
+      anthropicVersion: "2023-06-01",
+      requestTimeoutSec: 5,
+      connectTimeoutSec: 5,
+    });
+    assert.equal(outcome.status, "failure");
+    if (outcome.status !== "failure") return;
+    const failure = outcome.failure;
+    // The static message never carries provider text.
+    assert.ok(!failure.message.includes(apiKey));
+    // The raw body still holds the provider text for the classifier...
+    assert.ok(failure.body?.includes("invalid api key"));
+    // ...but every described form masks the configured key, through the SAME
+    // redaction pipeline as the status-bearing descriptions.
+    const described = describeTransportFailure(failure, { secrets: [apiKey] });
+    assert.ok(described.startsWith("in-band provider error"));
+    assert.ok(!described.includes(apiKey));
+    const thrown = describedTransportFailure(failure, { secrets: [apiKey] });
+    assert.equal(thrown.kind, "provider_in_band_error");
+    assert.ok(!thrown.message.includes(apiKey));
+    assert.equal(thrown.body, undefined);
   } finally {
     await server.close();
   }

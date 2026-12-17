@@ -82,6 +82,7 @@ export interface RunProcessOptions {
   signal?: AbortSignal;
   /** Per-stream capture cap in bytes (capture stops, drain continues). */
   maxOutputBytes?: number;
+  stdoutOffsetBytes?: number;
   /** TERM→KILL grace for tree termination. Default 2000ms. */
   terminateGraceMs?: number;
 }
@@ -119,6 +120,9 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
   let terminationReport: TerminationReport | null = null;
   let timeoutTimer: NodeJS.Timeout | null = null;
   let aborting: Promise<void> | null = null;
+  // Set once the external-abort listener is attached; `settle` detaches it so
+  // a completed process never retains a listener on the caller's signal.
+  let detachExternalAbort: (() => void) | null = null;
 
   let resolveResult!: (result: ProcessResult) => void;
   const resultPromise = new Promise<ProcessResult>((resolve) => {
@@ -145,6 +149,8 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       clearTimeout(timeoutTimer);
       timeoutTimer = null;
     }
+    detachExternalAbort?.();
+    detachExternalAbort = null;
     resolveResult(build());
   };
 
@@ -292,14 +298,10 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       //   child env (#1260);
       // - `src/run/stages.ts` launches its git invocations with an explicit
       //   PATH/HOME allowlist;
-      // - gate, evidence-provider, and executor workloads use `buildChildEnv`
+      // - gate and executor workloads use `buildChildEnv`
       //   per-child allowlists (src/runtime/env.ts).
-      // `options.file` is either a
-      // fixed binary (`git`, `process.execPath`) or, for
-      // `src/evidence/providers.ts`'s "bash -lc <command>" shape, an
-      // operator-configured evidence-provider command from trusted workflow
-      // config — never PR-controlled (that trust boundary is documented at
-      // its call site). Every call site that folds PR/diff-derived text into
+      // `options.file` is a fixed binary (`git`, `process.execPath`). Every
+      // call site that folds PR/diff-derived text into
       // `options.args` (see `src/tools/executors.ts`, `src/run/stages.ts`)
       // places it after a `--` separator so it cannot be read as a flag.
       child = spawn(options.file, options.args ?? [], {
@@ -315,8 +317,11 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       if (child === null) resolveExited();
     }
 
+    let stdoutSkip = options.stdoutOffsetBytes ?? 0;
     child.stdout?.on("data", (chunk: Buffer) => {
-      collectChunk(stdoutCapture, chunk);
+      const skip = Math.min(stdoutSkip, chunk.length);
+      stdoutSkip -= skip;
+      collectChunk(stdoutCapture, chunk.subarray(skip));
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       collectChunk(stderrCapture, chunk);
@@ -388,13 +393,13 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
     abort: () => terminateTree("cancelled"),
   };
 
-  externalSignal?.addEventListener(
-    "abort",
-    () => {
-      void terminateTree("cancelled");
-    },
-    { once: true },
-  );
+  const onExternalAbort = (): void => {
+    void terminateTree("cancelled");
+  };
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+  detachExternalAbort = () => {
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  };
 
   return handle;
 }

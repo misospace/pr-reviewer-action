@@ -27,6 +27,7 @@ import {
   type AdjudicationLabel,
   type OutcomeEvent,
 } from "../src/outcomes/schema.js";
+import { computeFinalDisposition } from "../src/disposition/final.js";
 
 const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
@@ -986,7 +987,6 @@ test("#1027 publish integration: outcomes derived from prior observations and ex
     commentMarker: MARKER,
     requiredChecks: "",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "",
     inlineFindings: true,
     inlineFindingsMax: 5,
@@ -1045,7 +1045,6 @@ test("#1027 publish integration: unsupported or incomplete reads degrade to no o
     commentMarker: MARKER,
     requiredChecks: "",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "",
     inlineFindings: true,
     inlineFindingsMax: 5,
@@ -1090,7 +1089,7 @@ test("#1027 publish integration: unsupported or incomplete reads degrade to no o
 });
 
 test("#1027 publishWith writes the artifact on a repository with no prior review at all", async () => {
-  const { mkdtempSync, existsSync, readFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { publishWith } = await import("../src/run/entrypoints.js");
@@ -1102,6 +1101,9 @@ test("#1027 publishWith writes the artifact on a repository with no prior review
   const api = { ...outcomesFake({ platform: "forgejo", comments: [] }), listReviews: async () => [] };
   const seam = { api, platform: "forgejo", diffProvider: async () => diff };
   const runDir = mkdtempSync(join(tmpdir(), "outcomes-empty-prior-"));
+  // #1520: the publish step anchors inline comments against the reviewed
+  // diff the engine persisted into the run dir — seed it as the engine does.
+  writeFileSync(join(runDir, "pr.diff"), diff);
   try {
     const exit = await publishWith(publishInputFor({ findings: [currentRecord] }) as never, seam as never, runDir);
     assert.equal(exit, 0);
@@ -1160,7 +1162,6 @@ test("#1027 publishWith writes the artifact into the run dir; nothing without a 
     commentMarker: MARKER,
     requiredChecks: "",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "",
     inlineFindings: true,
     inlineFindingsMax: 5,
@@ -1239,6 +1240,7 @@ function outcomesFake(options: {
   return {
     platform: options.platform ?? "github",
     nativeReviewSurface: options.nativeSurface ?? { supported: true },
+    commitBindingSupported: true,
     getHeadSha: async () => options.head ?? "b".repeat(40),
     listIssueComments: async () => sticky,
     ...(options.omitCommentEnumeration === true ? {} : {
@@ -1291,7 +1293,6 @@ function publishInputFor(overrides: Record<string, unknown>): Record<string, unk
     commentMarker: "<!-- ai-pr-review -->",
     requiredChecks: "",
     reviewRoute: "primary",
-    escalationReason: "",
     cacheHitRatio: "",
     inlineFindings: true,
     inlineFindingsMax: 5,
@@ -1309,6 +1310,26 @@ function publishInputFor(overrides: Record<string, unknown>): Record<string, unk
 
 const STICKY_WITH_HEAD = (head: string): string =>
   `<!-- ai-pr-review -->\n<!-- ai-pr-reviewer:{"v":1,"head_sha":"${head}","base_sha":"base","review_result":"findings"} -->\nreview body`;
+
+/** The recorded disposition a native verdict publication requires (#1656):
+ * the engine's own computation, pinned to the blocking shape these tests
+ * exercise (a request_changes run carrying an open major finding). */
+function recordedDisposition(): ReturnType<typeof computeFinalDisposition> {
+  return computeFinalDisposition({
+    reviewProduced: true,
+    validVerdict: true,
+    verdict: "request_changes",
+    degraded: false,
+    exactHead: true,
+    publicationHeadBound: true,
+    blockingFindingOpen: true,
+    evidenceProviderBlocker: false,
+    provenUnmetRequirement: false,
+    verdictBearing: true,
+    approvalScopeAllowed: true,
+    evidence: [],
+  });
+}
 
 test("#1027: prior published head comes from the managed sticky comment's metadata marker", async () => {
   const { publishReview } = await import("../src/publish/publish.js");
@@ -1626,7 +1647,7 @@ test("#1027/#588: a platform with no native review surface publishes no outcome 
   assert.equal(reviewComment.messages.some((message) => message.startsWith("Finding outcomes:")), false);
   // Verdict modes take the same managed-record path: same drop, same silence.
   const verdict = await publishReview(
-    publishInputFor({ mode: "review_verdict", findings: [currentRecord] }) as never,
+    publishInputFor({ mode: "review_verdict", findings: [currentRecord], finalDisposition: recordedDisposition() }) as never,
     outcomesFake({ comments: [], nativeSurface: noSurface }) as never,
     { diffText: diff },
   );
@@ -1828,7 +1849,7 @@ test("#1027: lenient timestamps and empty head shas fail closed", () => {
 });
 
 test("#1128 review: a reused run dir never keeps a stale ledger when the current one is withheld or the publication fails", async () => {
-  const { mkdtempSync, existsSync, readFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { publishWith } = await import("../src/run/entrypoints.js");
@@ -1838,6 +1859,9 @@ test("#1128 review: a reused run dir never keeps a stale ledger when the current
   const provenApi = { ...outcomesFake({ platform: "forgejo", comments: [] }), listReviews: async () => [] };
   const provenSeam = { api: provenApi, platform: "forgejo", diffProvider: async () => diff };
   const runDir = mkdtempSync(join(tmpdir(), "outcomes-stale-lifecycle-"));
+  // #1520: the publish step anchors inline comments against the reviewed
+  // diff the engine persisted into the run dir — seed it as the engine does.
+  writeFileSync(join(runDir, "pr.diff"), diff);
   try {
     // Run 1: a proven head writes the ledger into the directory.
     const first = await publishWith(publishInputFor({ findings: [currentRecord] }) as never, provenSeam as never, runDir);

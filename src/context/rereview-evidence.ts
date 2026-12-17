@@ -17,7 +17,6 @@
  * identical is refused. */
 
 import { fencedList, hasControlChar, runGit, type ReReviewScopeDelta } from "./rereview-scope.js";
-import type { RelatedContext } from "./related-context.js";
 import { pyJsonDump } from "./py-json.js";
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
@@ -72,16 +71,6 @@ export interface ReReviewEvidenceProbeOptions {
   /** Makes every batched digest-verification `git ls-tree` call fail
    * (test-only). */
   forceDigestFailure?: boolean;
-}
-
-/** The related-code evidence the impact rule consumes. `anchorsTruncated`
- * carries the change-anchor artifact's own truncation flag (the anchor
- * extraction caps the changed-file list), because a context built from a
- * truncated anchor set covers only the first capped changed files — the
- * context's own `truncated`/`errors` fields never see that upstream cut. */
-export interface RelatedCodeEvidenceInput {
-  context: RelatedContext;
-  anchorsTruncated?: boolean;
 }
 
 /** A forced-fresh path set: the paths a changed/renamed/deleted delta record
@@ -140,22 +129,12 @@ function parseNameStatus(stdout: string, truncated: boolean): { paths: DeltaPath
   return { paths };
 }
 
-/** Strip the `./` prefix git pathspecs and grep output sometimes carry, so a
- * related-code path matches its tree spelling. Leading and trailing
- * whitespace is never stripped: those bytes are legitimate in Git
- * filenames, and trimming them would break the exact invalidation match
- * (or match the wrong path) and let an impacted file seed stale evidence. */
-function normalizePath(path: string): string {
-  return path.replace(/^\.\//, "");
-}
-
 /** Compute the evidence-reuse plan for one re-review. Never throws and never
  * runs git with an unvalidated SHA; every uncertainty lands in an explicit
  * `degradedReason` and the review proceeds without reuse. */
 export async function computeReReviewEvidencePlan(
   workspace: string,
   delta: ReReviewScopeDelta,
-  related: RelatedCodeEvidenceInput | null,
   probeOptions: ReReviewEvidenceProbeOptions = {},
 ): Promise<ReReviewEvidencePlan> {
   const prior = delta.priorHeadSha.trim().toLowerCase();
@@ -198,7 +177,7 @@ export async function computeReReviewEvidencePlan(
       ...basePlan,
       enumerated: true,
       treeUnchanged: true,
-      relatedAvailable: related !== null,
+      relatedAvailable: false,
     };
   }
 
@@ -252,9 +231,6 @@ export async function computeReReviewEvidencePlan(
     candidates.push(path);
     if (candidates.length >= (probeOptions.maxCandidates ?? MAX_EVIDENCE_CANDIDATES)) break;
   }
-  const seededTruncated = treeOutcome.stdout.split("\0").filter(
-    (path) => path !== "" && !forcedFresh.has(path) && !hasControlChar(path),
-  ).length > candidates.length;
 
   // Digest verification: a candidate is reusable only when its blob OID is
   // identical at BOTH heads. Anything else (missing, non-blob, or differing)
@@ -301,7 +277,6 @@ export async function computeReReviewEvidencePlan(
       break;
     }
   }
-  const seeded: string[] = [];
   if (degradedReason === null) {
     for (const path of candidates) {
       const headEntry = headEntries.get(path);
@@ -333,60 +308,19 @@ export async function computeReReviewEvidencePlan(
         break;
       }
       if (priorKind !== "regular") continue; // symlink or non-blob (e.g. a submodule) at both heads: the symlink's dereferenced target may still have changed, so there is nothing to vouch for — drop quietly
-      seeded.push(path);
       verifiedBlobs += 1;
     }
   }
 
-  // Impact rule: a byte-identical file whose evidence conclusion may depend
-  // on a changed relationship (it is a related file, a consumer reference,
-  // a counterpart of the changed set, or a test/manifest the related-code
-  // layer bound to a changed file) is forced to a fresh read too.
+  // Impact rule: the related-code context no longer exists, so a plan cannot
+  // prove its invalidation coverage — reuse is refused (fail closed, the same
+  // reading the unavailable-context branch always carried).
   if (degradedReason === null) {
-    if (related === null) {
-      return degraded("related-code-context-unavailable", {
-        enumerated: true,
-        ...paths,
-        verifiedBlobs,
-      });
-    }
-    if (related.anchorsTruncated === true || related.context.truncated || related.context.errors.length > 0) {
-      // An incomplete context cannot prove its invalidation coverage: a
-      // changed file past the anchor cap (or a truncated reference scan)
-      // would leave its unchanged relatives silently seeded.
-      return degraded("related-code-context-incomplete", {
-        enumerated: true,
-        ...paths,
-        verifiedBlobs,
-      });
-    }
-    const context = related.context;
-    const invalidatedSet = new Set<string>();
-    for (const file of context.files) {
-      invalidatedSet.add(normalizePath(file.path));
-      for (const testPath of file.tests) invalidatedSet.add(normalizePath(testPath));
-      for (const manifestPath of file.manifests) invalidatedSet.add(normalizePath(manifestPath));
-    }
-    for (const consumer of context.consumers ?? []) {
-      for (const reference of consumer.references) invalidatedSet.add(normalizePath(reference.path));
-    }
-    for (const counterpart of context.counterparts ?? []) invalidatedSet.add(normalizePath(counterpart.path));
-    for (const path of forcedFresh) invalidatedSet.delete(path);
-    const impactInvalidated = seeded.filter((path) => invalidatedSet.has(path)).sort();
-    const kept = seeded.filter((path) => !invalidatedSet.has(path));
-    return {
-      ...basePlan,
+    return degraded("related-code-context-unavailable", {
       enumerated: true,
-      seeded: kept,
-      seededTruncated,
-      changed: paths.changed,
-      renamed: paths.renamed,
-      deleted: paths.deleted,
-      impactInvalidated,
-      relatedAvailable: true,
-      degradedReason: null,
+      ...paths,
       verifiedBlobs,
-    };
+    });
   }
   return degraded(degradedReason, { enumerated: true, ...paths, verifiedBlobs });
 }

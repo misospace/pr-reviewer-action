@@ -1,32 +1,24 @@
-/** #1516: safe incremental re-review evidence reuse — files proven
- * byte-identical to the prior reviewed head are seeded as prior evidence
- * candidates, changed/renamed/deleted/impact-affected paths are forced to
- * fresh reads, and nothing verdict-shaped is ever carried forward. */
+/** #1516/#1426 re-review evidence: the delta plan enumerates prior→head
+ * changes, proves whole-tree identity for rebase-only pushes, and refuses
+ * evidence reuse whenever it cannot prove its invalidation coverage — the
+ * related-code context that powered impact invalidation and candidate seeding
+ * is retired, so every non-tree-unchanged plan degrades to a full re-read
+ * (fail closed) and nothing verdict-shaped is ever carried forward. */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildReviewCorpus, type CorpusWorkspace } from "../src/corpus/index.js";
 import {
   buildReReviewEvidenceMd,
   computeReReviewEvidencePlan,
-  MAX_EVIDENCE_CANDIDATES,
   renderReReviewEvidenceJson,
   type ReReviewEvidencePlan,
 } from "../src/context/rereview-evidence.js";
 import { computeReReviewDelta, type ReReviewScopeDelta } from "../src/context/rereview-scope.js";
-import type { RelatedContext } from "../src/context/related-context.js";
-import { runReviewEngine } from "../src/engine/review.js";
-import type { PlatformReadAdapter } from "../src/platform/types.js";
-import { startMockServer } from "./helpers.js";
-
-const enc = (text: string): Uint8Array => Buffer.from(text, "utf8");
-const dec = (data: Uint8Array | null | undefined): string =>
-  data === null || data === undefined ? "" : Buffer.from(data).toString("utf8");
 
 // ---------------------------------------------------------------------------
 // Git workspace fixtures
@@ -92,169 +84,27 @@ function renameDeleteRepo(): { root: string; shaPrior: string; shaHead: string; 
   return { root, shaPrior, shaHead, cleanup: (): void => rmSync(root, { recursive: true, force: true }) };
 }
 
-function makeRelated(overrides: Partial<RelatedContext> = {}): RelatedContext {
-  return {
-    version: 1,
-    files: [],
-    truncated: false,
-    errors: [],
-    truncation: {
-      truncated: false,
-      reasons: [],
-      omittedSymbols: 0,
-      omittedReferences: 0,
-      omittedTests: 0,
-      omittedManifests: 0,
-      omittedOutputBytes: 0,
-    },
-    ...overrides,
-  };
-}
-
 async function planFor(
   repo: { root: string; shaB: string; shaC: string },
-  related: RelatedContext | null = makeRelated(),
-  probeOptions: Parameters<typeof computeReReviewEvidencePlan>[3] = {},
-  anchorsTruncated = false,
+  probeOptions: Parameters<typeof computeReReviewEvidencePlan>[2] = {},
 ): Promise<ReReviewEvidencePlan> {
   const delta = await computeReReviewDelta(repo.root, repo.shaB, repo.shaC);
-  return computeReReviewEvidencePlan(
-    repo.root,
-    delta,
-    related === null ? null : { context: related, anchorsTruncated },
-    probeOptions,
-  );
+  return computeReReviewEvidencePlan(repo.root, delta, probeOptions);
 }
 
 // ---------------------------------------------------------------------------
 // computeReReviewEvidencePlan
 // ---------------------------------------------------------------------------
 
-test("#1516: a one-file follow-up commit seeds the untouched files and forces the changed one fresh", async () => {
-  const repo = evidenceRepo();
-  try {
-    const plan = await planFor(repo);
-    assert.equal(plan.degradedReason, null);
-    assert.equal(plan.enumerated, true);
-    assert.equal(plan.treeUnchanged, false);
-    assert.deepEqual([...plan.changed], ["README.md"]);
-    assert.ok(!plan.seeded.includes("README.md"), "the changed file is never seeded");
-    assert.deepEqual([...plan.seeded].sort(), [
-      'back`tick`path "quoted" name.txt',
-      "base.txt",
-      "docs/guide.md",
-      "lib/helper.ts",
-      "lib/util.ts",
-    ]);
-    assert.equal(plan.verifiedBlobs, 5);
-    assert.equal(plan.seededTruncated, false);
-    assert.equal(plan.relatedAvailable, true);
-    assert.deepEqual([...plan.renamed], []);
-    assert.deepEqual([...plan.deleted], []);
-    assert.deepEqual([...plan.impactInvalidated], []);
-  } finally { repo.cleanup(); }
-});
-
-test("#1516: a related unchanged file is impact-invalidated out of the seeded set", async () => {
-  const repo = evidenceRepo();
-  try {
-    const plan = await planFor(repo, makeRelated({
-      files: [{ path: "./lib/util.ts", symbols: [], tests: [], manifests: [] }],
-      consumers: [{
-        key: "util", kind: "function", source: "lib/util.ts", line: 1,
-        references: [{ path: "lib/helper.ts", line: 3 }],
-      }],
-      counterparts: [{ path: "docs/guide.md", name: "guide", line: 1, refPath: "README.md", refName: "r", refLine: 1, lines: [] }],
-    }));
-    assert.equal(plan.degradedReason, null);
-    assert.deepEqual([...plan.impactInvalidated].sort(), ["docs/guide.md", "lib/helper.ts", "lib/util.ts"]);
-    assert.ok(!plan.seeded.includes("lib/util.ts"));
-    assert.ok(plan.seeded.includes("base.txt"));
-    assert.equal(plan.seeded.length + plan.impactInvalidated.length, plan.verifiedBlobs);
-  } finally { repo.cleanup(); }
-});
-
-test("#1516: a related file's test and manifest bindings are impact-invalidated too", async () => {
-  const repo = evidenceRepo();
-  try {
-    const plan = await planFor(repo, makeRelated({
-      files: [{ path: "lib/util.ts", symbols: [], tests: ["lib/helper.ts"], manifests: ["docs/guide.md"] }],
-    }));
-    assert.equal(plan.degradedReason, null);
-    assert.deepEqual([...plan.impactInvalidated].sort(), ["docs/guide.md", "lib/helper.ts", "lib/util.ts"],
-      "the related file itself plus its test and manifest bindings all invalidate");
-    assert.ok(plan.seeded.includes("base.txt"), "unrelated candidates still seed");
-  } finally { repo.cleanup(); }
-});
-test("#1516: whitespace in a repository path is preserved for invalidation matching", async () => {
-  const root = mkdtempSync(join(tmpdir(), "v3-rereview-ws-path-repo-"));
-  const git = (args: string): void => {
-    execSync(`${GIT} ${args}`, { cwd: root, stdio: "ignore" });
-  };
-  const write = (name: string, content: string): void => {
-    writeFileSync(join(root, name), content);
-  };
-  git("init -q -b main");
-  write("README.md", "hello\n");
-  write(" spaced.txt ", "kept\n");
-  git("add -A");
-  git(`commit -q -m "prior reviewed head"`);
-  const shaPrior = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-  write("README.md", "hello\nchanged\n");
-  git("commit -qam " + JSON.stringify("current head"));
-  const shaHead = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-  try {
-    const delta = await computeReReviewDelta(root, shaPrior, shaHead);
-    const plan = await computeReReviewEvidencePlan(
-      root,
-      delta,
-      { context: makeRelated({
-        files: [{ path: "README.md", symbols: [], tests: [" spaced.txt "], manifests: [] }],
-      }), anchorsTruncated: false },
-    );
-    assert.equal(plan.degradedReason, null);
-    assert.ok(plan.impactInvalidated.includes(" spaced.txt "),
-      "the whitespace-named binding matches its tree spelling exactly");
-    assert.ok(!plan.seeded.includes(" spaced.txt "),
-      "an impacted whitespace-named file is never seeded");
-    assert.equal(plan.seeded.length + plan.impactInvalidated.length, plan.verifiedBlobs);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test("#1516: a truncated change-anchor artifact degrades the impact rule", async () => {
-  const repo = evidenceRepo();
-  try {
-    const plan = await planFor(repo, makeRelated(), {}, true);
-    assert.equal(plan.degradedReason, "related-code-context-incomplete");
-    assert.deepEqual([...plan.seeded], []);
-    assert.deepEqual([...plan.changed], ["README.md"], "the forced-fresh delta survives the degradation");
-  } finally { repo.cleanup(); }
-});
-
-test("#1516: missing related-code context degrades to a full re-read", async () => {
-  const repo = evidenceRepo();
-  try {
-    const unavailable = await planFor(repo, null);
-    assert.equal(unavailable.degradedReason, "related-code-context-unavailable");
-    assert.deepEqual([...unavailable.seeded], []);
-    assert.deepEqual([...unavailable.changed], ["README.md"], "the forced-fresh delta survives the degradation");
-
-    const truncated = await planFor(repo, makeRelated({ truncated: true }));
-    assert.equal(truncated.degradedReason, "related-code-context-incomplete");
-    const errored = await planFor(repo, makeRelated({ errors: ["grep failed"] }));
-    assert.equal(errored.degradedReason, "related-code-context-incomplete");
-  } finally { repo.cleanup(); }
-});
-
-test("#1516: renamed and deleted paths are forced fresh and never seeded", async () => {
+test("#1516: renamed and deleted paths stay classified through the degraded plan", async () => {
   const repo = renameDeleteRepo();
   try {
     const plan = await planFor({ root: repo.root, shaB: repo.shaPrior, shaC: repo.shaHead });
-    assert.equal(plan.degradedReason, null);
+    assert.equal(plan.degradedReason, "related-code-context-unavailable");
     assert.deepEqual(plan.renamed, [{ from: "old.txt", to: "new.txt" }]);
     assert.deepEqual([...plan.deleted], ["del.txt"]);
-    assert.deepEqual([...plan.seeded], ["keep.txt"]);
-    assert.ok(!plan.seeded.includes("old.txt"), "the renamed-away path is not a candidate");
+    assert.deepEqual([...plan.changed], []);
+    assert.deepEqual([...plan.seeded], [], "reuse is refused entirely, never seeded");
   } finally { repo.cleanup(); }
 });
 
@@ -266,7 +116,7 @@ test("#1516: a non-enumerable delta degrades without seeding", async () => {
       enumerated: false, treeUnchanged: false,
       commits: [], commitsTruncated: false, files: [], filesTruncated: false,
     };
-    const plan = await computeReReviewEvidencePlan(repo.root, delta, { context: makeRelated() });
+    const plan = await computeReReviewEvidencePlan(repo.root, delta);
     assert.equal(plan.enumerated, false);
     assert.equal(plan.degradedReason, "delta-not-enumerable");
     assert.deepEqual([...plan.seeded], []);
@@ -280,9 +130,9 @@ test("#1516: a delta the plan cannot classify or render fails closed", async () 
   const repo = evidenceRepo();
   try {
     const delta = await computeReReviewDelta(repo.root, repo.shaB, repo.shaC);
-    const unknownStatus = await computeReReviewEvidencePlan(repo.root, delta, { context: makeRelated() }, { overrideDiffStatus: "X\0mystery.txt\0" });
+    const unknownStatus = await computeReReviewEvidencePlan(repo.root, delta, { overrideDiffStatus: "X\0mystery.txt\0" });
     assert.equal(unknownStatus.degradedReason, "delta-status-unparsed");
-    const controlChar = await computeReReviewEvidencePlan(repo.root, delta, { context: makeRelated() }, { overrideDiffStatus: "M\0bad\npath.txt\0" });
+    const controlChar = await computeReReviewEvidencePlan(repo.root, delta, { overrideDiffStatus: "M\0bad\npath.txt\0" });
     assert.equal(controlChar.degradedReason, "unrenderable-delta-path");
   } finally { repo.cleanup(); }
 });
@@ -293,7 +143,7 @@ test("#1516: a blob digest that contradicts the delta refuses reuse entirely", a
     // The delta probe is overridden to report NO changes while README.md
     // genuinely differs between the two heads: the digest pass must catch
     // the contradiction and refuse reuse, not silently seed a changed file.
-    const plan = await planFor(repo, makeRelated(), { overrideDiffStatus: "" });
+    const plan = await planFor(repo, { overrideDiffStatus: "" });
     assert.equal(plan.degradedReason, "blob-digest-mismatch");
     assert.deepEqual([...plan.seeded], []);
     assert.equal(buildReReviewEvidenceMd(plan, { priorHeadSha: repo.shaB, headSha: repo.shaC }), "");
@@ -318,39 +168,10 @@ test("#1516: a head-only file the delta failed to report refuses reuse entirely"
     // an addition the delta failed to report is a contradiction too.
     const delta = await computeReReviewDelta(root, shaPrior, shaHead);
     const plan = await computeReReviewEvidencePlan(
-      root, delta, { context: makeRelated() }, { overrideDiffStatus: "M\0kept.txt\0" },
+      root, delta, { overrideDiffStatus: "M\0kept.txt\0" },
     );
     assert.equal(plan.degradedReason, "blob-digest-mismatch");
     assert.deepEqual([...plan.seeded], []);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test("#1516: a symlink whose dereferenced target changed is never seeded", async () => {
-  const root = mkdtempSync(join(tmpdir(), "v3-rereview-evidence-symlink-"));
-  const git = (args: string): void => { execSync(`${GIT} ${args}`, { cwd: root, stdio: "ignore" }); };
-  try {
-    git("init -q -b main");
-    writeFileSync(join(root, "target.txt"), "old\n");
-    writeFileSync(join(root, "keep.txt"), "stays\n");
-    symlinkSync("target.txt", join(root, "link"));
-    git("add -A");
-    git(`commit -q -m "prior"`);
-    const shaPrior = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-    // Only the symlink's target changes: `git diff --name-status` reports
-    // just `M target.txt` and the link's own blob (which stores the target
-    // pathname) is byte-identical at both heads — the link must still not
-    // seed, because its dereferenced contents changed.
-    writeFileSync(join(root, "target.txt"), "new\n");
-    git("add -A");
-    git(`commit -q -m "touch the target only"`);
-    const shaHead = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-    const delta = await computeReReviewDelta(root, shaPrior, shaHead);
-    assert.deepEqual([...delta.files], ["target.txt"]);
-    const plan = await computeReReviewEvidencePlan(root, delta, { context: makeRelated() });
-    assert.equal(plan.degradedReason, null);
-    assert.ok(plan.seeded.includes("keep.txt"), "the genuinely unchanged regular file still seeds");
-    assert.ok(!plan.seeded.includes("link"), "the symlink never seeds — its dereferenced contents changed");
-    assert.ok(!plan.seeded.includes("target.txt"), "the changed target stays forced fresh");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -378,7 +199,7 @@ test("#1516: a symlink-to-regular typechange the delta failed to report refuses 
     // is a contradiction — reuse is refused, never narrowed.
     const delta = await computeReReviewDelta(root, shaPrior, shaHead);
     const plan = await computeReReviewEvidencePlan(
-      root, delta, { context: makeRelated() }, { overrideDiffStatus: "" },
+      root, delta, { overrideDiffStatus: "" },
     );
     assert.equal(plan.degradedReason, "blob-digest-mismatch");
     assert.deepEqual([...plan.seeded], []);
@@ -404,58 +225,23 @@ test("#1516: a mode-only change the delta failed to report refuses reuse entirel
     // differ, so the digest pass must refuse, not silently seed.
     const delta = await computeReReviewDelta(root, shaPrior, shaHead);
     const plan = await computeReReviewEvidencePlan(
-      root, delta, { context: makeRelated() }, { overrideDiffStatus: "" },
+      root, delta, { overrideDiffStatus: "" },
     );
     assert.equal(plan.degradedReason, "blob-digest-mismatch");
     assert.deepEqual([...plan.seeded], []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("#1516: a path with pathspec magic seeds through the literal pathspec", async () => {
-  const root = mkdtempSync(join(tmpdir(), "v3-rereview-evidence-colon-"));
-  const git = (args: string): void => { execSync(`${GIT} ${args}`, { cwd: root, stdio: "ignore" }); };
-  try {
-    git("init -q -b main");
-    writeFileSync(join(root, ":colon.txt"), "colon path\n");
-    writeFileSync(join(root, "plain.txt"), "plain\n");
-    git("add -A");
-    git(`commit -q -m "prior"`);
-    const shaPrior = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-    writeFileSync(join(root, "changed.txt"), "changed\n");
-    git("add -A");
-    git(`commit -q -m "touch another file"`);
-    const shaHead = execSync("git rev-parse HEAD", { cwd: root }).toString().trim();
-    const delta = await computeReReviewDelta(root, shaPrior, shaHead);
-    const plan = await computeReReviewEvidencePlan(root, delta, { context: makeRelated() });
-    assert.equal(plan.degradedReason, null);
-    assert.ok(plan.seeded.includes(":colon.txt"), "the colon path seeds instead of being silently dropped");
-    assert.ok(plan.seeded.includes("plain.txt"));
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
 test("#1516: a capped tree enumeration and a failing digest call degrade", async () => {
   const repo = evidenceRepo();
   try {
-    const truncated = await planFor(repo, makeRelated(), { overrideDiffStatus: "", maxGitOutputBytes: 8 });
+    const truncated = await planFor(repo, { overrideDiffStatus: "", maxGitOutputBytes: 8 });
     assert.equal(truncated.degradedReason, "tree-enumeration-truncated");
     assert.deepEqual([...truncated.seeded], []);
 
-    const failed = await planFor(repo, makeRelated(), { forceDigestFailure: true });
+    const failed = await planFor(repo, { forceDigestFailure: true });
     assert.equal(failed.degradedReason, "digest-verification-failed");
     assert.deepEqual([...failed.seeded], []);
-  } finally { repo.cleanup(); }
-});
-
-test("#1516: the candidate cap truncates with the ls-tree order kept", async () => {
-  const repo = evidenceRepo();
-  try {
-    const plan = await planFor(repo, makeRelated(), { maxCandidates: 2 });
-    assert.equal(plan.degradedReason, null);
-    assert.equal(plan.seeded.length, 2);
-    assert.equal(plan.seededTruncated, true);
-    // git's tree order: base.txt before lib/ before docs/ is FALSE — git
-    // sorts by byte order, so "back`tick`..." and "base.txt" lead.
-    assert.deepEqual([...plan.seeded], ['back`tick`path "quoted" name.txt', "base.txt"]);
   } finally { repo.cleanup(); }
 });
 
@@ -466,7 +252,7 @@ test("#1516: a rebase-only push proves whole-tree identity without a digest pass
     execSync(`${GIT} commit -q --allow-empty -m rebase`, { cwd: repo.root, stdio: "ignore" });
     const shaE = execSync("git rev-parse HEAD", { cwd: repo.root }).toString().trim();
     const delta = await computeReReviewDelta(repo.root, repo.shaB, shaE);
-    const plan = await computeReReviewEvidencePlan(repo.root, delta, { context: makeRelated() });
+    const plan = await computeReReviewEvidencePlan(repo.root, delta);
     assert.equal(plan.treeUnchanged, true);
     assert.equal(plan.degradedReason, null);
     assert.deepEqual([...plan.seeded], []);
@@ -494,11 +280,10 @@ test("#1516: a truncated delta never proves whole-tree identity without digest v
       files: [],
       filesTruncated: true,
     };
-    const plan = await computeReReviewEvidencePlan(repo.root, cappedDelta, { context: makeRelated() });
-    assert.equal(plan.degradedReason, null);
+    const plan = await computeReReviewEvidencePlan(repo.root, cappedDelta);
+    assert.equal(plan.degradedReason, "related-code-context-unavailable");
     assert.equal(plan.treeUnchanged, false, "the whole-tree shortcut is never taken on a truncated delta");
     assert.ok(plan.changed.includes("README.md"), "the real change is still forced fresh");
-    assert.ok(plan.seeded.includes("base.txt"), "unchanged paths still seed through digest verification");
     assert.ok(plan.verifiedBlobs > 0, "the digest pass actually ran");
   } finally { repo.cleanup(); }
 });
@@ -616,9 +401,7 @@ test("#1516: an oversized section shrinks by dropping list entries, never mid-fe
 test("#1516: the telemetry artifact carries counts and the current-head proof — and no verdict", async () => {
   const repo = evidenceRepo();
   try {
-    const plan = await planFor(repo, makeRelated({
-      files: [{ path: "lib/util.ts", symbols: [], tests: [], manifests: [] }],
-    }));
+    const plan = await planFor(repo);
     const json = JSON.parse(renderReReviewEvidenceJson(plan, { priorHeadSha: repo.shaB, headSha: repo.shaC, baseSha: repo.shaA }));
     assert.equal(json.schema_version, "1");
     assert.equal(json.prior_head_sha, repo.shaB);
@@ -626,15 +409,15 @@ test("#1516: the telemetry artifact carries counts and the current-head proof �
     assert.equal(json.base_sha, repo.shaA);
     assert.equal(json.enumerated, true);
     assert.equal(json.tree_unchanged, false);
-    assert.equal(json.related_context_available, true);
-    assert.equal(json.reused, 4);
-    assert.equal(json.invalidated, 1);
-    assert.equal(json.reusable_candidates, 5);
-    assert.equal(json.verified_blobs, 5);
+    assert.equal(json.related_context_available, false);
+    assert.equal(json.reused, 0);
+    assert.equal(json.invalidated, 0);
+    assert.equal(json.reusable_candidates, 0);
+    assert.ok(json.verified_blobs > 0, "the digest pass still ran and proved its counts");
     assert.equal(json.seeded_truncated, false);
-    assert.equal(json.degraded, null);
+    assert.equal(json.degraded, "related-code-context-unavailable");
     assert.deepEqual(json.forced_fresh.changed, ["README.md"]);
-    assert.deepEqual(json.forced_fresh.impact_invalidated, ["lib/util.ts"]);
+    assert.deepEqual(json.forced_fresh.impact_invalidated, []);
     assert.deepEqual(json.forced_fresh.renamed, []);
     assert.deepEqual(json.forced_fresh.deleted, []);
     assert.equal(json.proof.current_head, repo.shaC);
@@ -672,217 +455,3 @@ test("#1516: hostile path bytes survive the telemetry artifact as data", () => {
   assert.ok(!json.forced_fresh.changed[0].includes("\\\""), "the escape stays inside the JSON encoding, not doubled into the value");
 });
 
-// ---------------------------------------------------------------------------
-// Engine regression
-// ---------------------------------------------------------------------------
-
-const FULL_AC_DIFF = [
-  "diff --git a/README.md b/README.md",
-  "--- a/README.md",
-  "+++ b/README.md",
-  "@@ -1 +1,2 @@",
-  " hello",
-  "+changed",
-  "diff --git a/base.txt b/base.txt",
-  "--- a/base.txt",
-  "+++ b/base.txt",
-  "@@ -1 +1 @@",
-  "-version: 1.0.0",
-  "+version: 2.2.2",
-  "",
-].join("\n");
-
-function engineAdapter(options: { shaC: string; shaA: string; comments: { body: string; author: string }[]; identity: string | null }): PlatformReadAdapter {
-  return {
-    platform: "github",
-    getPr: async () => ({
-      number: 7, title: "Touch README", body: "", state: "open", draft: false,
-      head: { sha: options.shaC, ref: "feature", repo: { full_name: "o/r" } },
-      base: { sha: options.shaA, ref: "main", repo: { full_name: "o/r" } },
-      user: { login: "someone" }, changed_files: 2, additions: 2, deletions: 1,
-      html_url: "https://github.com/o/r/pull/7",
-    }),
-    getPrDiff: async () => FULL_AC_DIFF,
-    listPrFiles: async () => ({ ok: true, data: [
-      { filename: "README.md", status: "modified", additions: 1, deletions: 0, changes: 1 },
-      { filename: "base.txt", status: "modified", additions: 1, deletions: 1, changes: 2 },
-    ] }),
-    getIssue: async () => ({ ok: false, error: "not served" }),
-    listPrConversationComments: async () => ({ ok: true, data: [] }),
-    listReviewThreads: async () => ({ ok: true, data: [] }),
-    listPrReviewsPaginated: async () => ({ ok: true, data: [] }),
-    listIssueComments: async () => options.comments.map((comment, index) => ({ id: index + 1, body: comment.body, created_at: "2024-01-01T00:00:00Z", author: comment.author })),
-    listPrReviews: async () => [],
-    repoPermission: async () => null,
-    authenticatedIdentity: async () => options.identity,
-    ghApi: async () => ({ error: "not served" }),
-    externalChecks: async () => [],
-  } as unknown as PlatformReadAdapter;
-}
-
-function verdictBody(): string {
-  return JSON.stringify({ id: "c1", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null, findings: [], requirement_coverage: null, required_check_dispositions: [] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 } });
-}
-
-const inputs = { "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-base-url": "", "ai-model": "m", "ai-stream": "false", "ai-api-key": "k" };
-
-function managedBody(headSha: string): string {
-  return [
-    "<!-- ai-pr-reviewer -->",
-    `<!-- ai-pr-reviewer:{"version":1,"head_sha":"${headSha}","base_sha":"base","review_result":"issues"} -->`,
-    "",
-  ].join("\n");
-}
-
-test("#1516 engine: a re-review seeds reuse evidence while the gates still run at the current head", async () => {
-  const repo = evidenceRepo();
-  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
-  const runDir = mkdtempSync(join(tmpdir(), "v3-rereview-evidence-run-"));
-  try {
-    const result = await runReviewEngine(
-      {
-        repository: "o/r", prNumber: "7", headSha: repo.shaC, baseRef: "", isForkPr: "false",
-        platform: "github", forgejoApiUrl: "", ciChecksFile: join(runDir, "ci-checks-context.md"),
-        inputs: { ...inputs, "ai-base-url": server.url }, ambient: {}, triggerReason: "manual", forceRereview: false,
-      },
-      {
-        workspace: repo.root, runDir, outputsSink: "/dev/null", stepSummaryPath: join(runDir, "summary.md"),
-        adapter: engineAdapter({
-          shaC: repo.shaC, shaA: repo.shaA,
-          comments: [{ body: managedBody(repo.shaB), author: "pr-reviewer[bot]" }],
-          identity: "pr-reviewer[bot]",
-        }),
-        persistArtifacts: true, quiet: true,
-        log: () => {}, error: () => {}, annotate: () => {},
-      },
-    );
-    assert.equal(result.outputs.verdict, "approve", "the second review emits its own verdict");
-    const evidence = readFileSync(join(runDir, "re-review-evidence.md"), "utf8");
-    assert.match(evidence, /^# Re-Review Evidence\n/);
-    assert.ok(evidence.includes(repo.shaB) && evidence.includes(repo.shaC), "both heads are named");
-    assert.ok(evidence.includes("base.txt"), "an unchanged file is seeded");
-    assert.ok(evidence.includes("README.md"), "the changed file is forced fresh");
-    assert.match(evidence, /reuse never bypasses merge gating/);
-    // Merge gating is untouched: the deterministic artifacts exist for the
-    // current head even on a high-reuse run.
-    assert.ok(readFileSync(join(runDir, "requirement-trace.json"), "utf8").length >= 0);
-    assert.ok(readFileSync(join(runDir, "required-evidence-state.json"), "utf8").length >= 0);
-    const corpus = readFileSync(join(runDir, "review-corpus.md"), "utf8");
-    const scopeAt = corpus.indexOf("# Re-Review Scope");
-    const evidenceAt = corpus.indexOf("# Re-Review Evidence");
-    const filesAt = corpus.indexOf("# PR Files");
-    assert.ok(scopeAt >= 0 && evidenceAt > scopeAt && filesAt > evidenceAt, "the evidence section rides between scope and files");
-    const json = JSON.parse(readFileSync(join(runDir, "re-review-evidence.json"), "utf8"));
-    assert.equal(json.head_sha, repo.shaC);
-    assert.equal(json.degraded, null);
-    assert.ok(json.reused >= 1);
-  } finally {
-    await server.close();
-    rmSync(runDir, { recursive: true, force: true });
-    repo.cleanup();
-  }
-});
-
-test("#1516 engine: a first review carries empty evidence artifacts and no corpus section", async () => {
-  const repo = evidenceRepo();
-  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
-  const runDir = mkdtempSync(join(tmpdir(), "v3-rereview-evidence-run-"));
-  try {
-    await runReviewEngine(
-      {
-        repository: "o/r", prNumber: "7", headSha: repo.shaC, baseRef: "", isForkPr: "false",
-        platform: "github", forgejoApiUrl: "", ciChecksFile: join(runDir, "ci-checks-context.md"),
-        inputs: { ...inputs, "ai-base-url": server.url }, ambient: {}, triggerReason: "manual", forceRereview: false,
-      },
-      {
-        workspace: repo.root, runDir, outputsSink: "/dev/null", stepSummaryPath: join(runDir, "summary.md"),
-        adapter: engineAdapter({ shaC: repo.shaC, shaA: repo.shaA, comments: [], identity: null }),
-        persistArtifacts: true, quiet: true,
-        log: () => {}, error: () => {}, annotate: () => {},
-      },
-    );
-    assert.equal(readFileSync(join(runDir, "re-review-evidence.md"), "utf8"), "", "the artifact is cleared, never stale");
-    assert.equal(readFileSync(join(runDir, "re-review-evidence.json"), "utf8"), "");
-    const corpus = readFileSync(join(runDir, "review-corpus.md"), "utf8");
-    assert.ok(!corpus.includes("# Re-Review Evidence"), "a fresh review's corpus is unchanged");
-  } finally {
-    await server.close();
-    rmSync(runDir, { recursive: true, force: true });
-    repo.cleanup();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Corpus assembly placement
-// ---------------------------------------------------------------------------
-
-function baseWorkspace(): CorpusWorkspace {
-  return {
-    manifestContextMd: enc("manifests\n"),
-    prJson: enc(JSON.stringify({ number: 1, title: "t", author: { login: "a" } })),
-    classificationJson: enc(JSON.stringify({ pr_kind: "app_code", risk_flags: [] })),
-    relatedCodeTruncatedMd: null,
-    repoMapMd: null,
-    prThreadMd: null,
-    reviewThreadsMd: null,
-    humanReviewsMd: null,
-    linkedIssuesMd: null,
-    ciChecksContent: null,
-    versionHintsTruncatedTxt: null,
-    toolHarnessMd: null,
-    toolHarnessSmartMd: null,
-    evidenceProvidersMd: null,
-    imageDigestContextMd: enc("no digests\n"),
-    linkedSourcesMd: enc("no sources\n"),
-    repoImpactTruncatedMd: enc("no impact\n"),
-    repoHistoryTruncatedMd: enc("no history\n"),
-    prDiff: enc("diff\n"),
-    prFilesJson: enc("[]"),
-    prDiffTruncated: enc("diff\n"),
-    prFilesTruncatedJson: enc("[]"),
-    standardsContextMd: enc("# Standards\ntext\n"),
-    requirementLedgerMd: null,
-    specialistsMd: null,
-    requirementLedgerPresent: null,
-    specialistLeadsPresent: null,
-    standardsFileContent: enc("standards body\n"),
-  };
-}
-
-const baseOptions = {
-  tier: "primary" as const,
-  slot: "primary" as const,
-  maxCorpus: 220000,
-  diffBudget: 140000,
-  filesBudget: 70000,
-  repoMapMaxBytes: 12000,
-  standardsFile: "AGENTS.md",
-  ciChecksFile: "",
-  budgetGuard: false,
-};
-
-test("#1516 corpus: the evidence section lands between the scope section and the file list", () => {
-  const result = buildReviewCorpus(
-    {
-      ...baseWorkspace(),
-      reReviewScopeMd: enc("# Re-Review Scope\nscope body\n"),
-      reReviewEvidenceMd: enc("# Re-Review Evidence\nevidence body\n"),
-    },
-    baseOptions,
-  );
-  const corpus = dec(result.artifacts.get("review-corpus.md")!);
-  const scopeAt = corpus.indexOf("# Re-Review Scope");
-  const evidenceAt = corpus.indexOf("# Re-Review Evidence");
-  const filesAt = corpus.indexOf("# PR Files");
-  assert.ok(scopeAt >= 0 && evidenceAt > scopeAt && filesAt > evidenceAt);
-});
-
-test("#1516 corpus: an absent, empty, or null evidence section leaves the corpus byte-identical", () => {
-  const absent = buildReviewCorpus(baseWorkspace(), baseOptions);
-  const empty = buildReviewCorpus({ ...baseWorkspace(), reReviewEvidenceMd: new Uint8Array(0) }, baseOptions);
-  const explicitNull = buildReviewCorpus({ ...baseWorkspace(), reReviewEvidenceMd: null }, baseOptions);
-  assert.deepEqual(absent.artifacts.get("review-corpus.md"), empty.artifacts.get("review-corpus.md"));
-  assert.deepEqual(absent.artifacts.get("review-corpus.md"), explicitNull.artifacts.get("review-corpus.md"));
-});
-
-assert.ok(MAX_EVIDENCE_CANDIDATES >= 1);

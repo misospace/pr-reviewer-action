@@ -54,8 +54,6 @@
  */
 import type { TrustedCiJobs, TrustedCiTestScope } from "../config/ci-test-jobs.js";
 import type { RequiredCheckRow } from "./required-checks.js";
-import type { ReviewObligation, ReviewObligationReason } from "./review-obligations.js";
-import type { RowEvidenceState } from "./evidence-receipts.js";
 
 export interface CiEvidenceCheck {
   name: string;
@@ -491,12 +489,7 @@ export function ciDischargeForCheckText(
  * - a model-completed row — `satisfied` or `not_applicable` — that carries
  *   the fold's own `ok` reason and is contradicted by a head-bound FAILED
  *   test-execution check becomes `unresolved` with
- *   `ci-evidence-contradiction` — one published disposition, not two. The
- *   not_applicable arm keeps the coverage fold and the obligation fold
- *   (#1381) in agreement: `foldObligationDispositions` folds a must_check
- *   `not_applicable`+rationale into a `satisfied` obligation row, and the
- *   obligation side contradicts that row — both layers must downgrade
- *   together or the two structured artifacts disagree.
+ *   `ci-evidence-contradiction` — one published disposition, not two.
  */
 export function reconcileRequiredCheckRows(
   rows: readonly RequiredCheckRow[],
@@ -534,85 +527,4 @@ export function reconcileRequiredCheckRows(
     return row;
   });
   return { rows: reconciled, discharged, contradicted };
-}
-
-/**
- * Reconcile the #1381 obligation rows against head-bound evidence. Only the
- * review-owned required sources (`must_check`, `trusted_base_guidance`) are
- * eligible — derived/coverage markers are #1449 territory and CI evidence
- * never reconciles them, and forcing (`unmet`) rows are confirmed negatives
- * evidence cannot argue away.
- * - unresolved + validated green test-execution check → `satisfied` with a
- *   `resolvedBy` provenance record (the discharge is deterministic, not a
- *   model disposition);
- * - model-claimed-satisfied (no cause) + validated FAILED check →
- *   `unresolved` again (the contradiction wins; satisfaction without
- *   validated evidence is not certifiable).
- * Unchanged rows keep their object identity; the array is always new.
- */
-export function reconcileObligationsWithCiEvidence(
-  obligations: readonly ReviewObligation[],
-  evidence: HeadBoundCiEvidence | null,
-  reviewedHeadSha: string,
-  trustedJobs?: TrustedCiJobs | null,
-): ReviewObligation[] {
-  const receiptIds = evidence === null ? [] : ciReceiptIds(evidence.checks);
-  return obligations.map((obligation) => {
-    if (obligation.source !== "must_check" && obligation.source !== "trusted_base_guidance") return obligation;
-    const discharge = ciDischargeForCheckText(obligation.text, evidence, reviewedHeadSha, trustedJobs);
-    if (obligation.status === "unresolved" && discharge.outcome === "satisfied" && discharge.check !== null && evidence !== null) {
-      // #1657: the CI discharge is itself receipt-backed provenance — stamp
-      // the row's evidence state so the obligation artifact and the ledger's
-      // CI receipts tell one story (the id scheme matches the ledger's
-      // `ci:<check name>` receipts).
-      const receiptId = receiptIds[evidence.checks.indexOf(discharge.check)];
-      const ciEvidenceState: RowEvidenceState | undefined = receiptId === undefined ? undefined : {
-        rowClass: obligation.rowClass ?? "objective",
-        gate: "ci-evidence",
-        state: "receipt-backed",
-        receipts: [receiptId],
-        uncoveredCells: [],
-      };
-      return {
-        ...obligation,
-        status: "satisfied" as const,
-        cause: null,
-        resolvedBy: { kind: "ci-evidence" as const, check: discharge.check.name, headSha: evidence.headSha },
-        ...(obligation.source === "must_check" && ciEvidenceState !== undefined ? { evidence: ciEvidenceState } : {}),
-      };
-    }
-    // #1726: the obligation side now carries the SAME exact CI-evidence
-    // reason the #1594 coverage-side refinement writes for an unresolved row
-    // the evidence answers (`ci-evidence-<code>`) — pre-fix the obligation
-    // row kept the generic `no-disposition` while the coverage row said
-    // `ci-evidence-no-matching-test-check`, so the two structured artifacts
-    // disagreed about the very same row (the #1721 replay: the full-suite
-    // ask stayed generic even though the head-bound evidence had already
-    // determined that no test-named check ran on the reviewed head). The
-    // refinement mirrors the coverage-side condition (answer-level reasons
-    // only — malformed/duplicate answers keep their own reason) and only
-    // fires on evidence this runtime actually validated.
-    if (evidence !== null
-      && obligation.status === "unresolved"
-      && discharge.applies
-      && (discharge.outcome === "unresolved" || discharge.outcome === "contradicted")
-      && discharge.reason !== null
-      && discharge.reason !== "no-ci-evidence"
-      && (obligation.reason === "no-disposition" || obligation.reason === "no-structured-dispositions")) {
-      // The outcome guard admits only unresolved/contradicted discharge
-      // reasons, all in the closed `ReviewObligationReason` vocabulary
-      // (`head-mismatch`, `no-matching-test-check`,
-      // `configured-test-job-missing`, `configured-identity-ambiguous`,
-      // `ci-workflow-surface-untrusted`, `test-check-not-success`,
-      // `test-check-contradicted`; `test-check-succeeded` rides the
-      // satisfied arm above; `no-ci-evidence` is excluded because null
-      // evidence never reconciles).
-      return { ...obligation, reason: `ci-evidence-${discharge.reason}` as ReviewObligationReason };
-    }
-    if (obligation.status === "satisfied" && obligation.cause === null && discharge.outcome === "contradicted") {
-      const { resolvedBy: _resolvedBy, ...rest } = obligation;
-      return { ...rest, status: "unresolved" as const };
-    }
-    return obligation;
-  });
 }

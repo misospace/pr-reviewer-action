@@ -256,6 +256,16 @@ export interface PublishPlatformApi {
    * every "no match" UNKNOWN, never a proven non-write. Absent means false:
    * a seam must opt in explicitly, the fail-closed direction. */
   readonly reviewListingProjectsBodies?: boolean;
+  /** Exact-head publication invariant: whether this seam BINDS a native
+   * review event to the requested `commit_id` (GitHub/Forgejo forward it;
+   * GitLab's reviews/approval endpoints have no commit parameter) AND reports
+   * that binding back on the review listing the #1941 probe reads. An
+   * AUTHORITATIVE verdict event (APPROVE / REQUEST_CHANGES) is refused before
+   * any native side effect unless this is explicitly `true`: `false` is a
+   * known capability gap, and ABSENT is uncertainty — neither may certify or
+   * block. Only the advisory COMMENT path tolerates an undeclared seam,
+   * disclosed through `fellBack`, never silently claimed bound. */
+  readonly commitBindingSupported?: boolean | undefined;
   /** #588: why the current pull head could not be determined, when the
    * platform knows — e.g. it has no trustworthy current-head source yet, so
    * the #451 publication-boundary re-check can never be satisfied. Absent →
@@ -388,6 +398,9 @@ export class GitHubPublishApi implements PublishPlatformApi {
   /** #1941: `GET /pulls/:n/reviews` returns each review's body and
    * `commit_id`, so the probe can prove absence and head binding. */
   readonly reviewListingProjectsBodies = true;
+  /** GitHub forwards `commit_id` on review creation and projects it on the
+   * listing, so an exact-head verdict write is verifiably bound. */
+  readonly commitBindingSupported = true;
   /** #1176: GitHub needs no deletion surface — GraphQL minimization (#1144)
    * hides a superseded review's body without destroying anything, while
    * deletion would also destroy the review's inline findings. The cleanup
@@ -995,6 +1008,9 @@ export class ForgejoPublishApi implements PublishPlatformApi {
   /** #1941: the review listing carries body and `commit_id` rows, so the
    * probe can prove absence and head binding on the Gitea family too. */
   readonly reviewListingProjectsBodies = true;
+  /** Forgejo/Gitea forwards `commit_id` on review creation and projects it
+   * on the listing, so an exact-head verdict write is verifiably bound. */
+  readonly commitBindingSupported = true;
   /** #1176: Forgejo offers author-side deletion of a submitted review
    * (`DELETE /repos/{owner}/{repo}/pulls/{index}/reviews/{id}`), which the
    * cleanup layer may substitute for the GraphQL hide Forgejo cannot do.
@@ -1514,6 +1530,13 @@ export class GitLabPublishApi implements PublishPlatformApi {
    * never prove absence here — an unreadable publication stays UNKNOWN and
    * defers instead of risking a duplicate review. */
   readonly reviewListingProjectsBodies = false;
+  /** GitLab's review-creation and approval endpoints take no commit
+   * parameter, and the review listing projects no commit binding, so a
+   * `commit_id` request here is silently dropped — the seam CANNOT produce a
+   * verifiably bound native event. Declared false: the publisher refuses an
+   * exact-head verdict write BEFORE any native side effect rather than
+   * record a dropped binding as a head-bound verdict. */
+  readonly commitBindingSupported = false;
   /** GitHub hides superseded review bodies with GraphQL minimization and
    * Forgejo deletes the review row outright. GitLab's review-deletion
    * endpoint is recent and its side effects on the MR's approval state are
@@ -1844,7 +1867,10 @@ export class GitLabPublishApi implements PublishPlatformApi {
    * bounded failure (`ok:false` with the status) on the first one the
    * instance refuses — the REST reviews endpoint in particular is recent,
    * and an instance without it must surface a publication failure, never a
-   * faked success. */
+   * faked success. The request's `commit_id` is dropped here because no
+   * GitLab endpoint accepts it; the seam declares `commitBindingSupported:
+   * false`, so the publisher refuses an exact-head verdict write before it
+   * reaches this method rather than record the dropped binding as bound. */
   async createReview(request: NativeReviewRequest): Promise<{ ok: boolean; error?: string; reviewId?: number | string }> {
     try {
       const positioned = await this.positionComments(request.comments);

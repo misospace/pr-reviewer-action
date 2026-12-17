@@ -14,7 +14,7 @@ import {
   rankPath,
   splitChunks,
   truncatePlain,
-} from "../src/corpus/index.js";
+} from "../src/corpus/diff-priority.js";
 
 const enc = (text: string): Uint8Array => Buffer.from(text, "utf8");
 const dec = (data: Uint8Array): string => Buffer.from(data).toString("utf8");

@@ -104,7 +104,7 @@ test("a numeric input that keeps a fixed contract default (tool-max-response-byt
   assert.equal(exceeding.raw["tool-max-response-bytes"], "9000");
 });
 
-test("tier-resolved budgets (primary/smart-tool-max-requests) are not repo-configurable at all", () => {
+test("tier-resolved budgets (primary-tool-max-requests) are not repo-configurable at all", () => {
   // Their contract default is "" on purpose (resolved per-route at harness
   // time); there is no config-time ceiling to narrow against, so falling
   // back to the type's hard 1..50 range would let a repository config file
@@ -115,10 +115,6 @@ test("tier-resolved budgets (primary/smart-tool-max-requests) are not repo-confi
   assert.equal(primary.appliedKeys.length, 0);
   assert.match(primary.warnings[0]!, /primary-tool-max-requests.*not repo-configurable/);
   assert.equal(primary.raw["primary-tool-max-requests"], operatorRaw["primary-tool-max-requests"]);
-
-  const smart = applyRepositoryConfig(contract, operatorRaw, fileOf("smart-tool-max-requests: 12\n"));
-  assert.equal(smart.appliedKeys.length, 0);
-  assert.match(smart.warnings[0]!, /smart-tool-max-requests.*not repo-configurable/);
 });
 
 test("enum input: repository may set any allowed value only when the operator left it at default", () => {
@@ -158,22 +154,15 @@ test("boolean input follows the same operator-explicit rule as enums", () => {
 });
 
 test("policy inputs are ignored unless the operator opts in; non-policy inputs are unaffected", () => {
-  const file = fileOf("verdict-policy: findings_severity_gated\nnon-blocking-finding-categories: security\nreview-verbosity: concise\n");
+  const file = fileOf("verdict-policy: findings_severity_gated\nreview-verbosity: concise\n");
   const gated = applyRepositoryConfig(contract, baseOperatorRaw(), file);
   assert.deepEqual(gated.appliedKeys, ["review-verbosity"]);
   assert.equal(gated.raw["verdict-policy"], "strict");
-  assert.equal(gated.warnings.filter((w) => w.includes("allow-repo-policy-overrides")).length, 2);
+  assert.equal(gated.warnings.filter((w) => w.includes("allow-repo-policy-overrides")).length, 1);
   const allowed = applyRepositoryConfig(contract, policyOperatorRaw(), file);
-  assert.deepEqual([...allowed.appliedKeys].sort(), ["non-blocking-finding-categories", "review-verbosity", "verdict-policy"]);
+  assert.deepEqual([...allowed.appliedKeys].sort(), ["review-verbosity", "verdict-policy"]);
 });
 
-test("evidence-providers-file is operator-only: repository config cannot enable command execution", () => {
-  const input = contract.inputs.find((entry) => entry.id === "evidence-providers-file");
-  assert.ok(input && !input["repo-configurable"]);
-  const resolution = applyRepositoryConfig(contract, baseOperatorRaw(), fileOf("evidence-providers-file: .github/providers.json\n"));
-  assert.deepEqual(resolution.appliedKeys, []);
-  assert.equal(resolution.raw["evidence-providers-file"], "");
-});
 
 test("the policy opt-in itself can never come from repository config", () => {
   const file = fileOf("allow-repo-policy-overrides: true\nverdict-policy: findings_severity_gated\n");
@@ -382,7 +371,6 @@ test("the canonical contract marks a non-empty, sane repo-configurable set", () 
 test("tier-resolved budgets are excluded from the repo-configurable set", () => {
   const byId = new Map(contract.inputs.map((input) => [input.id, input]));
   assert.equal(byId.get("primary-tool-max-requests")?.["repo-configurable"], undefined);
-  assert.equal(byId.get("smart-tool-max-requests")?.["repo-configurable"], undefined);
 });
 
 test("validateContract rejects a required input marked repo-configurable", () => {

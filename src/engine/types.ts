@@ -105,6 +105,12 @@ export interface ReviewDependencies {
    * byte-for-byte. Tests inject it so a loop fixture can serve an
    * authoritative-registry document to web_fetch without real network I/O. */
   toolIo?: Pick<ToolDeps, "fetch" | "resolver">;
+  /** #F2 TEST SEAM ONLY: the pinned head-listing result the engine would
+   * get from `git ls-tree` over the workspace. `{ ok: false }` reproduces
+   * a failed/truncated listing — the run then advertises and dispatches no
+   * source tools (the fork-lane posture). Production callers never set
+   * it; the engine always runs the real listing. */
+  pinnedListing?: { readonly ok: boolean };
   /** #1855: optional exact-head review checkpoint hooks, composed ONLY by
    * the controller's worker runner when checkpoint recovery is enabled for
    * this execution (never by the standalone Action, which stays
@@ -118,6 +124,26 @@ export interface ReviewDependencies {
     readonly context: CheckpointProducerContext;
     readonly resume?: ReviewCheckpointRecord | null;
     onCheckpoint: (record: ReviewCheckpointRecord) => void;
+  };
+  /** Snapshot identity: the commit triple of the LOCAL object
+   * store the engine reads snapshot evidence from. When present, composed
+   * ONLY by the controller's worker runner from its validated execution
+   * envelope's acquisition workspace (the controller-created exact-head
+   * extraction #732, re-checked by the worker seam before this field
+   * exists at all). Absent, the engine composes its own identity from the
+   * trusted admission identities: same-repo runs read the host workspace's
+   * object database, and fork runs acquire the reviewed head into an
+   * engine-owned bare object store (fetch only — never a checkout). Either
+   * way the engine treats the identity as the READ TARGET for
+   * revision-addressed diff/manifest evidence — never as proof:
+   * `readReviewSnapshot` independently re-verifies every commit object,
+   * re-computes the merge base, and refuses ambiguity; a shallow or
+   * foreign store refuses rather than degrades. Nothing here substitutes a
+   * forge read for it. */
+  snapshotIdentity?: {
+    readonly baseSha: string;
+    readonly headSha: string;
+    readonly mergeBaseSha: string;
   };
 }
 

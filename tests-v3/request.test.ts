@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ANTHROPIC_VERDICT_OUTPUT_FORMAT, buildAnthropicOutputConfig, buildModelRequest, OPENAI_VERDICT_JSON_SCHEMA, wireEffortOf } from "../src/model/request.js";
-import { resolveSpecialistProfiles, resolveTierProfiles } from "../src/routing/tiers.js";
+import { resolveTierProfiles } from "../src/routing/tiers.js";
 import type { AnthropicWireBody, ModelRequestConfig, TransportWirePayload } from "../src/model/types.js";
 
 // Frozen copy of the v2 `rf_json` bash literal (scripts/model_call.sh's
@@ -192,7 +192,7 @@ test("#1009: request body honors the resolved lane response_format", () => {
 test("#1009: anthropic lanes drop response_format regardless of the lane selection (#1009 acceptance)", () => {
   // Anthropic transport ignores OpenAI response_format semantics. The
   // routing layer can resolve a per-lane value of `json_schema` for an
-  // Anthropic-format smart lane (the user might pipe it through anyway);
+  // Anthropic-format lane;
   // the request builder still drops the key, matching v2's request-shape
   // contract.
   for (const responseFormat of ["off", "json_object", "json_schema"] as const) {
@@ -239,37 +239,18 @@ test("#998: the base effort reaches the primary OpenAI body as reasoning_effort"
   );
 });
 
-test("#998: a primary override beats the base, and the smart override applies only to the smart route", () => {
+test("#998: a primary override beats the base, and the fallback keeps the base", () => {
   const profiles = resolveTierProfiles({
     AI_BASE_URL: "https://primary",
     AI_MODEL: "main",
-    AI_SMART_MODEL: "smart",
     AI_REASONING_EFFORT: "low",
     AI_PRIMARY_REASONING_EFFORT: "high",
-    AI_SMART_REASONING_EFFORT: "xhigh",
   });
   assert.equal(profiles.primary.reasoningEffort, "high");
-  assert.equal(profiles.smart.reasoningEffort, "xhigh");
   // Fallback is availability recovery, never escalation: it keeps the base.
   assert.equal(profiles.fallback.reasoningEffort, "low");
   const primaryBody = buildModelRequest(config({ reasoningEffort: profiles.primary.reasoningEffort })).body as unknown as Record<string, unknown>;
-  const smartBody = buildModelRequest(config({ reasoningEffort: profiles.smart.reasoningEffort })).body as unknown as Record<string, unknown>;
   assert.equal(primaryBody.reasoning_effort, "high");
-  assert.equal(smartBody.reasoning_effort, "xhigh");
-  assert.notEqual(primaryBody.reasoning_effort, smartBody.reasoning_effort);
-});
-
-test("#998: the specialist override applies to specialist calls and inherits the primary value when empty", () => {
-  const base = { AI_BASE_URL: "https://primary", AI_MODEL: "main", AI_SPECIALIST_MODEL: "specialist" };
-  const inherited = resolveSpecialistProfiles({ ...base, AI_REASONING_EFFORT: "high" });
-  assert.equal(inherited.transport.reasoningEffort, "high");
-  // An explicit primary lane value is what the specialist lane inherits.
-  const primaryLane = resolveSpecialistProfiles({ ...base, AI_REASONING_EFFORT: "low", AI_PRIMARY_REASONING_EFFORT: "high" });
-  assert.equal(primaryLane.transport.reasoningEffort, "high");
-  const overridden = resolveSpecialistProfiles({ ...base, AI_REASONING_EFFORT: "high", AI_SPECIALIST_REASONING_EFFORT: "minimal" });
-  assert.equal(overridden.transport.reasoningEffort, "minimal");
-  // Unset everywhere: nothing is emitted.
-  assert.equal(resolveSpecialistProfiles(base).transport.reasoningEffort, "");
 });
 
 test("#998: Anthropic carries output_config.effort only under the explicit opt-in, never reasoning_effort", () => {
@@ -467,14 +448,18 @@ test("the strict verdict schema matches the frozen v2 bash literal plus only the
   // proof-index citation annotation, prose only), and the pin is
   // byte-for-byte the v2 snapshot again, so a future drift in anything
   // else still fails here.
+  // The smart-lane removal drops `smart_review_requested`/`smart_review_reason`
+  // (the v2-era reviewer escalation request); strip them as known deltas.
   const live = structuredClone(OPENAI_VERDICT_JSON_SCHEMA) as {
     json_schema: { schema: { properties: Record<string, unknown>; required: string[] } };
   };
   const schema = live.json_schema.schema;
   for (const key of Object.keys(schema.properties)) {
-    if (key.startsWith("review_triage_") || key === "dependency_coverage" || key === "material_unknowns") delete schema.properties[key];
+    if (key.startsWith("review_triage_") || key === "dependency_coverage" || key === "material_unknowns"
+      || key === "smart_review_requested" || key === "smart_review_reason") delete schema.properties[key];
   }
-  schema.required = schema.required.filter((name) => !name.startsWith("review_triage_") && name !== "dependency_coverage" && name !== "material_unknowns");
+  schema.required = schema.required.filter((name) => !name.startsWith("review_triage_") && name !== "dependency_coverage" && name !== "material_unknowns"
+    && name !== "smart_review_requested" && name !== "smart_review_reason");
   const dispositions = schema.properties.required_check_dispositions as {
     description?: string;
     items: { properties: { status: { enum: string[] } }; description?: string };
@@ -489,7 +474,16 @@ test("the strict verdict schema matches the frozen v2 bash literal plus only the
   // OTHER drift in the v2 shape.
   const verdict = schema.properties.verdict as { enum: string[] };
   verdict.enum = verdict.enum.filter((value) => value !== "incomplete");
-  assert.deepEqual(live, JSON.parse(V2_RF_JSON_SCHEMA_LITERAL));
+  // The smart-lane removal also emptied the LIVE schema of the two request
+  // fields, so the frozen snapshot side carries them as the known delta too.
+  const frozen = JSON.parse(V2_RF_JSON_SCHEMA_LITERAL) as {
+    json_schema: { schema: { properties: Record<string, unknown>; required: string[] } };
+  };
+  const frozenSchema = frozen.json_schema.schema;
+  delete frozenSchema.properties.smart_review_requested;
+  delete frozenSchema.properties.smart_review_reason;
+  frozenSchema.required = frozenSchema.required.filter((name) => name !== "smart_review_requested" && name !== "smart_review_reason");
+  assert.deepEqual(live, frozen);
 });
 
 test("the strict verdict schema requires every property (OpenAI strict mode)", () => {
@@ -501,11 +495,9 @@ test("the strict verdict schema requires every property (OpenAI strict mode)", (
     // `required_check_dispositions`; #1835: `material_unknowns` joins it
     // the same way (null permitted, so a review with no material unknown
     // answers null).
-    ["verdict", "review_markdown", "smart_review_requested", "smart_review_reason", "review_triage_decision", "review_triage_reason", "review_triage_targets", "findings", "requirement_coverage", "required_check_dispositions", "dependency_coverage", "material_unknowns"],
+    ["verdict", "review_markdown", "review_triage_decision", "review_triage_reason", "review_triage_targets", "findings", "requirement_coverage", "required_check_dispositions", "dependency_coverage", "material_unknowns"],
   );
   const properties = schema.properties as unknown as Record<string, { type: unknown; enum?: string[] }>;
-  assert.deepEqual(properties.smart_review_requested!.type, "boolean");
-  assert.deepEqual(properties.smart_review_reason!.type, ["string", "null"]);
   // #1003: the triage decision is exactly the three literal words; there is
   // no fourth value for a malformed answer to normalize into.
   assert.deepEqual(properties.review_triage_decision!.enum, ["not_required", "required", "unknown"]);
@@ -615,9 +607,9 @@ test("#1428: an endpoint URL credential and a separate API key are refused at ti
   assert.throws(
     () => resolveTierProfiles({
       AI_BASE_URL: "https://host/v1", AI_MODEL: "m", AI_API_KEY: "sk-key",
-      AI_SMART_MODEL: "s", AI_SMART_BASE_URL: "https://u:p@host/v1", AI_SMART_API_KEY: "sk-smart",
+      AI_PRIMARY_MODEL: "p", AI_PRIMARY_BASE_URL: "https://u:p@host/v1", AI_PRIMARY_API_KEY: "sk-primary",
     }),
-    /AI_SMART_BASE_URL carries a credential in its userinfo and AI_SMART_API_KEY carries a separate model credential/,
+    /AI_PRIMARY_BASE_URL carries a credential in its userinfo and AI_PRIMARY_API_KEY carries a separate model credential/,
   );
   // A URL credential alone is a valid single channel: resolution succeeds.
   const urlCredentialed = resolveTierProfiles({ AI_BASE_URL: "https://user:pass@host/v1", AI_MODEL: "m" });
@@ -626,30 +618,4 @@ test("#1428: an endpoint URL credential and a separate API key are refused at ti
   // A separate key alone is unchanged (the bearer path).
   const keyed = resolveTierProfiles({ AI_BASE_URL: "https://host/v1", AI_MODEL: "m", AI_API_KEY: "sk-key" });
   assert.equal(keyed.primary.apiKey, "sk-key");
-});
-
-test("#1428: the specialist lane refuses two credential channels at profile resolution", () => {
-  assert.throws(
-    () => resolveSpecialistProfiles({
-      AI_BASE_URL: "https://host/v1", AI_MODEL: "m",
-      AI_SPECIALIST_MODEL: "s", AI_SPECIALIST_BASE_URL: "https://u:p@host/v1", AI_SPECIALIST_API_KEY: "sk-s",
-    }),
-    /AI_SPECIALIST_BASE_URL carries a credential in its userinfo and AI_SPECIALIST_API_KEY carries a separate model credential/,
-  );
-  // An inherited endpoint's URL credential plus a separately configured
-  // specialist key is still two channels for one request.
-  assert.throws(
-    () => resolveSpecialistProfiles({
-      AI_BASE_URL: "https://u:p@host/v1", AI_MODEL: "m",
-      AI_SPECIALIST_MODEL: "s", AI_SPECIALIST_API_KEY: "sk-s",
-    }),
-    /AI_BASE_URL carries a credential in its userinfo and AI_SPECIALIST_API_KEY carries a separate model credential/,
-  );
-  // A specialist profile on a URL-credentialed endpoint with no separate key
-  // resolves fine — the transport sends that credential as Basic.
-  const resolved = resolveSpecialistProfiles({
-    AI_BASE_URL: "https://u:p@host/v1", AI_MODEL: "m", AI_SPECIALIST_MODEL: "s",
-  });
-  assert.equal(resolved.transport.baseUrl, "https://u:p@host/v1");
-  assert.equal(resolved.transport.apiKey, "");
 });

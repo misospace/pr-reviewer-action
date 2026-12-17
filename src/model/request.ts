@@ -10,9 +10,7 @@ import type { AnthropicSystem, AnthropicWireBody, ModelRequestConfig, OpenAiWire
  * `requirement_coverage` are nullable-but-required: OpenAI strict mode
  * requires every property to be listed in `required`, so optionality is
  * expressed via the null type. The parser tolerates null/absent/malformed
- * findings. `smart_review_requested`/`smart_review_reason` (#721) are the
- * reviewer's structured request for a smart-tier second pass; the parser
- * normalizes them so only the JSON boolean `true` requests one.
+ * findings.
  * `review_triage_decision`/`review_triage_reason` (#1003) are the opt-in
  * human-review triage answer; they are always in the strict schema (so every
  * provider emits them) while the prompt explains them only when the
@@ -42,8 +40,6 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
         // the only vocabulary addition to the v2-carried enum.
         verdict: { type: "string", enum: ["approve", "request_changes", "incomplete"] },
         review_markdown: { type: "string" },
-        smart_review_requested: { type: "boolean" },
-        smart_review_reason: { type: ["string", "null"] },
         // #1003: the opt-in human-review triage answer. Always present in the
         // strict schema (strict mode requires every property in `required`);
         // the prompt only explains the fields when `review-triage` is on. The
@@ -176,7 +172,7 @@ export const OPENAI_VERDICT_JSON_SCHEMA: Record<string, unknown> = {
           },
         },
       },
-      required: ["verdict", "review_markdown", "smart_review_requested", "smart_review_reason", "review_triage_decision", "review_triage_reason", "review_triage_targets", "findings", "requirement_coverage", "required_check_dispositions", "dependency_coverage", "material_unknowns"],
+      required: ["verdict", "review_markdown", "review_triage_decision", "review_triage_reason", "review_triage_targets", "findings", "requirement_coverage", "required_check_dispositions", "dependency_coverage", "material_unknowns"],
       additionalProperties: false,
     },
   },
@@ -342,9 +338,8 @@ export function wireEffortOf(payload: TransportWirePayload): string {
  * (`src/model/call.ts:617`), which re-sends the identical prefix to the SAME
  * model; across runs it is a later review of the same repository inside the
  * provider's cache TTL, whose system prompt and standards prefix are
- * byte-identical. A tier chain that switches models (primary → fallback, or
- * the smart-escalation pass on its own model) does NOT reuse the primary's
- * entry unless the operator points those lanes at the SAME model — the
+ * byte-identical. A tier chain that switches models (primary → fallback) does
+ * NOT reuse the primary's entry unless the operator points those lanes at the SAME model — the
  * fallback lane normally runs `ai-fallback-model`, so the common case is no
  * cross-lane reuse at all.
  *

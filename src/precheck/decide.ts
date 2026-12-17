@@ -1,3 +1,4 @@
+import { PlatformRequestError } from "../platform/http.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
 import { ciGatingChecks, type ExternalCheck } from "../platform/normalize.js";
 import { ownerMatchesIdentity, type IdentityResolution, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
@@ -15,7 +16,6 @@ import { parseMetadata } from "./metadata.js";
 import { decideAuthorityFromPayload } from "./comment-authority.js";
 import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
-import { buildSelectionSignature } from "./selection.js";
 import { discoverRepositorySkills } from "../context/repository-skills.js";
 
 /** The action's precheck decision path (#674) — TS port of the decision
@@ -170,9 +170,6 @@ export interface PrecheckSpec {
   event?: PrecheckEvent | undefined;
   /** The event's head SHA (EVENT_HEAD_SHA), for the superseded-run guard. */
   eventHeadSha?: string | undefined;
-  /** Injected Linear collector for the selection signature (tests;
-   * production uses the real GraphQL adapter). */
-  linearCollect?: typeof import("./linear.js").collectFromPr | undefined;
   /** Explicit sink for precheck's legacy stderr diagnostics. Omitted, the
    * lines go to process.stderr exactly as before (the standalone precheck
    * entrypoint); the engine's admission stage injects its error sink so a
@@ -573,7 +570,10 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   }
 
   // ── Diff content ──────────────────────────────────────────────────────
-  const diffContent = await spec.adapter.getPrDiff();
+  const diffContent = await spec.adapter.getPrDiff().catch((error: unknown) => {
+    if (error instanceof PlatformRequestError && error.kind === "too-large") return "";
+    throw error;
+  });
 
   // ── Last managed review body lookup ───────────────────────────────────
   // #970: only a body whose author is the run's forge-authenticated identity
@@ -598,32 +598,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const managedMarkerHead = typeof managedMarker?.head_sha === "string" ? managedMarker.head_sha : "";
   const priorHeadSha = /^[0-9a-f]{7,64}$/i.test(managedMarkerHead) ? managedMarkerHead : "";
 
-  // ── #633 auto-selection inputs ────────────────────────────────────────
-  const deepReview = (env.DEEP_REVIEW ?? "false").toLowerCase();
   const configEnv: Record<string, string> = { ...env };
-  if (deepReview === "auto") {
-    const { signature, error } = await buildSelectionSignature(repo, prNumber, spec.adapter, {
-      linearIssuePrefixes: env.LINEAR_ISSUE_PREFIXES,
-      linearApiKey: env.LINEAR_API_KEY,
-      linearEnableForForks: env.LINEAR_ENABLE_FOR_FORKS,
-      linearTimeoutSec: toInt(env.LINEAR_ISSUE_TIMEOUT_SEC, 20),
-      ...(spec.linearCollect ? { linearCollect: spec.linearCollect } : {}),
-    });
-    if (signature) {
-      configEnv.PRECHECK_SELECTION_SIGNATURE = signature;
-    } else {
-      // Conservative failure: a per-run unique sentinel that can never
-      // match a stored marker forces a fresh review.
-      configEnv.PRECHECK_SELECTION_SIGNATURE =
-        `unavailable-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 32768)}`;
-      diagnostics(
-        "warning: deep_review=auto could not determine every selection input; forcing a fresh review (stale-skip disabled for this run)\n",
-      );
-    }
-    if (error) {
-      diagnostics(`build_selection_fingerprint: ${error}\n`);
-    }
-  }
 
   // ── The should-review decision ────────────────────────────────────────
   if ((configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "") {
@@ -655,6 +630,30 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const broadFingerprint = result.broad_fingerprint;
 
   if (!shouldReview) {
+    if (skipReason === "diff-unchanged" && diffContent.trim() === "") {
+      // #1994: an empty forge diff is "unavailable", never proof of "no
+      // change". The unchanged skip is trusted only when the PR itself
+      // reports zero changed files; a missing or over-limit diff fetch can
+      // then never silently skip a changed PR (fail closed to a fresh
+      // review). The extra read happens only on this rare path.
+      let reportedChangedFiles: number | null = null;
+      try {
+        const skipPr = await spec.adapter.getPr();
+        if (skipPr !== null && typeof skipPr === "object") {
+          const raw = skipPr as { changed_files?: unknown; changedFiles?: unknown };
+          if (typeof raw.changed_files === "number") reportedChangedFiles = raw.changed_files;
+          else if (typeof raw.changedFiles === "number") reportedChangedFiles = raw.changedFiles;
+        }
+      } catch {
+        reportedChangedFiles = null;
+      }
+      if (reportedChangedFiles !== 0) {
+        diagnostics(
+          "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
+        );
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha);
+      }
+    }
     if (skipReason === "diff-unchanged") {
       const carried = carriedVerdict(lastCommentBody);
       // One marker parse for both readers below: the #812 CI-stale
@@ -897,7 +896,3 @@ async function reviewPathOutputs(
   );
 }
 
-function toInt(raw: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  return Number.isNaN(parsed) ? fallback : parsed;
-}

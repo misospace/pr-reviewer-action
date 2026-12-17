@@ -25,7 +25,7 @@ requirements:
   fork-privilege-separation:
     owners:
       - .github/workflows/ai-pr-review-fork.yaml
-      - scripts/fork_review_gate.py
+      - src/gates/fork-gate.ts
 
   untrusted-content-is-data:
     owners:
