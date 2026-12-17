@@ -30,6 +30,7 @@
  * `unavailable` outcome instead of throwing.
  */
 
+import { TransportFailure, type TransportFailureKind } from "../transport/http.js";
 import { takeAnthropicReplay } from "../model/anthropic-replay.js";
 import { Conversation, TOOL_RESULT_MAX_BYTES, type ToolSchema } from "../model/conversation.js";
 import { SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
@@ -211,7 +212,7 @@ export function parseTerminalReviewVerdict(content: string): TerminalVerdictPars
 // Injected boundaries
 // ---------------------------------------------------------------------------
 
-/** An explicit context capacity refusal, not a compaction-watermark crossing. */
+/** An explicit provider context capacity refusal. */
 export class ContextLimitRefusedError extends Error {
   constructor() {
     super("The provider rejected the review request for exceeding its context window");
@@ -241,10 +242,22 @@ export interface ReviewLoopBudget {
  * transport call, including any transport-level retries; the loop treats the
  * promise as one turn and never retries it itself. Must resolve a
  * `NormalizedModelResponse` or reject — rejection is an availability failure. */
+export interface ReviewTurnTelemetry {
+  turn: number;
+  lane: "primary" | "fallback";
+  phase: "investigation" | "closing";
+  duration_ms: number;
+  signed_blocks_received: number;
+  signed_blocks_replayed: number;
+  usage: NormalizedUsage | null;
+  failure: TransportFailureKind | "investigation_deadline" | "deadline_exceeded" | "context_limit_exceeded" | "unknown" | null;
+}
+
 export interface ReviewLoopTurnRequest {
   conversation: Conversation;
   /** 0-based index of the model turn within the run. */
   turnIndex: number;
+  onReplay?: (blocks: number) => void;
   terminalOnly?: boolean;
   deadlineAtMs?: number;
   signal?: AbortSignal;
@@ -277,6 +290,7 @@ export interface ReviewLoopInput<T = unknown> {
   budget: ReviewLoopBudget;
   modelTurn: ReviewModelTurn;
   /** Select a replacement provider once, without resetting the review. */
+  onTurn?: (row: ReviewTurnTelemetry) => void;
   recoverModelTurn?: (cause: unknown) => ReviewModelTurn | undefined;
   sanitizeReplayText?: (text: string) => string;
   validateTerminal?: (verdict: TerminalReviewVerdict) => TerminalValidation<T> | Promise<TerminalValidation<T>>;
@@ -348,6 +362,8 @@ export type ReviewLoopOutcome<T = unknown> =
  * failure boundary. Provider error bodies never enter that conversation.
  */
 export class ReviewLoopAvailabilityError extends Error {
+  readonly counters: ReviewLoopCounters;
+  readonly usage: ReviewLoopUsage;
   readonly turnsCompleted: number;
   readonly toolCallsExecuted: number;
   readonly conversation: Conversation;
@@ -356,6 +372,8 @@ export class ReviewLoopAvailabilityError extends Error {
     message: string,
     state: {
       cause?: unknown;
+      counters: ReviewLoopCounters;
+      usage: ReviewLoopUsage;
       turnsCompleted: number;
       toolCallsExecuted: number;
       conversation: Conversation;
@@ -363,6 +381,8 @@ export class ReviewLoopAvailabilityError extends Error {
   ) {
     super(message, state.cause === undefined ? {} : { cause: state.cause });
     this.name = "ReviewLoopAvailabilityError";
+    this.counters = state.counters;
+    this.usage = state.usage;
     this.turnsCompleted = state.turnsCompleted;
     this.toolCallsExecuted = state.toolCallsExecuted;
     this.conversation = state.conversation;
@@ -547,35 +567,60 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
     if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
 
     const investigationDeadline = input.budget.investigationDeadlineAtMs;
-    if (!terminalOnly && input.budget.investigationTurns !== undefined && (
-      counters.turns >= input.budget.investigationTurns ||
+    if (!terminalOnly && (
+      (input.budget.investigationTurns !== undefined && counters.turns >= input.budget.investigationTurns) ||
       (investigationDeadline !== undefined && Date.now() >= investigationDeadline)
     )) {
       terminalOnly = true;
       conversation.addTurnNote(`Investigation allowance ended. Close the review using the evidence already collected. ${TERMINAL_REVIEW_CONTRACT}`);
     }
     const turnDeadline = terminalOnly ? input.budget.deadlineAtMs : investigationDeadline ?? input.budget.deadlineAtMs;
-    const turnSignal = turnDeadline === undefined ? input.signal : input.signal === undefined
-      ? AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))
-      : AbortSignal.any([input.signal, AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))]);
+    const phaseSignal = turnDeadline === undefined ? undefined : AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()));
+    const turnSignal = phaseSignal === undefined ? input.signal : input.signal === undefined
+      ? phaseSignal : AbortSignal.any([input.signal, phaseSignal]);
 
     counters.turns += 1;
     const turnIndex = counters.turns - 1;
     let response: NormalizedModelResponse;
+    let replayed = 0;
+    const started = performance.now();
+    const report = (failure: ReviewTurnTelemetry["failure"], result?: NormalizedModelResponse): void => {
+      const usage = result?.usage;
+      input.onTurn?.({
+        turn: turnIndex,
+        lane: providerRecoveryUsed ? "fallback" : "primary",
+        phase: terminalOnly ? "closing" : "investigation",
+        duration_ms: Math.round(performance.now() - started),
+        signed_blocks_received: result?.signedBlocksReceived ?? 0,
+        signed_blocks_replayed: replayed,
+        usage: usage ? {
+          promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens,
+          ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+          ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+          ...(usage.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
+        } : null,
+        failure,
+      });
+    };
     try {
       response = await modelTurn({
         conversation,
         turnIndex,
+        onReplay: (blocks) => { replayed = blocks; },
         terminalOnly,
         ...(turnDeadline !== undefined ? { deadlineAtMs: turnDeadline } : {}),
         ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
       });
       if (response.error) throw response.error;
     } catch (error) {
-      if (input.signal?.aborted) return makeUnavailable("cancelled");
-      if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
-      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
+      if (input.signal?.aborted) { report("cancelled"); return makeUnavailable("cancelled"); }
+      if (deadlineExceeded()) { report("deadline_exceeded"); return makeUnavailable("deadline_exceeded"); }
+      if (error instanceof ContextLimitRefusedError) { report("context_limit_exceeded"); return makeUnavailable("context_limit_exceeded"); }
+      if (!terminalOnly && investigationDeadline !== undefined && (phaseSignal?.aborted || Date.now() >= investigationDeadline)) {
+        report("investigation_deadline");
+        continue;
+      }
+      report(error instanceof TransportFailure ? error.kind : "unknown");
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
@@ -587,6 +632,8 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
       }
       throw new ReviewLoopAvailabilityError("review loop model turn failed", {
         cause: error,
+        counters: { ...counters },
+        usage: snapshotUsage(),
         turnsCompleted: turnIndex,
         toolCallsExecuted: counters.toolCallsExecuted,
         conversation,
@@ -595,8 +642,9 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
 
     // Cancellation or deadline observed during the turn: stop before any
     // further work; the abandoned turn leaves no conversation trace.
-    if (input.signal !== undefined && input.signal.aborted) return makeUnavailable("cancelled");
-    if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
+    if (input.signal?.aborted) { report("cancelled", response); return makeUnavailable("cancelled"); }
+    if (deadlineExceeded()) { report("deadline_exceeded", response); return makeUnavailable("deadline_exceeded"); }
+    report(null, response);
 
     const usage: NormalizedUsage | null = response.usage;
     if (usage !== null && isPlainObject(usage)) {

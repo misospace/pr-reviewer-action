@@ -885,7 +885,7 @@ export async function runHttpRequest(input: HttpCallInput): Promise<HttpCallResu
     requestTimer = setTimeout(() => {
       timedOut = true;
       request.destroy(new TransportFailure("request_timeout", "model request timed out"));
-    }, Math.max(0, input.requestTimeoutSec * 1000));
+    }, Math.max(0, Math.ceil(input.requestTimeoutSec * 1000)));
 
     // #1466: the dispatch instant — the request body goes out here, so
     // every timing measurement is measured from here.

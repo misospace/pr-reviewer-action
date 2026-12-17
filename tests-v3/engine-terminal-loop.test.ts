@@ -806,7 +806,10 @@ test("the review engine: a generic HTTP 400 does not invoke the fallback lane â€
     assert.equal(server.requests.length, 1, "the fallback lane was never invoked");
     assert.equal(result.outputs.verdict, "unavailable", "the notice settles the run, never an approval");
     assert.notEqual(result.finalDisposition?.kind, "approve");
-    assert.ok(!existsSync(join(f.root, "run", "review-loop-outcome.json")), "the loop never produced an outcome");
+    const outcome = JSON.parse(readFileSync(join(f.root, "run", "review-loop-outcome.json"), "utf8"));
+    assert.equal(outcome.stop_reason, "provider_failure");
+    assert.equal(outcome.lane, "primary");
+    assert.deepEqual(outcome.turn_telemetry.map((row: Record<string, unknown>) => row.failure), ["http_status"]);
   } finally { await server.close(); f.cleanup(); }
 });
 
@@ -1676,6 +1679,14 @@ for (const stream of [false, true]) {
         } });
         if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
         assert.equal(result.outputs.verdict, "approve");
+        const outcome = JSON.parse(readFileSync(join(f.root, "run", "review-loop-outcome.json"), "utf8"));
+        assert.equal(outcome.lane, fallback ? "fallback" : "primary");
+        assert.deepEqual(outcome.turn_telemetry.map((row: Record<string, unknown>) => [
+          row.lane, row.signed_blocks_received, row.signed_blocks_replayed, row.failure,
+        ]), fallback ? [
+          ["primary", 2, 0, null], ["primary", 1, 2, null],
+          ["primary", 0, 3, "provider_in_band_error"], ["fallback", 0, 0, null],
+        ] : [["primary", 2, 0, null], ["primary", 1, 2, null], ["primary", 0, 3, null]]);
         const next = JSON.parse(server.requests[1]!.body);
         assert.deepEqual(next.messages.find((message: { role: string }) => message.role === "assistant").content, INTERLEAVED);
         assert.ok(next.messages.some((message: { content: unknown }) => Array.isArray(message.content)

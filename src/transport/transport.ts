@@ -1,4 +1,4 @@
-import { attachAnthropicReplay } from "../model/anthropic-replay.js";
+import { attachAnthropicReplay, readThinkingBlock } from "../model/anthropic-replay.js";
 import type { ApiFormat, NormalizedModelResponse, OpenAiWireBody, TokensParam, TransportWirePayload } from "../model/types.js";
 import { reassembleSse } from "./sse.js";
 import { runHttpRequest, endpointUrlCredentialOrEmpty, TransportFailure } from "./http.js";
@@ -45,10 +45,8 @@ export interface ChatRequestInput {
   /** #1464 (review): optional per-attempt budget hook, in seconds. Consulted
    * before EVERY wire attempt this loop may fire — the initial request, each
    * 429/5xx retry, and the #824/#1047 clamp/strip repair recursions — so an
-   * attempt's effective `requestTimeoutSec` never exceeds the budget the
-   * hook reports (bounded 1s floor once it is spent), and no follow-up
-   * attempt (retry or repair hop) is fired at all once it reports no budget
-   * left: the caller's outcome or failure is returned unchanged. This makes
+   * attempt preserves the remaining fractional seconds, and no wire attempt
+   * starts after the hook reports that the budget is spent. This makes
    * the caller's deadline a boundary of the WHOLE transport retry tree, not
    * just the 429/5xx branch — an exploration-clamped wait can no longer
    * spend the verdict's reserved slice on a slow 400 clamp/strip repair
@@ -179,9 +177,7 @@ async function runChatRequestLoop(
   const sleep = input.sleep ?? defaultSleep;
   const attemptTimeoutSec = (): number => {
     if (input.attemptBudgetSec === undefined) return input.requestTimeoutSec;
-    const remaining = input.attemptBudgetSec();
-    if (remaining <= 0) return 1;
-    return Math.min(input.requestTimeoutSec, Math.max(1, Math.trunc(remaining)));
+    return Math.min(input.requestTimeoutSec, input.attemptBudgetSec());
   };
   const followUpAllowed = (): boolean => input.attemptBudgetSec === undefined || input.attemptBudgetSec() > 0;
   for (let attempt = 1; ; attempt++) {
@@ -197,7 +193,9 @@ async function runChatRequestLoop(
     // recursions and the nested strip loop carry this hook with their copied
     // input, so the whole retry tree reports through it.
     const callStart = Date.now();
-    const outcome = await runChatRequestOnce({ ...input, requestTimeoutSec: attemptTimeoutSec() });
+    const timeout = attemptTimeoutSec();
+    if (timeout <= 0) return { status: "failure", failure: new TransportFailure("request_timeout", "model request deadline elapsed") };
+    const outcome = await runChatRequestOnce({ ...input, requestTimeoutSec: timeout });
     const report = (discarded: boolean): void => {
       // #1466: the report carries the attempt's own index and timing, so a
       // consumer can account the discarded wire attempts exactly once and
@@ -288,11 +286,7 @@ async function runChatRequestLoop(
       ) {
         report(true);
         const delaySec = outcome.failure.retryAfterSec ?? 2 ** (attempt - 1);
-        // #1464 (review): with the budget hook set, the backoff sleep rides
-        // the same boundary — it cannot consume the whole remaining budget,
-        // or the post-sleep attempt would only have the 1s floor left (the
-        // retry tree still cannot cross the boundary by more than that floor
-        // either way). Unhooked callers keep the documented 30s cap.
+        // Leave up to one second for the retry when a budget is set.
         const delayCapSec = input.attemptBudgetSec !== undefined
           ? Math.min(HTTP_RETRY_MAX_DELAY_SEC, Math.max(0, attemptTimeoutSec() - 1))
           : HTTP_RETRY_MAX_DELAY_SEC;
@@ -765,9 +759,20 @@ export function normalizeNonStreamedResponse(parsed: unknown, retainReplay = fal
     usage: usageRecord ? { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens } : null,
     error: record.error ?? undefined,
   };
-  if (retainReplay && finishReason === "tool_use" && Array.isArray(record.content)) {
+  if (response.usage && usageRecord) {
+    const details = (usageRecord.output_tokens_details ?? usageRecord.completion_tokens_details) as Record<string, unknown> | undefined;
+    const promptDetails = usageRecord.prompt_tokens_details as Record<string, unknown> | undefined;
+    const reasoning = details?.thinking_tokens ?? details?.reasoning_tokens;
+    const cacheRead = usageRecord.cache_read_input_tokens ?? promptDetails?.cached_tokens;
+    if (typeof reasoning === "number") response.usage.reasoningTokens = reasoning;
+    if (typeof cacheRead === "number") response.usage.cacheReadTokens = cacheRead;
+    if (typeof usageRecord.cache_creation_input_tokens === "number") response.usage.cacheWriteTokens = usageRecord.cache_creation_input_tokens;
+  }
+  if (retainReplay && Array.isArray(record.content)) {
     if (record.content.every((block) => block !== null && typeof block === "object" && !Array.isArray(block))) {
-      attachAnthropicReplay(response, record.content);
+      const signedCount = record.content.filter((block) => readThinkingBlock(block) !== undefined).length;
+      if (signedCount > 0) response.signedBlocksReceived = signedCount;
+      if (finishReason === "tool_use") attachAnthropicReplay(response, record.content);
     }
   }
   return response;
