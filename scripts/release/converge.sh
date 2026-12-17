@@ -121,10 +121,15 @@ if [ "$release_present" = false ]; then
   version=${TAG#v}
   notes="$(mktemp)"
   trap 'rm -f "$notes"' EXIT
+  intro="docs/releases/$TAG.md"
+  if [ -f "$intro" ]; then
+    cat "$intro" > "$notes"
+    printf '\n' >> "$notes"
+  fi
   awk -v v="$version" '
     /^## / { if (found) exit; if (index($0, "[" v "]") || index($0, " " v " ")) { found = 1; next } }
     found { print }
-  ' CHANGELOG.md > "$notes" 2>/dev/null || true
+  ' CHANGELOG.md >> "$notes" 2>/dev/null || true
   flags=(--verify-tag --title "$TAG" --notes-file "$notes")
   stable || flags+=(--prerelease)
   "${FORGE_CLI[@]}" release-create --repo "$REPO" --tag "$TAG" "${flags[@]}" >&2

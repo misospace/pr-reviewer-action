@@ -1,6 +1,8 @@
 # Release notes style guide
 
-How to turn a release-please changelog into the polished release notes this repository publishes. The raw changelog is the record; these notes are the explanation. Run this manually after each release publishes (release-please output is always raw); `gh release edit vX.Y.Z --notes-file <file>` replaces the body.
+Release Please generates the changelog. At publication, the release script puts `docs/releases/vX.Y.Z.md` first if that file exists in the release commit. It then adds the changelog section for that version.
+
+After publication, use this guide to prepare the full release notes. Keep any advance notice at the top. The command `gh release edit vX.Y.Z --notes-file <file>` replaces the release body.
 
 Exemplars, in ascending richness: [v3.0.1](https://github.com/misospace/pr-reviewer-action/releases/tag/v3.0.1) (patch), [v3.3.0](https://github.com/misospace/pr-reviewer-action/releases/tag/v3.3.0) (feature minor), [v3.5.0](https://github.com/misospace/pr-reviewer-action/releases/tag/v3.5.0) (large minor).
 
