@@ -3516,7 +3516,10 @@ test("#1912 review: the notices generator produces prerequisites without clearin
       imported.add(`.v3-generated/${m[1]}.ts`);
     }
   }
-  assert.ok(imported.size >= 4, `expected the four generated assets to be imported, saw ${imported.size}`);
+  // Three generated assets remain in the bundle graph (contract, prompt-assets,
+  // version); the #1238 source-claim module's action-source import was retired
+  // with its caller. The guard only needs to prove the scan is not vacuous.
+  assert.ok(imported.size >= 3, `expected at least three generated assets to be imported, saw ${imported.size}`);
   for (const asset of imported) {
     assert.ok(listed.has(asset), `${asset} is imported by the bundle but not listed in BUNDLE_PREREQUISITES`);
   }

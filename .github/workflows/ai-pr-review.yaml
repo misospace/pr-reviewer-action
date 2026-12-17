@@ -86,7 +86,7 @@ jobs:
           # (c) The effective command is exactly REREVIEW_DEFAULT_COMMAND
           #     because this workflow sets no rereview-command input and
           #     rereview-command is not repo-configurable — both assumptions
-          #     are pinned by tests/test_dogfood_workflow.py.
+          #     are pinned by tests-v3/workflow-structure.test.ts.
           may_trigger="$(node -e 'const body = process.env.COMMENT_BODY ?? ""; const command = process.env.REREVIEW_DEFAULT_COMMAND; const trimmed = body.replace(/^\s+/, ""); process.stdout.write(command !== "" && trimmed.startsWith(command) && trimmed.slice(command.length).trimEnd() === "" ? "true" : "false")')"
           if [ "$may_trigger" != "true" ]; then
             echo "may_trigger=false" >> "$GITHUB_OUTPUT"
@@ -98,10 +98,11 @@ jobs:
         # SECURITY: this is BASE-repo code at the base repo's default-branch
         # tip (github.sha) — never the PR head. A fork head must never be
         # checked out in this privileged (base-repo-secrets) run.
-        # It exists because the capability IS repo code: scripts/forge_cli.py
-        # must be present before it can be invoked, so the PR can be read
-        # before anything untrusted is checked out. The PR head is checked
-        # out later, and only after the gate proved the PR is same-repo.
+        # It exists because the capability IS repo code and the forge adapter
+        # lives in the built Node bundle: it must be built from trusted base
+        # source before it can be invoked, so the PR can be read before
+        # anything untrusted is checked out. The PR head is checked out later,
+        # and only after the gate proved the PR is same-repo.
         # persist-credentials: false keeps the job token out of the
         # checkout's git config.
         if: github.event_name == 'issue_comment' && steps.comment-prefilter.outputs.may_trigger == 'true'
@@ -112,15 +113,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up Python
-        # scripts/forge_cli.py -- the adapter over the configured forge
-        # capability -- is stdlib-only, but the release workflows pin the
-        # interpreter before they call it, so the capability never depends on
-        # whatever python3 the runner image happens to ship.
+      - name: Set up Node 26 for the forge capability
         if: github.event_name == 'issue_comment' && steps.comment-prefilter.outputs.may_trigger == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.14'
+          node-version: 26
+
+      - name: Build the forge capability bundle
+        if: github.event_name == 'issue_comment' && steps.comment-prefilter.outputs.may_trigger == 'true'
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build
 
       - name: Resolve PR through the forge capability (pr-gate)
         id: pr-gate
@@ -133,9 +136,9 @@ jobs:
         # on fork comments, so the base-repo checkout is safe for that path.
         #
         # The lookup goes through the repository's configured forge capability
-        # (scripts/forge_cli.py), never a raw HTTP client: the bearer token
-        # rides the capability's Authorization header and never reaches argv,
-        # the request URL, or this script.
+        # (node dist/index.js forge), never a raw HTTP client: the bearer
+        # token rides the capability's Authorization header and never reaches
+        # argv, the request URL, or this script.
         if: github.event_name == 'issue_comment' && steps.comment-prefilter.outputs.may_trigger == 'true'
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
@@ -157,7 +160,7 @@ jobs:
           details=""
           attempt=1
           while [ "$attempt" -le "$max_attempts" ]; do
-            details="$(python3 scripts/forge_cli.py pr-details --repo "$GITHUB_REPOSITORY" --number "$ISSUE_NUMBER")"
+            details="$(node dist/index.js forge pr-details --repo "$GITHUB_REPOSITORY" --number "$ISSUE_NUMBER")"
             lookup_status=$?
             if [ "$lookup_status" -eq 0 ]; then
               break
@@ -280,7 +283,6 @@ jobs:
         uses: ./
         with:
           ai-anthropic-effort-support: 'true'
-          ai-specialist-anthropic-effort-support: 'true'
           ai-api-format: ${{ vars.PRIMARY_FORMAT }}
           ai-api-key: ${{ secrets.LITELLM_API_KEY }}
           ai-base-url: ${{ vars.LITELLM_URL }}
@@ -291,29 +293,17 @@ jobs:
           ai-fallback-base-url: ${{ vars.LITELLM_URL }}
           ai-fallback-model: ${{ vars.FALLBACK_MODEL }}
           ai-model: ${{ vars.PRIMARY_MODEL }}
-          # #1447: PRA dogfood does not run the optional confidence verifier.
-          # Trusted native approval is decided by deterministic completion
-          # state around the authoritative review itself; no second model call
-          # is required to certify an APPROVE.
           ai-primary-reasoning-effort: ${{ vars.PRIMARY_REASONING_EFFORT }}
           ai-reasoning-effort: ${{ vars.REASONING_EFFORT }}
           ai-response-format: json_object
-          ai-smart-api-format: ${{ vars.SMART_FORMAT }}
-          ai-smart-api-key: ${{ secrets.LITELLM_API_KEY }}
-          ai-smart-base-url: ${{ vars.LITELLM_URL }}
-          ai-smart-model: ${{ vars.SMART_MODEL }}
-          ai-smart-reasoning-effort: ${{ vars.SMART_REASONING_EFFORT }}
           ci-timeout-sec: "600"
           equivalent-paths: "true"
           fallback-model-context-tokens: ${{ vars.FALLBACK_CONTEXT_TOKENS }}
           github-token: ${{ steps.app-token.outputs.token }}
           primary-model-context-tokens: ${{ vars.PRIMARY_CONTEXT_TOKENS }}
           publish-mode: review_verdict
-          requirement-trace: "true"
-          review-routing-mode: auto
           repository-skills: "true"
           review-verbosity: concise
-          smart-model-context-tokens: ${{ vars.SMART_CONTEXT_TOKENS }}
           tool-allowed-gh-api-repos: "*"
 
       - name: Export review diagnostics

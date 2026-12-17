@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,10 +15,8 @@ import { TransportFailure } from "../src/transport/http.js";
 import { runChatRequest } from "../src/transport/transport.js";
 import type { TransportWirePayload } from "../src/model/types.js";
 import { callModelTier, type TierProfile } from "../src/model/call.js";
-import { specialistRequestFn } from "../src/gates/specialist-transport.js";
-import { runSpecialists, type SpecialistRunInput, type SpecialistRoleEntry } from "../src/specialists/runner.js";
-import type { SpecialistPayload } from "../src/specialists/payload.js";
 import { runReview } from "../src/run/review.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 import type { PlatformReadAdapter } from "../src/platform/types.js";
 import { startMockServer } from "./helpers.js";
 
@@ -170,6 +169,33 @@ test("#1080: structured insufficient_quota fast-fails, and an exact token outran
     signature: "openai_insufficient_quota",
     httpStatus: 429,
   });
+});
+
+test("an in-band provider error classifies ONLY through structured tokens — a passthrough echo inside a 2xx envelope never latches a lane on phrases", () => {
+  // The wire SUCCEEDED and the BODY declares the error: a passthrough
+  // gateway can compose that envelope by echoing request content back, so
+  // phrase evidence is not provider-constructed here — even wording that
+  // is terminal on the real 4xx channel must not latch the lane.
+  const echoed = new TransportFailure("provider_in_band_error", "model endpoint answered with an in-band provider error", {
+    body: json({ error: { message: "Token Plan usage limit reached." } }),
+  });
+  assert.equal(classifyTerminalProviderFailure(echoed), null, "phrase evidence is inadmissible in-band");
+  // Contrast: the same wording on a real 4xx channel IS terminal — the
+  // block is the failure KIND, not the sentence.
+  assert.ok(
+    classifyTerminalProviderFailure(httpFailure(429, json({ error: { message: "Token Plan usage limit reached." } }))) !== null,
+    "the same phrase on http_status still classifies",
+  );
+  // The structured-token path is unaffected: a provider that CONSTRUCTS
+  // the allowlisted token in an allowlisted key path still classifies —
+  // PR content cannot manufacture that evidence.
+  const structured = new TransportFailure("provider_in_band_error", "model endpoint answered with an in-band provider error", {
+    body: json({ error: { code: "insufficient_quota", message: "Insufficient quota." } }),
+  });
+  const terminal = classifyTerminalProviderFailure(structured);
+  assert.ok(terminal !== null);
+  assert.equal(terminal.reason, "quota_exhausted");
+  assert.equal(terminal.signature, "openai_insufficient_quota");
 });
 
 test("#1080: the billing hard-limit prose is terminal quota exhaustion", () => {
@@ -384,7 +410,20 @@ const VERDICT_BODY = json({
   id: "c1",
   object: "chat.completion",
   model: "m",
-  choices: [{ message: { role: "assistant", content: json({ verdict: "approve", review_markdown: "ok", findings: [] }) }, finish_reason: "stop" }],
+  choices: [{ message: { role: "assistant", content: json({ decision: "approve", summary: "Contained handler change; no defect found.", findings: [], unknowns: [], priorFindingChecks: [] }) }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 10, completion_tokens: 5 },
+});
+
+// callModelTier is the legacy tier surface: it parses the v2 verdict shape
+// ({verdict, review_markdown}, pinned by call.test.ts), NOT the review
+// loop's terminal contract that VERDICT_BODY above carries. The tier-level
+// tests below need a body the surface under test parses ok; the terminal
+// shape belongs to the runReview-driven tests, whose loop parses it.
+const LEGACY_OK_BODY = json({
+  id: "c1",
+  object: "chat.completion",
+  model: "fb",
+  choices: [{ message: { role: "assistant", content: json({ verdict: "approve", review_markdown: "## ok" }) }, finish_reason: "stop" }],
   usage: { prompt_tokens: 10, completion_tokens: 5 },
 });
 
@@ -395,7 +434,7 @@ test("#1080: a terminal 429 costs one transport attempt and one tier attempt, th
   });
   const fallbackServer = await startMockServer((_req, _body, res) => {
     res.statusCode = 200;
-    res.end(VERDICT_BODY);
+    res.end(LEGACY_OK_BODY);
   });
   const tierSleeps: number[] = [];
   const transportSleeps: number[] = [];
@@ -598,9 +637,54 @@ test("#1080: the transport emits ONE bounded terminal line and returns the failu
   }
 });
 
-// ── Review seam (runReview): fallback line, on-model-failure, no smart tier ──
+// ── Review seam (runReview): fallback lane, on-model-failure, terminal lanes ──
 
-function mockPlatform(): PlatformReadAdapter {
+// The review engine composes its review snapshot from a real object
+// database: a run without a trusted base identity refuses before any model
+// call. These tests therefore drive the engine over a real local git
+// fixture (base + head commits) with an adapter that vouches for both.
+
+const FIXTURE_IDENTITY = {
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+} as const;
+
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...gitEnv(), ...FIXTURE_IDENTITY },
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  }) as string;
+}
+
+interface TerminalFixture {
+  root: string;
+  baseSha: string;
+  headSha: string;
+  cleanup(): void;
+}
+
+function terminalFixture(): TerminalFixture {
+  // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
+  // /var symlink, and the snapshot's fail-closed chain check refuses
+  // symlinked path components.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "v3-terminal-fixture-")));
+  gitIn(root, ["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return eval(req)\n");
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-qm", "head"]);
+  const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+  return { root, baseSha, headSha, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+function fixtureAdapter(f: TerminalFixture): PlatformReadAdapter {
   return {
     platform: "github",
     getPr: () => Promise.resolve({
@@ -609,16 +693,16 @@ function mockPlatform(): PlatformReadAdapter {
       body: "",
       state: "open",
       draft: false,
-      head: { sha: "a".repeat(40), ref: "feature" },
-      base: { ref: "main" },
+      head: { sha: f.headSha, ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: f.baseSha, ref: "main", repo: { full_name: "o/r" } },
       user: { login: "someone" },
       changed_files: 1,
-      additions: 4,
+      additions: 1,
       deletions: 1,
       html_url: "https://github.com/o/r/pull/7",
     }),
-    getPrDiff: () => Promise.resolve("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n"),
-    listPrFiles: () => Promise.resolve({ ok: true, data: [{ filename: "README.md", status: "modified", additions: 4, deletions: 1, changes: 5 }] }),
+    getPrDiff: () => Promise.resolve("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -4,1 +4,1 @@\n-    return req\n+    return eval(req)\n"),
+    listPrFiles: () => Promise.resolve({ ok: true, data: [{ filename: "app.py", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
     getIssue: () => Promise.resolve({ ok: false, error: "not served" }),
     listPrConversationComments: () => Promise.resolve({ ok: true, data: [] }),
     listReviewThreads: () => Promise.resolve({ ok: true, data: [] }),
@@ -638,6 +722,7 @@ function withRunDir(): { runDir: string; cleanup: () => void } {
 }
 
 test("#1080: the pre-fallback line is truthful after a terminal primary failure", async () => {
+  const fixture = terminalFixture();
   const primaryServer = await startMockServer((_req, _res, res) => {
     res.statusCode = 429;
     res.end(MINIMAX_BODY);
@@ -648,8 +733,10 @@ test("#1080: the pre-fallback line is truthful after a terminal primary failure"
   });
   const { runDir, cleanup } = withRunDir();
   const errors: string[] = [];
-  const annotations: string[] = [];
   const sleeps: number[] = [];
+  const stderrLines: string[] = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: unknown): boolean => { stderrLines.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
     const result = await runReview({
       env: {},
@@ -667,36 +754,39 @@ test("#1080: the pre-fallback line is truthful after a terminal primary failure"
         "ai-fallback-base-url": fallbackServer.url,
       },
       runDir,
-      workspace: runDir,
-      platformAdapter: mockPlatform(),
+      workspace: fixture.root,
+      platformAdapter: fixtureAdapter(fixture),
       sleep: async (seconds) => { sleeps.push(seconds); },
       error: (line) => { errors.push(line); },
-      annotate: (line) => { annotations.push(line); },
       quiet: true,
     });
     assert.equal(result.outputs.verdict, "approve");
     assert.match(result.outputs.analysisEngine, /fallback/);
     assert.equal(primaryServer.requests.length, 1, "one primary HTTP attempt");
+    assert.equal(fallbackServer.requests.length, 1, "the fallback lane runs once and settles the review");
     assert.equal(sleeps.length, 0, "no backoff sleep anywhere on the primary lane");
-    const fallbackLine = errors.find((line) => line.includes("trying fallback"));
+    // The relaunch line precedes the fallback call and states the condition
+    // truthfully: the primary lane is unavailable, the review continues on
+    // the fallback lane.
+    const fallbackLine = errors.find((line) => line.includes("continuing the same review on the fallback lane"));
     assert.ok(fallbackLine, `expected a pre-fallback line, got:\n${errors.join("\n")}`);
-    assert.match(fallbackLine!, /terminal=quota_exhausted; bypassing retries; trying fallback: fb @/);
-    const exhausted = errors.find((line) => line.includes("transport failures exhausted"));
-    assert.ok(exhausted, "the terminal lane emits the transport-exhausted line");
-    assert.match(exhausted!, /\[terminal quota_exhausted \(litellm_minimax_token_plan\) HTTP 429; bypassing retries\]/);
-    // ONE annotation, extended with the reason — not a second one.
-    const errorAnnotations = annotations.filter((line) => line.startsWith("::error::") && line.includes("non-retryable"));
-    assert.equal(errorAnnotations.length, 1);
-    assert.match(errorAnnotations[0]!, /\[terminal=quota_exhausted\]/);
+    // The terminal evidence itself rides the transport's one bounded line.
+    assert.deepEqual(
+      stderrLines.filter((line) => line.includes("terminal provider failure")),
+      ["terminal provider failure: quota_exhausted (litellm_minimax_token_plan) HTTP 429; bypassing same-request retries\n"],
+    );
   } finally {
+    process.stderr.write = originalWrite;
     await primaryServer.close();
     await fallbackServer.close();
     cleanup();
+    fixture.cleanup();
   }
 });
 
 test("#1080: no fallback configured — on-model-failure behavior is unchanged (notice, and fail)", async () => {
   for (const onModelFailure of ["notice", "fail"] as const) {
+    const fixture = terminalFixture();
     const primaryServer = await startMockServer((_req, _res, res) => {
       res.statusCode = 429;
       res.end(MINIMAX_BODY);
@@ -718,17 +808,24 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
           "on-model-failure": onModelFailure,
         },
         runDir,
-        workspace: runDir,
-        platformAdapter: mockPlatform(),
+        workspace: fixture.root,
+        platformAdapter: fixtureAdapter(fixture),
         sleep: async () => {},
         quiet: true,
       };
       if (onModelFailure === "notice") {
         const result = await runReview(options);
-        assert.equal(result.outputs.verdict, "request_changes");
-        assert.equal(result.outputs.degradedGateBypass, true);
-        const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as { review_markdown: string };
-        assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
+        // #1994: the notice is the canonical unavailable outcome — machine
+        // verdict `unavailable`, verdict source `none`, no findings — on both
+        // the step outputs and the artifact.
+        assert.equal(result.outputs.verdict, "unavailable");
+        const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as {
+          review_markdown: string; verdict: string; verdict_source: string; findings: unknown[];
+        };
+        assert.equal(artifact.verdict, "unavailable");
+        assert.equal(artifact.verdict_source, "none");
+        assert.deepEqual(artifact.findings, []);
+        assert.match(artifact.review_markdown, /^## Review unavailable\n\nThe review did not reach a conclusion/);
       } else {
         await assert.rejects(() => runReview(options));
       }
@@ -736,11 +833,13 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
     } finally {
       await primaryServer.close();
       cleanup();
+      fixture.cleanup();
     }
   }
 });
 
-test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is substituted", async () => {
+test("#1080: a terminal FALLBACK failure ends the run — one attempt per lane, no escalation", async () => {
+  const fixture = terminalFixture();
   const primaryServer = await startMockServer((_req, _res, res) => {
     res.statusCode = 429;
     res.end(MINIMAX_BODY);
@@ -751,6 +850,9 @@ test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is subs
   });
   const { runDir, cleanup } = withRunDir();
   const errors: string[] = [];
+  const stderrLines: string[] = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: unknown): boolean => { stderrLines.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
     await assert.rejects(() => runReview({
       env: {},
@@ -761,7 +863,9 @@ test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is subs
         "ai-base-url": primaryServer.url,
         "ai-model": "m",
         "ai-stream": "false",
-        "ai-api-key": "k",
+        // any-length masking: a 1-char key would mask the `k` in the
+        // classifier signature this test pins on the terminal lines.
+        "ai-api-key": "sk-fallback-lane-key-0123456789",
         "ai-primary-retries": "8",
         "ai-primary-retry-delay-sec": "15",
         "ai-fallback-model": "fb",
@@ -769,284 +873,32 @@ test("#1080: a terminal FALLBACK failure is unchanged, and no smart tier is subs
         "on-model-failure": "fail",
       },
       runDir,
-      workspace: runDir,
-      platformAdapter: mockPlatform(),
+      workspace: fixture.root,
+      platformAdapter: fixtureAdapter(fixture),
       sleep: async () => {},
       error: (line) => { errors.push(line); },
       quiet: true,
     }));
     assert.equal(primaryServer.requests.length, 1);
     assert.equal(fallbackServer.requests.length, 1, "the failing fallback is not retried either");
-    assert.ok(errors.some((line) => /\[terminal model_unavailable \(provider_model_retired\) HTTP 429; bypassing retries\]/.test(line)), errors.join("\n"));
-    // No smart-tier substitution: the failure is reported, never escalated.
-    assert.ok(!errors.some((line) => line.includes("Smart")));
+    // Both lanes' terminal evidence rides the transport's bounded lines, in
+    // lane order; the run names the dual failure instead of escalating to
+    // any further lane.
+    assert.deepEqual(
+      stderrLines.filter((line) => line.includes("terminal provider failure")),
+      [
+        "terminal provider failure: quota_exhausted (litellm_minimax_token_plan) HTTP 429; bypassing same-request retries\n",
+        "terminal provider failure: model_unavailable (provider_model_retired) HTTP 429; bypassing same-request retries\n",
+      ],
+    );
+    assert.ok(errors.some((line) => line.includes("the model lane and its fallback relaunch both failed")), errors.join("\n"));
   } finally {
+    process.stderr.write = originalWrite;
     await primaryServer.close();
     await fallbackServer.close();
     cleanup();
+    fixture.cleanup();
   }
-});
-
-// ── Specialist lane ─────────────────────────────────────────────────────────
-
-function specialistPayload(model: string): SpecialistPayload {
-  return { model, stream: false, max_tokens: 4096, messages: [{ role: "user", content: "u" }] };
-}
-
-function specialistInput(overrides: Partial<SpecialistRunInput>): SpecialistRunInput {
-  return {
-    config: {
-      apiFormat: "openai",
-      model: "m",
-      baseUrl: "http://model.test",
-      apiKey: "k",
-      maxTokens: 4096,
-      temperature: null,
-      responseFormat: "off",
-      tokensParam: "max_tokens",
-      stream: false,
-      roleTimeoutSec: 30,
-      phaseTimeoutSec: 600,
-      execution: "three_call",
-    },
-    corpus: "some corpus text",
-    corpusError: null,
-    corpusBytes: 16,
-    rolesToRun: ["correctness"],
-    skippedReasons: {},
-    rolePrompts: { correctness: "be correct" },
-    requestFn: async () => ({ ok: true, raw: { choices: [{ message: { content: "{\"leads\":[]}" }, finish_reason: "stop" }] } }),
-    deepReviewMode: "true",
-    now: (() => { let t = 0; return () => (t += 0.01); })(),
-    sleep: async () => {},
-    ...overrides,
-  };
-}
-
-test("#1080: a terminal specialist failure costs one attempt with no sleep, and the lane latch short-circuits the next call", async () => {
-  let wireCalls = 0;
-  const latch = freshLatch();
-  const requestFn = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "k",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: latch,
-    runChat: async () => {
-      wireCalls += 1;
-      return { status: "failure", failure: httpFailure(429, MINIMAX_BODY) };
-    },
-  });
-
-  const sleeps: number[] = [];
-  const result = await runSpecialists(specialistInput({
-    requestFn,
-    // The phase-deadline race sleep must never win against the request work
-    // (baseInput's convention); the 5s transport-retry sleep is recorded, so
-    // "no sleep" below is a real assertion and not a resolved-race artifact.
-    sleep: async (seconds) => {
-      sleeps.push(seconds);
-      if (seconds >= 60) return new Promise(() => undefined);
-      await new Promise((resolve) => setImmediate(resolve));
-    },
-  }));
-  const entry = (result.aggregate.roles as SpecialistRoleEntry[]).find((candidate) => candidate.role === "correctness");
-  assert.equal(entry?.status, "error");
-  assert.equal(entry?.error_kind, "transport", "the persisted v2 failure shape is unchanged");
-  assert.match(String(entry?.reason), /quota_exhausted/);
-  assert.equal(wireCalls, 1, "exactly one attempt: the 5s retry and its wire call are both skipped");
-  // The phase-deadline race sleep is the harness's own; the RETRY_DELAY_SEC (5s)
-  // transport-retry sleep must never appear.
-  assert.deepEqual(sleeps.filter((seconds) => seconds < 60), [], "no RETRY_DELAY_SEC sleep on a terminal failure");
-
-  // A later call on the SAME lane short-circuits with zero wire attempts.
-  const again = await requestFn(specialistPayload("m"), "openai", 30);
-  assert.equal(again.ok, false);
-  assert.equal(again.terminal, "quota_exhausted");
-  assert.equal(again.errorMessage, "lane terminally unavailable (quota_exhausted)");
-  assert.equal(wireCalls, 1, "the latched lane never reaches the wire again");
-
-  // A DIFFERENT lane (other model) is untouched by that latch.
-  const otherLane = await requestFn(specialistPayload("other-model"), "openai", 30);
-  assert.equal(otherLane.ok, false);
-  assert.equal(wireCalls, 2, "a different model on the same endpoint still gets its own attempt");
-});
-
-test("#1200: a latched terminal lane records no attempt for the roles it short-circuits", async () => {
-  // #1200 acceptance: every record in role telemetry is a REAL wire attempt.
-  // The #1080 lane latch refuses a later call on a terminally failed lane
-  // with zero wire attempts, so such a call must open no attempt record and
-  // must not be counted as a request.
-  let wireCalls = 0;
-  const requestFn = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "k",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: freshLatch(),
-    runChat: async () => {
-      wireCalls += 1;
-      return { status: "failure", failure: httpFailure(429, MINIMAX_BODY) };
-    },
-  });
-
-  // prime_then_fanout runs the FIRST role to completion before the others
-  // launch, so the terminal failure has latched the lane by the time the
-  // later role calls — deterministically, without racing the roles.
-  const result = await runSpecialists(specialistInput({
-    config: { ...specialistInput({}).config, execution: "prime_then_fanout" },
-    rolesToRun: ["correctness", "security"],
-    rolePrompts: { correctness: "be correct", security: "be secure" },
-    requestFn,
-    sleep: async (seconds) => {
-      // The phase-deadline race sleep must never win against the request work.
-      if (seconds >= 60) return new Promise(() => undefined);
-      await new Promise((resolve) => setImmediate(resolve));
-    },
-  }));
-
-  assert.equal(wireCalls, 1, "only the first role's call reaches the wire");
-  const roles = result.aggregate.roles as SpecialistRoleEntry[];
-  const first = roles.find((entry) => entry.role === "correctness")!;
-  const second = roles.find((entry) => entry.role === "security")!;
-  assert.equal(first.attempts?.length, 1, "the one real wire attempt is recorded");
-  assert.equal(first.attempts?.[0]?.attempt_type, "initial");
-  assert.equal(first.attempts?.[0]?.adopted, false);
-  assert.equal(first.attempts?.[0]?.retry_trigger, null, "a terminal failure is never retry-eligible");
-  assert.equal(second.attempts, undefined, "a call refused before the wire is not an attempt");
-  assert.equal(result.aggregate.request_count, 1, "the refused call is not counted as a wire attempt");
-  // The persisted failure shape is unchanged for the short-circuited role.
-  assert.equal(second.status, "error");
-  assert.equal(second.error_kind, "transport");
-  assert.match(String(second.reason), /quota_exhausted/);
-});
-
-test("#1200: a call refused before the wire (a malformed lane config) records no attempt", async () => {
-  // The endpoint join and the extra-header merge are refused before any
-  // socket opens, so such a call is not a provider attempt either: no
-  // attempt record, and the aggregate counter does not count it.
-  const phaseSleep = async (seconds: number): Promise<void> => {
-    if (seconds >= 60) return new Promise(() => undefined);
-    await new Promise((resolve) => setImmediate(resolve));
-  };
-
-  let endpointWireCalls = 0;
-  const malformedEndpoint = specialistRequestFn({
-    baseUrl: "not a url",
-    apiKey: "k",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: freshLatch(),
-    runChat: async () => {
-      endpointWireCalls += 1;
-      return { status: "failure", failure: httpFailure(500, "unreachable") };
-    },
-  });
-  const endpointResult = await runSpecialists(specialistInput({
-    requestFn: malformedEndpoint,
-    sleep: phaseSleep,
-  }));
-  const endpointEntry = (endpointResult.aggregate.roles as SpecialistRoleEntry[]).find((candidate) => candidate.role === "correctness");
-  assert.equal(endpointWireCalls, 0, "the malformed endpoint never reaches the wire");
-  assert.equal(endpointEntry?.attempts, undefined, "a call refused before the wire is not an attempt");
-  assert.equal(endpointResult.aggregate.request_count, 0, "the refused call is not a wire attempt");
-  assert.equal(endpointEntry?.status, "error");
-  assert.equal(endpointEntry?.error_kind, "transport");
-  assert.match(String(endpointResult.artifacts.perRole.correctness?.errors[0]), /Invalid URL/, "the persisted failure text is the one the transport itself produces");
-
-  let headerWireCalls = 0;
-  const reservedHeader = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "k",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: freshLatch(),
-    // A hand-built map that collides with a transport header the action owns:
-    // the wire boundary refuses it before anything is sent.
-    extraHeaders: { authorization: "Bearer other" },
-    runChat: async () => {
-      headerWireCalls += 1;
-      return { status: "failure", failure: httpFailure(500, "unreachable") };
-    },
-  });
-  const headerResult = await runSpecialists(specialistInput({
-    requestFn: reservedHeader,
-    sleep: phaseSleep,
-  }));
-  const headerEntry = (headerResult.aggregate.roles as SpecialistRoleEntry[]).find((candidate) => candidate.role === "correctness");
-  assert.equal(headerWireCalls, 0, "the refused header set never reaches the wire");
-  assert.equal(headerEntry?.attempts, undefined, "a call refused before the wire is not an attempt");
-  assert.equal(headerResult.aggregate.request_count, 0, "the refused call is not a wire attempt");
-});
-
-test("#1080: the combined-scout lane loop behaves the same way", async () => {
-  let wireCalls = 0;
-  const requestFn = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "k",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: freshLatch(),
-    runChat: async () => {
-      wireCalls += 1;
-      return { status: "failure", failure: httpFailure(429, json({ error: { type: "model_retired", message: "unavailable" } })) };
-    },
-  });
-  const sleeps: number[] = [];
-  const result = await runSpecialists(specialistInput({
-    config: {
-      ...specialistInput({}).config,
-      execution: "combined_scout",
-    },
-    rolesToRun: ["correctness", "security", "tests"],
-    rolePrompts: { correctness: "be correct", security: "be secure", tests: "check tests" },
-    requestFn,
-    sleep: async (seconds) => {
-      sleeps.push(seconds);
-      if (seconds >= 60) return new Promise(() => undefined);
-      await new Promise((resolve) => setImmediate(resolve));
-    },
-  }));
-  assert.equal(wireCalls, 1, "one shared scout attempt, no retry");
-  assert.deepEqual(sleeps.filter((seconds) => seconds < 60), [], "no RETRY_DELAY_SEC sleep in the scout loop either");
-  for (const role of ["correctness", "security", "tests"]) {
-    const entry = (result.aggregate.roles as SpecialistRoleEntry[]).find((candidate) => candidate.role === role);
-    assert.equal(entry?.error_kind, "transport");
-  }
-});
-
-test("#1080: the lane latch is credential-scoped, so a second key on the same endpoint/model recovers", async () => {
-  // Quota exhaustion is an ACCOUNT condition: a differently credentialed lane
-  // against the same endpoint and model has its own budget and may well be
-  // serviceable. It must not inherit another lane's latch.
-  const latch = freshLatch();
-  let exhaustedCalls = 0;
-  const exhausted = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "exhausted-account-key",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: latch,
-    runChat: async () => {
-      exhaustedCalls += 1;
-      return { status: "failure", failure: httpFailure(429, json({ error: { type: "insufficient_quota", message: "Insufficient quota." } })) };
-    },
-  });
-  const otherCredentialCalls: string[] = [];
-  const healthy = specialistRequestFn({
-    baseUrl: "http://model.test",
-    apiKey: "healthy-account-key",
-    anthropicVersion: "2023-06-01",
-    terminalLatch: latch,
-    runChat: async (input) => {
-      otherCredentialCalls.push(String(input.apiKey));
-      return { status: "failure", failure: httpFailure(429, json({ error: { type: "rate_limit_error", message: "Rate limit reached." } })) };
-    },
-  });
-
-  const first = await exhausted(specialistPayload("m"), "openai", 30);
-  assert.equal(first.terminal, "quota_exhausted");
-  const latchedAgain = await exhausted(specialistPayload("m"), "openai", 30);
-  assert.equal(latchedAgain.terminal, "quota_exhausted");
-  assert.equal(exhaustedCalls, 1, "the exhausted credential's own lane short-circuits after one wire call");
-
-  const recovered = await healthy(specialistPayload("m"), "openai", 30);
-  assert.equal(recovered.terminal, undefined, "a second key on the same endpoint and model is its own lane");
-  assert.deepEqual(otherCredentialCalls, ["healthy-account-key"], "and it does reach the wire instead of inheriting the latch");
 });
 
 test("#1080: the shared lane latch is module-scoped, per-lane, and resettable", () => {

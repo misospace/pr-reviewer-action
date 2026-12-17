@@ -5,8 +5,9 @@ import { resolveRepositoryConfig } from "./config/repository-config.js";
 import { assertSupportedNode } from "./runtime/node-version.js";
 import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
 import { runPromptAssemblyFixture } from "./prompt/fixture.js";
-import { runStripSourceTextFixture } from "./context/linked-sources-fixture.js";
-import { CI_GATE_SUBMODE, SPECIALIST_GATE_SUBMODE, ciGateMain, exitAfterFlush, specialistsGateMain } from "./gates/workloads.js";
+import { CI_GATE_SUBMODE, ciGateMain, exitAfterFlush } from "./gates/workloads.js";
+import { forkGateMain } from "./gates/fork-gate.js";
+import { forgeMain } from "./platform/forge-cli.js";
 import { runReview, RunReviewError } from "./run/index.js";
 import { engineMain } from "./engine/cli.js";
 import { workerMain } from "./executor/worker-main.js";
@@ -14,14 +15,6 @@ import { controllerMain } from "./controller/main.js";
 import { publishMain } from "./run/entrypoints.js";
 import { actionMain } from "./run/action.js";
 import { platformActionMain } from "./run/platform-action.js";
-
-// The syntax-provider worker entry (#764). The shipped runtime is a
-// single-file bundle, so the provider's worker thread loads THIS file and
-// calls the exported worker. Requiring the bundle inside a worker does not
-// run the action: the entry at the bottom of this file is guarded by
-// `require.main === module`, and `require.main` is undefined in a worker
-// thread.
-export { syntaxProviderWorker } from "./context/syntax/provider-main.js";
 
 export function main(): void {
   assertSupportedNode(process.versions.node);
@@ -57,7 +50,7 @@ export function main(): void {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const firstArg = argv[0] ?? "";
-  if (process.env.PR_REVIEWER_GATE_CHILD === "1" && firstArg !== CI_GATE_SUBMODE && firstArg !== SPECIALIST_GATE_SUBMODE) {
+  if (process.env.PR_REVIEWER_GATE_CHILD === "1" && firstArg !== CI_GATE_SUBMODE) {
     // Recursion guard: a gate child only ever runs its gate workload.
     process.stderr.write(`v3 runtime: refusing '${firstArg || "<action>"}' inside a gate child process\n`);
     process.exit(1);
@@ -131,18 +124,28 @@ if (require.main === module) {
         process.stderr.write(`v3 controller error: ${error instanceof Error ? error.message : "unknown error"}\n`);
         exitAfterFlush(1);
       });
-  } else if (firstArg === CI_GATE_SUBMODE || firstArg === SPECIALIST_GATE_SUBMODE) {
-    // Gate workloads (#706 PR 6), launched by runConcurrentGates.
+  } else if (firstArg === "fork-gate") {
     assertSupportedNode(process.versions.node);
-    const run = firstArg === CI_GATE_SUBMODE ? ciGateMain() : specialistsGateMain(argv.slice(1));
-    run.then(exitAfterFlush, (error: unknown) => {
+    forkGateMain(argv.slice(1), process.env)
+      .then((code) => exitAfterFlush(code))
+      .catch((error: unknown) => {
+        process.stderr.write(`ERROR: ${error instanceof Error ? error.message : "unknown error"}\n`);
+        exitAfterFlush(1);
+      });
+  } else if (firstArg === "forge") {
+    assertSupportedNode(process.versions.node);
+    forgeMain(argv.slice(1), process.env)
+      .then((code) => exitAfterFlush(code))
+      .catch(() => {
+        process.stderr.write("forge_cli: forge operation failed\n");
+        exitAfterFlush(2);
+      });
+  } else if (firstArg === CI_GATE_SUBMODE) {
+    assertSupportedNode(process.versions.node);
+    ciGateMain().then(exitAfterFlush, (error: unknown) => {
       process.stderr.write(`v3 ${firstArg} error: ${error instanceof Error ? error.message : "unknown error"}\n`);
-      // wait_for_ci.sh's fatal code is 2; run_specialists.py dies with 1.
-      exitAfterFlush(firstArg === CI_GATE_SUBMODE ? 2 : 1);
+      exitAfterFlush(2);
     });
-  } else if (firstArg === "strip-source-text-fixture") {
-    assertSupportedNode(process.versions.node);
-    process.stdout.write(`${JSON.stringify(runStripSourceTextFixture(argv[1] ?? ""))}\n`);
   } else if (firstArg === "prompt-assembly-fixture") {
     assertSupportedNode(process.versions.node);
     process.stdout.write(`${JSON.stringify(runPromptAssemblyFixture(argv[1] ?? ""))}\n`);

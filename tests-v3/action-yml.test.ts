@@ -86,8 +86,7 @@ test("docs/inputs.md is fresh and lists every contract input", () => {
 // against v2_id when the entry still carries one.
 const NEVER_REPO_CONFIGURABLE = new Set([
   "github_token", "ai_base_url", "ai_model", "ai_api_key",
-  "ai_fallback_base_url", "ai_fallback_api_key", "ai_primary_api_key", "ai_smart_api_key",
-  "ai-specialist-api-key",
+  "ai_fallback_base_url", "ai_fallback_api_key", "ai_primary_api_key",
   "linear_api_key", "tool_mcp_token", "forgejo_token",
   // #1929: the mode that combines the allowlist with the shipped defaults is
   // as much an operator ceiling as the list itself.
@@ -150,44 +149,18 @@ test("#1929: allowed-source-hosts-mode is operator-only, defaults to overwrite, 
   assert.ok(group!.inputs.includes("allowed-source-hosts-mode"), "the mode is documented next to the list");
 });
 
-// Tier-resolved and specialist transport inputs stay operator-only workflow
-// inputs; repository config must not select model endpoints or credentials.
-const TIER_RESOLVED_NOT_REPO_CONFIGURABLE = ["primary_tool_max_requests", "smart_tool_max_requests"];
-const TIER_RESOLVED_V3_ONLY_NOT_REPO_CONFIGURABLE = [
-  "ai-specialist-model",
-  "ai-specialist-base-url",
-  "ai-specialist-api-format",
-  // #998: the specialist reasoning effort is an operator-only input, exactly
-  // like the rest of the ai-specialist-* family.
-  "ai-specialist-reasoning-effort",
-  // #998 (#1049 review): the specialist Anthropic effort opt-in is part of the
-  // same operator-only specialist transport family.
-  "ai-specialist-anthropic-effort-support",
-];
-const SPECIALIST_SECRET_NOT_REPO_CONFIGURABLE = ["ai-specialist-api-key"];
+// Tier-resolved inputs stay operator-only workflow inputs; repository config
+// must not select a model budget the operator's own workflow never granted.
+const TIER_RESOLVED_NOT_REPO_CONFIGURABLE = ["primary_tool_max_requests"];
 
-test("tier-resolved and specialist transport inputs stay operator-only", () => {
+test("tier-resolved inputs stay operator-only", () => {
   const contract = loadContract();
   const byV2 = new Map(contract.inputs.filter((input) => input.v2_id).map((input) => [input.v2_id as string, input]));
-  const byId = new Map(contract.inputs.map((input) => [input.id, input]));
   for (const v2Id of TIER_RESOLVED_NOT_REPO_CONFIGURABLE) {
     const entry = byV2.get(v2Id);
     assert.ok(entry, v2Id);
     assert.ok(!entry!["repo-configurable"], v2Id);
     assert.ok("default" in entry!, v2Id);
-  }
-  for (const id of TIER_RESOLVED_V3_ONLY_NOT_REPO_CONFIGURABLE) {
-    const entry = byId.get(id);
-    assert.ok(entry, id);
-    assert.ok(!entry!["repo-configurable"], id);
-    assert.ok("default" in entry!, id);
-  }
-  for (const id of SPECIALIST_SECRET_NOT_REPO_CONFIGURABLE) {
-    const entry = byId.get(id);
-    assert.ok(entry, id);
-    assert.ok(NEVER_REPO_CONFIGURABLE.has(id), id);
-    assert.ok(!entry!["repo-configurable"], id);
-    assert.ok("default" in entry!, id);
   }
 });
 

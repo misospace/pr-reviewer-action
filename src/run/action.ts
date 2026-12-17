@@ -24,7 +24,6 @@ import {
 } from "../publish/attestation.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { ACTION_VERSION } from "../version.js";
-import { isUnusableExecutionStopReason } from "../tools/coverage.js";
 import { rawInputsFromEnv, runReview } from "./review.js";
 import { createRunDir } from "./run-dir.js";
 import { blockingGateSummary, escapeWorkflowData, renderBlockingAnnotations } from "./blocking-findings.js";
@@ -127,19 +126,17 @@ function emitReviewBundle(
  * the exact-head boundary is `superseded` (the bundle pins the exact
  * reviewed head so a consumer can prove staleness against the current PR
  * head); a completed review with an execution or traceability coverage gap
- * — the same signals the `incomplete-reason` / `review-result` outputs and
- * the #810 partial-coverage notice carry — is `partial`; otherwise
- * `complete`. The disposition always describes the review this run
- * produced, whether or not it was published (same rule as the review-stage
- * outputs, #1257). */
+ * — the signals the `incomplete-reason` / `review-result` outputs carry —
+ * is `partial`; otherwise `complete`. The disposition always describes the
+ * review this run produced, whether or not it was published (same rule as
+ * the review-stage outputs, #1257). */
 export function reviewBundleState(
   publishStatus: "published" | "superseded" | "failed" | undefined,
   incompleteReason: string,
   reviewResult: string,
-  hasPartialCoverage: boolean,
 ): ReviewBundleState {
   if (publishStatus === "superseded") return "superseded";
-  if (incompleteReason !== "none" || reviewResult === "partial" || hasPartialCoverage) return "partial";
+  if (incompleteReason !== "none" || reviewResult === "partial") return "partial";
   return "complete";
 }
 
@@ -333,7 +330,7 @@ async function runActionPipeline(
       findings: [],
     }, { reviewProduced: false, headSha: eventHeadSha ?? "" });
     process.stderr.write("[v3] Review skipped: comment-not-on-pr\n");
-    appendStepSummary(env, "**AI PR Review skipped:** `comment-not-on-pr`");
+    appendStepSummary(env, "**AI review skipped:** This comment is not on a pull request.");
     return 0;
   }
 
@@ -381,7 +378,7 @@ async function runActionPipeline(
       process.stderr.write(`[v3] Follow-up handled: ${followUpReason}\n`);
       appendStepSummary(
         env,
-        `**AI PR Review follow-up:** ${answered ? "answered the question in the PR conversation" : "could not post an answer"} (\`${followUpReason}\`).`,
+        `**AI review follow-up:** ${answered ? "Answered in the PR conversation." : "No answer was posted. Read the workflow log before retrying."}`,
       );
       return 0;
     }
@@ -471,10 +468,24 @@ async function runActionPipeline(
     process.stderr.write(
       `[v3] Review skipped: ${skipReason}${carryLabel ? ` (label: ${JSON.stringify(skipLabel)})` : ""}\n`,
     );
-    appendStepSummary(
-      env,
-      `**AI PR Review skipped:** \`${skipReason}\`${carryLabel ? ` (label: ${inlineCodeValue(skipLabel)})` : ""}`,
-    );
+    const descriptions: Record<string, string> = {
+      "diff-unchanged": "These changes were already reviewed.",
+      "no-changes": "There are no changes to review.",
+      "unrelated-label": "This label does not start a review.",
+      "unrelated-comment": "This comment did not request a review.",
+      "comment-disabled": "This repository does not accept review requests by comment.",
+      "comment-permission-unknown": "The workflow could not check permission to request a review.",
+      "comment-pr-lookup-failed": "The workflow could not read the pull request. Read the workflow log before retrying.",
+      "comment-fork-pr": "A maintainer must request a fork review.",
+      "comment-unauthorized": "Only authorized contributors can request a review.",
+      "superseded-head": "A newer commit replaced the one selected for review.",
+      "pr-draft": "This PR is still a draft.",
+      "comment-pr-draft": "This PR is still a draft.",
+      "pr-closed": "This PR is closed.",
+      "comment-pr-closed": "This PR is closed.",
+    };
+    const description = Object.hasOwn(descriptions, skipReason) ? descriptions[skipReason] : "See the workflow log for details.";
+    appendStepSummary(env, `**AI review skipped:** ${description}${carryLabel ? ` Label: ${inlineCodeValue(skipLabel)}.` : ""}`);
     // #914: a matching re-review command on a FORK PR is not reviewable with
     // a repo token (fork PRs belong to the fork workflow — see
     // docs/fork-review.md), so the run replies to the comment pointing the
@@ -505,9 +516,9 @@ async function runActionPipeline(
   let publishStatus: "published" | "superseded" | "failed" | undefined;
   // #1576: the verdict-bearing native submission record, relayed from the
   // publish outcome — the ONLY proof that can certify `approved`. A
-  // `fellBack` record (the body-only plain-review fallback, #1249) landed
-  // without a `commit_id` and certifies no head — the attestation reads
-  // that flag and never attests `approved` from it.
+  // `fellBack` record landed WITHOUT a verified commit binding (the #1249
+  // disclosed body-only fallback) and certifies no head — the attestation
+  // reads that flag and never attests `approved` from it.
   let publishNative: { event: string; submitted: boolean; fellBack?: true } | undefined;
   if (shouldPublish(stage)) {
     // #590: the review→publish-environment mapping and the per-run evidence
@@ -534,19 +545,16 @@ async function runActionPipeline(
     publishStatus = publish.status;
     publishNative = publish.native;
     publishFailed = publish.exitCode !== 0;
+    if (publishFailed) appendStepSummary(env, "**Publication failed.** See the workflow log before retrying.");
+    else if (publish.status === "superseded") appendStepSummary(env, "**Review not posted.** A newer commit replaced the one reviewed.");
   }
 
   // #1425: the machine-readable bundle for a review this run produced
   // (state precedence documented on `reviewBundleState`).
-  // #1636: only an unusable execution marks the run partial by itself; a
-  // budget stop with unread files is disclosure the disposition weighs.
-  const executionUnusable = review.partialCoverage !== undefined
-    && isUnusableExecutionStopReason(review.partialCoverage.stop_reason);
   const bundleState = reviewBundleState(
     publishStatus,
     review.outputs.incompleteReason,
     review.outputs.reviewResult,
-    executionUnusable,
   );
   // The exact head this run reviewed — the bundle head SHA and the
   // #1576 attestation head SHA are ONE value, so the two machine surfaces
@@ -560,7 +568,6 @@ async function runActionPipeline(
     requiredChecks: review.outputs.requiredChecks,
     reviewResult: review.outputs.reviewResult,
     incompleteReason: review.outputs.incompleteReason,
-    partialCoverage: executionUnusable,
     // #1656: the authoritative disposition — when present it owns the
     // semantic conclusion and only the publication proof is decided here.
     ...(review.finalDisposition !== undefined ? { disposition: review.finalDisposition } : {}),
@@ -604,11 +611,6 @@ async function runActionPipeline(
     // consumer can tell that the cap dropped ids.
     ...(review.unresolvedRequirementIdsSourceTotal !== undefined ? { unresolvedRequirementIdsSourceTotal: review.unresolvedRequirementIdsSourceTotal } : {}),
     ...(review.unresolvedRequiredChecksSourceTotal !== undefined ? { unresolvedRequiredChecksSourceTotal: review.unresolvedRequiredChecksSourceTotal } : {}),
-    // #1521: the obligation ROWS that blocked the review, plus the run's
-    // derived-obligation state — the local bundle names what blocked the
-    // review exactly like the published handoff does.
-    ...(review.unresolvedReviewObligations !== undefined ? { unresolvedReviewObligations: review.unresolvedReviewObligations } : {}),
-    ...(review.derivedObligationState !== undefined ? { derivedObligationState: review.derivedObligationState } : {}),
   }, attestationSignals);
 
   // ── Re-review label ───────────────────────────────────────────────────
@@ -662,7 +664,7 @@ export function failOnRequestChanges(
       if (dispositionKind === "unavailable" && degradedGateBypassEligible && failOnDegraded) {
         // The operator's explicit degraded-review failure opt-in (#978)
         // still applies to an UNAVAILABLE review.
-        process.stdout.write("::warning::Final disposition is unavailable (degraded review), and fail-on-degraded-review=true is set.\n");
+        process.stdout.write("::warning::The automated review did not complete. See the workflow log before retrying.\n");
         return 1;
       }
       process.stdout.write(`Final disposition is '${dispositionKind}'; not blocking (fail-on-request-changes=true).\n`);
@@ -674,7 +676,7 @@ export function failOnRequestChanges(
     process.stdout.write(`Final verdict is '${verdict || "<none>"}'; not blocking (fail-on-request-changes=true).\n`);
     return 0;
   } else if (degradedGateBypassEligible && !failOnDegraded) {
-    process.stdout.write("::warning::Final verdict is request_changes, but this review is eligible for the degraded gate bypass (fallback with no evidence, or model-failure notice); not blocking (fail-on-request-changes=true, fail-on-degraded-review=false).\n");
+    process.stdout.write("::warning::The automated review did not complete. Review the changes manually or rerun the review.\n");
     return 0;
   }
   let parsed: unknown = [];
@@ -692,7 +694,7 @@ export function failOnRequestChanges(
   const summary = blockingGateSummary(parsed);
   // `blockingGateSummary` returns "" only when no blocker/major finding
   // exists at all — a locationless blocker still counts there.
-  const gate = summary !== "" ? summary : "no blocker/major finding was recorded";
+  const gate = summary !== "" ? summary : "see the review for the blocking concern";
   const suffix = carriedPointer !== "" ? ` ${carriedPointer}` : "";
   // The finding text is model-controlled, so both surfaces get their own
   // escaping: control-character flattening keeps every rendered string one
@@ -706,7 +708,7 @@ export function failOnRequestChanges(
   // mode is an identity for non-GitHub markdown links, so a hostile
   // `](https://…)` payload stayed a clickable untrusted link on the
   // summary.
-  const message = `fail-on-request-changes=true and the final verdict is request_changes: ${gate}${suffix}`
+  const message = `The review requested changes: ${gate}${suffix}`
     .replace(/[\u0000-\u001f\u007f]+/g, " ");
   process.stdout.write(`::error::${escapeWorkflowData(message)}\n`);
   if (carriedPointer !== "") {

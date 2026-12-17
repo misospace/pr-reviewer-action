@@ -5,7 +5,7 @@ import { normalizeDependencyCoverage } from "./dependency-coverage.js";
 import { MATERIAL_UNKNOWNS_UNUSABLE, VerdictParseFailure } from "./types.js";
 import { containsKnownSecret, maskDiagnostic } from "../context/redact.js";
 import { pyCodepointSlice } from "../platform/py.js";
-import { stripRevealedCapNoteTails } from "../confidence/result.js";
+import { stripRevealedCapNoteTails } from "../context/cap-notes.js";
 
 /**
  * Port of pr_reviewer/response_parser.py: tolerant model-output parsing and
@@ -48,12 +48,8 @@ const MAX_FINDING_SUGGESTION_CHARS = 4000;
 const MAX_FINDING_AGENT_PROMPT_CHARS = 1200;
 const FINDING_AGENT_PROMPT_CONTROL = /[\u0000-\u0008\u000B-\u001F]/g;
 
-// #721: bounded reviewer-request reason. Control chars (everything at or
-// below SPACE plus DEL) collapse to one space so the reason can never break
-// single-line consumers; the cap bounds one model answer. Byte-identical to
-// pr_reviewer/response_parser.py's _SMART_REVIEW_REASON_CONTROL_RE +
-// _MAX_SMART_REVIEW_REASON_CHARS.
-const MAX_SMART_REVIEW_REASON_CHARS = 400;
+// Control chars (everything at or below SPACE plus DEL) collapse to one
+// space so any parsed value can never break single-line consumers.
 const SMART_REVIEW_REASON_CONTROL = /[\u0000-\u0020\u007f]+/g;
 
 // #750: bounded required-check dispositions. The same control-char collapse
@@ -316,30 +312,6 @@ function normalizeHumanReviewDispositions(
     if (dispositions.length >= MAX_HUMAN_REVIEW_DISPOSITIONS) break;
   }
   return { present: true, dispositions };
-}
-
-/**
- * #721: normalize the reviewer's structured smart-review request.
- * `smart_review_requested` is true only for the JSON boolean `true`; every
- * other value (absent, false, `"true"`, 1, null) is malformed or absent and
- * is coerced to false — malformed output is never an escalation request.
- * The reason is kept only for a genuine request and only as a bounded,
- * control-char-free single-line string; otherwise null.
- */
-function normalizeSmartReviewRequest(parsed: Record<string, unknown>): {
-  requested: boolean;
-  reason: string | null;
-} {
-  const requested = parsed.smart_review_requested === true;
-  let reason: string | null = null;
-  if (requested && typeof parsed.smart_review_reason === "string") {
-    reason =
-      parsed.smart_review_reason
-        .replace(SMART_REVIEW_REASON_CONTROL, " ")
-        .trim()
-        .slice(0, MAX_SMART_REVIEW_REASON_CHARS) || null;
-  }
-  return { requested, reason };
 }
 
 /**
@@ -916,7 +888,6 @@ function parseVerdictResponseUnmasked(response: unknown): ParsedReviewVerdict {
     if (
       key !== "verdict" && key !== "review_markdown" && key !== "findings"
       && key !== "requirement_coverage"
-      && key !== "smart_review_requested" && key !== "smart_review_reason"
       // #1003: known structured fields, not model extras — a triage answer is
       // read by the parser (fail-closed), never passed through unparsed.
       && key !== "review_triage_decision" && key !== "review_triage_reason"
@@ -936,7 +907,6 @@ function parseVerdictResponseUnmasked(response: unknown): ParsedReviewVerdict {
       extra[key] = value;
     }
   }
-  const smartRequest = normalizeSmartReviewRequest(parsed);
   const triage = normalizeReviewTriage(parsed);
   const dispositions = normalizeRequiredCheckDispositions(
     parsed.required_check_dispositions,
@@ -974,8 +944,6 @@ function parseVerdictResponseUnmasked(response: unknown): ParsedReviewVerdict {
     threadDispositionsEmitted: threadDispositions.present,
     humanReviewDispositions: humanReviewDispositions.dispositions,
     humanReviewDispositionsEmitted: humanReviewDispositions.present,
-    smartReviewRequested: smartRequest.requested,
-    smartReviewReason: smartRequest.reason,
     reviewTriageDecision: triage.decision,
     reviewTriageReason: triage.reason,
     reviewTriageTargets: normalizeReviewTriageTargets(parsed),

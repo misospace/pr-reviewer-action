@@ -4,54 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runReview } from "../src/run/review.js";
 import { startMockServer } from "./helpers.js";
 import type { PlatformReadAdapter } from "../src/platform/types.js";
-
-function mockPlatform(options: { diff?: string; files?: unknown[] } = {}): PlatformReadAdapter {
-  return {
-    platform: "github",
-    getPr: () => Promise.resolve({
-      number: 7,
-      title: "Loosen the rules",
-      body: "",
-      state: "open",
-      draft: false,
-      head: { sha: "a".repeat(40), ref: "feature" },
-      base: { ref: "main" },
-      user: { login: "someone" },
-      changed_files: options.files?.length ?? 1,
-      additions: 4,
-      deletions: 1,
-      html_url: "https://github.com/o/r/pull/7",
-    }),
-    getPrDiff: () => Promise.resolve(options.diff ?? "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n hello\n+world\n"),
-    listPrFiles: () => Promise.resolve({ ok: true, data: options.files ?? [{ filename: "README.md", status: "modified", additions: 4, deletions: 1, changes: 5 }] }),
-    getIssue: () => Promise.resolve({ ok: false, error: "not served" }),
-    listPrConversationComments: () => Promise.resolve({ ok: true, data: [] }),
-    listReviewThreads: () => Promise.resolve({ ok: true, data: [] }),
-    listPrReviewsPaginated: () => Promise.resolve({ ok: true, data: [] }),
-    listIssueComments: () => Promise.resolve([]),
-    listPrReviews: () => Promise.resolve([]),
-    repoPermission: () => Promise.resolve(null),
-    ghApi: () => Promise.resolve({ error: "not served" }),
-    externalChecks: () => Promise.resolve([]),
-  } as unknown as PlatformReadAdapter;
-}
-
-function verdictBody(): string {
-  return JSON.stringify({
-    id: "c1", object: "chat.completion", model: "m",
-    choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings: [], requirement_coverage: null, required_check_dispositions: [],
-    }) }, finish_reason: "stop" }],
-    usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
-  });
-}
 
 const GIT_ENV = {
   ...process.env,
@@ -61,26 +19,94 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "test@example.invalid",
 };
 
-function write(root: string, path: string, text: string): void {
-  const target = join(root, path);
-  mkdirSync(join(target, ".."), { recursive: true });
-  writeFileSync(target, text);
+function gitIn(dir: string, args: readonly string[]): string {
+  return execFileSync("git", args, { cwd: dir, env: GIT_ENV, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }) as string;
 }
 
-function commit(root: string, message: string): string {
-  execFileSync("git", ["-C", root, "-c", "commit.gpgsign=false", "add", "-A"], { env: GIT_ENV });
-  execFileSync("git", ["-C", root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { env: GIT_ENV });
-  return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env: GIT_ENV }).toString("utf8").trim();
+/** The v4 terminal verdict contract: a clean approve settles the run on the
+ * first model turn, so the captured bodies are the primary lane's. */
+function verdictBody(): string {
+  return JSON.stringify({
+    id: "c1", object: "chat.completion", model: "m",
+    choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
+      decision: "approve",
+      summary: "Contained change; no defect found.",
+      findings: [], unknowns: [], priorFindingChecks: [],
+    }) }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
+  });
 }
 
-function repo(): { workspace: string; runDir: string; cleanup: () => void } {
-  const workspace = mkdtempSync(join(tmpdir(), "v3-prompt-ws-"));
+interface PromptFixture {
+  workspace: string;
+  runDir: string;
+  baseSha: string;
+  headSha: string;
+  adapter: PlatformReadAdapter;
+  cleanup: () => void;
+}
+
+/** A REAL git repo with an adapter that vouches for its real SHAs: the
+ * snapshot authority gate re-verifies the reviewed head against the
+ * workspace's object database, and the base-ref reads (#904) resolve
+ * against the same database. Synthetic SHAs refuse authority before any
+ * model call. */
+function promptFixture(options: { baseFiles: Record<string, string>; headPatch?: (root: string) => void }): PromptFixture {
+  // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
+  // /var symlink, and the snapshot's fail-closed chain check refuses
+  // symlinked path components.
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "v3-prompt-ws-")));
   const runDir = mkdtempSync(join(tmpdir(), "v3-prompt-run-"));
-  execFileSync("git", ["-c", "init.defaultBranch=main", "init", "-q", workspace], { env: GIT_ENV });
-  return { workspace, runDir, cleanup: (): void => { rmSync(workspace, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }); } };
+  gitIn(workspace, ["init", "-q", "-b", "main", "."]);
+  for (const [name, content] of Object.entries(options.baseFiles)) {
+    const target = join(workspace, name);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+  gitIn(workspace, ["add", "-A"]);
+  gitIn(workspace, ["commit", "-qm", "base"]);
+  const baseSha = gitIn(workspace, ["rev-parse", "HEAD"]).trim();
+  if (options.headPatch !== undefined) options.headPatch(workspace);
+  else writeFileSync(join(workspace, "app.py"), "def handler(req):\n    return eval(req)\n");
+  gitIn(workspace, ["add", "-A"]);
+  gitIn(workspace, ["commit", "-qm", "head"]);
+  const headSha = gitIn(workspace, ["rev-parse", "HEAD"]).trim();
+  const adapter = {
+    platform: "github",
+    getPr: async () => ({
+      number: 7,
+      title: "Loosen the rules",
+      body: "",
+      state: "open",
+      draft: false,
+      head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: baseSha, ref: "main", repo: { full_name: "o/r" } },
+      user: { login: "someone" },
+      changed_files: 1,
+      additions: 1,
+      deletions: 1,
+      html_url: "https://github.com/o/r/pull/7",
+    }),
+    getPrDiff: async () => "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-def handler(req):\n-    return req\n+def handler(req):\n+    return eval(req)\n",
+    listPrFiles: async () => ({ ok: true, data: [{ filename: "app.py", status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
+    getIssue: async () => ({ ok: false, error: "not served" }),
+    listPrConversationComments: async () => ({ ok: true, data: [] }),
+    listReviewThreads: async () => ({ ok: true, data: [] }),
+    listPrReviewsPaginated: async () => ({ ok: true, data: [] }),
+    listIssueComments: async () => [],
+    listPrReviews: async () => [],
+    repoPermission: async () => null,
+    authenticatedIdentity: async () => null,
+    ghApi: async () => ({ error: "not served" }),
+    externalChecks: async () => [],
+  } as unknown as PlatformReadAdapter;
+  return {
+    workspace, runDir, baseSha, headSha, adapter,
+    cleanup: (): void => { rmSync(workspace, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }); },
+  };
 }
 
-async function reviewWithPrompt(workspace: string, runDir: string, env: Record<string, string>, promptFile = ".agents/review.md"): Promise<string[]> {
+async function reviewWithPrompt(fixture: PromptFixture, env: Record<string, string>, promptFile = ".agents/review.md"): Promise<string[]> {
   const bodies: string[] = [];
   const server = await startMockServer((_req, reqBody, res) => {
     bodies.push(String(reqBody));
@@ -89,13 +115,13 @@ async function reviewWithPrompt(workspace: string, runDir: string, env: Record<s
   });
   try {
     await runReview({
-      env: { GITHUB_OUTPUT: join(runDir, "gh-output.txt"), IS_FORK_PR: "false", ...env },
+      env: { GITHUB_OUTPUT: join(fixture.runDir, "gh-output.txt"), IS_FORK_PR: "false", ...env },
       inputs: {
         "github-token": "tok", repo: "o/r", "pr-number": "7",
         "ai-base-url": server.url, "ai-model": "m", "ai-stream": "false", "ai-api-key": "k",
         "system-prompt-file": promptFile, "system-prompt-mode": "append",
       },
-      runDir, workspace, platformAdapter: mockPlatform(), persistArtifacts: true, quiet: true,
+      runDir: fixture.runDir, workspace: fixture.workspace, platformAdapter: fixture.adapter, persistArtifacts: true, quiet: true,
     });
   } finally {
     await server.close();
@@ -103,47 +129,75 @@ async function reviewWithPrompt(workspace: string, runDir: string, env: Record<s
   return bodies;
 }
 
-test("#904: a relative system-prompt-file is read from the base ref, not the run dir or the PR head", async () => {
-  const { workspace, runDir, cleanup } = repo();
-  try {
-    write(workspace, ".agents/review.md", "BASE PROMPT RULE\n");
-    const baseSha = commit(workspace, "base prompt");
-    write(workspace, ".agents/review.md", "HEAD PROMPT RULE\n");
-    commit(workspace, "head rewrites the prompt");
+/** The system slot's content of every captured request body: the diff rides
+ * the corpus too, so a whole-body match cannot tell the resolved prompt from
+ * a diff line that happens to quote it. */
+function systemContents(bodies: string[]): string[] {
+  return bodies.map((body) => {
+    const parsed = JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> };
+    const system = parsed.messages?.find((message) => message.role === "system");
+    return typeof system?.content === "string" ? system.content : "";
+  });
+}
 
-    const bodies = await reviewWithPrompt(workspace, runDir, { PR_REVIEWER_BASE_REF: baseSha });
+test("#904: a relative system-prompt-file is read from the base ref, not the run dir or the PR head", async () => {
+  const fixture = promptFixture({
+    baseFiles: {
+      "app.py": "def handler(req):\n    return req\n",
+      ".agents/review.md": "BASE PROMPT RULE\n",
+    },
+    headPatch: (root) => {
+      writeFileSync(join(root, "app.py"), "def handler(req):\n    return eval(req)\n");
+      writeFileSync(join(root, ".agents/review.md"), "HEAD PROMPT RULE\n");
+    },
+  });
+  try {
+    // The adversarial placement #904 fixes: the same repo-relative path also
+    // exists in the run's artifact directory. Only the base-ref read may win.
+    mkdirSync(join(fixture.runDir, ".agents"), { recursive: true });
+    writeFileSync(join(fixture.runDir, ".agents", "review.md"), "RUNDIR PROMPT RULE\n");
+
+    const bodies = await reviewWithPrompt(fixture, { PR_REVIEWER_BASE_REF: fixture.baseSha });
     assert.ok(bodies.length > 0, "the review must reach the model instead of failing on the prompt file");
-    assert.ok(bodies.some((b) => b.includes("BASE PROMPT RULE")));
-    assert.ok(!bodies.some((b) => b.includes("HEAD PROMPT RULE")));
+    const systems = systemContents(bodies);
+    assert.ok(systems.some((system) => system.includes("BASE PROMPT RULE")), "the base ref's prompt must reach the system slot");
+    assert.ok(!systems.some((system) => system.includes("HEAD PROMPT RULE")), "the PR head's rewrite must not reach the system slot");
+    assert.ok(!bodies.some((body) => body.includes("RUNDIR PROMPT RULE")), "the run dir's copy must never be read");
   } finally {
-    cleanup();
+    fixture.cleanup();
   }
 });
 
 test("#904: with no base ref the prompt file is read from the checkout", async () => {
-  const { workspace, runDir, cleanup } = repo();
+  const fixture = promptFixture({
+    baseFiles: {
+      "app.py": "def handler(req):\n    return req\n",
+      ".agents/review.md": "CHECKOUT PROMPT RULE\n",
+    },
+  });
   try {
-    write(workspace, ".agents/review.md", "CHECKOUT PROMPT RULE\n");
-    commit(workspace, "prompt");
-
-    const bodies = await reviewWithPrompt(workspace, runDir, {});
-    assert.ok(bodies.some((b) => b.includes("CHECKOUT PROMPT RULE")));
+    const bodies = await reviewWithPrompt(fixture, {});
+    const systems = systemContents(bodies);
+    assert.ok(systems.some((system) => system.includes("CHECKOUT PROMPT RULE")));
   } finally {
-    cleanup();
+    fixture.cleanup();
   }
 });
 
-test("#904: an absolute operator prompt path is read from disk even when the base ref is unavailable", async () => {
-  const { workspace, runDir, cleanup } = repo();
+test("#904: an absolute operator prompt path is read from disk, never from the repository", async () => {
+  // v4's snapshot authority refuses an unresolvable base ref before any model
+  // call, so the disk-read invariant is exercised against a resolvable base
+  // that does NOT carry the prompt file: the absolute path still wins, and
+  // the repository contributes nothing to the system slot.
+  const fixture = promptFixture({ baseFiles: { "app.py": "def handler(req):\n    return req\n" } });
   try {
-    write(workspace, "README.md", "x\n");
-    commit(workspace, "init");
-    const promptPath = join(runDir, "operator-prompt.md");
+    const promptPath = join(fixture.runDir, "operator-prompt.md");
     writeFileSync(promptPath, "OPERATOR PROMPT RULE\n");
 
-    const bodies = await reviewWithPrompt(workspace, runDir, { PR_REVIEWER_BASE_REF: "f".repeat(40) }, promptPath);
-    assert.ok(bodies.some((b) => b.includes("OPERATOR PROMPT RULE")));
+    const bodies = await reviewWithPrompt(fixture, { PR_REVIEWER_BASE_REF: fixture.baseSha }, promptPath);
+    const systems = systemContents(bodies);
+    assert.ok(systems.some((system) => system.includes("OPERATOR PROMPT RULE")));
   } finally {
-    cleanup();
+    fixture.cleanup();
   }
 });

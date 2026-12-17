@@ -1,5 +1,10 @@
 # Requirement proof shapes (#985)
 
+> **Note.** The v4 cutover removed the requirement-trace machinery: no trace rows
+> are recorded and no validator runs, so this proof contract has no producer
+> on current runs. `src/enforcement/requirement-trace.ts` survives only as
+> helpers. See [`docs/review-pipeline.md`](../review-pipeline.md).
+
 Status: **pinned proof contract** — implemented by `src/enforcement/requirement-trace.ts`.
 
 ## Problem

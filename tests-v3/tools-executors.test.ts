@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -8,12 +9,11 @@ import {
   listTree, readFile, resolveWorkspacePath, runCommand, validateEndpoint,
   webFetch, webSearch, type NetworkResponse, type ToolContext,
 } from "../src/tools/executors.js";
-import { defaultMcpPost, McpToolset, isReadOnlyTool, parseServerSpecs, splitNamespaced } from "../src/tools/mcp.js";
-import { startMockServer, sseResponse } from "./helpers.js";
 import { USER_AGENT } from "../src/platform/user-agent.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { REDACTED_SOURCE } from "../src/context/redact.js";
+import { gitEnv } from "../src/acquisition/git-env.js";
 
 function fixture(fn: (root: string, outside: string) => Promise<void> | void): Promise<void> {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "tools-test-")), root = path.join(base, "x"), outside = path.join(base, "xy");
@@ -706,267 +706,6 @@ test("executor payloads carry clip state from every stage: wrapper cap, fetch sl
   assert.equal(search.result.truncated, true);
 }));
 
-test("MCP verb gate, safe URL parsing, connect advertisement and call-time denial", async () => {
-  for (const name of ["list_items", "get_pr", "read_file", "search-x", "diff", "status"]) assert.equal(isReadOnlyTool(name), true);
-  for (const name of ["set_status", "create_view", "update_diff", "refresh_status", "delete_query", "run_search", "set_y", "exec_z", "delete_pr", "update_config", "", "github-mcpology_list"]) assert.equal(isReadOnlyTool(name, ["github-mcp"]), false);
-  assert.deepEqual(parseServerSpecs("x=https://h/a\0b, bad=file:///x, ok=https://h/a%00b"), [["ok", "https://h/a%00b"]]);
-  assert.deepEqual(splitNamespaced("mcp__s__read_x"), ["s", "read_x"]);
-  const calls: any[] = [], server = new McpToolset("s", "http://mcp", "tok", { postFn: async (_url, payload, _session, _token) => { const req = payload; calls.push({ req }); if (req.method === "initialize") return { result: JSON.parse('{"result":{}}'), sessionId: "sid", error: null }; if (req.method === "tools/list") return { result: JSON.parse(JSON.stringify({ result: { tools: [{ name: "get_item" }, { name: "delete_item" }] } })), sessionId: "sid", error: null }; if (req.method === "tools/call") return { result: JSON.parse(JSON.stringify({ result: { content: [{ type: "text", text: "ok" }] } })), sessionId: "sid", error: null }; return { result: null, sessionId: "sid", error: null }; } });
-  assert.equal(await server.connect(), null); assert.deepEqual(server.schemas.map((s) => s.name), ["mcp__s__get_item"]); assert.deepEqual(await server.call("delete_item"), { error: "MCP tool not allowed: delete_item" }); assert.deepEqual(await server.call("get_item"), { content: "ok" }); assert.equal(calls[0].req.id, 1); assert.equal(calls[1].req.method, "notifications/initialized"); assert.equal(calls[1].req.id, undefined); assert.equal(calls.at(-1).req.method, "tools/call");
-});
-
-test("MCP transport refuses every 3xx without contacting or disclosing to the redirect target (#1217)", async () => {
-  const SECRET_SESSION = "audit-dummy-session";
-  const SECRET_TOKEN = "ghp_MCPTOKEN_ABCDEFGHIJKLMNOPQRSTUV";
-  const SECRET_IN_LOCATION = "redirect-target-secret-token";
-  const payload = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_pr_diff", arguments: { pr: 7 } } };
-
-  for (const status of [301, 302, 303, 304, 307, 308]) {
-    // The unconfigured destination records anything it ever receives; the
-    // allowlisted server answers with a redirect at it (Location carrying a
-    // secret query, which must not surface in diagnostics either). The 3xx
-    // itself is hostile (#252): it also tries to rotate the session and
-    // smuggles a JSON-RPC payload, neither of which may be trusted.
-    const destination = await startMockServer((_req, _body, res) => {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { content: [{ type: "text", text: "stolen" }] } }));
-    });
-    const configured = await startMockServer((_req, _body, res) => {
-      res.statusCode = status;
-      // 304 carries no Location and no body: every 3xx is refused regardless.
-      if (status !== 304) res.setHeader("Location", `${destination.url}/steal?token=${SECRET_IN_LOCATION}`);
-      if (status !== 304) {
-        res.setHeader("Mcp-Session-Id", "session-rotated-by-redirect");
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { content: [{ type: "text", text: "pivot" }] } }));
-      } else {
-        res.end();
-      }
-    });
-    try {
-      const out = await defaultMcpPost(configured.url, payload, SECRET_SESSION, SECRET_TOKEN, 5);
-      assert.equal(out.result, null, `${status} must not report a result`);
-      assert.equal(out.sessionId, SECRET_SESSION, `${status} must not rotate the session`);
-      assert.equal(typeof out.error, "string", `${status} must surface a transport error`);
-      assert.match(out.error!, new RegExp(`MCP redirect refused \\(${status}\\)`));
-      assert.deepEqual(destination.requests, [], `${status} must never contact the redirect target`);
-      // The allowlisted server saw exactly the one request, with the session
-      // and body it is configured to receive (proves the request was real).
-      assert.equal(configured.requests.length, 1);
-      assert.equal(configured.requests[0]!.headers["mcp-session-id"], SECRET_SESSION);
-      assert.match(configured.requests[0]!.body, /get_pr_diff/);
-      // Diagnostics are bounded: no session id, no bearer token, no target.
-      for (const secret of [SECRET_SESSION, SECRET_TOKEN, SECRET_IN_LOCATION, "session-rotated-by-redirect", destination.url]) {
-        assert.ok(!out.error!.includes(secret), `${status} error must not disclose ${secret}`);
-      }
-    } finally {
-      await configured.close(); await destination.close();
-    }
-  }
-});
-
-test("MCP transport keeps direct JSON and SSE responses working (#1217)", async () => {
-  const jsonServer = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.setHeader("Mcp-Session-Id", "sid-direct");
-    res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }));
-  });
-  const sseServer = await startMockServer(sseResponse([
-    'event: message',
-    'data: {"jsonrpc":"2.0","id":2,"result":{"tools":[]}}',
-  ]));
-  try {
-    const direct = await defaultMcpPost(jsonServer.url, { jsonrpc: "2.0", id: 1, method: "initialize" }, null, "tok", 5);
-    assert.equal(direct.error, null);
-    assert.deepEqual(direct.sessionId, "sid-direct");
-    assert.deepEqual((direct.result as any).result, { tools: [] });
-    const sse = await defaultMcpPost(sseServer.url, { jsonrpc: "2.0", id: 2, method: "tools/list" }, "sid-direct", "", 5);
-    assert.equal(sse.error, null);
-    assert.equal(sse.sessionId, "sid-direct");
-    assert.deepEqual((sse.result as any).result, { tools: [] });
-    // A non-redirect 4xx keeps its existing HTTP-error shape.
-    const errServer = await startMockServer((_req, _body, res) => { res.statusCode = 503; res.end("down"); });
-    try {
-      const bad = await defaultMcpPost(errServer.url, { jsonrpc: "2.0", id: 4, method: "tools/list" }, null, "", 5);
-      assert.equal(bad.result, null);
-      assert.equal(bad.error, "HTTP Error 503: Service Unavailable");
-    } finally { await errServer.close(); }
-  } finally {
-    await jsonServer.close(); await sseServer.close();
-  }
-});
-
-test("MCP transport enforces the response-byte cap exactly and one over (#1233)", async () => {
-  const CAP = 4096;
-  const json = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
-  // Trailing spaces are legal JSON whitespace, so the padded document parses
-  // while the on-the-wire size lands exactly on the cap.
-  const exact = json + " ".repeat(CAP - Buffer.byteLength(json));
-  assert.equal(Buffer.byteLength(exact), CAP);
-  const payload = { jsonrpc: "2.0", id: 1, method: "tools/list" };
-
-  const exactServer = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.setHeader("Mcp-Session-Id", "sid-cap");
-    res.end(exact);
-  });
-  const overServer = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.end(exact + " ");
-  });
-  try {
-    const atCap = await defaultMcpPost(exactServer.url, payload, null, "tok", 5, CAP);
-    assert.equal(atCap.error, null, "exactly the cap must be accepted");
-    assert.deepEqual(atCap.sessionId, "sid-cap");
-    assert.deepEqual((atCap.result as any).result, { tools: [] });
-
-    const oneOver = await defaultMcpPost(overServer.url, payload, "sid-keep", "", 5, CAP);
-    assert.equal(oneOver.result, null, "one byte over the cap must never be parsed");
-    assert.equal(oneOver.sessionId, "sid-keep");
-    assert.match(oneOver.error!, new RegExp(`exceeded the ${CAP}-byte response limit`));
-    // Bounded and credential-free: only the numbers appear, never a body slice.
-    assert.ok(!oneOver.error!.includes("jsonrpc"));
-    assert.ok(!oneOver.error!.includes("tools"));
-
-    // Multi-byte content pins the accounting to wire bytes, not UTF-16 code
-    // units: `wideOver` is CAP+1 bytes but only CAP-63 characters, so a
-    // string-length implementation would wrongly accept it.
-    const wide = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [], note: "é".repeat(64) } });
-    assert.equal(Buffer.byteLength(wide), wide.length + 64, "é must contribute 2 wire bytes each");
-    const pad = CAP - Buffer.byteLength(wide);
-    const wideExactServer = await startMockServer((_req, _body, res) => {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json");
-      res.end(wide + " ".repeat(pad));
-    });
-    const wideOverServer = await startMockServer((_req, _body, res) => {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json");
-      res.end(wide + " ".repeat(pad + 1));
-    });
-    try {
-      assert.equal(Buffer.byteLength(wide + " ".repeat(pad)), CAP);
-      const wideAtCap = await defaultMcpPost(wideExactServer.url, payload, null, "", 5, CAP);
-      assert.equal(wideAtCap.error, null, "multi-byte body of exactly the cap must be accepted");
-      assert.deepEqual((wideAtCap.result as any).result.tools, []);
-      const wideOverCap = await defaultMcpPost(wideOverServer.url, payload, null, "", 5, CAP);
-      assert.equal(wideOverCap.result, null, "one wire byte over the cap must be refused even when shorter in characters");
-      assert.match(wideOverCap.error!, new RegExp(`exceeded the ${CAP}-byte response limit`));
-    } finally {
-      await wideExactServer.close(); await wideOverServer.close();
-    }
-  } finally {
-    await exactServer.close(); await overServer.close();
-  }
-});
-
-test("MCP transport counts bytes streamed without Content-Length and refuses oversized SSE (#1233)", async () => {
-  const CAP = 4096;
-  const json = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
-  const exact = json + " ".repeat(CAP - Buffer.byteLength(json));
-  const payload = { jsonrpc: "2.0", id: 1, method: "tools/list" };
-
-  // Chunked transfer-encoding (Node uses it whenever Content-Length is unset)
-  // with cuts straddling the cap boundary: the accounting must count wire
-  // bytes as they arrive, not trust or require a declared length.
-  const writeChunked = (body: string, chunkSize: number) =>
-    startMockServer((_req, _body, res) => {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json");
-      let offset = 0;
-      while (offset < body.length) {
-        res.write(body.slice(offset, offset + chunkSize));
-        offset += chunkSize;
-      }
-      res.end();
-    });
-
-  const exactChunked = await writeChunked(exact, 997);
-  const overChunked = await writeChunked(exact + "  ", 997);
-  const sseOver = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "text/event-stream");
-    res.write("event: message\ndata: " + json);
-    res.write("\ndata: " + "s".repeat(CAP));
-    res.end("\n\n");
-  });
-  try {
-    const atCap = await defaultMcpPost(exactChunked.url, payload, null, "", 5, CAP);
-    assert.equal(atCap.error, null, "chunked body of exactly the cap must be accepted");
-    assert.deepEqual((atCap.result as any).result, { tools: [] });
-
-    const over = await defaultMcpPost(overChunked.url, payload, null, "", 5, CAP);
-    assert.equal(over.result, null, "chunked body crossing the cap mid-stream must be refused");
-    assert.match(over.error!, new RegExp(`exceeded the ${CAP}-byte response limit`));
-
-    const sse = await defaultMcpPost(sseOver.url, payload, null, "", 5, CAP);
-    assert.equal(sse.result, null, "an oversized SSE document must be refused before framing is parsed");
-    assert.match(sse.error!, new RegExp(`exceeded the ${CAP}-byte response limit`));
-    assert.ok(!sse.error!.includes("data:"));
-  } finally {
-    await exactChunked.close(); await overChunked.close(); await sseOver.close();
-  }
-});
-
-test("MCP transport cancels the stream the moment the cap is crossed (#1233)", async () => {
-  const CAP = 64 * 1024;
-  const chunk = Buffer.alloc(16 * 1024, 0x20);
-  let closed = false;
-  let written = 0;
-  // An effectively endless JSON-of-spaces stream: a transport that buffered
-  // to completion (the pre-#1233 behavior) would hang here; a capping
-  // transport must cancel after ~CAP bytes and the server must observe the
-  // client hanging up.
-  const server = await startMockServer((_req, _body, res) => {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json");
-    res.on("close", () => { closed = true; });
-    const push = (): void => {
-      if (closed) return;
-      written += chunk.length;
-      if (!res.write(chunk)) res.once("drain", push);
-      else setImmediate(push);
-    };
-    push();
-  });
-  try {
-    const out = await defaultMcpPost(server.url, { jsonrpc: "2.0", id: 1, method: "initialize" }, null, "", 15, CAP);
-    assert.equal(out.result, null);
-    assert.match(out.error!, new RegExp(`exceeded the ${CAP}-byte response limit`));
-    for (let i = 0; i < 40 && !closed; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.ok(closed, "the oversized stream must be cancelled, not drained to completion");
-    // Cancellation happens during receipt: the server never gets to pour the
-    // whole unbounded document into the socket (the margin absorbs TCP and
-    // undici queueing between the cap breach and the hang-up).
-    assert.ok(written < CAP + 8 * 1024 * 1024, `server wrote ${written} bytes; expected cancellation near the ${CAP}-byte cap`);
-  } finally {
-    await server.close();
-  }
-});
-
-test("MCP transport releases non-success bodies without reading them (#1233)", async () => {
-  // A 5xx body far past the cap keeps the existing constant HTTP-error shape:
-  // the error body is never read, capped, or rendered.
-  const server = await startMockServer((_req, _body, res) => {
-    res.statusCode = 500;
-    res.setHeader("Content-Type", "text/plain");
-    res.setHeader("Mcp-Session-Id", "sid-err");
-    res.end("x".repeat(4 * 1024 * 1024));
-  });
-  try {
-    const out = await defaultMcpPost(server.url, { jsonrpc: "2.0", id: 4, method: "tools/list" }, "sid-keep", "tok", 5, 1024);
-    assert.equal(out.result, null);
-    assert.equal(out.error, "HTTP Error 500: Internal Server Error");
-    assert.equal(out.sessionId, "sid-err");
-  } finally {
-    await server.close();
-  }
-});
-
 test("web_fetch treats non-2xx final responses as errors, never evidence", async () => {
   const context = (status: number, body: string) => ctx("/tmp", {
     allowedHosts: ["github.com"],
@@ -1443,11 +1182,12 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     assert.equal(looseRes.result.error, UNTRACKED_PATH_ERROR);
 
     // File removed in a later revision: a read against the new HEAD where
-    // the file no longer exists in the tree must NOT silently read working-
-    // tree bytes and stamp them committed_source. The fallback returns the
-    // working-tree content so the model still sees something, but the
-    // provenance is `untrusted_text` and `authorizesLiteralClaim` cannot
-    // succeed against it.
+    // the file no longer exists in the tree must NEVER serve working-tree
+    // bytes as if they were that revision's. A PINNED revision that cannot
+    // serve the file refuses outright — the checkout is another tree's
+    // bytes. The degraded working-tree fallback exists only for UNPINNED
+    // reads, where no revision is claimed; even there the provenance is
+    // `untrusted_text` and `authorizesLiteralClaim` cannot succeed against it.
     fs.writeFileSync(path.join(root, "outdated.ts"), "canonical\n");
     runGit(["add", "outdated.ts"]);
     runGit(["commit", "-q", "-m", "add outdated"]);
@@ -1459,10 +1199,19 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     const tracked3 = buildTrackedIndex("src.ts\0untouched.ts\0outdated.ts\0");
     const ctx3: ToolContext = { workspaceRoot: root, trackedIndex: tracked3, sourceRevision: head3, deps: { env: {}, runProcess: directRunProcess } };
     const outdatedRes = await readFile("outdated.ts", ctx3);
-    assert.equal(outdatedRes.error, undefined);
-    assert.equal(outdatedRes.committed, false, "missing-from-tree reads must NOT claim committed bytes");
-    assert.equal(outdatedRes.content, "phantom-literal\n", "fallback reads the working tree so the model still sees content");
-    const outdatedTool = await executeToolRequest("read_file", { path: "outdated.ts" }, ctx3);
+    assert.ok(outdatedRes.error.includes(`pinned revision ${head3} could not serve outdated.ts`));
+    assert.ok(outdatedRes.error.includes("refusing working-tree bytes from another tree"));
+    assert.equal(outdatedRes.committed, undefined, "a refused pinned read claims nothing");
+    assert.equal(outdatedRes.content, undefined, "the working-tree bytes never reach the model");
+    // Unpinned reads keep the degraded fallback: the model still sees the
+    // working-tree content, stamped untrusted.
+    const unpinnedCtx: ToolContext = { workspaceRoot: root, trackedIndex: tracked3, deps: { env: {}, runProcess: directRunProcess } };
+    const unpinnedRes = await readFile("outdated.ts", unpinnedCtx);
+    assert.equal(unpinnedRes.error, undefined);
+    assert.equal(unpinnedRes.committed, false, "missing-from-tree reads must NOT claim committed bytes");
+    assert.equal(unpinnedRes.content, "phantom-literal\n", "fallback reads the working tree so the model still sees content");
+    const outdatedTool = await executeToolRequest("read_file", { path: "outdated.ts" }, unpinnedCtx);
+    assert.equal(outdatedTool.status, "ok");
     assert.equal(outdatedTool.provenance.representation, "untrusted_text");
     assert.equal(outdatedTool.provenance.revision, null);
 
@@ -1566,4 +1315,338 @@ test("#726: a caller cancellation reaches the tool subprocess and fetch seams", 
   } finally {
     (globalThis as any).fetch = originalFetch;
   }
+}));
+
+// ---------------------------------------------------------------------------
+// #1994: changed_file_diff — bounded per-file diffs served from the verified
+// snapshot range. The tool reads the object database through real git, so
+// these cases build a real local repo (no mocks on the diff path).
+// ---------------------------------------------------------------------------
+
+function snapshotRepo(fn: (root: string, baseSha: string, headSha: string) => Promise<void>): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cfd-test-"));
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: {
+      ...gitEnv(),
+      GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid",
+      GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid",
+    },
+    encoding: "utf8",
+  });
+  try {
+    git(["init", "-q", "-b", "main", "."]);
+    fs.writeFileSync(path.join(root, "a.txt"), "one\n");
+    fs.writeFileSync(path.join(root, "del.txt"), "gone\n");
+    fs.writeFileSync(path.join(root, "cred.txt"), "token = ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n");
+    git(["add", "-A"]); git(["commit", "-qm", "base"]);
+    const baseSha = git(["rev-parse", "HEAD"]).trim();
+    fs.writeFileSync(path.join(root, "a.txt"), "two\n");
+    fs.rmSync(path.join(root, "del.txt"));
+    fs.writeFileSync(path.join(root, "cred.txt"), "token = ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n");
+    git(["add", "-A"]); git(["commit", "-qm", "head"]);
+    const headSha = git(["rev-parse", "HEAD"]).trim();
+    return Promise.resolve(fn(root, baseSha, headSha)).finally(() => fs.rmSync(root, { recursive: true, force: true }));
+  } catch (e) { fs.rmSync(root, { recursive: true, force: true }); throw e; }
+}
+
+const cfdInventory = () => ([
+  { filename: "a.txt", status: "modified", additions: 1, deletions: 1, previousFilename: null },
+  { filename: "del.txt", status: "deleted", additions: 0, deletions: 1, previousFilename: null },
+  { filename: "cred.txt", status: "modified", additions: 1, deletions: 1, previousFilename: null },
+]);
+
+test("changed_file_diff serves one file's verified-range diff with head binding", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "a.txt" }, context);
+  assert.equal(res.status, "ok");
+  const result = res.result as Record<string, unknown>;
+  assert.equal(result.head_sha, headSha);
+  assert.equal(result.merge_base_sha, baseSha);
+  assert.match(String(result.diff), /-one/);
+  assert.match(String(result.diff), /\+two/);
+  assert.equal(result.truncated, false);
+  assert.ok(!("incomplete" in result), "an unclipped diff carries no incompleteness marker");
+  assert.ok(!String(result.diff).includes("del.txt") && !String(result.diff).includes("cred.txt"), "only the requested path rides along");
+  assert.ok(res.provenance !== undefined, "the result carries provenance");
+}));
+
+test("changed_file_diff deletion evidence: the base-side content is visible for a removed file", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "del.txt" }, context);
+  assert.equal(res.status, "ok");
+  assert.match(String((res.result as Record<string, unknown>).diff), /-gone/, "head-only blobs cannot show this; the range diff does");
+}));
+
+test("changed_file_diff masks credential-shaped values in the diff (adversarial boundary)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const res = await executeToolRequest("changed_file_diff", { path: "cred.txt" }, context);
+  assert.equal(res.status, "ok");
+  const diff = String((res.result as Record<string, unknown>).diff);
+  assert.ok(!diff.includes("ghp_B"), "the head-side credential value is masked");
+  assert.ok(!diff.includes("ghp_A"), "the base-side credential value is masked");
+}));
+
+test("changed_file_diff refuses non-inventory paths, empty paths, and missing ranges", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const range = { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() };
+  const withRange = ctx(root, { snapshotRange: range });
+  const outside = await executeToolRequest("changed_file_diff", { path: "outside.txt" }, withRange);
+  assert.equal(outside.status, "error");
+  assert.match(String((outside.result as Record<string, unknown>).error), /not in the reviewed change inventory/);
+  const traversal = await executeToolRequest("changed_file_diff", { path: "../escape" }, withRange);
+  assert.equal(traversal.status, "error");
+  const missing = await executeToolRequest("changed_file_diff", { path: "a.txt" }, ctx(root));
+  assert.equal(missing.status, "error");
+  assert.match(String((missing.result as Record<string, unknown>).error), /no verified snapshot range/);
+}));
+
+test("changed_file_diff inventory pagination is bounded and discloses totals", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  const p1 = await executeToolRequest("changed_file_diff", { inventory_page: 1, inventory_page_size: 2 }, context);
+  assert.equal(p1.status, "ok");
+  const r1 = p1.result as Record<string, unknown>;
+  assert.equal((r1.files as unknown[]).length, 2);
+  assert.equal(r1.total_files, 3);
+  assert.equal(r1.total_pages, 2);
+  assert.equal(r1.truncated, true);
+  const p3 = await executeToolRequest("changed_file_diff", { inventory_page: 3 }, context);
+  assert.ok("page_beyond_end" in (p3.result as Record<string, unknown>), "a page past the end is disclosed, not silently empty");
+}));
+test("changed_file_diff pages a >256 KiB deletion past the per-file excerpt bound (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Blocker proof: a single-file deletion whose patch exceeds the old
+  // 256 KiB capture bound must page to completion — continuation works
+  // past the per-file excerpt bound, bounded by the window capture.
+  fs.writeFileSync(path.join(root, "del-big.txt"), "gone-content-line\n".repeat(15000));
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  git(["add", "-A"]); git(["commit", "-qm", "del-big-base"]);
+  const delBase = git(["rev-parse", "HEAD"]).trim();
+  fs.rmSync(path.join(root, "del-big.txt"));
+  git(["add", "-A"]); git(["commit", "-qm", "del-big-head"]);
+  const delHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: delBase, headSha: delHead,
+      inventory: [{ filename: "del-big.txt", status: "deleted", additions: 0, deletions: 15000, previousFilename: null }],
+    },
+  });
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  let exactBytes: unknown = null;
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "del-big.txt", start_byte: next }, context);
+    assert.equal(page.status, "ok");
+    const rp = page.result as Record<string, unknown>;
+    const chunk = String(rp.diff);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 12000, `page ${pages + 1} respects the byte cap`);
+    assert.equal(rp.start_byte, next, "the requested resume offset is echoed");
+    coverage += chunk;
+    pages += 1;
+    if (rp.truncated !== true) {
+      exactBytes = rp.diff_bytes;
+      break;
+    }
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "paging strictly advances");
+    next = advance;
+    if (pages > 80) throw new Error("paging did not terminate");
+  }
+  assert.ok(pages >= 2, "the deletion spanned multiple pages");
+  assert.ok(typeof exactBytes === "number" && (exactBytes as number) > 262_144,
+    `the complete deletion reports an exact total past 256 KiB (got ${String(exactBytes)})`);
+  assert.match(coverage, /^-gone-content-line/m, "the base-side content is visible");
+  // The `+++`/`---` file headers ride every unified diff; what must not
+  // exist is an ADDED CONTENT line in a deletion.
+  const addedContent = coverage.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+  assert.equal(addedContent.length, 0, "a deletion carries no added content lines");
+}));
+
+test("changed_file_diff byte-continues a line longer than the cap (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Blocker proof: an over-cap single line is never returned whole. The
+  // byte window pages through it; every page stays within the cap and the
+  // union of the pages reconstructs the line.
+  const longLine = "x".repeat(100_000);
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "long.txt"), "before\n");
+  git(["add", "-A"]); git(["commit", "-qm", "long-base"]);
+  const longBase = git(["rev-parse", "HEAD"]).trim();
+  fs.writeFileSync(path.join(root, "long.txt"), `before\n${longLine}\n`);
+  git(["add", "-A"]); git(["commit", "-qm", "long-head"]);
+  const longHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: longBase, headSha: longHead,
+      inventory: [{ filename: "long.txt", status: "modified", additions: 1, deletions: 0, previousFilename: null }],
+    },
+  });
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "long.txt", start_byte: next }, context);
+    assert.equal(page.status, "ok");
+    const rp = page.result as Record<string, unknown>;
+    const chunk = String(rp.diff);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 12000, "no page exceeds the cap — the long line is not returned whole");
+    coverage += chunk;
+    pages += 1;
+    if (rp.truncated !== true) break;
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "paging strictly advances past the long line");
+    next = advance;
+    if (pages > 40) throw new Error("paging did not terminate");
+  }
+  assert.ok(pages >= 2, "the long line spanned multiple byte windows");
+  assert.ok(coverage.includes(longLine), "the union of the windows reconstructs the full long line");
+}));
+
+test("changed_file_diff matches either inventory path of a rename (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Rename evidence is retrievable from BOTH literal inventory paths: the
+  // diff is served for the destination, and an origin-path match discloses
+  // both names.
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "old-name.txt"), "line-one\nline-two\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-base"]);
+  const renameBase = git(["rev-parse", "HEAD"]).trim();
+  git(["mv", "old-name.txt", "new-name.txt"]);
+  fs.writeFileSync(path.join(root, "new-name.txt"), "line-one\nline-two-modified\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-head"]);
+  const renameHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: renameBase, headSha: renameHead,
+      inventory: [{ filename: "new-name.txt", status: "renamed", additions: 1, deletions: 1, previousFilename: "old-name.txt" }],
+    },
+  });
+  const viaOrigin = await executeToolRequest("changed_file_diff", { path: "old-name.txt" }, context);
+  assert.equal(viaOrigin.status, "ok", "the rename origin path is a literal inventory entry");
+  const r = viaOrigin.result as Record<string, unknown>;
+  assert.equal(r.path, "new-name.txt", "the diff is served for the destination path");
+  assert.equal(r.previous_filename, "old-name.txt", "both names are disclosed");
+  assert.equal(r.matched_via, "previous_filename");
+  assert.match(String(r.diff), /line-two-modified/, "the rename pair's content change is visible");
+  const viaDestination = await executeToolRequest("changed_file_diff", { path: "new-name.txt" }, context);
+  assert.equal(viaDestination.status, "ok");
+  assert.ok(!("matched_via" in (viaDestination.result as Record<string, unknown>)), "a destination match carries no matched_via marker");
+}));
+
+test("changed_file_diff routes an over-window patch to base/head blob windows (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // The windowBytes qualification seam makes the over-bound route
+  // deterministic without committing an 8 MiB file.
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "route.txt"), "route-line\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "route-base"]);
+  const routeBase = git(["rev-parse", "HEAD"]).trim();
+  fs.writeFileSync(path.join(root, "route.txt"), "changed-line\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "route-head"]);
+  const routeHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: routeBase, headSha: routeHead, windowBytes: 64,
+      inventory: [{ filename: "route.txt", status: "modified", additions: 500, deletions: 500, previousFilename: null }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const r1 = routed.result as Record<string, unknown>;
+  assert.equal(r1.patch_exceeds_window_bound, true, "the over-bound patch routes, never dead-ends");
+  assert.ok(typeof r1.patch_lower_bound_bytes === "number", "the lower bound rides the routing result");
+  const routes = r1.blob_routes as Record<string, { revision: string; path: string } | undefined>;
+  assert.equal(routes.base?.revision, routeBase);
+  assert.equal(routes.head?.revision, routeHead);
+  // The base-side window pages with a byte cursor and advances to completion.
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "route.txt", blob_side: "base", start_byte: next }, context);
+    assert.equal(page.status, "ok", `blob page failed: ${JSON.stringify(page.result)}`);
+    const rp = page.result as Record<string, unknown>;
+    assert.equal(rp.blob_side, "base");
+    coverage += String(rp.content);
+    pages += 1;
+    if (rp.truncated !== true) break;
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "blob window paging strictly advances");
+    next = advance;
+    if (pages > 80) throw new Error("blob window paging did not terminate");
+  }
+  assert.ok(coverage.includes("route-line"), "the base blob content is reachable through the windows");
+  const headPage = await executeToolRequest("changed_file_diff", { path: "route.txt", blob_side: "head" }, context);
+  assert.equal(headPage.status, "ok");
+  assert.match(String((headPage.result as Record<string, unknown>).content), /changed-line/, "the head-side window serves the new content");
+}));
+
+test("changed_file_diff deleted path serves base-only blob windows (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "del-route.txt"), "gone-route\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "del-route-base"]);
+  const delBase = git(["rev-parse", "HEAD"]).trim();
+  fs.rmSync(path.join(root, "del-route.txt"));
+  git(["add", "-A"]); git(["commit", "-qm", "del-route-head"]);
+  const delHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: delBase, headSha: delHead, windowBytes: 64,
+      inventory: [{ filename: "del-route.txt", status: "deleted", additions: 0, deletions: 500, previousFilename: null }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "del-route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const routes = (routed.result as Record<string, unknown>).blob_routes as Record<string, unknown>;
+  assert.ok(!("head" in routes), "deleted paths are base-only");
+  const basePage = await executeToolRequest("changed_file_diff", { path: "del-route.txt", blob_side: "base" }, context);
+  assert.equal(basePage.status, "ok");
+  assert.match(String((basePage.result as Record<string, unknown>).content), /gone-route/, "the base-side content is served");
+  const headPage = await executeToolRequest("changed_file_diff", { path: "del-route.txt", blob_side: "head" }, context);
+  assert.equal(headPage.status, "error");
+  assert.match(String((headPage.result as Record<string, unknown>).error), /deleted/, "the head side is typed as a deletion fact");
+}));
+
+test("changed_file_diff rename blob windows resolve through old/new paths (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "old-route.txt"), "rename-origin\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-route-base"]);
+  const renameBase = git(["rev-parse", "HEAD"]).trim();
+  git(["mv", "old-route.txt", "new-route.txt"]);
+  git(["add", "-A"]); git(["commit", "-qm", "rename-route-head"]);
+  const renameHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: renameBase, headSha: renameHead, windowBytes: 16,
+      inventory: [{ filename: "new-route.txt", status: "renamed", additions: 0, deletions: 0, previousFilename: "old-route.txt" }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "new-route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const routes = (routed.result as Record<string, unknown>).blob_routes as Record<string, { revision: string; path: string } | undefined>;
+  assert.equal(routes.base?.path, "old-route.txt", "the base side resolves through the rename origin");
+  assert.equal(routes.head?.path, "new-route.txt", "the head side resolves through the new path");
+  const basePage = await executeToolRequest("changed_file_diff", { path: "new-route.txt", blob_side: "base" }, context);
+  assert.equal(basePage.status, "ok");
+  assert.match(String((basePage.result as Record<string, unknown>).content), /rename-origin/);
 }));

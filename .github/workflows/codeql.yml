@@ -1,15 +1,14 @@
 # CodeQL analysis for this repository.
 #
 # CodeQL adds semantic security analysis on top of the existing CI gates
-# (gitleaks, shellcheck, yamllint, actionlint, and pytest) in ci.yaml. The
+# (gitleaks, shellcheck, actionlint) in ci.yaml. The
 # static linters cannot see the finding classes this workflow targets — the
 # threat model in SECURITY.md: command injection, path traversal, SSRF and
 # token handling in the shipped TypeScript runtime (src/: tool executors,
 # HTTP/transport, platform adapters).
 #
-# javascript-typescript covers the shipped runtime. python covers the retained
-# repository tooling (scripts/ eval, harvest, fork-gate and judge helpers;
-# pr_reviewer/ semantic-eval modules), which is not part of the action.
+# javascript-typescript covers the whole shipped runtime and repository
+# tooling.
 #
 # Bash is intentionally NOT in the matrix: CodeQL ships no bash extractor
 # (verified by a failed run of the predecessor PR #622 — the init step
@@ -29,6 +28,8 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    # Measured uncontended: 175 s (javascript-typescript).
+    timeout-minutes: 20
     permissions:
       security-events: write
       contents: read
@@ -36,24 +37,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Dual-language during the Bash/Python → TypeScript migration (#718).
-        # python covers the legacy runtime; javascript-typescript covers the
-        # src/ runtime. Drop python only in a separate cleanup once the
-        # migration retires it. (bash is not a CodeQL language — see the
-        # note at the top of this file.)
+        # TypeScript only; bash is not a CodeQL language — see the note at
+        # the top of this file.
         language:
-          - python
           - javascript-typescript
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        # Python initialization only matters for the python job; the
-        # javascript-typescript job analyses src/ with build-mode: none and
-        # needs no interpreter.
-        if: matrix.language == 'python'
-        with:
-          python-version: '3.14'
 
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:

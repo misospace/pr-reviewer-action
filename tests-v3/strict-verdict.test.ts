@@ -5,13 +5,9 @@ import {
   applyStrictVerdictPolicy,
   hasBlockingOpenFinding,
   strictReviewResult,
-  type StrictReviewResult,
 } from "../src/enforcement/verdict-policy.js";
 import { resolveIncompleteReason } from "../src/publish/publish.js";
-import { failOnRequestChanges } from "../src/run/action.js";
-import { computeDeterministicBlock, resolveDegradedGateBypass } from "../src/run/review.js";
-import { applyRequiredCheckValidation } from "../src/enforcement/completeness.js";
-import { applyAllEnforcement, failClosedEnforcementFired, type EnforcementInputs } from "../src/enforcement/enforce.js";
+import { computeFinalDisposition, dispositionEvidence, type FinalDisposition, type FinalDispositionInput } from "../src/disposition/final.js";
 import { applyReviewThreadEnforcement } from "../src/enforcement/threads.js";
 import { buildRunMetadataMarker } from "../src/metadata/markers.js";
 import { carriedVerdict } from "../src/precheck/decide.js";
@@ -36,82 +32,6 @@ function finding(severity: string, category = "bug"): Record<string, unknown> {
   return { severity, category, file: "src/a.ts", line: 4, message: "finding" };
 }
 
-const NO_ENFORCEMENT: EnforcementInputs = {
-  evidenceBlockerEnabled: false, toolFailureEnabled: false, toolMinSuccessful: 0,
-  evidence: null, toolHarness: null, threads: null, humanReviews: null, verdictPolicy: "strict",
-};
-
-/** The #811 strict composition: coverage → enforcement overlays → mapping,
- * with the fail-closed signal computed exactly as the fixture runner does. */
-function runStrictPipeline(
-  modelVerdict: string,
-  findings: Array<Record<string, unknown>>,
-  options: { coverage?: "complete" | "incomplete"; mode?: string; enforcement?: Partial<EnforcementInputs> } = {},
-): {
-  artifact: ReviewArtifact;
-  completeness: ReturnType<typeof applyRequiredCheckValidation>;
-  outcome: ReturnType<typeof applyStrictVerdictPolicy>;
-} {
-  const a = artifact(modelVerdict, findings);
-  const mode = options.mode ?? "warn";
-  const completeness = applyRequiredCheckValidation(a, {
-    enabled: "auto",
-    mode,
-    mustCheck: options.coverage === "incomplete" ? ["run the test suite"] : [],
-  });
-  if (options.coverage === "incomplete") {
-    // The model dispositioned nothing: conservatively unresolved.
-    a.required_check_dispositions = [];
-  }
-  const inputs: EnforcementInputs = { ...NO_ENFORCEMENT, ...options.enforcement };
-  applyAllEnforcement(a, inputs);
-  const forced = failClosedEnforcementFired(inputs)
-    || (completeness.status === "incomplete" && completeness.mode === "fail");
-  return { artifact: a, completeness, outcome: applyStrictVerdictPolicy(a, { modelVerdict, forced }) };
-}
-
-const HIGHEST: Record<string, Array<Record<string, unknown>>> = {
-  none: [],
-  info: [finding("info")],
-  minor: [finding("minor")],
-  major: [finding("major")],
-  blocker: [finding("blocker")],
-};
-
-// The verdict table: {model verdict} x {highest open severity} x {coverage},
-// each giving the expected published verdict and marker review_result.
-const TABLE: Array<{
-  model: string;
-  highest: keyof typeof HIGHEST;
-  coverage: "complete" | "incomplete";
-  verdict: string;
-  reviewResult: StrictReviewResult;
-  overridden: boolean;
-}> = [
-  { model: "approve", highest: "none", coverage: "complete", verdict: "approve", reviewResult: "clean", overridden: false },
-  { model: "approve", highest: "none", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: false },
-  { model: "approve", highest: "info", coverage: "complete", verdict: "approve", reviewResult: "findings", overridden: false },
-  { model: "approve", highest: "info", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: false },
-  { model: "approve", highest: "minor", coverage: "complete", verdict: "approve", reviewResult: "findings", overridden: false },
-  { model: "approve", highest: "minor", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: false },
-  { model: "approve", highest: "major", coverage: "complete", verdict: "request_changes", reviewResult: "issues", overridden: true },
-  { model: "approve", highest: "major", coverage: "incomplete", verdict: "request_changes", reviewResult: "issues", overridden: true },
-  { model: "approve", highest: "blocker", coverage: "complete", verdict: "request_changes", reviewResult: "issues", overridden: true },
-  { model: "approve", highest: "blocker", coverage: "incomplete", verdict: "request_changes", reviewResult: "issues", overridden: true },
-  { model: "request_changes", highest: "none", coverage: "complete", verdict: "approve", reviewResult: "clean", overridden: true },
-  { model: "request_changes", highest: "none", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: true },
-  { model: "request_changes", highest: "info", coverage: "complete", verdict: "approve", reviewResult: "findings", overridden: true },
-  { model: "request_changes", highest: "info", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: true },
-  // The regression: Minor/Info-only findings plus a model verdict of
-  // request_changes gives the non-blocking state, never request_changes.
-  { model: "request_changes", highest: "minor", coverage: "complete", verdict: "approve", reviewResult: "findings", overridden: true },
-  { model: "request_changes", highest: "minor", coverage: "incomplete", verdict: "approve", reviewResult: "partial", overridden: true },
-  { model: "request_changes", highest: "major", coverage: "complete", verdict: "request_changes", reviewResult: "issues", overridden: false },
-  { model: "request_changes", highest: "major", coverage: "incomplete", verdict: "request_changes", reviewResult: "issues", overridden: false },
-  { model: "request_changes", highest: "blocker", coverage: "complete", verdict: "request_changes", reviewResult: "issues", overridden: false },
-  { model: "request_changes", highest: "blocker", coverage: "incomplete", verdict: "request_changes", reviewResult: "issues", overridden: false },
-];
-
 const NOTE = "_Verdict set from open findings (verdict_policy=strict):";
 
 test("#954: incomplete-reason resolver separates trace and execution while retaining fail-closed legacy behavior", () => {
@@ -129,205 +49,6 @@ test("#954: incomplete-reason resolver separates trace and execution while retai
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "tool-call-budget-exhausted" } as never, incompleteReason: "requirement_trace" }), "requirement_trace");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", partialCoverage: { stop_reason: "wall-clock-verdict-reserve" } as never }), "none");
   assert.equal(resolveIncompleteReason({ requiredChecks: "complete", incompleteReason: "both" }), "both");
-});
-
-test("verdict table: model verdict x highest open severity x coverage", () => {
-  for (const row of TABLE) {
-    const { artifact: a, outcome } = runStrictPipeline(row.model, HIGHEST[row.highest]!, { coverage: row.coverage });
-    assert.equal(a.verdict, row.verdict, JSON.stringify(row));
-    assert.equal(outcome.verdict, row.verdict, JSON.stringify(row));
-    assert.equal(outcome.reviewResult, row.reviewResult, JSON.stringify(row));
-    assert.equal(outcome.overridden, row.overridden, JSON.stringify(row));
-    assert.equal(a.verdict_source, row.overridden ? "findings" : "model", JSON.stringify(row));
-    assert.equal(a.review_markdown.includes(NOTE), row.overridden, JSON.stringify(row));
-    // The marker carries the strict review_result state.
-    const marker = buildRunMetadataMarker({ headSha: "h", baseSha: "b", reviewResult: outcome.reviewResult });
-    assert.ok(marker.includes(`"review_result":"${row.reviewResult}"`), JSON.stringify(row));
-  }
-});
-
-test("regression: minor-only findings plus model request_changes publishes non-blocking", () => {
-  const { artifact: a, outcome } = runStrictPipeline("request_changes", [finding("minor")], { coverage: "complete" });
-  assert.equal(a.verdict, "approve");
-  assert.equal(outcome.reviewResult, "findings");
-  assert.ok(a.review_markdown.includes(
-    `${NOTE} no blocker or major finding out of 1 open; model verdict was 'request_changes'._`,
-  ));
-  const infoOnly = runStrictPipeline("request_changes", [finding("info"), finding("info")], { coverage: "complete" });
-  assert.equal(infoOnly.artifact.verdict, "approve");
-  assert.equal(infoOnly.outcome.reviewResult, "findings");
-});
-
-test("escalation note counts blocker/major findings out of the open set", () => {
-  const { artifact: a } = runStrictPipeline("approve", [finding("blocker"), finding("major"), finding("minor")], { coverage: "complete" });
-  assert.equal(a.verdict, "request_changes");
-  assert.ok(a.review_markdown.includes(
-    `${NOTE} 2 blocker/major finding(s) out of 3 open; model verdict was 'approve'._`,
-  ));
-});
-
-test("mapping agrees with the model verdict: no note, model source", () => {
-  const clean = runStrictPipeline("approve", [], { coverage: "complete" });
-  assert.equal(clean.artifact.verdict, "approve");
-  assert.equal(clean.artifact.verdict_source, "model");
-  assert.ok(!clean.artifact.review_markdown.includes(NOTE));
-  const blocking = runStrictPipeline("request_changes", [finding("major")], { coverage: "complete" });
-  assert.equal(blocking.artifact.verdict, "request_changes");
-  assert.equal(blocking.artifact.verdict_source, "model");
-  assert.ok(!blocking.artifact.review_markdown.includes(NOTE));
-  // A forced verdict the model itself produced keeps "model" provenance.
-  const agreedForced = runStrictPipeline("request_changes", [], { coverage: "complete", enforcement: { evidenceBlockerEnabled: true, evidence: { has_blocker: true, providers: [] } } });
-  assert.equal(agreedForced.artifact.verdict, "request_changes");
-  assert.equal(agreedForced.artifact.verdict_source, "model");
-});
-
-test("computeDeterministicBlock covers every fail-closed source and final verdict provenance", () => {
-  const forcedEnforcement: EnforcementInputs = {
-    ...NO_ENFORCEMENT,
-    evidenceBlockerEnabled: true,
-    evidence: { has_blocker: true, providers: [{ id: "scanner", provider_severity: "blocker" }] },
-  };
-  const base = {
-    enforcementInputs: NO_ENFORCEMENT,
-    completeness: null,
-    requirementTraceIncomplete: false,
-    finalVerdict: "approve",
-    verdictSource: "model",
-  };
-  assert.equal(computeDeterministicBlock(base), false);
-  assert.equal(computeDeterministicBlock({ ...base, enforcementInputs: forcedEnforcement }), true);
-  assert.equal(computeDeterministicBlock({
-    ...base,
-    completeness: { status: "incomplete", mode: "fail" },
-  }), true);
-  assert.equal(computeDeterministicBlock({ ...base, requirementTraceIncomplete: true }), true, "trace incompleteness independently blocks the degraded bypass");
-  assert.equal(computeDeterministicBlock({
-    ...base,
-    finalVerdict: "request_changes",
-    verdictSource: "findings",
-  }), true);
-  assert.equal(computeDeterministicBlock({
-    ...base,
-    finalVerdict: "request_changes",
-    verdictSource: "model",
-  }), false, "a model-originated request_changes remains eligible for #978");
-  assert.equal(computeDeterministicBlock({
-    ...base,
-    finalVerdict: "approve",
-    verdictSource: "findings",
-  }), false, "non-model provenance only blocks when the final verdict is request_changes");
-});
-
-test("enforcement-forced request_changes discloses the forced provenance", () => {
-  const { artifact: a, outcome } = runStrictPipeline("approve", [], {
-    coverage: "complete",
-    enforcement: {
-      evidenceBlockerEnabled: true,
-      evidence: { has_blocker: true, providers: [{ id: "scanner", provider_severity: "blocker" }] },
-    },
-  });
-  assert.equal(a.verdict, "request_changes");
-  assert.equal(outcome.reviewResult, "issues");
-  // The published verdict differs from the model's own: that is an override.
-  assert.equal(outcome.overridden, true);
-  // Provenance honesty (#811 review): the model said approve; the forced
-  // verdict belongs to the enforcement layer, never to the model.
-  assert.equal(a.verdict_source, "enforcement");
-  assert.equal(outcome.source, "enforcement");
-  assert.ok(a.review_markdown.includes("fail-closed enforcement layer forced request_changes"));
-  assert.ok(a.review_markdown.includes("## Evidence Provider Blockers"));
-});
-
-test("evidence blocker prevents the degraded fallback gate bypass", () => {
-  const enforcement: EnforcementInputs = {
-    ...NO_ENFORCEMENT,
-    evidenceBlockerEnabled: true,
-    evidence: { has_blocker: true, providers: [{ id: "scanner", provider_severity: "blocker" }] },
-  };
-  const { artifact: a } = runStrictPipeline("approve", [], { coverage: "complete", enforcement });
-  assert.equal(a.verdict, "request_changes");
-
-  const deterministicBlock = computeDeterministicBlock({
-    enforcementInputs: enforcement,
-    completeness: null,
-    requirementTraceIncomplete: false,
-    finalVerdict: String(a.verdict),
-    verdictSource: String(a.verdict_source ?? "model"),
-  });
-  assert.equal(deterministicBlock, true);
-  const degradedGateBypass = resolveDegradedGateBypass({
-    notice: false, fromFallback: true, noEvidenceGathered: true, deterministicBlock,
-  });
-  assert.equal(degradedGateBypass, false);
-  assert.equal(failOnRequestChanges({ FAIL_ON_REQUEST_CHANGES: "true" }, "request_changes", degradedGateBypass, false), 1);
-  assert.equal(failOnRequestChanges({ FAIL_ON_REQUEST_CHANGES: "true" }, "request_changes", degradedGateBypass, true), 1);
-});
-
-test("required_check_validation_mode=fail still forces request_changes under strict", () => {
-  const { artifact: a, outcome } = runStrictPipeline("approve", [finding("minor")], {
-    coverage: "incomplete", mode: "fail",
-  });
-  assert.equal(a.verdict, "request_changes");
-  assert.equal(outcome.reviewResult, "issues");
-  // The model said approve; the forced verdict is the enforcement layer's.
-  assert.equal(a.verdict_source, "enforcement");
-  assert.ok(a.review_markdown.includes("fail-closed enforcement layer forced request_changes"));
-});
-
-test("required-check mode=fail incompleteness prevents the degraded fallback gate bypass", () => {
-  const { artifact: a, completeness } = runStrictPipeline("approve", [finding("minor")], {
-    coverage: "incomplete", mode: "fail",
-  });
-  assert.equal(a.verdict, "request_changes");
-  assert.equal(completeness.status, "incomplete");
-  assert.equal(completeness.mode, "fail");
-  const deterministicBlock = computeDeterministicBlock({
-    enforcementInputs: NO_ENFORCEMENT,
-    completeness,
-    requirementTraceIncomplete: false,
-    finalVerdict: String(a.verdict),
-    verdictSource: String(a.verdict_source ?? "model"),
-  });
-  assert.equal(deterministicBlock, true);
-  assert.equal(resolveDegradedGateBypass({
-    notice: false, fromFallback: true, noEvidenceGathered: true, deterministicBlock,
-  }), false);
-});
-
-test("a fail-closed layer firing beside a model request_changes is never relaxed", () => {
-  // The model itself asked for changes AND an evidence blocker fired: the
-  // strict mapping must not relax this to approve (fail-closed layers own
-  // their verdict contribution even when the model verdict agrees).
-  const { artifact: a, outcome } = runStrictPipeline("request_changes", [finding("minor")], {
-    coverage: "complete",
-    enforcement: {
-      evidenceBlockerEnabled: true,
-      evidence: { has_blocker: true, providers: [{ id: "scanner", provider_severity: "blocker" }] },
-    },
-  });
-  assert.equal(a.verdict, "request_changes");
-  assert.equal(outcome.reviewResult, "issues");
-  assert.equal(outcome.overridden, false);
-  // The model produced request_changes itself: "model" provenance is
-  // truthful even though a layer also forced it.
-  assert.equal(a.verdict_source, "model");
-  assert.ok(!a.review_markdown.includes(NOTE));
-  assert.ok(a.review_markdown.includes("## Evidence Provider Blockers"));
-});
-
-test("a fail-closed layer that only settles (never forces) does not hold the mapping back", () => {
-  // Thread settlement fired (a disposition was downgraded) but no
-  // forcing layer did: the model's minor-backed request_changes still
-  // relaxes, per the strict contract.
-  const { artifact: a, outcome } = runStrictPipeline("request_changes", [finding("minor")], {
-    coverage: "complete",
-    enforcement: {
-      threads: [{ thread_id: "t", path: null, line: null, severity: "minor", message: "m", own_finding: false, replies: 0 }],
-    },
-  });
-  assert.equal(a.verdict, "approve");
-  assert.equal(outcome.reviewResult, "findings");
-  assert.ok(a.review_markdown.includes(NOTE));
 });
 
 test("a blocker re-emitted by thread settlement escalates: the mapping sees the final open set", () => {
@@ -464,6 +185,7 @@ const HEAD = "head-123";
 class MockPublishApi implements PublishPlatformApi {
   readonly platform: "github" | "forgejo" = "github";
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   head: string | null = HEAD;
   sticky: { marker: string; body: string }[] = [];
   submitted: Parameters<PublishPlatformApi["createReview"]>[0][] = [];
@@ -502,15 +224,47 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
   } as Parameters<typeof publishReview>[0];
 }
 
-test("comment mode renders counts on the verdict line and the findings section at the top", async () => {
+/** A recorded disposition built through the PRODUCTION decision table
+ * (computeFinalDisposition), so every publish fixture here follows the
+ * same rules the engine's own record does — never a hand-assembled object.
+ * The defaults are a certified clean approval on a same-repository,
+ * exact-head, verdict-bearing run; overrides model the state each rendering
+ * test pins. #1656: the recommendation line and the marker's review_result
+ * project from THIS object, so a rendering test without it exercises the
+ * unreadable-disposition fallback, never the scenario it names. */
+function recordedDisposition(overrides: {
+  verdict?: FinalDispositionInput["verdict"];
+  blockingFindingOpen?: boolean;
+  approvalScopeAllowed?: boolean;
+  verdictBearing?: boolean;
+  evidence?: FinalDispositionInput["evidence"];
+} = {}): FinalDisposition {
+  const verdict = overrides.verdict ?? "approve";
+  return computeFinalDisposition({
+    reviewProduced: true,
+    validVerdict: true,
+    verdict,
+    degraded: false,
+    exactHead: true,
+    publicationHeadBound: true,
+    blockingFindingOpen: overrides.blockingFindingOpen ?? verdict === "request_changes",
+    evidenceProviderBlocker: false,
+    provenUnmetRequirement: false,
+    verdictBearing: overrides.verdictBearing ?? true,
+    approvalScopeAllowed: overrides.approvalScopeAllowed ?? true,
+    evidence: overrides.evidence ?? [],
+  });
+}
+
+test("comment mode puts the findings and counts below the verdict", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ findings: [finding("minor"), finding("minor"), finding("info")] }), api, { diffText: "" });
+  await publishReview(publishInput({ findings: [finding("minor"), finding("minor"), finding("info")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("✅ **Automated recommendation: APPROVE** · 2 minor, 1 info"));
-  const engine = body.indexOf("_Analysis engine: test-engine_");
+  assert.ok(body.includes("**Approve**"));
+  const decision = body.indexOf("**Approve**");
   const findingsHeading = body.indexOf("### Findings (2 minor, 1 info)");
   const reviewBody = body.indexOf("## Review");
-  assert.ok(engine < findingsHeading && findingsHeading < reviewBody, "findings render at the top, before the review body");
+  assert.ok(decision < findingsHeading && findingsHeading < reviewBody, "findings render at the top, before the review body");
   assert.ok(body.includes("| Severity | Location | Finding |"));
   assert.ok(body.includes("| Minor | `src/a.ts:4` | finding |"));
   assert.ok(body.includes('"review_result":"findings"'));
@@ -518,9 +272,9 @@ test("comment mode renders counts on the verdict line and the findings section a
 
 test("clean strict review renders no state block and a clean marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput(), api, { diffText: "" });
+  await publishReview(publishInput({ finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("✅ **Automated recommendation: APPROVE**\n"));
+  assert.ok(body.includes("**Approve**\n"));
   assert.ok(!body.includes("### Findings"));
   assert.ok(!body.includes("Partial coverage"));
   assert.ok(body.includes('"review_result":"clean"'));
@@ -528,68 +282,85 @@ test("clean strict review renders no state block and a clean marker", async () =
 
 test("partial coverage renders the gap notice above the review and a partial marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", finalDisposition: recordedDisposition({ verdict: "incomplete" }) }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("> **Partial coverage**: required-check coverage is incomplete"));
-  assert.ok(body.indexOf("Partial coverage") < body.indexOf("## Review"));
+  assert.ok(body.includes("**Checks not verified**"));
+  assert.ok(body.indexOf("Checks not verified") < body.indexOf("## Review"));
   assert.ok(body.includes('"review_result":"partial"'));
 });
 
 test("#954: trace-only incompleteness renders trace-appropriate prose and preserves partial result", async () => {
+  // #1656: the recommendation line and the withheld notice are the recorded
+  // disposition's — a trace gap is a MATERIAL `mandatory_requirement_unresolved`
+  // unknown, so the line names that clause and the native event is COMMENT.
+  const traceDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("mandatory_requirement_unresolved", "deterministic", "material", "requirement-trace")],
+  });
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "requirement_trace" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "requirement_trace", finalDisposition: traceDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (requirement trace incomplete)**"));
-  assert.ok(body.includes("**Requirement traceability gap**"));
+  assert.ok(body.includes("**Review incomplete**"));
+  assert.ok(body.includes("A required condition remains unverified"));
   assert.ok(body.includes('"review_result":"partial"'));
-  assert.ok(!body.includes("did not resolve every required check"));
+  assert.ok(!body.includes("Verify the required checks"));
 
   const native = new MockPublishApi();
   await publishReview(publishInput({
     mode: "review_verdict", allowApprove: true,
     requiredChecks: "incomplete", incompleteReason: "requirement_trace",
+    finalDisposition: traceDisposition,
   }), native, { diffText: "" });
   // #1447: a trace gap is incomplete coverage, so the approve verdict
   // abstains as COMMENT rather than certifying trusted approval.
   assert.equal(native.submitted[0]!.event, "COMMENT");
   const nativeBody = native.submitted[0]!.body;
-  assert.ok(nativeBody.includes("**Approval withheld by incomplete review coverage**: an in-scope requirement lacks fully verified enforcement or test evidence"));
-  assert.ok(!nativeBody.includes("required-check coverage or the tool-loop investigation did not finish"));
+  assert.ok(nativeBody.includes("A required condition remains unverified"));
+  assert.ok(!nativeBody.includes("did not resolve every required check"));
 });
 
 test("#954: execution plus trace incompleteness gets combined prose", async () => {
+  // #1656: the combined notice is the input's `both` reason; the recorded
+  // disposition carries the execution gap as its first material clause.
+  const bothDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")],
+  });
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "both" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage and requirement trace incomplete)**"));
-  assert.ok(body.includes("**Partial coverage and requirement traceability gap**"));
-  assert.ok(body.includes("required-check coverage is incomplete, and one or more in-scope requirements could not be verified"));
+  assert.ok(body.includes("**Review incomplete**"));
+  assert.ok(body.includes("**Verification needed**"));
+  assert.ok(body.includes("Confirm that the required checks passed"));
 
   const native = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", allowApprove: true, requiredChecks: "incomplete", incompleteReason: "both" }), native, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", allowApprove: true, requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), native, { diffText: "" });
   assert.equal(native.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-  assert.ok(native.submitted[0]!.body.includes("execution coverage is incomplete and an in-scope requirement lacks fully verified enforcement or test evidence"));
+  assert.ok(native.submitted[0]!.body.includes("The review could not finish checking a potential issue"));
 });
 
 test("#954: execution and legacy incomplete publish callers keep the generic coverage notice", async () => {
+  // #1656: the execution gap is the material `investigation_unavailable`
+  // clause; the generic notice is still the input's required-check reason.
+  const executionDisposition = recordedDisposition({
+    evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")],
+  });
   for (const overrides of [
     { requiredChecks: "incomplete", incompleteReason: "execution" },
     { requiredChecks: "incomplete" },
   ]) {
     const api = new MockPublishApi();
-    await publishReview(publishInput(overrides), api, { diffText: "" });
+    await publishReview(publishInput({ ...overrides, finalDisposition: executionDisposition }), api, { diffText: "" });
     const body = api.sticky[0]!.body;
-    assert.ok(body.includes("did not resolve every required check"));
-    assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (review coverage incomplete)**"));
+    assert.ok(body.includes("Verify the required checks"));
+    assert.ok(body.includes("**Review incomplete**"));
     assert.ok(!body.includes("Requirement traceability gap"));
   }
 });
 
 test("blocking strict review shows the blocker beside the verdict and an issues marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ verdict: "request_changes", findings: [finding("blocker")] }), api, { diffText: "" });
+  await publishReview(publishInput({ verdict: "request_changes", findings: [finding("blocker")], finalDisposition: recordedDisposition({ verdict: "request_changes" }) }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("⚠️ **Automated recommendation: REQUEST CHANGES** · 1 blocker"));
+  assert.ok(body.includes("**Request changes**"));
   assert.ok(body.includes("### Findings (1 blocker)"));
   assert.ok(body.includes('"review_result":"issues"'));
 });
@@ -623,51 +394,58 @@ test("#1161: review_verdict withholds an approval only by the scope policy or by
   // A same-repository PR with complete coverage publishes the verdict
   // natively — the deprecated allow-approve input no longer withholds it,
   // and a review that carries findings is not published as a clean
-  // approval either way.
+  // approval either way. #1656: the native event and the recommendation
+  // line are the recorded disposition's.
   const api = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", findings: [finding("minor")] }), api, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "APPROVE");
-  assert.ok(!api.submitted[0]!.body.includes("Approval blocked by policy"));
+  assert.ok(api.submitted[0]!.body.includes("**Approve**"));
+  assert.ok(!api.submitted[0]!.body.includes("Approval withheld"));
 
-  // A fork PR without approve-forks still withholds the approval, and the
-  // published review never calls itself clean (#752: a review with open
-  // findings must not present itself as a clean advisory review).
+  // A fork PR without approve-forks still withholds the approval: the
+  // disposition is approval_withheld, so the native event is COMMENT and
+  // the scope-policy notice says why. The recommendation is the advisory
+  // APPROVE line — never a claim of a clean approval (#752).
   const fork = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, findings: [finding("minor")] }), fork, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, findings: [finding("minor")], finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), fork, { diffText: "" });
   assert.equal(fork.submitted[0]!.event, "COMMENT");
-  assert.ok(fork.submitted[0]!.body.includes("Approval withheld by scope policy"));
-  assert.ok(fork.submitted[0]!.body.includes("this review is advisory rather than a clean approval"));
-  assert.ok(!fork.submitted[0]!.body.includes("this clean review is advisory"));
+  assert.ok(fork.submitted[0]!.body.includes("does not allow automated approvals on fork PRs"));
+  assert.ok(fork.submitted[0]!.body.includes("**Review complete without approval**"));
 
-  // The same withheld approval on a clean review says the clean review is
-  // advisory — the two cases stay distinguishable.
+  // The same withheld approval on a clean review stays withheld by the
+  // scope policy — the fork gate withholds regardless of the findings set.
   const cleanFork = new MockPublishApi();
-  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true }), cleanFork, { diffText: "" });
+  await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), cleanFork, { diffText: "" });
   assert.equal(cleanFork.submitted[0]!.event, "COMMENT");
-  assert.ok(cleanFork.submitted[0]!.body.includes("this clean review is advisory"));
-  assert.ok(!cleanFork.submitted[0]!.body.includes("rather than a clean approval"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("does not allow automated approvals on fork PRs"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("**Review complete without approval**"));
 });
 
-test("non-strict policies keep today's bodies and the binary clean/issues marker", async () => {
+test("non-strict policies show findings without changing the binary marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ verdictPolicy: "model", findings: [finding("minor")] }), api, { diffText: "" });
+  await publishReview(publishInput({ verdictPolicy: "model", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(!body.includes("### Findings"));
+  assert.ok(body.includes("### Findings"));
   assert.ok(!body.includes("· 1 minor"));
   assert.ok(body.includes('"review_result":"clean"'));
   assert.ok(!body.includes("Partial coverage"));
 
   const gated = new MockPublishApi();
-  await publishReview(publishInput({ verdictPolicy: "findings_severity_gated", findings: [finding("minor")] }), gated, { diffText: "" });
+  await publishReview(publishInput({ verdictPolicy: "findings_severity_gated", findings: [finding("minor")], finalDisposition: recordedDisposition() }), gated, { diffText: "" });
   assert.ok(gated.sticky[0]!.body.includes('"review_result":"clean"'));
-  assert.ok(!gated.sticky[0]!.body.includes("### Findings"));
+  assert.ok(gated.sticky[0]!.body.includes("### Findings"));
 
   // #874 fail closed across policies: an incomplete required-check state
   // (which includes a known-`unmet` requirement trace) never reads as a
   // clean result, even under the binary clean/issues non-strict markers.
+  // #1656: the marker projects the recorded disposition, so the incomplete
+  // run carries the material-unknown disposition under every policy.
   for (const policy of ["model", "findings_severity_gated"]) {
     const partial = new MockPublishApi();
-    await publishReview(publishInput({ verdictPolicy: policy, requiredChecks: "incomplete" }), partial, { diffText: "" });
+    await publishReview(publishInput({
+      verdictPolicy: policy, requiredChecks: "incomplete",
+      finalDisposition: recordedDisposition({ evidence: [dispositionEvidence("investigation_unavailable", "deterministic", "material", "required-checks")] }),
+    }), partial, { diffText: "" });
     assert.ok(partial.sticky[0]!.body.includes('"review_result":"partial"'), policy);
     assert.ok(!partial.sticky[0]!.body.includes('"review_result":"clean"'), policy);
   }

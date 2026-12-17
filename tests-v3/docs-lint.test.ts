@@ -50,15 +50,7 @@ const allowlist = new Map<string, string>([
   // docs/telemetry.md documents the marker by its literal keys.
   ["required_checks", "the metadata marker's raw JSON field, not the action output"],
   ["review_route", "the metadata marker's raw JSON field, not the action output"],
-  ["escalation_reason", "the metadata marker's raw JSON field, not the action output"],
   ["cache_hit_ratio", "the metadata marker's raw JSON field, not the action output"],
-  // The metadata marker's own raw JSON keys for the independent verifier
-  // (src/metadata/markers.ts, src/confidence/telemetry.ts) — literally
-  // `confidence_status` and `confidence_score` inside the marker's JSON blob,
-  // distinct from the action's own `confidence-status` / `confidence-score`
-  // outputs, which carry the same values under the kebab contract names.
-  ["confidence_status", "the metadata marker's raw JSON field, not the action output"],
-  ["confidence_score", "the metadata marker's raw JSON field, not the action output"],
   // The review-bundle/v1 document's own literal JSON keys (#1425,
   // src/publish/bundle.ts, documented in docs/review-bundle.md). Persisted
   // snake_case per the naming rule, distinct from the same-named action
@@ -137,20 +129,9 @@ function bulletLeadInOccurrences(doc: string): Map<string, number[]> {
   return occurrences;
 }
 
-// The bullet is a single ~20 KB line, so a head-only excerpt would hide the
-// offending clause. Quote a window around the anchor the assertion is about.
-function windowAround(text: string, anchor: string, radius = 200): string {
-  const at = text.indexOf(anchor);
-  if (at < 0) return text.slice(0, 300) + (text.length > 300 ? "..." : "");
-  const start = Math.max(0, at - radius);
-  const end = Math.min(text.length, at + anchor.length + radius);
-  return `${start > 0 ? "..." : ""}${text.slice(start, end)}${end < text.length ? "..." : ""}`;
-}
-
-test("docs/architecture/code-map.md has no duplicated module bullets and states the #1505 enforcement semantics", () => {
+test("docs/architecture/code-map.md has no duplicated module bullets", () => {
   const file = join("docs", "architecture", "code-map.md");
   const text = readFileSync(file, "utf8");
-  const lines = text.split("\n");
   const occurrences = bulletLeadInOccurrences(text);
 
   const dupes: string[] = [];
@@ -173,20 +154,5 @@ test("docs/architecture/code-map.md has no duplicated module bullets and states 
     enforcementLines.length,
     1,
     `expected exactly one \`src/enforcement/\` bullet in ${file}, found ${enforcementLines.length} (line(s): ${enforcementLines.join(", ") || "none"})`,
-  );
-  const enforcementLine = enforcementLines[0] ?? 0;
-  const enforcement = enforcementLine > 0 ? (lines[enforcementLine - 1] ?? "") : "";
-
-  assert.ok(
-    enforcement.includes("only for an `unmet` (confirmed-negative) FORCING row"),
-    `the \`src/enforcement/\` bullet must scope enforcement to an \`unmet\` (confirmed-negative) FORCING row; got: ${windowAround(enforcement, "FORCING row")}`,
-  );
-  assert.ok(
-    !enforcement.includes("ANY unresolved FORCING row"),
-    `the \`src/enforcement/\` bullet must not claim enforcement for ANY unresolved FORCING row; got: ${windowAround(enforcement, "ANY unresolved FORCING row")}`,
-  );
-  assert.ok(
-    enforcement.includes("withholds the trusted native approve at the publish boundary"),
-    `the \`src/enforcement/\` bullet must state that an unresolved row withholds the trusted native approve at the publish boundary; got: ${windowAround(enforcement, "publish boundary")}`,
   );
 });

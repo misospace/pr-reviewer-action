@@ -7,7 +7,7 @@ import { AI_MAX_TOKENS_DEFAULT } from "../config/contract.js";
  * Contract preserved from v2:
  * - Named context modes (`normal`/`low`/`minimal`) set coarse byte budgets;
  *   an unknown mode falls through to `normal`.
- * - `MODEL_CONTEXT_TOKENS` (global) or `PRIMARY_/SMART_MODEL_CONTEXT_TOKENS`
+ * - `MODEL_CONTEXT_TOKENS` (global) or `PRIMARY_MODEL_CONTEXT_TOKENS`
  *   (tier) derive byte budgets from the model's real context window: the
  *   output-token headroom (`AI_MAX_TOKENS + 2000` tokens for completions,
  *   system prompt, standards section and formatting) is reserved FIRST, the
@@ -17,12 +17,10 @@ import { AI_MAX_TOKENS_DEFAULT } from "../config/contract.js";
  *   was 166,666) and REFUSE (error) a
  *   window that cannot fit the output headroom plus a 2000-token input
  *   budget; the legacy global setting floors at 2000 instead of refusing.
- * - The runtime budgets always reflect the PRIMARY tier; the smart tier
- *   profile is what `build_review_corpus smart` consumes (#658/#668). The
- *   fallback tier's own budgets (#940) ride along for the recovery path:
- *   the smart tier is deliberately left uncapped by the fallback window,
- *   so the availability-fallback request sizes its re-truncated corpus
- *   from `fallback` instead. */
+ * - The runtime budgets always reflect the PRIMARY tier. The fallback
+ *   tier's own budgets (#940) ride along for the recovery path, so the
+ *   availability-fallback request sizes its re-truncated corpus from
+ *   `fallback` instead. */
 
 export class BudgetError extends Error {}
 
@@ -37,8 +35,6 @@ export interface BudgetInputs {
   modelContextTokens?: string | undefined;
   /** PRIMARY_MODEL_CONTEXT_TOKENS. */
   primaryModelContextTokens?: string | undefined;
-  /** SMART_MODEL_CONTEXT_TOKENS. */
-  smartModelContextTokens?: string | undefined;
   /** FALLBACK_MODEL_CONTEXT_TOKENS (#922): the fallback reuses the primary
    * corpus, so a declared fallback window caps the primary budgets. */
   fallbackModelContextTokens?: string | undefined;
@@ -132,12 +128,9 @@ function namedModeBudgets(contextLimitMode: string): TierBudgets {
  * aborts the run (v2: `exit 1`). */
 export function resolveTierBudgets(inputs: BudgetInputs): {
   primary: TierBudgets;
-  smart: TierBudgets;
   /** #940: the fallback tier's own derivation, or null when no fallback
-   * window is declared. #922 caps the primary tier with these budgets, but
-   * the smart tier is returned uncapped — the smart tier's declared window
-   * can exceed a smaller fallback's capacity, so the recovery request reads
-   * its bound from here. */
+   * window is declared. #922 caps the primary tier with these budgets; the
+   * recovery request reads its bound from here. */
   fallback: TierBudgets | null;
 } {
   const aiMaxTokens = inputs.aiMaxTokens !== undefined && inputs.aiMaxTokens !== ""
@@ -146,10 +139,8 @@ export function resolveTierBudgets(inputs: BudgetInputs): {
   const contextLimitMode = inputs.contextLimitMode ?? "normal";
 
   // v2 validates the tier variables up front with per-variable messages.
-  for (const tier of ["PRIMARY", "SMART", "FALLBACK"] as const) {
-    const raw = tier === "PRIMARY"
-      ? inputs.primaryModelContextTokens
-      : tier === "SMART" ? inputs.smartModelContextTokens : inputs.fallbackModelContextTokens;
+  for (const tier of ["PRIMARY", "FALLBACK"] as const) {
+    const raw = tier === "PRIMARY" ? inputs.primaryModelContextTokens : inputs.fallbackModelContextTokens;
     const checked = positiveIntOrEmpty(raw);
     if (checked === null) {
       throw new BudgetError(`Invalid ${tier}_MODEL_CONTEXT_TOKENS: expected a positive integer`);
@@ -173,15 +164,11 @@ function resolveFrom(
   inputs: BudgetInputs,
   aiMaxTokens: number,
   contextLimitMode: string,
-): { primary: TierBudgets; smart: TierBudgets; fallback: TierBudgets | null } {
+): { primary: TierBudgets; fallback: TierBudgets | null } {
   let primary = base;
-  let smart = base;
   let fallback: TierBudgets | null = null;
   if (inputs.primaryModelContextTokens !== undefined && inputs.primaryModelContextTokens !== "") {
     primary = applyContextLimits(inputs.primaryModelContextTokens, "tier", aiMaxTokens, contextLimitMode);
-  }
-  if (inputs.smartModelContextTokens !== undefined && inputs.smartModelContextTokens !== "") {
-    smart = applyContextLimits(inputs.smartModelContextTokens, "tier", aiMaxTokens, contextLimitMode);
   }
   if (inputs.fallbackModelContextTokens !== undefined && inputs.fallbackModelContextTokens !== "") {
     fallback = applyContextLimits(inputs.fallbackModelContextTokens, "tier", aiMaxTokens, contextLimitMode);
@@ -191,5 +178,5 @@ function resolveFrom(
       maxFiles: Math.min(primary.maxFiles, fallback.maxFiles),
     };
   }
-  return { primary, smart, fallback };
+  return { primary, fallback };
 }

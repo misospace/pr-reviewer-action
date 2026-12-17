@@ -6,7 +6,7 @@ name: Self-hosted qualification
 #
 # The job lives in its own workflow because the unprivileged pull_request
 # CI must stay secret-free
-# (tests/test_fork_review_workflow.py::test_normal_ci_does_not_gain_privileges).
+# (tests-v3/fork-review-workflow.test.ts::test_normal_ci_does_not_gain_privileges).
 # A credential in the pull_request path would reach fork code.
 #
 # The checkout pins the default branch. The dispatched branch can hold

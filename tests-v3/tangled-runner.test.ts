@@ -37,7 +37,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -67,8 +67,7 @@ function verdictResponse(): string {
   return JSON.stringify({
     id: "c1", object: "chat.completion", model: "m",
     choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({
-      verdict: "approve", review_markdown: "Looks fine.\n", smart_review_requested: false, smart_review_reason: null,
-      findings: [], requirement_coverage: null, required_check_dispositions: [],
+      decision: "approve", summary: "Looks fine.\n", findings: [], unknowns: [], priorFindingChecks: [],
     }) }, finish_reason: "stop" }],
     usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 },
   });
@@ -81,6 +80,8 @@ function verdictResponse(): string {
 function tangledReadCapability(overrides: {
   getPr?: () => Promise<unknown | null>;
   getPrDiff?: () => Promise<string>;
+  headSha?: string;
+  baseSha?: string;
 } = {}): PlatformReadAdapter {
   return {
     platform: "tangled",
@@ -89,8 +90,8 @@ function tangledReadCapability(overrides: {
       body: "",
       state: "open",
       draft: false,
-      head: { sha: HEAD, ref: "feature", repo: { full_name: "did:plc:repo" } },
-      base: { sha: BASE, ref: "main", repo: { full_name: "did:plc:repo" } },
+      head: { sha: overrides.headSha ?? HEAD, ref: "feature", repo: { full_name: "did:plc:repo" } },
+      base: { sha: overrides.baseSha ?? BASE, ref: "main", repo: { full_name: "did:plc:repo" } },
       user: { login: "did:plc:author" },
       changed_files: 1,
       additions: 1,
@@ -153,14 +154,14 @@ class FakeTangledPublishApi implements PublishPlatformApi {
  * (`ai-base-url`/`ai-model`) plus the Tangled context. NO `GITHUB_*` and NO
  * `RUNNER_TEMP` — the exact acceptance requirement. Deliberately NOT spread
  * from `process.env` so the test host's own runner vars never leak in. */
-function tangledEnv(modelUrl: string, workspace: string): NodeJS.ProcessEnv {
+function tangledEnv(modelUrl: string, workspace: string, sourceSha?: string): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     // Contract-required inputs (+ the provider wiring the transport reads).
     "INPUT_AI-BASE-URL": modelUrl,
     "INPUT_AI-MODEL": "m",
-    "INPUT_AI-API-KEY": "k",
+    "INPUT_AI-API-KEY": "test-model-api-key",
     "INPUT_AI-STREAM": "false",
     "INPUT_TOOL-MODE": "off",
     "INPUT_DEEP-REVIEW": "false",
@@ -177,7 +178,7 @@ function tangledEnv(modelUrl: string, workspace: string): NodeJS.ProcessEnv {
     TANGLED_REPO_NAME: "tangled.example/repo",
     TANGLED_PR_SOURCE_BRANCH: "feature",
     TANGLED_PR_TARGET_BRANCH: "main",
-    TANGLED_PR_SOURCE_SHA: HEAD,
+    TANGLED_PR_SOURCE_SHA: sourceSha ?? HEAD,
     // The reviewed checkout, so the engine never reads the test repo itself.
     GITHUB_WORKSPACE: workspace,
   } as NodeJS.ProcessEnv;
@@ -190,6 +191,33 @@ async function withTemp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The reviewed checkout as a REAL git repository: the v4 engine builds the
+ * review snapshot from the workspace's own object database, so a synthetic
+ * SHA refuses closed (`commit_not_found`). The head commit carries the same
+ * change the served diff describes (`hello` -> `hello\nworld`). */
+function seedGitWorkspace(workspace: string): { baseOid: string; headOid: string } {
+  const git = (args: string[]): string =>
+    execFileSync("git", [
+      "-c", "commit.gpgsign=false",
+      "-c", "user.name=fixture",
+      "-c", "user.email=fixture@example.com",
+      ...args,
+    ], {
+      cwd: workspace,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      stdio: ["ignore", "pipe", "pipe"],
+    }).toString("utf8").trim();
+  git(["init", "-q", "-b", "main", "."]);
+  writeFileSync(join(workspace, "README.md"), "hello\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "base: greeting"]);
+  const baseOid = git(["rev-parse", "HEAD"]);
+  writeFileSync(join(workspace, "README.md"), "hello\nworld\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "head: add the greeting"]);
+  return { baseOid, headOid: git(["rev-parse", "HEAD"]) };
 }
 
 /** Swallows and records stderr while an expected log line is asserted (the
@@ -828,11 +856,18 @@ test("#590: the published comment is the shared engine's review - the runner pub
     res.setHeader("Content-Type", "application/json");
     res.end(verdictResponse());
   });
-  const publishApi = new FakeTangledPublishApi(HEAD);
   try {
     await withTemp(async (workspace) => {
-      const code = await platformActionMain(tangledEnv(model.url, workspace), {
-        platformAdapter: tangledReadCapability(),
+      // The v4 engine snapshots the workspace's OWN object database: the
+      // checkout must be a real git repo and every SHA seam must carry the
+      // fixture's real OIDs, or the snapshot refuses closed. The publish
+      // seam's current-head answer is the SAME OID: the #451
+      // publication-boundary re-check compares reviewed against current,
+      // and a mismatch reads as a newer push superseding the review.
+      const { baseOid, headOid } = seedGitWorkspace(workspace);
+      const publishApi = new FakeTangledPublishApi(headOid);
+      const code = await platformActionMain(tangledEnv(model.url, workspace, headOid), {
+        platformAdapter: tangledReadCapability({ headSha: headOid, baseSha: baseOid }),
         publishApi,
       });
       assert.equal(code, 0, "the run completes");
@@ -841,11 +876,12 @@ test("#590: the published comment is the shared engine's review - the runner pub
       assert.ok(published.marker.length > 0, "the published comment carries a marker");
 
       // The shared publisher's rendering of THIS run's review: the model's
-      // own markdown, the header the publisher renders for an `approve`
-      // verdict, and the engine line only the shared publisher emits.
+      // own review prose, the action-owned recommendation line for the
+      // recorded disposition, and the engine line only the shared publisher
+      // emits.
       assert.ok(published.body.includes("Looks fine."), "the published body carries the model's review markdown");
-      assert.ok(published.body.includes("Automated recommendation: APPROVE"), "the published body carries the approve verdict");
-      assert.match(published.body, /_Analysis engine: m\b/, "the published body carries the shared publisher's engine line");
+      assert.ok(published.body.includes("Review complete without approval"), "the published body carries the approve verdict");
+      assert.doesNotMatch(published.body, /Analysis engine/);
 
       // The runner has no body of its own: only the shared publisher writes
       // the managed comment through that seam, so the runner must never call

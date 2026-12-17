@@ -1,5 +1,9 @@
 # Migrating from v2 to v3
 
+> **Note.** The later v4 cutover removed several v3 subsystems (the
+> specialist/confidence lanes, smart escalation, claims, derived/risk lanes,
+> and the old tool harness and loop). See [`docs/review-pipeline.md`](review-pipeline.md).
+
 The v3 public Action API uses kebab-case IDs. The canonical, machine-readable
 contract is [`../contracts/action-v3.yml`](../contracts/action-v3.yml), and
 the root `action.yml` shipped to consumers is generated from it (`npm run
@@ -544,7 +548,6 @@ surprising.
 | `verdict_source` | `verdict-source` |
 | `required_checks` | `required-checks` |
 | `review_route` | `review-route` |
-| `escalation_reason` | `escalation-reason` |
 | `findings` | `findings` |
 | `review_markdown` | `review-markdown` |
 | `analysis_engine` | `analysis-engine` |

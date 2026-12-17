@@ -172,6 +172,9 @@ export class TangledPublishApi implements PublishPlatformApi {
   /** #1941: Tangled has no native review surface, so its listing projects no
    * review bodies; the probe stays fail-closed here. */
   readonly reviewListingProjectsBodies = false;
+  /** No native review surface means no native event to bind at all; declared
+   * explicitly so the capability seam reports the gap, not an untyped maybe. */
+  readonly commitBindingSupported = false;
   readonly nativeReviewSurface: NativeReviewSurface = {
     supported: false,
     reason: "Tangled has no native pull-review surface",

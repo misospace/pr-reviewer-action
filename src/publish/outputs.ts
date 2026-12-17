@@ -15,7 +15,7 @@
  */
 import { sanitizeMarkdown, type UpstreamLinkMode } from "./sanitize.js";
 import { redactText } from "../context/redact.js";
-import { stripRevealedCapNoteTails } from "../confidence/result.js";
+import { stripRevealedCapNoteTails } from "../context/cap-notes.js";
 import { escapeTableCell } from "../gates/ci-wait.js";
 import { SEVERITY_LABELS } from "./inline-findings.js";
 import { resolveReviewTriageDecision } from "../model/triage.js";
@@ -36,39 +36,6 @@ import { isHumanReviewRoutingStatus } from "../routing/human-review-routing.js";
  * bug), so the published bytes are bounded at roughly twice this. */
 export const MAX_REVIEW_TRIAGE_REASON_CHARS = 300;
 
-/**
- * #1230: the confidence reason as it is published on a public surface (the
- * published review body and the step summary).
- *
- * The canonical reason arrives from the confidence module ALREADY bounded
- * (600 chars) and reveal-stripped, and the canonical reason's own trailing
- * note is the ACTION-OWNED one (`confidenceCapNote`, rebuilt from the
- * structured `caps` field), so a reason that FITS this surface's 300-char
- * budget is published whole and keeps that note verbatim.
- *
- * This surface's cap is TIGHTER than the confidence module's bound, so the
- * cut can drag an INTERIOR look-alike onto the trailing edge. A CUT reason
- * therefore takes the same reveal strip the confidence module uses (#1166):
- * a cut reason can never END in a model-authored `[deterministic cap: …]` —
- * complete, or truncated into an unterminated fragment. The cost is that a
- * cut reason DROPS the action-owned note instead of publishing it truncated;
- * the structured caps remain in `confidence-score.json`.
- *
- * The precondition this helper relies on is the confidence module's own
- * contract: the canonical reason it hands over is strip-clean, and only its
- * trailing note is the action-owned one. This helper does not re-derive that
- * property, and it is not a defence against a note-shaped span the CANONICAL
- * reason already ends in.
- *
- * The input is the reason AFTER the caller's own redaction / link
- * sanitization — this helper owns only the whitespace flattening, the
- * length cap, and the reveal strip.
- */
-export function publishedConfidenceReason(reason: string): string {
-  const text = reason.replace(/\s+/g, " ").trim();
-  if (text.length <= MAX_REVIEW_TRIAGE_REASON_CHARS) return text;
-  return stripRevealedCapNoteTails(text.slice(0, MAX_REVIEW_TRIAGE_REASON_CHARS));
-}
 
 // ---------------------------------------------------------------------------
 // Findings summary (moved from publish.ts, #975): the per-finding table a
@@ -353,15 +320,9 @@ export const REVIEW_STEP_OUTPUT_IDS = [
   "review-result",
   "incomplete-reason",
   "review-route",
-  "escalation-reason",
   "review-triage-decision",
   "review-triage-reason",
   "review-triage-routing",
-  "confidence-status",
-  "confidence-score",
-  "confidence-risk",
-  "confidence-reason",
-  "confidence-model",
   "findings",
   "review-markdown",
   "analysis-engine",
@@ -393,7 +354,6 @@ export interface ReviewStepOutputs {
   /** #954: why coverage is incomplete; "none" when complete. */
   incompleteReason: string;
   reviewRoute: string;
-  escalationReason: string;
   /** #1003: the human-review triage decision — one of "not_required",
    * "required", "unknown" — or "" when `review-triage` is disabled. "" means
    * "did not run", which is deliberately distinct from the fail-closed
@@ -406,15 +366,6 @@ export interface ReviewStepOutputs {
    * non-`off` statuses — or "" when review-triage or review-triage-routing is
    * off ("routing did not run"). Never model text. */
   reviewTriageRouting: string;
-  /** #1073: the confidence scorer's outputs, all "" when the scorer is
-   * disabled (`ai-confidence-model` empty) — never a spurious `0`. Optional
-   * in the type only so legacy literal callers keep compiling; the run
-   * always populates all five. */
-  confidenceStatus?: string;
-  confidenceScore?: string;
-  confidenceRisk?: string;
-  confidenceReason?: string;
-  confidenceModel?: string;
   /** #1337: deterministic dependency-coverage rollup
    * ("complete | partial | unavailable (N/5 aspects checked)"), or ""
    * when the model never emitted a `dependency_coverage` answer. Not a
@@ -455,36 +406,6 @@ export function formatOutputAssignment(
   return `${key}<<${delimiter}\n${value}\n${delimiter}\n`;
 }
 
-const CONFIDENCE_RISK_OUTPUT_VALUES = ["low", "medium", "high", "critical", "unknown"] as const;
-
-/** #1073: the five `confidence-*` output assignments, fail-closed at the
- * output boundary: only the exact literals `scored`/`unscored` are written,
- * the integer only for a scored answer, the risk only from the closed enum
- * (including its documented `unknown` member — a scored answer whose risk
- * band was not recognized still reports `unknown`, never the empty value
- * reserved for a disabled scorer), and the model-authored reason always
- * redacted. Disabled/absent → all "". */
-function confidenceAssignments(outputs: Omit<ReviewStepOutputs, "degradedGateBypass">): Array<[string, string]> {
-  const status = outputs.confidenceStatus === "scored" || outputs.confidenceStatus === "unscored"
-    ? outputs.confidenceStatus
-    : "";
-  const score = status === "scored" && /^[0-5]$/.test(outputs.confidenceScore ?? "")
-    ? outputs.confidenceScore!
-    : "";
-  const risk = status === "unscored"
-    ? "unknown"
-    : status === "scored" && (CONFIDENCE_RISK_OUTPUT_VALUES as readonly string[]).includes(outputs.confidenceRisk ?? "")
-      ? outputs.confidenceRisk!
-      : "";
-  return [
-    ["confidence-status", status],
-    ["confidence-score", score],
-    ["confidence-risk", risk],
-    ["confidence-reason", status === "scored" ? redactText(outputs.confidenceReason ?? "") : ""],
-    ["confidence-model", status === "" ? "" : (outputs.confidenceModel ?? "").slice(0, 200)],
-  ];
-}
-
 /** Serialize all review-step outputs in contract order. The assignment keys
  * are derived from `REVIEW_STEP_OUTPUT_IDS` so the constant and the writer
  * cannot drift apart. */
@@ -511,7 +432,6 @@ export function formatReviewStepOutputs(
     ["review-result", outputs.reviewResult],
     ["incomplete-reason", outputs.incompleteReason],
     ["review-route", outputs.reviewRoute],
-    ["escalation-reason", outputs.escalationReason],
     // #1003: triage telemetry. The decision is re-resolved above, and the
     // reason is model-authored text, so it takes the same redaction as
     // review-markdown/findings — a public step output must never carry raw
@@ -522,13 +442,6 @@ export function formatReviewStepOutputs(
     // here so a carried-forward or hand-edited value can never be written as a
     // public output. "" means routing did not run and stays "".
     ["review-triage-routing", isHumanReviewRoutingStatus(outputs.reviewTriageRouting) ? outputs.reviewTriageRouting : ""],
-    // #1073: the confidence scorer's outputs, fail-closed at this boundary
-    // like every other closed-vocabulary field: "" (disabled) stays "",
-    // `scored`/`unscored` pass, anything else is dropped. The integer is
-    // written ONLY for a scored answer (never a spurious 0), the reason is
-    // model-authored text and takes the same redaction as the other public
-    // model-text outputs.
-    ...confidenceAssignments(outputs),
     // Models echo diff lines; the public step output must not carry raw credentials; redactText is idempotent with the publish boundary.
     ["review-markdown", redactText(outputs.reviewMarkdown)],
     ["findings", redactText(outputs.findings)],
@@ -666,10 +579,6 @@ export interface StepSummaryTelemetry {
    * (mode != off) — absent renders no row. All action-owned/trusted-config
    * values, never model text. */
   reviewRouting?: { status: string; targetIds: string[]; users: string[]; teams: string[] };
-  /** #1073: the independent confidence scorer's telemetry, supplied only
-   * when the scorer ran (`ai-confidence-model` set) — absent renders no
-   * row, so a disabled run's summary is byte-identical to pre-#1073. */
-  confidence?: { status: string; score: string; risk: string; reason: string; model: string };
   /** #1337: dependency-upgrade coverage rollup ("complete | partial |
    * unavailable (N/5 aspects checked)"), supplied only when the model
    * emitted a `dependency_coverage` answer — absent renders no row. */
@@ -748,7 +657,7 @@ export function renderStepSummary(telemetry: StepSummaryTelemetry): string {
     // table's message cell). Capped at the same 300 characters as the
     // published-body section so one answer reads identically on both.
     // #1269: the triage reason never carries an action-owned cap note, so the
-    // confidence module's reveal strip runs UNCONDITIONALLY after this cut —
+    // reveal strip runs UNCONDITIONALLY after this cut —
     // the row never ends in a model-authored `[deterministic cap: …]`
     // look-alike the cut revealed.
     const stripped = stripRevealedCapNoteTails(
@@ -774,30 +683,6 @@ export function renderStepSummary(telemetry: StepSummaryTelemetry): string {
     if (routing.teams.length > 0) resolved.push(`teams: ${escapeTableCell(routing.teams.join(", "))}`);
     const reviewers = resolved.length > 0 ? `; ${resolved.join("; ")}` : "";
     rows.push(`| Reviewer routing | ${escapeTableCell(routing.status)}${targets}${reviewers} |`);
-  }
-  // #1073: compact one-row confidence summary, rendered only when the scorer
-  // ran. The reason is model-authored: redacted, flattened, capped and
-  // pipe-escaped exactly like the triage reason.
-  if (telemetry.confidence) {
-    const confidence = telemetry.confidence;
-    const reason = escapeTableCell(
-      publishedConfidenceReason(redactText(confidence.reason)),
-    );
-    let value: string;
-    if (confidence.status === "scored" && /^[0-5]$/.test(confidence.score)) {
-      value = `scored ${confidence.score}/5, risk: ${escapeTableCell(confidence.risk || "unknown")}`;
-    } else if (confidence.status === "unscored") {
-      value = "unscored";
-    } else {
-      value = escapeTableCell(confidence.status);
-    }
-    if (confidence.model !== "") {
-      value += ` (model: ${escapeTableCell(confidence.model)})`;
-    }
-    if (reason !== "") {
-      value += ` — ${reason}`;
-    }
-    rows.push(`| Independent confidence | ${value} (advisory only) |`);
   }
   const budgetRows: string[] = [];
   for (const harness of [telemetry.primaryTools, telemetry.smartTools, telemetry.fallbackTools]) {

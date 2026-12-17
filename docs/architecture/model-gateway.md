@@ -251,7 +251,7 @@ is an explicit opt-out, not the default:
 - **Unset / empty** → the governor is ENABLED at the conservative default cap
   `DEFAULT_MAX_CONCURRENT_REQUESTS` (2). The unconfigured burst is exactly
   the one the knob exists to bound, so it must not stay unbounded; 2 keeps a
-  lone tier call, a one-shot scorer, or a single specialist behavior
+  lone tier call or single terminal-loop turn behavior
   identical (one request dispatches immediately, nothing queues) while a
   multi-stage burst is capped.
 - **An explicit `0`** → the operator's opt-out: the governor is DISABLED.
@@ -273,10 +273,13 @@ is an explicit opt-out, not the default:
 
 | class | name | paths admitted at it |
 |---|---|---|
-| 1 | authoritative | the primary tier review call (`callModelTier`), the native tool loop's model turns on the primary tier (`harnessTransportAdapter`), verdict production (`produceVerdict`), the requirement-trace repair pass |
-| 2 | required pre-pass | the claim-falsification and derived-obligation pre-passes |
-| 3 | recovery | the fallback and smart tier review calls, the smart escalation's native loop — the lanes that run only when they own the authoritative result |
-| 4 | advisory | specialist roles, the confidence scorer, optional enrichment |
+| 1 | authoritative | the terminal review loop's model turns on the primary tier (`reviewModelTurn`) |
+| 2 | required pre-pass | no current user — the v4 cutover removed the claim-falsification and derived-obligation pre-passes |
+| 3 | recovery | the fallback tier's terminal-loop turns (`reviewModelTurn`) — the lane that runs only to complete a review the primary could not |
+| 4 | advisory | no current user — the v4 cutover removed the specialist roles and the confidence scorer |
+
+The class vocabulary stays for telemetry compatibility; pre-v4 markers
+and records may carry classes 2 and 4.
 
 Scheduling: strict priority — a freed slot goes to the highest-priority
 waiter; within one class, FIFO by arrival. No starvation per the #1515
@@ -298,7 +301,7 @@ itself.
 
 Admission never rewrites routing: a request queues under the identity its
 caller already chose, and the wire payload reaches the transport verbatim —
-primary/smart/fallback/provider selection is untouched, and the resolved
+primary/fallback/provider selection is untouched, and the resolved
 `TierProfile` a governed call sends is the same object an ungoverned one
 sends. The scheduling identity (`inferenceEndpointKey`) is endpoint URL +
 wire format + model ONLY; the function takes no credential-bearing input,
@@ -318,24 +321,16 @@ folded by `summarizeGovernorTelemetry`). The review pipeline drains it once
 at pipeline end and logs one bounded line; it is observability only and
 never feeds a verdict, a route, or a retry decision.
 
-Governed paths: `callModelTier`/`produceVerdict` (`src/model/call.ts`),
-the native-loop transport adapter (`src/run/stages.ts`), every
-`specialistRequestFn` lane (`src/gates/specialist-transport.ts` — priority
-defaulting to advisory 4 there; the trace repair passes 1, the two
-required pre-passes pass 2), and the confidence scorer's transport
-(`governedScorerTransport` in `src/model/call.ts`, which carries the run's
-cancellation scope on the ADMISSION request — the scorer's own signal only
-reaches the transport after admission, so a queued scorer leaves the queue
-on cancellation and never dispatches after it). The specialist gate is one
-admission surface with two postures: run IN-PROCESS (the engine's #634
-workload branch), it REUSES the run's already-configured governor and binds
-the run's cancellation scope into every role's admission; run as a genuine
-standalone subprocess, it configures an isolated governor from its own
-(allowlisted) env. Either way, every role's queue wait is bounded by the
-remaining phase deadline, so a role the runner reaps or a run cancelled
-mid-wait never dispatches after its phase or run has ended. NOT governed:
-the controller/follow-up daemon entry points (separate runs with their own
-model traffic, wired when that surface lands).
+Governed paths: the terminal review loop's model turns
+(`reviewModelTurn` in `src/run/stages.ts`) — the primary tier's turns
+admit at priority 1 (authoritative), the fallback tier's at priority 3
+(recovery). Every admission carries the run's cancellation scope, so a
+queued request leaves the queue on cancellation and never dispatches
+after it. Pre-v4 the governed surface also included `callModelTier`,
+the verdict producer, the native-loop transport adapter, the specialist
+role lanes, and the confidence scorer's transport; those lanes are gone.
+NOT governed: controller/follow-up daemon entry points (separate runs own
+their model traffic; the wired surface lands separately).
 
 ### Non-goals (per #1515)
 

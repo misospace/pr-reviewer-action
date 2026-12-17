@@ -66,7 +66,7 @@ import { pyOr, pyStr, pyStrip } from "../platform/py.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
 import { collectFromPr, linearIssueToV2, parsePrefixes, renderLinearMarkdown, type CollectResult } from "../precheck/linear.js";
 import { acceptedLinkedIssues, canonicalChildRef, childRefsInText, extractLinkedIssueRefs, isPullRequestPayload, linkedIssueFetchAllowed, LINKED_AS_CLOSING_LINE, LINKED_AS_CONTEXT_LINE, LINKED_AS_NON_CLOSING_LINE, MAX_ATTESTATION_CRITERIA_PER_BODY, MAX_ATTESTED_CHILD_BODY_BYTES, MAX_DECOMPOSITION_CHILDREN_PER_ISSUE, MAX_DECOMPOSITION_LINES_PER_ISSUE, MAX_DECOMPOSITION_REFS_PER_CRITERION, parseDecompositionLine, renderDecompositionLine, requirementIdentityAttests, type LinkedIssueFetchResult, type LinkedIssueRef } from "../precheck/linked-issues.js";
-import { pySplitLines } from "../requirements/ledger.js";
+import { pySplitLines } from "../platform/py.js";
 import { normalizeRequirementText, requirementIdOfText } from "../requirements/requirement-id.js";
 import { pyJsonDump, pyJsonDumpsLine } from "./py-json.js";
 import { redactPrTextLines } from "./redact.js";
@@ -79,9 +79,8 @@ export class LinkedIssueProjectionError extends Error {}
 const enc = (text: string): Buffer => Buffer.from(text, "utf8");
 
 // Re-exported for existing consumers (src/context/index.ts); the
-// implementation moved to src/precheck/linked-issues.ts (#872 cross-stage
-// fix) so buildSelectionSignature can share it without a context->precheck
-// import cycle.
+// implementation lives in src/precheck/linked-issues.ts (#872) to avoid a
+// context->precheck import cycle.
 export { isPullRequestPayload };
 
 /** #1159: every forge-authored string in the projection goes through the
@@ -281,8 +280,7 @@ function bodyDecompositionLines(body: string, ownerRepo: string): string[] {
 // fetches, never to unsafe ownership.
 // ---------------------------------------------------------------------------
 
-/** The umbrella-label vocabulary of the consumer's per-ref gate
- * (`UMBRELLA_ISSUE_LABELS` in src/enforcement/requirement-trace.ts). The
+/** The umbrella-label vocabulary of the consumer's per-ref gate. The
  * pre-gate below only saves bounded fetches on issues the consumer could
  * never consume evidence for; a drift here degrades to inert work or to a
  * criterion staying in scope (fail closed), never to unsafe ownership. */
@@ -754,13 +752,13 @@ export async function buildLinkedIssueContext(input: LinkedIssueContextInput): P
   const title = pyStr(pyOr(isPlainObject(input.pr) ? input.pr.title : undefined, ""));
   // Extraction is uncapped up to a generous hard safety bound (candidates
   // may include refs this loop never reaches). The MAX_LINKED_ISSUES cap is
-  // enforced by the SHARED `acceptedLinkedIssues` generator (also used by
-  // buildSelectionSignature, #872 cross-stage fix), over accepted issues —
+  // enforced by the SHARED `acceptedLinkedIssues` generator (#872), over
+  // accepted issues —
   // a fetched-and-projected issue, i.e. successfully fetched and (for
   // non-closing refs) not rejected as a pull request — not over raw refs: a
   // title `(#N)` that resolves to a pull request, or a ref whose fetch
-  // fails, must not evict a real issue from the cap, in this stage or the
-  // other one. `processedRefs` is exactly the prefix of candidates this
+  // fails, must not evict a real issue from the cap. `processedRefs` is
+  // exactly the prefix of candidates this
   // loop actually attempted, in order, and is what `linked-issues.json` /
   // the requirement ledger see — refs beyond it are never fetched at all.
   const refItems = extractLinkedIssueRefs(body, input.repo, title);

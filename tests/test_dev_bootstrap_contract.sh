@@ -60,10 +60,9 @@ check_not_contains "no [hooks] section" "$CONFIG_BODY" '[hooks]'
 for forbidden in '[env]' 'include' '${' '{%' 'os.'; do
   check_not_contains "no '$forbidden' (would force mise trust)" "$CONFIG_BODY" "$forbidden"
 done
-for task in bootstrap check test test-python; do
+for task in bootstrap check test; do
   check_contains "[tasks.$task] declared" "$CONFIG_BODY" "[tasks.$task]"
 done
-check_contains "test-python provisions its interpreter through mise" "$CONFIG_BODY" 'mise exec python@3.14 -- python3 -m pytest'
 
 echo ""
 echo "=== bootstrap script stays privilege-free (code lines only) ==="

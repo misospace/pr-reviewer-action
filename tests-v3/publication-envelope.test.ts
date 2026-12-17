@@ -68,7 +68,6 @@ test("#1926: compose carries the disposition and round-trips canonically", async
     assert.equal(composed.payload, JSON.stringify(JSON.parse(composed.payload)));
     assert.ok(composed.payload.startsWith(`{"schema":"${PUBLICATION_ENVELOPE_SCHEMA}"`));
     assert.equal(composed.envelope.finalDisposition?.kind, "approve");
-    assert.equal(composed.envelope.finalDispositionRefused, false);
     assert.equal(composed.envelope.analysisEngine, "test-model");
     assert.equal(composed.envelope.reviewId, "abcd1234");
     const classified = classifyPublicationPayload(composed.payload);
@@ -95,11 +94,13 @@ test("#1926: an unreadable disposition artifact composes as a refusal, not a gue
     assert.equal(composed.kind, "ok");
     if (composed.kind !== "ok") return;
     assert.equal(composed.envelope.finalDisposition, null);
-    assert.equal(composed.envelope.finalDispositionRefused, true);
     const input = buildVerdictPublishInput(composed.envelope, target());
     assert.equal(input.finalDisposition, undefined);
-    assert.equal(input.finalDispositionRefused, true);
-    // The refusal member is what publish consumes; the legacy scalar
+    // The refusal signal is the ABSENT disposition itself: the publisher's
+    // single unreadable-record path (`unreadableFinalDisposition`) covers
+    // missing AND unreadable — no separate refusal member rides the input.
+    assert.ok(!("finalDispositionRefused" in input));
+    // The publisher's refusal path is what consumes this; the legacy scalar
     // derivation must stay unreachable from a REFUSED envelope.
     assert.equal(input.mode, "review_verdict");
   } finally {
@@ -124,7 +125,6 @@ test("#1926: a notice run carries NEITHER disposition member (Action parity)", a
     assert.equal(composed.kind, "ok");
     if (composed.kind !== "ok") return;
     assert.equal(composed.envelope.finalDisposition, null);
-    assert.equal(composed.envelope.finalDispositionRefused, false);
     const wire = JSON.parse(composed.payload) as Record<string, unknown>;
     assert.ok(!("final_disposition" in wire));
     assert.ok(!("final_disposition_refused" in wire));
@@ -148,8 +148,8 @@ test("#1926: the reader refuses symlinked run-dir artifacts (no-follow)", async 
     assert.equal(composed.kind, "ok");
     if (composed.kind !== "ok") return;
     assert.equal(
-      composed.envelope.finalDispositionRefused,
-      true,
+      composed.envelope.finalDisposition,
+      null,
       "a symlinked disposition is REFUSED (read absent), never followed out of the run dir",
     );
     // Direct reader probe: paths outside the run dir are refused sight unseen.

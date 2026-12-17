@@ -71,9 +71,8 @@ export interface MetadataOptions {
    * be measured from published reviews alone. Omitted when no tool harness
    * ran or the loop never reported a round count. */
   tool_rounds?: number | null;
-  /** #895: the resolved round cap the loop ran against for this run (see
-   * `adaptiveLoopBudgets` in src/tools/loop.ts). Omitted alongside
-   * `tool_rounds`. */
+  /** #895: the resolved round cap the loop ran against for this run.
+   * Omitted alongside `tool_rounds`. */
   max_rounds?: number | null;
   /** #922: the loop's conversation budget (approx tokens) and the largest
    * conversation it actually reached. Omitted when no loop ran. */

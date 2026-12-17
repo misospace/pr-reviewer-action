@@ -1949,3 +1949,48 @@ export function rowEvidenceStateToArtifact(state: RowEvidenceState | undefined):
     ...(uncoveredCells.length > 0 ? { uncovered_cells: uncoveredCells } : {}),
   };
 }
+
+/** #1657: the closed per-row evidence-gate vocabulary. */
+const EVIDENCE_GATES: ReadonlySet<string> = new Set(["ci-evidence", "dependency-evidence", "source-identity"]);
+/** #1657: the closed per-row evidence-state vocabulary (see
+ * `RowEvidenceStateValue` above). */
+const EVIDENCE_STATES: ReadonlySet<string> = new Set([
+  "not-required", "no-ledger", "trace-refused", "receipt-backed", "receipt-absent", "receipt-mismatch", "receipt-unverified",
+]);
+/** #1657: read the per-row evidence projection back strictly (the shape
+ * `rowEvidenceStateToArtifact` writes). `rowClass` comes from the row's own
+ * `row_class` field. Anything else refuses the artifact. Exported as THE one
+ * validator of this projection — the publish-side coverage readback
+ * (`src/run/entrypoints.ts`) shares it, so the shape a writer produces and
+ * the shape the reader accepts cannot drift apart (#1822 round 2). */
+export function rowEvidenceStateFromArtifact(value: unknown, rowClass: RequiredEvidenceRowClass): RowEvidenceState | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "gate" && key !== "state" && key !== "receipt_ids" && key !== "uncovered_cells") return null;
+  }
+  if (record.gate !== null && !(typeof record.gate === "string" && EVIDENCE_GATES.has(record.gate))) return null;
+  if (typeof record.state !== "string" || !EVIDENCE_STATES.has(record.state)) return null;
+  let receipts: string[] = [];
+  if (record.receipt_ids !== undefined) {
+    if (!Array.isArray(record.receipt_ids) || record.receipt_ids.length > 20
+      || !record.receipt_ids.every((id) => typeof id === "string" && id !== "")) return null;
+    receipts = record.receipt_ids as string[];
+  }
+  // #1822: the bounded per-cell dependency gap — `kind:slug` identities in
+  // the ONE shared `UNCOVERED_CELL_RE` grammar. Anything else is corruption,
+  // not diagnostics; the row still reads, without a gap list.
+  let uncoveredCells: string[] = [];
+  if (record.uncovered_cells !== undefined) {
+    if (!Array.isArray(record.uncovered_cells) || record.uncovered_cells.length > 12
+      || !record.uncovered_cells.every((cell) => typeof cell === "string" && UNCOVERED_CELL_RE.test(cell))) return null;
+    uncoveredCells = record.uncovered_cells as string[];
+  }
+  return {
+    rowClass,
+    gate: (record.gate === null ? null : record.gate) as RowEvidenceState["gate"],
+    state: record.state as RowEvidenceState["state"],
+    receipts,
+    uncoveredCells,
+  };
+}

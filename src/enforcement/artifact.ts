@@ -77,21 +77,6 @@ export interface ArtifactFinding {
    * findings are demoted to minor with every status except "grounded";
    * minor/info findings carry it without a severity change. */
   grounding_status?: "grounded" | "refuted" | "unverified" | "unsupported";
-  /** #1517: set by the deterministic negative-evidence pass when a trusted,
-   * configured evidence provider ran CLEAN at the exact reviewed head and
-   * its operator-declared rule positively contradicts this finding's claim
-   * class (domain + covered path + declared category/severity ceiling all
-   * matched). `decision` is "demoted" (severity dropped one level, original
-   * in `capped_from`) or "unchanged" (already non-blocking); `reason`
-   * records the deciding provider/domain/pattern for eval calibration.
-   * Never set on security or blocker findings, on deterministic
-   * (requirements) findings, or from stale/partial/missing runs. */
-  negative_evidence?: {
-    provider: string;
-    domain: string;
-    decision: "demoted" | "unchanged";
-    reason: string;
-  };
   /** #1835/#1973: the reviewer's own declared merge-critical unresolved
    * questions — the structured counterpart of the Unknowns or Needs
    * Verification section, normalized fail-closed by the parser (present but
@@ -200,9 +185,6 @@ export interface ReviewArtifact {
   human_review_dispositions?: Array<ArtifactHumanReviewDisposition | Record<string, unknown>>;
   /** #624: the reviewer's raw requirement_coverage claims (untrusted). */
   requirement_coverage?: unknown;
-  /** #721: structured reviewer-requested smart escalation. */
-  smart_review_requested?: boolean;
-  smart_review_reason?: string | null;
   /** #1003: the human-review triage answer as the parser normalized it
    * (fail-closed to `unknown`), plus its bounded reason ("" when the model
    * gave none). Persisted in the artifact so the outputs, publish and step
@@ -255,10 +237,8 @@ export function reviewArtifactFromParsed(parsed: ParsedReviewVerdict): ReviewArt
     review_markdown: parsed.reviewMarkdown,
     findings: parsed.findings.map(findingToArtifact),
     requirement_coverage: parsed.requirementCoverage,
-    smart_review_requested: parsed.smartReviewRequested,
-    smart_review_reason: parsed.smartReviewReason,
-    // #1003: v3-only triage keys. Written unconditionally (like the #721
-    // escalation fields) so the persisted artifact always records what the
+    // #1003: v3-only triage keys. Written unconditionally
+    //) so the persisted artifact always records what the
     // model answered, including the fail-closed `unknown`; whether triage ran
     // at all is the caller's `review-triage` input, not this artifact.
     review_triage_decision: parsed.reviewTriageDecision,

@@ -44,7 +44,6 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFinalDisposition, type FinalDisposition } from "../disposition/final.js";
-import { reviewObligationsFromArtifact, type ReviewObligation } from "../enforcement/review-obligations.js";
 import type { PublishPlatformApi } from "../platform/publish-api.js";
 import type { PartialCoverage } from "../tools/coverage.js";
 import {
@@ -87,7 +86,6 @@ export interface EnvelopePublicationFields {
   readonly unresolvedRequirementIdsSourceTotal?: number;
   readonly unresolvedRequiredChecks?: readonly string[];
   readonly unresolvedRequiredChecksSourceTotal?: number;
-  readonly unresolvedReviewObligations?: readonly ReviewObligation[];
 }
 
 /** #1926: the reviewed diff's anchor projection — only the final-file lines
@@ -101,9 +99,9 @@ export interface InlineAnchorFile {
 }
 
 /** One durable verdict-publication envelope, as parsed from the persisted
- * payload. `finalDisposition === null` alongside `finalDispositionRefused`
- * records the #1656 refusal (the run directory was present but its
- * disposition artifact was unreadable) — the shared publisher abstains, and
+ * payload. `finalDisposition === null` records the #1656 refusal (the run
+ * directory carried no readable disposition artifact) — the shared
+ * publisher's single unreadable-record path abstains, and
  * no legacy scalar approval derivation is reachable from an envelope. */
 export interface PublicationEnvelope {
   readonly schema: typeof PUBLICATION_ENVELOPE_SCHEMA;
@@ -114,12 +112,10 @@ export interface PublicationEnvelope {
   /** The engine's review artifact, verbatim. */
   readonly review: Readonly<Record<string, unknown>>;
   /** The engine's authoritative final disposition (#1656), when one was
-   * readable at composition. */
+   * readable at composition. `null` is the refusal signal: the run dir
+   * carried no readable disposition record, and the publisher's single
+   * unreadable-record path abstains. */
   readonly finalDisposition: FinalDisposition | null;
-  /** True exactly when the run directory carried a disposition record this
-   * runtime refused (present-but-unreadable), as opposed to a notice run
-   * that never gated one (both members absent). */
-  readonly finalDispositionRefused: boolean;
   /** The engine's analysis-engine display line, when it was readable and
    * secret-free (a display fact only — never a gate). */
   readonly analysisEngine: string;
@@ -253,7 +249,7 @@ export async function composePublicationEnvelope(input: {
   const { runDir, review, reviewId } = input;
   const reader = createContainedRunDirReader(runDir);
   const derived = runDirPublicationFields({ PR_REVIEWER_RUN_DIR: runDir }, reader);
-  const { finalDisposition, finalDispositionRefused, ...fields } = derived;
+  const { finalDisposition, ...fields } = derived;
   // The engine records its EFFECTIVE verdict policy in its own provenance
   // artifact (folded with repository config, before any model call). An
   // unreadable or off-vocabulary value stays undisclosed — the publisher
@@ -290,9 +286,6 @@ export async function composePublicationEnvelope(input: {
   if (fields.unresolvedRequiredChecksSourceTotal !== undefined) {
     carriedFields.unresolvedRequiredChecksSourceTotal = fields.unresolvedRequiredChecksSourceTotal;
   }
-  if (fields.unresolvedReviewObligations !== undefined) {
-    carriedFields.unresolvedReviewObligations = fields.unresolvedReviewObligations;
-  }
 
   // The disposition comes from `derived` — the Action's OWN merge-gating
   // read already decided it: parsed object (authoritative), `refused: true`
@@ -312,8 +305,6 @@ export async function composePublicationEnvelope(input: {
   let dispositionMember: Record<string, unknown>;
   if (finalDisposition !== undefined) {
     dispositionMember = { final_disposition: finalDisposition };
-  } else if (finalDispositionRefused === true) {
-    dispositionMember = { final_disposition_refused: true };
   } else {
     dispositionMember = {};
   }
@@ -428,8 +419,6 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
       ? { unresolved_required_checks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolved_required_checks_source_total: fields.unresolvedRequiredChecksSourceTotal } : {}),
-    ...(fields.unresolvedReviewObligations !== undefined
-      ? { unresolved_review_obligations: fields.unresolvedReviewObligations } : {}),
   };
 }
 
@@ -440,9 +429,7 @@ function envelopeToWire(envelope: PublicationEnvelope): Record<string, unknown> 
     review: envelope.review,
     ...(envelope.finalDisposition !== null
       ? { final_disposition: envelope.finalDisposition }
-      : envelope.finalDispositionRefused
-        ? { final_disposition_refused: true }
-        : {}),
+      : {}),
     analysis_engine: envelope.analysisEngine,
     fields: envelopeFieldsToWire(envelope.fields),
     ...(envelope.inlineAnchors === undefined || envelope.inlineAnchors.length === 0
@@ -523,6 +510,12 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
   }
   if (typeof parsed.review_id !== "string" || !REVIEW_ID_RE.test(parsed.review_id)) return null;
   if (!isPlainRecord(parsed.review)) return null;
+  // Legacy tolerance: older envelopes carried a `final_disposition_refused`
+  // marker. The field is gone — a null `finalDisposition` IS the refusal
+  // signal now (the publisher's single unreadable-record path covers both
+  // missing and unreadable) — but the key stays accepted so a persisted
+  // envelope from before the removal still parses, with the marker's
+  // consistency rules unchanged.
   const refused = parsed.final_disposition_refused;
   if (refused !== undefined && refused !== true) return null;
   if (parsed.final_disposition !== undefined && refused === true) return null;
@@ -547,7 +540,6 @@ function parseVerdictEnvelope(parsed: Record<string, unknown>): PublicationEnvel
     reviewId: parsed.review_id,
     review: parsed.review,
     finalDisposition: disposition,
-    finalDispositionRefused: refused === true,
     analysisEngine: parsed.analysis_engine,
     fields,
     ...(inlineAnchors === undefined ? {} : { inlineAnchors }),
@@ -594,7 +586,6 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
       "required_evidence_state", "partial_coverage", "coverage_unknown",
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
-      "unresolved_review_obligations",
     ].includes(key)) return null;
   }
   if (typeof value.required_checks !== "string") return null;
@@ -644,16 +635,6 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
   if (value.unresolved_required_checks_source_total !== undefined
     && checkTotal === undefined) return null;
   if (checkTotal !== undefined) fields.unresolvedRequiredChecksSourceTotal = checkTotal;
-  if (value.unresolved_review_obligations !== undefined) {
-    // Re-validate the rows through the enforcement module's OWN strict
-    // artifact reader (closed vocabularies, unknown-key refusal) by wrapping
-    // them in the artifact envelope they were parsed out of.
-    const rows = value.unresolved_review_obligations;
-    if (!Array.isArray(rows)) return null;
-    const obligations = reviewObligationsFromArtifact({ version: 1, obligations: rows });
-    if (obligations === null) return null;
-    fields.unresolvedReviewObligations = obligations;
-  }
   return fields;
 }
 
@@ -699,7 +680,6 @@ export function buildVerdictPublishInput(
     prNumber: target.prNumber,
     commentMarker: target.commentMarker,
     reviewRoute: "",
-    escalationReason: "",
     cacheHitRatio: "",
     // #1926: inline anchors ARE delivered — the envelope persists the
     // findings-relevant anchor projection (see `inlineAnchorsFromRunDir`),
@@ -736,13 +716,9 @@ export function buildVerdictPublishInput(
       ? { unresolvedRequiredChecks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolvedRequiredChecksSourceTotal: fields.unresolvedRequiredChecksSourceTotal } : {}),
-    ...(fields.unresolvedReviewObligations !== undefined
-      ? { unresolvedReviewObligations: fields.unresolvedReviewObligations } : {}),
     ...(envelope.finalDisposition !== null
       ? { finalDisposition: envelope.finalDisposition }
-      : envelope.finalDispositionRefused
-        ? { finalDispositionRefused: true }
-        : {}),
+      : {}),
     reviewId: envelope.reviewId,
     forgejoPositions: target.platform === "forgejo",
   };

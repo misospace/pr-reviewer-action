@@ -370,6 +370,10 @@ function stripTrailingPeriod(text: string): string {
  * text may contain underscores, so italic markers would risk opening an
  * unterminated span in the published body.
  */
+function recommendationDetail(match: RegExpExecArray | null): string {
+  return (match?.groups?.["rest"] ?? "").replace(/^[ \t]*(?:[—–-][ \t]+)?/, "");
+}
+
 function supersededSentence(statement: string, original: string): string {
   return `${statement}. (Model suggestion before validation, not authoritative: ${original}.)`;
 }
@@ -402,7 +406,7 @@ function supersededSentence(statement: string, original: string): string {
  * unchanged rather than throwing — a reconciliation failure must never cost
  * the reader the review itself.
  */
-export function normalizePublishedRecommendation(markdown: string, disposition: Pick<ReviewDisposition, "kind" | "statement">): string {
+export function normalizePublishedRecommendation(markdown: string, disposition: Pick<ReviewDisposition, "kind" | "statement">, concise = false): string {
   if (typeof markdown !== "string" || markdown === "") return markdown;
   try {
     const authority = dispositionDirection(disposition.kind);
@@ -423,7 +427,11 @@ export function normalizePublishedRecommendation(markdown: string, disposition: 
       // direction says: the action's recommendation is action-owned, and a
       // model line must never read as the action's own statement.
       const claimsActionSurface = /^automated[ \t]+recommendation$/i.test(label);
-      if (!claimsActionSurface && (direction === null || direction === authority)) continue;
+      if (!claimsActionSurface && (direction === null || (!concise && direction === authority))) continue;
+      if (concise && (claimsActionSurface || direction !== null)) {
+        rewritten.set(index, direction === null ? `Review note: ${original}` : recommendationDetail(LEADING_STATEMENT_RE.exec(original)));
+        continue;
+      }
       const prefix = labelled.groups?.["prefix"] ?? "";
       const mid = labelled.groups?.["mid"] ?? "";
       const bold = labelled.groups?.["bold"] ?? "";
@@ -448,6 +456,11 @@ export function normalizePublishedRecommendation(markdown: string, disposition: 
       const verb = leadingMatch?.groups?.["verb"] ?? "";
       const direction = leadingMatch === null ? null : detectDirection(verb);
       const disagrees = direction !== null && direction !== authority;
+      if (concise && (claimsActionSurface || direction !== null)) {
+        rewritten.set(index, "");
+        if (direction !== null) rewritten.set(next, recommendationDetail(leadingMatch));
+        continue;
+      }
       if (!claimsActionSurface && !disagrees) continue;
       const prefix = heading.groups?.["prefix"] ?? "";
       if (claimsActionSurface) {
@@ -468,15 +481,15 @@ export function normalizePublishedRecommendation(markdown: string, disposition: 
       if (leadingMatch !== null) {
         const verb = leadingMatch.groups?.["verb"] ?? "";
         const direction = detectDirection(verb);
-        if (direction !== null && direction !== authority) {
+        if (direction !== null && (concise || direction !== authority)) {
           const rest = leadingMatch.groups?.["rest"] ?? "";
           const eol = leadingMatch.groups?.["eol"] ?? "";
-          rewritten.set(leading, `${supersededSentence(statement, stripTrailingPeriod(verb))}${rest}${eol}`);
+          rewritten.set(leading, concise ? `${recommendationDetail(leadingMatch)}${eol}` : `${supersededSentence(statement, stripTrailingPeriod(verb))}${rest}${eol}`);
         }
       }
     }
     if (rewritten.size === 0) return markdown;
-    return lines.map((line, index) => rewritten.get(index) ?? line).join("\n");
+    return lines.flatMap((line, index) => rewritten.get(index) === "" && concise ? [] : [rewritten.get(index) ?? line]).join("\n");
   } catch {
     return markdown;
   }

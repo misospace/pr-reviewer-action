@@ -2533,10 +2533,9 @@ export interface PRClassification {
    * be the sole reason correctness gets skipped on a real, sizable change.
    * Deliberately NOT part of `classificationToArtifact`'s persisted shape:
    * v2 has no equivalent field, and the artifact must remain byte-identical
-   * to v2. Tests pin that serialized shape. The production run instead
-   * threads this signal to the specialists gate via
-   * the `SUBSTANTIAL_CODE_CHANGE` env var (see run/review.ts and
-   * gates/specialists-gate.ts), entirely outside classification.json. */
+   * to v2. Tests pin that serialized shape. (Its former consumers —
+   * specialist role selection behind a `SUBSTANTIAL_CODE_CHANGE` env var —
+   * are retired; nothing reads the signal today.) */
   substantialCodeChange: boolean;
 }
 

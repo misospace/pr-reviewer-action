@@ -476,10 +476,9 @@ const TITLE_TRAILING_ISSUE_REF_PATTERN = /\(((?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+
  * (position must not decide relationship strength). The returned list then
  * ALLOCATES that capacity contract-first: every contract-bearing ref keeps
  * its first-occurrence slot before any context-only ref is admitted, so no
- * volume of `Refs` context can starve a contract issue out of intake. Both
- * consumers (`buildLinkedIssueContext` and `buildSelectionSignature`) read
- * this one ordered list through the shared `acceptedLinkedIssues` generator,
- * so the two stages cannot disagree about which issues were accepted. */
+ * volume of `Refs` context can starve a contract issue out of intake. Its
+ * consumer (`buildLinkedIssueContext`) reads this one ordered list through
+ * the shared `acceptedLinkedIssues` generator. */
 export function extractLinkedIssueRefs(body: string, defaultRepo?: string, title?: string): LinkedIssueRef[] {
   const repo = defaultRepo ?? "";
   const byKey = new Map<string, LinkedIssueRef>();
@@ -599,9 +598,7 @@ function canonicalContractRefIdentity(token: string, defaultRepo: string): strin
  * mixed `Refs` + `Implements` PR counts the stronger claim exactly once —
  * and the scan is exhaustive over the input: no volume of context links
  * can evict a contract claim (see the header note above for why intake's
- * `MAX_LINKED_ISSUE_CANDIDATES` fetch budget must not apply). Consumed by
- * the #1750 umbrella-parent veto in `requirementTraceScope`
- * (`prLinkedRefs`). */
+ * `MAX_LINKED_ISSUE_CANDIDATES` fetch budget must not apply). */
 export function prContractIssueRefIdentities(title: string, body: string, repo: string): string[] {
   const identities: string[] = [];
   const seen = new Set<string>();
@@ -639,10 +636,8 @@ export function prContractIssueRefIdentities(title: string, body: string, repo: 
  * construction: callers pass fork state from `deriveIsFork` / the precheck
  * fork flag, whose own convention is that uncertainty counts as fork.
  *
- * BOTH linked-issue fetch sites (`buildLinkedIssueContext` and
- * `buildSelectionSignature`) MUST apply this identical filter, exactly as
- * they share `acceptedLinkedIssues` (#872): a ref fetched in one stage and
- * not the other re-opens the fingerprint-divergence class that fix closed. */
+ * The linked-issue fetch site (`buildLinkedIssueContext`) applies this
+ * filter over the shared `acceptedLinkedIssues` list (#872). */
 export function linkedIssueFetchAllowed(ref: LinkedIssueRef, defaultRepo: string, isForkPr: boolean): boolean {
   if (!isForkPr) return true;
   return ref.repo.toLowerCase() === defaultRepo.toLowerCase();
@@ -655,8 +650,7 @@ export function linkedIssueFetchAllowed(ref: LinkedIssueRef, defaultRepo: string
  * see `normalizeForgejoIssue`). A trailing `(#N)` on a squash-merge or
  * automation-authored title very often names the PR that produced it, not
  * an issue, and that PR's own content must never masquerade as issue
- * guidance — in `linked-issues.md` / the requirement ledger, or in the
- * #633 selection fingerprint. */
+ * guidance — in `linked-issues.md` / the requirement ledger. */
 export function isPullRequestPayload(data: unknown): boolean {
   return typeof data === "object" && data !== null && !Array.isArray(data)
     && (data as Record<string, unknown>).pull_request != null;
@@ -669,24 +663,17 @@ export type LinkedIssueOutcome =
   | { kind: "pull_request_skip"; ref: LinkedIssueRef }
   | { kind: "fetch_failed"; ref: LinkedIssueRef; error: string };
 
-/** Shared accepted-issue iteration (#872 cross-stage fix): `buildLinkedIssueContext`
- * (src/context/linked-issue-context.ts) and `buildSelectionSignature`
- * (src/precheck/selection.ts) MUST apply identical accepted-issue semantics
- * over the same candidate list, or their two views of "the linked issues"
- * can diverge — a title ref that resolves to a pull request must not
- * consume one of the `cap` slots in either place, or a body issue evicted
- * from one stage but not the other lets a label change perturb one signal
- * (classification) without perturbing the other (the stale-review
- * fingerprint), or vice versa, silently letting precheck skip a review that
- * should have re-run.
+/** Accepted-issue iteration (#872): `buildLinkedIssueContext`
+ * (src/context/linked-issue-context.ts) applies these accepted-issue
+ * semantics over the shared candidate list. A title ref that resolves to a
+ * pull request never consumes one of the `cap` slots, so a label change on
+ * a plain ref cannot silently displace a real issue from the corpus.
  *
  * Iterates `refItems` (the candidate list from `extractLinkedIssueRefs`,
  * bounded by `MAX_LINKED_ISSUE_CANDIDATES`) in the ORDER extraction returned
  * it — contract-bearing refs first, context-only refs after (see
  * `extractLinkedIssueRefs`): the shared ordering is what keeps a `Refs`
- * context link from consuming a slot a contract issue needs, and because
- * both stages iterate the same list, they cannot disagree about which
- * issues were accepted. `fetchIssue` is called for each ref until `cap`
+ * context link from consuming a slot a contract issue needs. `fetchIssue` is called for each ref until `cap`
  * issues have been ACCEPTED — successfully fetched and, for a non-closing
  * ref, not a pull-request payload. A pull-request payload on a non-closing ref is a
  * skip: it consumes a fetch (so its content is known), never a slot.

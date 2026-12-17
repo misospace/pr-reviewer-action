@@ -1,5 +1,8 @@
 # Partitioned large-PR review
 
+> **Note.** The v4 cutover removed the partition subsystem, so this design document
+> is a historical record. See [`docs/review-pipeline.md`](../review-pipeline.md).
+
 ## Problem and intent (#1026)
 
 A single conversation reviewing a large pull request can skim or lose focus as

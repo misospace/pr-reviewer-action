@@ -1,9 +1,8 @@
 /** #1617: the fork trust boundary for linked-issue fetches.
  *
- * Fork-authored PR content (body, title) is untrusted, and both
- * linked-issue fetch sites — `buildLinkedIssueContext` (the review corpus)
- * and `buildSelectionSignature` (the stale-review fingerprint) — read with
- * the operator's forge credential. These tests run every scenario against
+ * Fork-authored PR content (body, title) is untrusted, and the
+ * linked-issue fetch site `buildLinkedIssueContext` (the review corpus)
+ * reads with the operator's forge credential. These tests run every scenario against
  * an adapter that CAN successfully return private issue data: the refusal
  * must come from the deterministic gate, never from the credential
  * happening to be scoped. Each refusal is asserted positively (zero
@@ -14,8 +13,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildLinkedIssueContext } from "../src/context/index.js";
-import { buildSelectionSignature } from "../src/precheck/selection.js";
-import type { PlatformAdapter, ReadResult } from "../src/platform/types.js";
+import type { ReadResult } from "../src/platform/types.js";
 
 const text = (data: Uint8Array | undefined): string => Buffer.from(data ?? new Uint8Array(0)).toString("utf8");
 
@@ -115,74 +113,10 @@ test("non-fork review: the gate is inert — the refusal above is the gate, not 
   assert.ok(!("github_fork_skips" in status), "the #1617 key is additive: present only when non-empty");
 });
 
-// ── Selection-signature stage (#633 fingerprint) ─────────────────────────
-// The identical boundary must hold here too (#872 cross-stage contract):
-// the fingerprint's label read is the second privileged fetch site.
-
-function selectionAdapter(calls: string[], prRecord: Record<string, unknown>, vaultLabels: string[]): PlatformAdapter {
-  return {
-    platform: "github",
-    ghApi: async (endpoint: string) => {
-      if (endpoint === `repos/${BASE_REPO}/pulls/9`) return { data: prRecord };
-      const issue = /^(?:repos\/)?([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(endpoint);
-      if (issue !== null) {
-        const repo = issue[1]!;
-        calls.push(`${repo}#${issue[2]}`);
-        return {
-          data: {
-            number: Number(issue[2]),
-            labels: (repo === "reviewer/private-vault" ? vaultLabels : ["spec"]).map((name) => ({ name })),
-            body: repo === "reviewer/private-vault" ? `Vault notes: ${VAULT_MARKER}` : "public issue",
-          },
-        };
-      }
-      return { error: `no fixture response for endpoint: ${endpoint}` };
-    },
-  } as unknown as PlatformAdapter;
-}
-
-const forkPr = {
-  title: "Fork contribution",
-  body: "Fixes reviewer/private-vault#7",
-  head: { repo: { full_name: "outsider/sample" } },
-  base: { repo: { full_name: BASE_REPO } },
-};
-const sameRepoPr = {
-  title: "Operator contribution",
-  body: "Fixes reviewer/private-vault#7",
-  head: { repo: { full_name: BASE_REPO } },
-  base: { repo: { full_name: BASE_REPO } },
-};
-
-test("selection signature: a fork PR's cross-repo ref is never fetched, and its labels cannot perturb the fingerprint (#1617)", async () => {
-  const first: string[] = [];
-  const a = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(first, forkPr, ["internal"]));
-  assert.deepEqual(first, [], "zero privileged reads: the fingerprint never points the label fetch at a foreign repository");
-  assert.equal(a.error, "", "a refused ref is not an unknown input: the signature builds deterministically");
-  assert.ok(a.signature);
-  // Whatever the private issue's labels say — the very thing the
-  // fingerprint hashes — must be inert, because the ref never reaches the
-  // accepted set.
-  const second: string[] = [];
-  const b = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(second, forkPr, ["public-and-loud"]));
-  assert.deepEqual(second, []);
-  assert.equal(b.signature, a.signature, "the refused ref must not perturb the hashed payload");
-});
-
-test("selection signature: an unresolvable PR identity fails closed as a fork (#1617)", async () => {
-  const calls: string[] = [];
-  const unknownIdentity = { title: "t", body: "Fixes reviewer/private-vault#7" };
-  const { signature, error } = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(calls, unknownIdentity, ["internal"]));
-  assert.deepEqual(calls, [], "deriveIsFork treats an unknown origin as a fork; the fetch gate follows it");
-  assert.equal(error, "");
-  assert.ok(signature);
-});
-
-test("non-fork: contract-bearing refs outrank context links identically in BOTH stages (#872 cross-stage)", async () => {
-  // 8 `Refs` context links + one `Implements` claim: the shared candidate
-  // ordering must give the contract issue the slot in the corpus stage and in
-  // the fingerprint stage alike, or a label change could perturb one signal
-  // without perturbing the other.
+test("non-fork: contract-bearing refs outrank context links in the corpus stage (#872)", async () => {
+  // 8 `Refs` context links + one `Implements` claim: the candidate ordering
+  // must give the contract issue the slot, so a label change on a plain ref
+  // cannot displace it.
   const body = `${Array.from({ length: 8 }, (_, index) => `Refs #${index + 1}`).join("\n")}\nImplements #1677`;
   const prRecord = { title: "Operator contribution", body, head: { repo: { full_name: BASE_REPO } }, base: { repo: { full_name: BASE_REPO } } };
 
@@ -194,24 +128,9 @@ test("non-fork: contract-bearing refs outrank context links identically in BOTH 
     isForkPr: "false",
     linear: noLinear,
   });
-  assert.equal(contextCalls[0], `${BASE_REPO}#1677`, "corpus stage: the contract issue is fetched first");
-
-  const selectionCalls: string[] = [];
-  const { error } = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(selectionCalls, prRecord, []));
-  assert.equal(error, "");
-  assert.equal(selectionCalls[0], `${BASE_REPO}#1677`, "fingerprint stage: the same contract-first allocation");
-  assert.deepEqual(selectionCalls, contextCalls, "both stages fetch the same ordered set — they cannot disagree");
+  assert.equal(contextCalls[0], `${BASE_REPO}#1677`, "the contract issue is fetched first");
 
   const refs = (contextResult.linkedIssues as Array<{ ref: string }>).map((issue) => issue.ref);
   assert.ok(refs.includes("#1677"), "the corpus keeps the contract issue");
   assert.equal(refs.length, 8, "and the accepted cap still binds");
-});
-test("selection signature: outside forks the cross-repo ref stays in the fingerprint — positive control (#1617)", async () => {
-  const first: string[] = [];
-  const a = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(first, sameRepoPr, ["internal"]));
-  assert.deepEqual(first, ["reviewer/private-vault#7"], "the adapter could read it, and a non-fork link still may");
-  assert.equal(a.error, "");
-  const second: string[] = [];
-  const b = await buildSelectionSignature(BASE_REPO, "9", selectionAdapter(second, sameRepoPr, ["public-and-loud"]));
-  assert.notEqual(b.signature, a.signature, "the fetched ref's labels perturb the signature exactly as before #1617");
 });

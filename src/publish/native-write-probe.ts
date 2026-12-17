@@ -26,9 +26,18 @@ import type { PublishPlatformApi, PublishReviewRef } from "../platform/publish-a
  *
  * `headBound` on a landed review is the forge-reported commit binding:
  * true only when the listing projects `commit_id` and it equals the reviewed
- * head. A body-only fallback (#1249) lands without that binding, so its
- * adoption is disclosed as unbound rather than recorded as a head-bound
- * verdict.
+ * head. A landed row WITHOUT that binding (e.g. a legacy pre-#1249 fallback
+ * write) is never adopted silently: the reconciling writer treats it as an
+ * unbound landing — terminally for an authoritative verdict, disclosed for an
+ * advisory one.
+ *
+ * When the caller supplies the event it submitted, `landed` additionally
+ * requires the projected review state to say the SAME event. A row whose
+ * state is absent is still adopted (the listing simply does not project it) —
+ * a writer that cannot check must not invent a mismatch — but a row that
+ * projects a different event (or a transitional state such as DISMISSED) is
+ * reported UNKNOWN, never adopted: the verdict the writer is looking for is
+ * not provably what landed.
  *
  * `permanent` on an unknown marks an outcome that can NEVER reconcile: the
  * seam structurally cannot project the bodies this publication's handoff is
@@ -41,6 +50,24 @@ export type NativeWriteProbe =
   | { readonly kind: "landed"; readonly review: PublishReviewRef; readonly headBound: boolean }
   | { readonly kind: "absent" }
   | { readonly kind: "unknown"; readonly reason: string; readonly permanent?: true };
+
+/** The native event a reconciling writer submitted, so the probe can verify
+ * the landed row still says the same thing (see
+ * {@link probePublishedNativeReview}). Structurally the same vocabulary as
+ * the publisher's `NativeReviewEvent`. */
+export type ProbeExpectedEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+
+/** The forge review state a submitted event lands as (the GitHub-shaped
+ * vocabulary every listing adapter already normalizes onto). A state OUTSIDE
+ * this map (DISMISSED, PENDING, a seam's own value) conflicts with every
+ * event: reconciliation must not adopt a row whose event is not the one the
+ * writer submitted. */
+function stateMatchesEvent(state: string, event: ProbeExpectedEvent): boolean {
+  const expected = event === "APPROVE" ? "APPROVED"
+    : event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED"
+    : "COMMENTED";
+  return state === expected;
+}
 
 /** Select the review this publication already landed: a review is adopted
  * ONLY when (a) its body's FIRST anchored handoff block strictly parses and
@@ -88,6 +115,7 @@ export async function probePublishedNativeReview(
   api: PublishPlatformApi,
   reviewId: string,
   headSha: string,
+  expectedEvent?: ProbeExpectedEvent,
 ): Promise<NativeWriteProbe> {
   // Checked BEFORE the listing: a seam whose rows carry no body can never
   // prove that a review is absent, and a match is impossible by
@@ -117,7 +145,23 @@ export async function probePublishedNativeReview(
     return { kind: "unknown", reason: "the publisher identity could not be authenticated" };
   }
   const landed = findPublishedNativeReview(reviews, reviewId, headSha, owner);
-  return landed !== null
-    ? { kind: "landed", review: landed, headBound: reviewIsHeadBound(landed, headSha) }
-    : { kind: "absent" };
+  if (landed === null) return { kind: "absent" };
+  const headBound = reviewIsHeadBound(landed, headSha);
+  const state = landed.state;
+  if (headBound && expectedEvent !== undefined && expectedEvent !== "COMMENT"
+    && (typeof state !== "string" || state === "")) {
+    return { kind: "unknown", reason: "the landed review does not prove the submitted event" };
+  }
+  if (expectedEvent !== undefined && typeof state === "string" && state !== ""
+    && !stateMatchesEvent(state, expectedEvent)) {
+    // The row this publication owns projects an event other than the one the
+    // writer submitted (or a transitional state like DISMISSED): the owned
+    // write exists but is NOT provably the submitted verdict — adopt neither,
+    // prove nothing, and let the reconciling writer settle it.
+    return {
+      kind: "unknown",
+      reason: `the landed review state does not match the submitted ${expectedEvent} event`,
+    };
+  }
+  return { kind: "landed", review: landed, headBound };
 }

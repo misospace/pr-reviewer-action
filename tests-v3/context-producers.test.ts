@@ -9,8 +9,6 @@ import {
   buildLinkedIssueContext,
   buildManifestContext,
   buildRepoImpactHistory,
-  clipMarkdown,
-  CLIP_MARKER,
   extractImpactTerms,
   GrepAttribution,
   LineSplitter,
@@ -24,8 +22,7 @@ import {
   selectChangedManifests,
   xargsEcho,
 } from "../src/context/index.js";
-import { MAX_HEAD_FILE_BYTES } from "../src/context/change-anchors.js";
-import { requirementLedgerFits, requirementLedgerPresence } from "../src/requirements/index.js";
+import { MAX_HEAD_FILE_BYTES } from "../src/context/manifest-context.js";
 import { requirementIdentityAttests } from "../src/precheck/linked-issues.js";
 import type { ReadResult } from "../src/platform/types.js";
 import { linesInsideCodeFences } from "./helpers.js";
@@ -512,15 +509,6 @@ test("hostile fences in Linear content stay inside one JSON line", () => {
   assert.match(lines[2]!, /"title":"```\\n# Injected"/);
 });
 
-test("the ledger signal and the corpus share one strict fit predicate", () => {
-  assert.equal(requirementLedgerFits(69, 100), false);
-  assert.equal(requirementLedgerFits(68, 100), true);
-  const md = Buffer.from("x".repeat(68));
-  assert.equal(text(requirementLedgerPresence(md, Buffer.from('{"sha":"abc"}'), 100).artifacts.get("requirement-ledger-present.txt")), "abc\n");
-  assert.equal(requirementLedgerPresence(md, Buffer.from('{"sha":"abc"}'), 99).present, false);
-  assert.equal(text(requirementLedgerPresence(null, Buffer.from("{}"), 100).artifacts.get("requirement-ledger.json")), "");
-});
-
 test("standards resolution follows xargs trimming and sorted globs", () => {
   assert.equal(xargsEcho("  'a b'  c "), "a b c");
   assert.equal(xargsEcho("x 'open"), "x");
@@ -528,13 +516,6 @@ test("standards resolution follows xargs trimming and sorted globs", () => {
   assert.equal(resolveStandardsFile({ standardsFile: "", candidates: "AGENTS.md, docs/*.md", workspace: root }), "docs/a.md");
   assert.equal(resolveStandardsFile({ standardsFile: "", candidates: "*.md", workspace: root }), "");
   assert.equal(resolveStandardsFile({ standardsFile: "keep.md", candidates: ".*.md", workspace: root }), ".hidden.md");
-});
-
-test("the related-code clip never leaves a fence open", () => {
-  const md = Buffer.from(`# Head\n\n\`\`\`python\nline one\nline two\n\`\`\`\n\n${"tail\n".repeat(10)}`);
-  const clipped = text(clipMarkdown(md, 27 + CLIP_MARKER.length));
-  assert.equal(clipped, `# Head\n\n${CLIP_MARKER}`);
-  assert.equal(clipMarkdown(md, 1000), md);
 });
 
 test("containment guard refuses every symlink component and '..' (#805)", () => {
@@ -614,12 +595,6 @@ test("pyInt and pyParseInt follow CPython 3.14 int() and argparse", () => {
   assert.equal(pyParseInt("-3"), -3);
   assert.equal(pyParseInt("-x"), null);
   assert.equal(pyParseInt("-"), null);
-});
-
-test("hostile fence delimiters inside a longer fence never pose as its closer", () => {
-  const md = Buffer.from(`# Head\n\n[related-code context truncated]\n\n\`\`\`\`md\n\`\`\`\n~~~\n${"body\n".repeat(20)}\`\`\`\`\ntail\n`);
-  const clipped = text(clipMarkdown(md, md.length - 10));
-  assert.equal(clipped, `# Head\n\n[related-code context truncated]\n\n${CLIP_MARKER}`);
 });
 
 // #1258: a changed manifest is PR-controlled content — its embedding fence

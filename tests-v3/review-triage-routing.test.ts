@@ -10,7 +10,6 @@ import {
   resolveHumanReviewRouting,
 } from "../src/routing/human-review-routing.js";
 import type { ReviewerRoutingTarget } from "../src/config/reviewer-routing.js";
-import { applyReviewTriageFragment, renderReviewTriageRoutingFragment } from "../src/prompt/system-prompt.js";
 import { GitHubPublishApi, ForgejoPublishApi } from "../src/platform/publish-api.js";
 import type {
   NativeReviewRequest,
@@ -123,21 +122,6 @@ test("#1005: a configured target resolving to no identities is invalid", () => {
 // ---------------------------------------------------------------------------
 // Prompt fragment
 // ---------------------------------------------------------------------------
-
-const BASE_STATE = { systemPrompt: "BASE", isDefault: true, addendum: "" };
-
-test("#1005: routing addendum is appended only when targets are configured", () => {
-  const off = applyReviewTriageFragment(BASE_STATE, true);
-  const on = applyReviewTriageFragment(BASE_STATE, true, ["security", "platform", "platform"]);
-  assert.ok(on.systemPrompt.startsWith(off.systemPrompt));
-  assert.match(on.systemPrompt, /platform, security/);
-  assert.match(on.systemPrompt, /review_triage_targets/);
-  // Empty target list is byte-identical to the pre-#1005 fragment.
-  assert.equal(applyReviewTriageFragment(BASE_STATE, true, []).systemPrompt, off.systemPrompt);
-  // Idempotent.
-  assert.equal(applyReviewTriageFragment(on, true, ["platform", "security"]).systemPrompt, on.systemPrompt);
-  assert.equal(renderReviewTriageRoutingFragment([]), "");
-});
 
 // ---------------------------------------------------------------------------
 // Platform write seam
@@ -265,6 +249,7 @@ const HEAD = "head-1";
 class CapturingPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
   readonly nativeReviewSurface: NativeReviewSurface = { supported: true };
+  readonly commitBindingSupported = true;
   requests: { users: string[]; teams: string[] }[] = [];
   requestResult: ReviewerRequestResult = { ok: true, supported: true, requestedUsers: ["alice"], requestedTeams: [], alreadyRequestedUsers: [], alreadyRequestedTeams: [] };
   sticky: { marker: string; body: string }[] = [];
@@ -291,7 +276,7 @@ function publishInput(overrides: Record<string, unknown> = {}): Parameters<typeo
   return {
     mode: "comment", reviewMarkdown: "## Review\n\nok", verdict: "approve", analysisEngine: "engine",
     baseSha: "base-1", headSha: HEAD, prNumber: "42", commentMarker: "<!-- m -->", requiredChecks: "complete",
-    reviewRoute: "primary", escalationReason: "", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
+    reviewRoute: "primary", cacheHitRatio: "-", inlineFindings: false, inlineFindingsMax: 10,
     findings: [], cleanupPreviousNativeReviews: "false", allowApprove: false, approveForks: false, isForkPr: false,
     upstreamLinkMode: "inert", conditionalPresence: {
       linkedIssue: true, evidenceProvider: true, standards: true, toolHarnessFindings: true, toolHarnessResults: true,
@@ -308,8 +293,8 @@ test("#1005: publish performs the request for status request and reports it in t
   await publishReview(publishInput({ reviewRouting: REQUEST_PLAN }), api, { diffText: "" });
   assert.deepEqual(api.requests, [{ users: ["alice"], teams: ["platform-team"] }]);
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("## Reviewer Routing"));
-  assert.ok(body.includes("configured reviewers requested"));
+  assert.ok(body.includes("**Reviewers:**"));
+  assert.ok(body.includes("Review requested from"));
 });
 
 test("#1005: publish never mutates for advisory, fork_blocked, or invalid", async () => {
@@ -317,7 +302,7 @@ test("#1005: publish never mutates for advisory, fork_blocked, or invalid", asyn
     const api = new CapturingPublishApi();
     await publishReview(publishInput({ reviewRouting: { ...REQUEST_PLAN, status } }), api, { diffText: "" });
     assert.equal(api.requests.length, 0, `status ${status} must not request`);
-    assert.ok(api.sticky[0]!.body.includes("## Reviewer Routing"));
+    assert.ok(api.sticky[0]!.body.includes("**Reviewers:**"));
   }
 });
 
@@ -327,14 +312,14 @@ test("#1005: publish surfaces a request failure without substituting and still p
   const result = await publishReview(publishInput({ reviewRouting: REQUEST_PLAN }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.ok(result.messages.some((m) => /reviewer routing failed.*403/.test(m)));
-  assert.ok(api.sticky[0]!.body.includes("reviewer request failed"));
+  assert.ok(api.sticky[0]!.body.includes("The request failed"));
 });
 
 test("#1005: no routing plan renders no routing section (byte-compatible)", async () => {
   const api = new CapturingPublishApi();
   await publishReview(publishInput(), api, { diffText: "" });
   assert.equal(api.requests.length, 0);
-  assert.ok(!api.sticky[0]!.body.includes("Reviewer Routing"));
+  assert.ok(!api.sticky[0]!.body.includes("Reviewers:"));
 });
 
 test("#1005: renderReviewRoutingBlock renders nothing for non-decision statuses", () => {
@@ -361,7 +346,7 @@ test("#1005: publish boundary refuses a carried-forward request plan whose mode 
   const result = await publishReview(publishInput({ reviewRouting: { ...REQUEST_PLAN, mode: "advisory" } }), api, { diffText: "" });
   assert.equal(api.requests.length, 0);
   assert.ok(result.messages.some((m) => /inconsistent at the publish boundary/.test(m)));
-  assert.ok(api.sticky[0]!.body.includes("invalid selection"));
+  assert.ok(api.sticky[0]!.body.includes("No reviewer was requested"));
 });
 
 test("#1005: publish boundary refuses a request plan on a fork or an unknown fork state", async () => {
@@ -398,6 +383,6 @@ test("#1005: routing block and step-summary row neutralize hostile trusted-confi
   // Backticks are stripped inside code spans and no raw pipe can forge table
   // structure in the blockquote section.
   assert.ok(!block.includes("plat`form"));
-  assert.ok(block.includes("Reviewer Routing"));
+  assert.ok(block.includes("Reviewers:"));
 });
 

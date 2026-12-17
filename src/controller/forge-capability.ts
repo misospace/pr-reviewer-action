@@ -168,15 +168,18 @@ const FORGEJO_REVIEW_PUBLICATION_PREFIX = "forgejo-review:";
 const GITLAB_REVIEW_PUBLICATION_PREFIX = "gitlab-review:";
 
 /** #1941: a verdict publication reached an outcome that can NEVER be
- * reconciled on this platform. The seam structurally cannot project the
- * review bodies this publication's handoff is matched on (GitLab), so no
+ * reconciled on this platform. Either the seam structurally cannot project
+ * the review bodies this publication's handoff is matched on (GitLab), so no
  * later attempt can adopt or disprove the already-sent ambiguous native
- * write. The durable publisher recognizes this typed error and settles the
- * record TERMINALLY (the existing refused-settlement semantics) instead of
- * retrying forever; the ambiguous write is NEVER resubmitted blind. It is
- * distinct from a transient deferral (an unreadable listing, an unprovable
- * identity), which a later attempt may resolve and which keeps the retry
- * contract. */
+ * write, or the authoritative verdict landed (or can only land) WITHOUT a
+ * commit binding to the reviewed head — a write that exists cannot be
+ * re-attempted or re-bound after the fact, and one the seam can never bind
+ * cannot succeed on any later attempt. The durable publisher recognizes this
+ * typed error and settles the record TERMINALLY (the existing refused-
+ * settlement semantics) instead of retrying forever; the ambiguous write is
+ * NEVER resubmitted blind. It is distinct from a transient deferral (an
+ * unreadable listing, an unprovable identity), which a later attempt may
+ * resolve and which keeps the retry contract. */
 export class UnreconcilableVerdictPublication extends Error {
   /** Brand checked by the durable publisher's forge-write catch. */
   readonly unreconcilableVerdict = true;
@@ -209,11 +212,15 @@ export class UnreconcilableVerdictPublication extends Error {
  * The receipt names the landed write exactly: a success whose response
  * carried no review id is confirmed through the same probe (never recorded
  * as an `<prefix>unknown` id the durable record cannot locate), and an
- * id still unconfirmable DEFERS — the next pass reconciles. A review that
- * landed through the body-only fallback (#1249) carries
- * `nativeUnbound: true`: the event has no commit binding, and the durable
- * record must disclose that rather than silently claim a head-bound
- * verdict (the Action path's attestation demotes the same landing). */
+ * id still unconfirmable DEFERS — the next pass reconciles.
+ *
+ * Exact-head invariant: an AUTHORITATIVE verdict (APPROVE / REQUEST_CHANGES)
+ * that reconciles to an UNBOUND landing is never a success. A landed-but-
+ * unbound write is terminal (`UnreconcilableVerdictPublication` — settled
+ * with disclosure, never resubmitted, because the write exists and cannot be
+ * re-attempted, nor re-bound after the fact). Only an ADVISORY COMMENT
+ * landing may be recorded unbound, through `nativeUnbound: true`, exactly
+ * the disclosure the Action path applies to advisory landings. */
 async function publishVerdictPayload(
   envelope: PublicationEnvelope,
   api: PublishPlatformApi,
@@ -227,14 +234,38 @@ async function publishVerdictPayload(
     readIdentity(): Promise<{ readonly baseSha: string; readonly fork: boolean } | null>;
   },
 ): Promise<{ readonly publicationId: string; readonly nativeUnbound?: true }> {
+  if (envelope.finalDisposition === null) {
+    throw new UnreconcilableVerdictPublication(
+      "verdict publication refused: a fresh review must record an authoritative disposition",
+    );
+  }
+  const dispositionEvent = envelope.finalDisposition.nativeEvent;
+  const authoritative = dispositionEvent !== "COMMENT";
+  if (authoritative && api.commitBindingSupported !== true) {
+    // Structural capability gap, read BEFORE any side effect or listing: this
+    // seam can never land the verdict bound to the reviewed commit, so no
+    // later attempt can succeed either — settle terminally with disclosure
+    // (the shared publisher's refuse-before-write rule is the same gate;
+    // terminating here keeps the record out of the retry spin). An advisory
+    // COMMENT carries no authority and keeps flowing to the shared path.
+    throw new UnreconcilableVerdictPublication(
+      `verdict publication refused: the ${api.platform} publish seam ${api.commitBindingSupported === false ? "declares it cannot bind" : "does not declare it can bind"} a native verdict to the reviewed commit`,
+    );
+  }
   if (options.retry) {
-    const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    const probe = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha, dispositionEvent);
     if (probe.kind === "landed") {
       // #1941 review: the adopted review's forge-reported commit binding
-      // decides whether this is a head-bound verdict or a body-only fallback
-      // landing. An unbound adoption MUST carry the disclosure — otherwise a
-      // lost response to the #1249 fallback would be recorded as a clean,
-      // head-bound native verdict.
+      // decides what this pass may record. An authoritative landing without
+      // the binding is NOT a success this record can claim: the write
+      // exists, cannot be re-attempted, and cannot be re-bound after the
+      // fact — settle terminally with disclosure instead. An advisory
+      // unbound landing is recorded with the disclosure.
+      if (!probe.headBound && authoritative) {
+        throw new UnreconcilableVerdictPublication(
+          "verdict publication unreconcilable: the landed native verdict carries no commit binding to the reviewed head",
+        );
+      }
       return {
         publicationId: `${options.reviewIdPrefix}${probe.review.id}`,
         ...(probe.headBound ? {} : { nativeUnbound: true as const }),
@@ -280,20 +311,43 @@ async function publishVerdictPayload(
     throw new Error("verdict publication superseded: the pull request head moved");
   }
   if (result.status !== "published") {
+    if (result.native?.fellBack === true) {
+      // The shared path's reconciliation found the verdict landed WITHOUT a
+      // commit binding and refused to claim it (authoritative unbound is
+      // never a submission success). The write exists: it cannot be
+      // re-attempted and cannot be re-bound after the fact — settle
+      // terminally with disclosure instead of spinning on a retry that can
+      // only re-read the same unbound row.
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the landed native verdict carries no commit binding to the reviewed head",
+      );
+    }
     throw new Error(`verdict publication failed: ${result.error ?? "unknown error"}`);
   }
+  // Exact-head invariant: `fellBack` on a PUBLISHED result means an ADVISORY
+  // landing without a verified commit binding (authoritative unbound lands
+  // terminally above, and an authoritative submission is only attempted on a
+  // seam that declares binding support). The durable record discloses it; a
+  // bound verdict never carries the flag.
   const nativeUnbound = result.native?.fellBack === true;
   if (result.nativeReviewId === undefined) {
-    const confirm = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha);
+    const confirm = await probePublishedNativeReview(api, envelope.reviewId, options.resultHeadSha, dispositionEvent);
     if (confirm.kind !== "landed") {
       throw new Error(
         "verdict publication deferred: the forge reported no review id and the landed-write probe"
         + ` could not confirm it (${confirm.kind === "unknown" ? confirm.reason : "proven absent"})`,
       );
     }
+    if (!confirm.headBound && authoritative) {
+      // Same terminal rule as the retry probe: this receipt would name a
+      // verdict the forge cannot attribute to the reviewed commit.
+      throw new UnreconcilableVerdictPublication(
+        "verdict publication unreconcilable: the landed native verdict carries no commit binding to the reviewed head",
+      );
+    }
     return {
       publicationId: `${options.reviewIdPrefix}${confirm.review.id}`,
-      ...(nativeUnbound || !confirm.headBound ? { nativeUnbound: true as const } : {}),
+      ...(confirm.headBound ? {} : { nativeUnbound: true as const }),
     };
   }
   return {

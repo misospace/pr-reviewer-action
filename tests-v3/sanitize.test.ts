@@ -38,7 +38,7 @@ test("inline code spans remain verbatim while fenced code is sanitized", () => {
 });
 
 test("reserved markers are removed case-insensitively", () => {
-  assert.equal(RESERVED_MARKER_PATTERNS.length, 6);
+  assert.equal(RESERVED_MARKER_PATTERNS.length, 5);
   assert.equal(stripReservedMarkers("x<!-- ai-pr-review-sha:deadbeef -->y<!-- AI-PR-REVIEW-FINGERPRINT: x -->z"), "xyz");
   // #762: the rejection carry marker is reserved too — model markdown can
   // never smuggle a suppression claim into a published body.
@@ -54,13 +54,6 @@ test("reserved markers are removed case-insensitively", () => {
   assert.equal(stripReservedMarkers("a<!-- AI-PR-REVIEWER-HANDOFF:v1 -->b"), "ab");
   assert.equal(stripReservedMarkers("a<!--ai-pr-reviewer-handoff:v1-->b"), "ab");
   assert.equal(stripReservedMarkers("a<!-- ai-pr-reviewer-handoff : v1 -->b"), "ab");
-  // #1521: the published review-obligations document's anchor is reserved
-  // too — the same rule, so the FIRST obligations block in a published body
-  // is always the action's own container.
-  assert.equal(stripReservedMarkers("a<!-- ai-pr-reviewer-obligations:v1 -->b"), "ab");
-  assert.equal(stripReservedMarkers("a<!-- AI-PR-REVIEWER-OBLIGATIONS:v1 -->b"), "ab");
-  assert.equal(stripReservedMarkers("a<!--ai-pr-reviewer-obligations:v1-->b"), "ab");
-  assert.equal(stripReservedMarkers("a<!-- ai-pr-reviewer-obligations : v1 -->b"), "ab");
   // The action's own metadata marker is a different grammar and stays.
   assert.equal(
     stripReservedMarkers('<!-- ai-pr-reviewer:{"head_sha":"abc"} -->'),
@@ -70,8 +63,9 @@ test("reserved markers are removed case-insensitively", () => {
 
 test("#1107: the prescription opener is reserved on model markdown — the fence is dropped, the word kept, the block dissolved", () => {
   // The review-markdown surface (#1107): the opener is a REWRITE, not a
-  // removal, so it is not in `RESERVED_MARKER_PATTERNS` (still 3 above). The
-  // boundary token ITSELF, in the exact bytes a model emits. The block's
+  // removal, so it is not in `RESERVED_MARKER_PATTERNS` at all. The
+  // boundary token ITSELF, in the exact bytes a model
+  // emits. The block's
   // closing fence is dissolved with it: left alone it would survive as a live
   // plain-fence opener in the rewritten prose and capture whatever the action
   // appends next, so it is escaped into inert text.
