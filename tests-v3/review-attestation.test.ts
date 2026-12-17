@@ -188,13 +188,13 @@ test("#1576: the provider-exhausted advisory paths attest unavailable, never app
     publication: { status: "published", native: { event: "COMMENT", submitted: true } },
   });
   assert.deepEqual(degraded, { conclusion: "unavailable", reason_code: "degraded_no_evidence", head_sha: HEAD });
-  // on-model-failure=notice: the synthetic request_changes verdict is the
+  // on-model-failure=notice: the engine's canonical unavailable notice is the
   // model-unavailable capability failure, not a trusted block.
   const notice = attest({
     reviewProduced: true,
     modelUnavailable: true,
     degraded: true,
-    verdict: "request_changes",
+    verdict: "unavailable",
     requiredChecks: "none",
     reviewResult: "issues",
     incompleteReason: "none",
@@ -213,6 +213,46 @@ test("#1576: the provider-exhausted advisory paths attest unavailable, never app
   assert.deepEqual(attest({ reviewProduced: true, verdict: "", headSha: HEAD }), {
     conclusion: "unavailable", reason_code: "no_verdict", head_sha: HEAD,
   });
+});
+
+test("#1994: an acquisition refusal attests source_unavailable, never model_unavailable", () => {
+  // The authority was withheld before any model call was dispatched: the
+  // disposition reason is `source_unavailable`, and the attestation must
+  // carry that distinct reason — the false provider-outage attribution of
+  // #1994 is exactly what this pins shut.
+  const source = attest({
+    reviewProduced: true,
+    disposition: { kind: "unavailable", reason: "source_unavailable", blockerProven: false, approvalCertified: false, materialUnknowns: [] },
+    headSha: HEAD,
+    publication: { status: "published", native: { event: "COMMENT", submitted: true } },
+  });
+  assert.deepEqual(source, { conclusion: "unavailable", reason_code: "source_unavailable", head_sha: HEAD });
+  // The provider outage keeps its historical code through the same seam.
+  const model = attest({
+    reviewProduced: true,
+    disposition: { kind: "unavailable", reason: "provider_unavailable", blockerProven: false, approvalCertified: false, materialUnknowns: [] },
+    headSha: HEAD,
+  });
+  assert.deepEqual(model, { conclusion: "unavailable", reason_code: "model_unavailable", head_sha: HEAD });
+  // The new code is a closed-vocabulary member paired with `unavailable`.
+  assert.ok(REVIEW_ATTESTATION_REASON_CODES.includes("source_unavailable"));
+  assert.deepEqual(REVIEW_ATTESTATION_CONCLUSION_REASONS.source_unavailable, ["unavailable"]);
+  // #1994 closed codes: a context limit attests its own code — never
+  // model_unavailable — and a no-usable-verdict stop attests no_verdict.
+  const contextLimited = attest({
+    reviewProduced: true,
+    disposition: { kind: "unavailable", reason: "context_limit", blockerProven: false, approvalCertified: false, materialUnknowns: [] },
+    headSha: HEAD,
+  });
+  assert.deepEqual(contextLimited, { conclusion: "unavailable", reason_code: "context_limit", head_sha: HEAD });
+  assert.ok(REVIEW_ATTESTATION_REASON_CODES.includes("context_limit"));
+  assert.deepEqual(REVIEW_ATTESTATION_CONCLUSION_REASONS.context_limit, ["unavailable"]);
+  const noUsable = attest({
+    reviewProduced: true,
+    disposition: { kind: "unavailable", reason: "no_verdict", blockerProven: false, approvalCertified: false, materialUnknowns: [] },
+    headSha: HEAD,
+  });
+  assert.deepEqual(noUsable, { conclusion: "unavailable", reason_code: "no_verdict", head_sha: HEAD });
 });
 
 test("#1576: crash, request_changes and skip attest unavailable, blocked and skipped", () => {

@@ -3,7 +3,13 @@ export type RequestShape = "default" | "trailing_task";
 export type ResponseFormatMode = "off" | "json_object" | "json_schema";
 export type TokensParam = "max_tokens" | "max_completion_tokens";
 /** #1973: the reviewer's one explicit semantic choice. Historical binary verdicts still parse;
- * a model verdict is never by itself a native approval — the final disposition owns publication. */
+ * a model verdict is never by itself a native approval — the final disposition owns publication.
+ * #1994: this stays the three SEMANTIC verdicts a model can decide. The canonical
+ * `unavailable` outcome of a run that produced no review is a MACHINE verdict (the
+ * withheld-authority / model-failure notice), carried as a plain verdict string on the
+ * step outputs, handoff, bundle and disposition — never a `VerdictValue` a model answers
+ * with, so the loop `DECISIONS`, the boundary `REVIEW_DECISIONS` and `normalizeVerdict`
+ * all keep failing closed on it. */
 export type VerdictValue = "approve" | "request_changes" | "incomplete";
 
 /**

@@ -36,7 +36,7 @@ import { createToolFetch, resolvePublicAddresses, systemResolver, type Resolver 
 import { pyCodepointSlice } from "../platform/py.js";
 import { runProcess, type ProcessResult } from "../runtime/subprocess.js";
 import { pyDumpsCompact, pyDumpsSorted } from "../model/conversation.js";
-import { readFileDiff } from "../acquisition/review-snapshot.js";
+import { readFileBlobWindow, readFileDiffWindow, utf8SequenceStart, MAX_CHANGED_FILE_WINDOW_BYTES } from "../acquisition/review-snapshot.js";
 
 export const GH_DENY_SUBSTRINGS = [
   "/actions/secrets",
@@ -183,6 +183,10 @@ export type ToolContext = {
     workspacePath: string;
     mergeBaseSha: string;
     headSha: string;
+    /** Test/qualification seam only: production composition never sets it
+     * (the window bound stays MAX_CHANGED_FILE_WINDOW_BYTES). Qualification
+     * injects a small bound to exercise the over-bound routes deterministically. */
+    windowBytes?: number;
     inventory: readonly {
       filename: string;
       status: string;
@@ -1275,6 +1279,45 @@ function projectGhApiResponse(endpoint: string, data: unknown): { data: unknown;
   return { data, projected: false };
 }
 
+/** #1994 review: the loop enforces the response cap against the SERIALIZED
+ * result (`pyDumpsSorted` of the whole `{tool, status, result, provenance}`
+ * envelope), and JSON escaping can expand raw bytes — a window that fits the
+ * raw cap can still overflow the envelope and be truncated mid-JSON.
+ * Binary-search the largest byte window whose exact serialized envelope
+ * still fits the cap, measured with the same serialization the loop applies. */
+function fitWindowToSerializedCap(
+  masked: Buffer,
+  startByte: number,
+  cap: number,
+  envelope: { tool: string; provenance?: unknown },
+  build: (chunk: string, endByte: number) => Obj,
+): { chunk: string; endByte: number } {
+  const envelopeBytes = (endByte: number): number => {
+    const chunk = masked.subarray(startByte, endByte).toString("utf8");
+    const serialized = envelope.provenance === undefined
+      ? { tool: envelope.tool, status: "ok", result: build(chunk, endByte) }
+      : { tool: envelope.tool, status: "ok", result: build(chunk, endByte), provenance: envelope.provenance };
+    return Buffer.byteLength(pyDumpsSorted(serialized), "utf8");
+  };
+  const snap = (end: number): number => (end < masked.length ? utf8SequenceStart(masked, end) : end);
+  const full = snap(Math.min(masked.length, startByte + cap));
+  if (envelopeBytes(full) <= cap) {
+    return { chunk: masked.subarray(startByte, full).toString("utf8"), endByte: full };
+  }
+  let lo = startByte;
+  let hi = full;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (envelopeBytes(snap(mid)) <= cap) lo = mid;
+    else hi = mid;
+  }
+  // The envelope alone can exceed the cap (path + SHAs + resume text); an
+  // empty window is the floor — the loop's own truncation is the last resort.
+  lo = snap(lo);
+  if (envelopeBytes(lo) > cap) return { chunk: "", endByte: startByte };
+  return { chunk: masked.subarray(startByte, lo).toString("utf8"), endByte: lo };
+}
+
 /**
  * Execute a single tool request and return the result dict — the port of
  * `execute_tool_request`. Every tool result passes redaction + byte caps
@@ -1573,7 +1616,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           throw new Error("changed_file_diff unavailable: no verified snapshot range for this run");
         }
         const rawPage = args.inventory_page;
-        if (rawPage !== undefined && rawPage !== null) {
+        if (rawPage != null || args.inventory_start != null) {
           // Inventory pagination mode: bounded pages of the verified
           // manifest, so names omitted from a truncated initial prompt stay
           // retrievable. Page entries are PR-authored names; the loop's
@@ -1583,84 +1626,158 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           const size = rawSize === undefined || rawSize === null
             ? 50
             : Math.min(200, Math.max(1, Math.trunc(Number(rawSize)) || 50));
-          const start = (page - 1) * size;
-          const slice = range.inventory.slice(start, start + size);
-          result = {
-            files: slice.map((file) => ({
-              filename: file.filename,
-              status: file.status,
-              additions: file.additions,
-              deletions: file.deletions,
-              changes: file.additions !== null && file.deletions !== null ? file.additions + file.deletions : null,
-              ...(file.previousFilename !== null ? { previous_filename: file.previousFilename } : {}),
-            })),
-            page,
-            page_size: size,
-            total_files: range.inventory.length,
-            total_pages: Math.max(1, Math.ceil(range.inventory.length / size)),
-            truncated: start + slice.length < range.inventory.length,
-          };
-          if (start >= range.inventory.length && range.inventory.length > 0) {
-            result.page_beyond_end = `page ${page} is past the last page (${result.total_pages})`;
-          }
+          const start = Number(args.inventory_start ?? (page - 1) * size);
+          if (!Number.isSafeInteger(start) || start < 0) throw new Error("invalid inventory offset");
+          const files = range.inventory.slice(start, start + size).map((file) => ({
+            filename: file.filename,
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+            ...(file.previousFilename !== null ? { previous_filename: file.previousFilename } : {}),
+          }));
           provenance = untrustedTextProvenance("changed-file-inventory");
+          const build = (): Obj => ({
+            files, page, page_size: size, total_files: range.inventory.length,
+            total_pages: Math.max(1, Math.ceil(range.inventory.length / size)),
+            truncated: start + files.length < range.inventory.length,
+            ...(start + files.length < range.inventory.length ? { next_inventory_start: start + files.length } : {}),
+            ...(start >= range.inventory.length && range.inventory.length > 0 ? { page_beyond_end: true } : {}),
+          });
+          const hadFiles = files.length > 0;
+          while (files.length > 0 && Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result: build(), provenance })) > cap) files.pop();
+          if (hadFiles && files.length === 0) throw new Error("inventory entry cannot fit the response budget");
+          result = build();
           break;
         }
         const p = typeof args.path === "string" ? args.path : "";
         if (p === "") throw new Error("Missing 'path' argument");
-        const entry = range.inventory.find((file) => file.filename === p);
+        // Literal membership in the complete manifest. EITHER inventory path
+        // of a rename is a literal entry, so rename evidence is retrievable
+        // from both sides; the diff itself is always served for the
+        // DESTINATION path, and a match via the rename origin discloses both
+        // names in the result.
+        const entry = range.inventory.find((file) => file.filename === p || file.previousFilename === p);
         if (entry === undefined) {
           throw new Error(`path is not in the reviewed change inventory (literal match required): ${p}`);
         }
-        const ev = await readFileDiff(range.workspacePath, range.mergeBaseSha, range.headSha, p, {
+        const blobSide = args.blob_side === "base" || args.blob_side === "head" ? args.blob_side : null;
+        if (blobSide !== null) {
+          if (blobSide === "head" && entry.status === "deleted") throw new Error("file deleted; only the base blob exists");
+          const revision = blobSide === "base" ? range.mergeBaseSha : range.headSha;
+          const blobPath = blobSide === "base" ? (entry.previousFilename ?? entry.filename) : entry.filename;
+          const offset = Number(args.start_byte ?? 0);
+          if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("invalid blob byte offset");
+          const window = await readFileBlobWindow(range.workspacePath, revision, blobPath, {
+            startByte: offset, maxBytes: cap,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+          });
+          if (window === null) throw new Error(`${blobSide}-side blob unavailable`);
+          // The cursor counts source bytes, not characters added by redaction.
+          const build = (chunk: string, end: number): Obj => {
+            const next = window.start + end;
+            return { path: entry.filename, blob_side: blobSide, revision, blob_path: blobPath,
+              start_byte: window.start, blob_bytes: window.total,
+              content: maskAndTruncateSourceDetailed(chunk, Number.MAX_SAFE_INTEGER, blobPath).text,
+              truncated: next < window.total, ...(next < window.total ? { next_start_byte: next } : {}) };
+          };
+          provenance = untrustedTextProvenance(blobPath);
+          const fitted = fitWindowToSerializedCap(window.bytes, 0, cap, { tool, provenance }, build);
+          if (fitted.endByte === 0 && window.bytes.length > 0) throw new Error("blob page cannot fit the response budget");
+          result = build(fitted.chunk, fitted.endByte);
+          break;
+        }
+        const capture = await readFileDiffWindow(range.workspacePath, range.mergeBaseSha, range.headSha, entry.filename, {
+          ...(entry.previousFilename !== null ? { previousFilename: entry.previousFilename } : {}),
+          ...(range.windowBytes !== undefined ? { windowBytes: range.windowBytes } : {}),
           ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
-        if (!ev.available) {
-          throw new Error(`changed_file_diff unavailable for ${p}: ${ev.reason}`);
+        if (!capture.ok) {
+          throw new Error(capture.reason === "invalid_path"
+            ? `changed_file_diff refuses ${entry.filename}: the literal pathspec is not a plain path`
+            : `changed_file_diff unavailable for ${entry.filename}: read_failed (typed source failure, no partial bytes served)`);
         }
-        // Source-safe masking keeps the diff structure (line counts and
-        // prefixes) intact so inline anchors survive.
-        const full = maskAndTruncateSourceDetailed(ev.value, Number.MAX_SAFE_INTEGER, p);
-        // Line-window continuation: a file over the capture bound is paged by
-        // diff line, never silently prefix-clipped. `start_line` resumes at a
-        // 1-based diff line; every page that stops early names its resume
-        // line, so the full patch stays retrievable within the byte cap.
-        const rawStart = args.start_line;
-        const startLine = rawStart === undefined || rawStart === null
-          ? 1
-          : Math.max(1, Math.trunc(Number(rawStart)) || 1);
-        const lines = full.text.split("\n");
-        const selected: string[] = [];
-        let used = 0;
-        let idx = Math.min(startLine - 1, Math.max(0, lines.length - 1));
-        for (; idx < lines.length; idx++) {
-          const line = lines[idx] ?? "";
-          const lineBytes = Buffer.byteLength(line, "utf8") + 1;
-          // One over-cap line is still returned whole: paging must always
-          // advance, never stall on a line larger than the cap.
-          if (used + lineBytes > cap && selected.length > 0) break;
-          used += lineBytes;
-          selected.push(line);
+        if (capture.captureTruncated) {
+          // The patch exceeds the window bound: route to bounded immutable
+          // base/head blob windows instead of reporting a dead end. Deleted
+          // paths are base-only; renames resolve through the inventory's
+          // old/new paths.
+            result = {
+              path: entry.filename,
+              head_sha: range.headSha,
+              merge_base_sha: range.mergeBaseSha,
+              patch_exceeds_window_bound: true,
+              patch_lower_bound_bytes: capture.lowerBoundBytes,
+              window_bound_bytes: range.windowBytes ?? MAX_CHANGED_FILE_WINDOW_BYTES,
+              blob_routes: {
+                base: { revision: range.mergeBaseSha, path: entry.previousFilename ?? entry.filename },
+                ...(entry.status !== "deleted"
+                  ? { head: { revision: range.headSha, path: entry.filename } }
+                  : {}),
+              },
+              truncated: true,
+              incomplete: `the patch for ${entry.filename} exceeds the window bound (exact total unknown; at least ${(capture.lowerBoundBytes ?? 0)} bytes observed). Request blob_side="base" or "head" for bounded content windows with a start_byte cursor.`,
+            };
+            provenance = untrustedTextProvenance(entry.filename);
+            break;
         }
-        const hasMore = idx < lines.length;
-        const nextStart = startLine + selected.length;
-        result = {
-          path: p,
-          head_sha: range.headSha,
-          merge_base_sha: range.mergeBaseSha,
-          start_line: startLine,
-          diff: selected.join("\n"),
-          truncated: hasMore,
-          ...(hasMore
-            ? {
-              next_start_line: nextStart,
-              incomplete: `diff for ${p} continues past this page — call changed_file_diff again with start_line=${nextStart} for the remainder`,
-            }
-            : {}),
+        // Mask the FULL capture once before paging (#926 mask-then-truncate
+        // order): a secret split across a window boundary is masked whole,
+        // and every page the model sees is already redacted.
+        const masked = Buffer.from(
+          maskAndTruncateSourceDetailed(capture.captured.toString("utf8"), Number.MAX_SAFE_INTEGER, entry.filename).text,
+          "utf8",
+        );
+        const rawStart = args.start_byte;
+        const requestedStart = rawStart === undefined || rawStart === null
+          ? 0
+          : Math.max(0, Math.trunc(Number(rawStart)) || 0);
+        // Byte-window continuation: pages are byte-bounded and snapped to
+        // UTF-8 sequence boundaries, so a long line pages by bytes instead
+        // of returning an over-cap line whole. Paging works past the per-file
+        // excerpt bound — the window capture is what bounds a single read.
+        // The window is then shrunk so the SERIALIZED envelope (what the
+        // loop caps) stays within the bound — never truncated mid-JSON.
+        const startByte = utf8SequenceStart(masked, requestedStart);
+        const buildDiffResult = (chunk: string, endByte: number): Obj => {
+          const atCaptureEnd = endByte >= masked.length;
+          const truncated = !atCaptureEnd || capture.captureTruncated;
+          return {
+            path: entry.filename,
+            ...(entry.filename !== p && entry.previousFilename !== null
+              ? { previous_filename: entry.previousFilename, matched_via: "previous_filename" }
+              : {}),
+            head_sha: range.headSha,
+            merge_base_sha: range.mergeBaseSha,
+            start_byte: startByte,
+            diff: chunk,
+            truncated,
+            ...(capture.captureTruncated
+              ? {
+                // Known lower bound + the bound — never an estimated size.
+                lower_bound_bytes: capture.lowerBoundBytes,
+                window_bound_bytes: MAX_CHANGED_FILE_WINDOW_BYTES,
+              }
+              : { diff_bytes: masked.length }),
+            ...(truncated
+              ? {
+                next_start_byte: endByte,
+                incomplete: capture.captureTruncated && atCaptureEnd
+                  ? `the patch for ${entry.filename} exceeds the ${MAX_CHANGED_FILE_WINDOW_BYTES}-byte window bound (at least ${(capture.lowerBoundBytes ?? 0)} bytes observed; exact total unknown) — no further pages exist past the bound`
+                  : `diff for ${entry.filename} continues — call changed_file_diff again with start_byte=${endByte} for the next window`,
+              }
+              : {}),
+          };
         };
+        const fitted = fitWindowToSerializedCap(
+          masked, startByte, cap,
+          { tool, provenance: untrustedTextProvenance(entry.filename) },
+          buildDiffResult,
+        );
+        if (fitted.endByte === startByte && startByte < masked.length) throw new Error("diff page cannot fit the response budget");
+        result = buildDiffResult(fitted.chunk, fitted.endByte);
         // A range diff is not the head blob's bytes: conservative
         // untrusted_text provenance, never literal-claim authority.
-        provenance = untrustedTextProvenance(p);
+        provenance = untrustedTextProvenance(entry.filename);
         break;
       }
       default:

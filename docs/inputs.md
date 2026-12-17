@@ -48,7 +48,7 @@ Fallback endpoint, retries, failure behavior.
 | `ai-fallback-api-key` | empty | Optional API key for the fallback endpoint; defaults to ai-api-key when blank |
 | `ai-primary-retries` | `8` | Total-attempt budget for the primary model; an ambiguous transport failure buys at most one short retry regardless (#1305), so values above 2 add nothing |
 | `ai-primary-retry-delay-sec` | `15` | Delay between primary retries in seconds; tier retry sleeps are capped at 5 seconds (#1305), so larger values are not waited |
-| `on-model-failure` | `notice` | Behavior when both primary and fallback models fail to return a usable review. 'notice' (default) posts a visible request_changes notice explaining the review could not run (never auto-approves), so a provider outage does not fail the check. 'fail' fails the action step instead. |
+| `on-model-failure` | `notice` | Behavior when the review produces no usable verdict — both model lanes fail, or source acquisition is refused before any model call. 'notice' (default) posts a visible notice explaining the review could not run: the canonical machine-unavailable outcome (#1994), with verdict output 'unavailable', verdict-source 'none', no findings, and no certification — it never auto-approves, never becomes a native approve/change-request, and never fails the fail-on-request-changes gate. 'fail' fails the action step instead. |
 
 ### Verdicts & findings
 
@@ -210,8 +210,8 @@ Diff skip, forced re-review, waiting for CI.
 
 | Output | Description |
 |--------|-------------|
-| `verdict` | AI verdict: approve, request_changes, or incomplete |
-| `verdict-source` | Where the final verdict came from ('model' or 'findings' per verdict-policy, 'enforcement' when a fail-closed enforcement layer forced it, or 'carry_forward' when an unchanged-diff skip retains the prior verdict) |
+| `verdict` | AI verdict: approve, request_changes, or incomplete. #1994: 'unavailable' is the canonical machine outcome when the run produced no review at all — source authority withheld before any model call, or the model lane failed. It carries no findings, certifies nothing, never becomes a native approve/change-request, and the fail-on-request-changes gate never blocks on it; the run's structured reason (acquisition vs provider outage) rides the final disposition and the review attestation, not this output. |
+| `verdict-source` | Where the final verdict came from ('model' or 'findings' per verdict-policy, 'enforcement' when a fail-closed enforcement layer forced it, 'carry_forward' when an unchanged-diff skip retains the prior verdict, or 'none' for the #1994 canonical unavailable outcome, which no model produced) |
 | `required-checks` | Required-check validation status ('complete', 'incomplete', or 'none' when validation did not run) |
 | `review-result` | The metadata marker's review_result state ('clean', 'findings', 'partial', or 'issues'), from the same still-open findings and coverage the marker records. #873/#954: 'partial' means the review has an execution, requirement-traceability, or derived-obligation gap — 'verdict: approve' with 'review-result: partial' is not an approval; gate merges on both, never on verdict alone. Use incomplete-reason to distinguish the execution and requirement-trace gaps; a derived-obligation gap (#1449) is reported by the marker's derived_obligation_state instead. |
 | `incomplete-reason` | Why the review's coverage is incomplete, distinguishing review-execution gaps from requirement-traceability gaps: 'execution' (tool-loop or required-check coverage did not finish), 'requirement_trace' (the review completed, but an in-scope requirement lacks verifiable enforcement/test evidence), 'both', or 'none' when complete. #954. Has no v2 equivalent. |

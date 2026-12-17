@@ -11,7 +11,7 @@ import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "../src/acquisition/git-env.js";
-import { MAX_SNAPSHOT_DIFF_BYTES, readFileDiff, readReviewSnapshot, ReviewSnapshotError, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
+import { MAX_SNAPSHOT_DIFF_BYTES, readFileDiff, readFileDiffWindow, readReviewSnapshot, ReviewSnapshotError, utf8SequenceStart, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
 
 const FIXTURE_IDENTITY = {
   GIT_AUTHOR_NAME: "fixture",
@@ -312,4 +312,55 @@ test("readFileDiff: dash-prefixed and traversal paths are refused before git run
     const ev = await readFileDiff(dir, base, head, bad);
     assert.deepEqual(ev, { available: false, reason: "read_failed" }, `path ${bad} refused`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// #1994 review correction: the windowed per-file diff read serves continuation
+// paging past the per-file excerpt bound; over the window bound it reports the
+// known lower bound plus the bound — never an estimated size.
+// ---------------------------------------------------------------------------
+
+test("readFileDiffWindow: complete capture reports the exact total, no lower bound", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "x\n".repeat(1000)]], "base");
+  const head = await commit(dir, [["a.txt", "y\n".repeat(1000)]], "head");
+  const full = await readFileDiffWindow(dir, base, head, "a.txt");
+  assert.ok(full.ok, "windowed read available");
+  if (!full.ok) return;
+  assert.equal(full.captureTruncated, false);
+  assert.equal(full.exactTotalBytes, full.captured.length);
+  assert.equal(full.lowerBoundBytes, null, "a complete capture carries no lower bound");
+});
+
+test("readFileDiffWindow: a truncated capture reports lower bound + bound, never an estimate", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "x\n".repeat(1000)]], "base");
+  const head = await commit(dir, [["a.txt", "y\n".repeat(1000)]], "head");
+  const win = await readFileDiffWindow(dir, base, head, "a.txt", { windowBytes: 64 });
+  assert.ok(win.ok, "the truncated prefix is returned, not refused");
+  if (!win.ok) return;
+  assert.equal(win.captureTruncated, true);
+  assert.equal(win.captured.length, 64, "the capture stops exactly at the window bound");
+  assert.equal(win.lowerBoundBytes, 65, "the known lower bound is bound+1");
+  assert.equal(win.exactTotalBytes, null, "the exact total stays unknown — never estimated");
+});
+
+test("readFileDiffWindow: invalid paths are refused before git runs", async () => {
+  const dir = await initRepo();
+  const base = await commit(dir, [["a.txt", "one\n"]], "base");
+  const head = await commit(dir, [["a.txt", "two\n"]], "head");
+  for (const bad of ["-rf", "../escape", "a/../../escape"]) {
+    const res = await readFileDiffWindow(dir, base, head, bad);
+    assert.deepEqual(res, { ok: false, reason: "invalid_path" }, `path ${bad} refused`);
+  }
+});
+
+test("utf8SequenceStart snaps continuation offsets back to the leading byte", () => {
+  // a@0, é@1-2 (2 bytes), €@3-5 (3 bytes), b@6
+  const buf = Buffer.from("aé€b", "utf8");
+  assert.equal(utf8SequenceStart(buf, 2), 1, "mid-sequence snaps back to the lead byte");
+  assert.equal(utf8SequenceStart(buf, 5), 3, "mid-sequence snaps back across a 3-byte lead-in");
+  assert.equal(utf8SequenceStart(buf, 3), 3, "a lead byte is already a boundary");
+  assert.equal(utf8SequenceStart(buf, 0), 0);
+  assert.equal(utf8SequenceStart(buf, 99), buf.length, "past the end clamps to the end");
 });

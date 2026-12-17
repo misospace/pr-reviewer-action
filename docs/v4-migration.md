@@ -61,6 +61,23 @@ verdict alone.
   `review-delivery-mode: review_verdict` fails configuration validation;
   `sticky_comment` remains the GitLab delivery mode
   ([docs/gitlab.md](gitlab.md)).
+- **Canonical unavailable outcome (#1994).** A run that produces no review
+  at all — source authority withheld before any model call, or the model lane
+  failed — publishes one canonical machine outcome: the `verdict` output reads
+  `unavailable`, the `verdict-source` output reads `none`, there are no
+  findings, nothing is certified, and the run never becomes a native
+  approve/change-request. The `fail-on-request-changes` gate never blocks on
+  it. **Machine-contract breaking change:** consumers reading the `verdict`
+  output must accept `unavailable` as a fourth value and `verdict-source`
+  `none`, and must treat both as "no review exists" — never as an approval and
+  never as code findings. The final disposition and the review attestation
+  carry the closed reason that classifies why: `source_unavailable`
+  (acquisition refused before any model call), `provider_unavailable` (a real
+  provider/transport outage — the only code that attributes the run to the
+  provider and attests `model_unavailable`), `context_limit` (request-size
+  admission or the provider context window ended the run), and `no_verdict`
+  (the loop ran but produced no usable verdict). Only the real outage advises
+  reaching the provider; the other codes never do.
 
 ## Runtime and release requirements
 
@@ -80,7 +97,12 @@ change.
   policy; the floating major tag keeps tracking the current major.
 - If a run ends `unavailable`, check the step summary for the reason
   (`context_limit_exceeded`, `budget_exhausted`, `deadline_exceeded`,
-  `cancelled`) — the loop never publishes a verdict it does not hold.
+  `cancelled`) — the loop never publishes a verdict it does not hold. The
+  machine outcome is `verdict=unavailable` / `verdict-source=none`; the final
+  disposition and review attestation carry the closed reason that classifies
+  it (`source_unavailable`, `provider_unavailable`, `context_limit`, `no_verdict`).
+  See the behavior-change note above before treating `unavailable` as a new
+  verdict value downstream.
 - The historical v2 → v3 mapping lives in
   [docs/v3-migration.md](v3-migration.md); it describes that migration,
   not the current review contract.

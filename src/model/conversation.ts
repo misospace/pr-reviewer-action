@@ -385,16 +385,32 @@ parameters: { type: "object", properties: { path: { type: "string", description:
           type: "integer",
           description: "Optional 1-based inventory page (default 1).",
         },
+        inventory_start: {
+          type: "integer",
+          description: "Resume inventory at the returned next_inventory_start offset.",
+        },
         inventory_page_size: {
           type: "integer",
           description: "Optional page size (default 50, max 200).",
         },
-        start_line: {
+        start_byte: {
           type: "integer",
           description:
-            "Optional 1-based diff line to resume from (default 1). " +
-            "When a page reports truncated with next_start_line, call " +
-            "again with that value to retrieve the remainder.",
+            "Optional byte offset of the diff to continue from (default 0; " +
+            "snapped to a UTF-8 sequence boundary). When a page reports " +
+            "truncated with next_start_byte, call again with that value for " +
+            "the next window. A file larger than the per-file excerpt bound " +
+            "is fully reachable by paging within the window capture.",
+        },
+        blob_side: {
+          type: "string",
+          enum: ["base", "head"],
+          description:
+            "Only meaningful when the patch exceeds the window bound: serve " +
+            "a bounded content window of the base-side or head-side blob " +
+            "instead. Deleted paths exist base-only; renames resolve " +
+            "through the old/new paths. Pages with start_byte the same way " +
+            "as diff windows.",
         },
       },
       additionalProperties: false,

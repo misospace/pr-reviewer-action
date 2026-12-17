@@ -1,3 +1,4 @@
+import { gitInvocationEnv } from "../acquisition/git-env.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import { runProcess } from "../runtime/subprocess.js";
 import { splitChunks } from "../corpus/diff-priority.js";
@@ -147,28 +148,28 @@ export function deriveFork(prObject: unknown): string {
 /** `linguist-generated` attribute paths for the diff's chunks (v2
  * prioritize_diff.py): computed only when the raw diff exceeds its budget,
  * via `git check-attr --stdin -z` in the reviewed checkout. */
-export async function generatedAttributePaths(workspace: string, diffText: string, budget: number): Promise<ReadonlySet<string>> {
-  if (Buffer.byteLength(diffText, "utf8") <= budget) return new Set();
-  const [, chunks] = splitChunks(Buffer.from(diffText, "utf8"));
-  const paths: string[] = [];
-  for (const chunk of chunks) {
-    const text = Buffer.from(chunk[0]).toString("utf8");
-    if (text !== "") paths.push(text);
-  }
+export async function generatedAttributePaths(workspace: string, diffText: string | readonly string[], budget: number, revision?: string): Promise<ReadonlySet<string>> {
+  if (typeof diffText === "string" && Buffer.byteLength(diffText, "utf8") <= budget) return new Set();
+  const paths = typeof diffText === "string"
+    ? splitChunks(Buffer.from(diffText, "utf8"))[1].map(chunk => Buffer.from(chunk[0]).toString("utf8")).filter(Boolean)
+    : diffText;
   if (paths.length === 0) return new Set();
   try {
-    const handle = runProcess({
-      file: "git",
-      args: ["check-attr", "-z", "linguist-generated", "--", ...paths],
-      cwd: workspace,
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
-    });
-    const result = await handle.result;
-    if (result.status !== "exited" || result.exitCode !== 0) return new Set();
-    const fields = result.stdout.toString("utf8").split("\0");
     const generated = new Set<string>();
-    for (let index = 0; index + 2 < fields.length; index += 3) {
-      if (fields[index + 2] === "set" || fields[index + 2] === "true") generated.add(fields[index]!);
+    for (let start = 0; start < paths.length; start += 32) {
+      const handle = runProcess({
+        file: "git",
+        args: ["check-attr", ...(revision ? [`--source=${revision}`] : []), "-z", "linguist-generated", "--", ...paths.slice(start, start + 32)],
+        cwd: workspace,
+        env: gitInvocationEnv(process.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }),
+        timeoutMs: 5000,
+      });
+      const result = await handle.result;
+      if (result.status !== "exited" || result.exitCode !== 0) return new Set();
+      const fields = result.stdout.toString("utf8").split("\0");
+      for (let index = 0; index + 2 < fields.length; index += 3) {
+        if (fields[index + 2] === "set" || fields[index + 2] === "true") generated.add(fields[index]!);
+      }
     }
     return generated;
   } catch {

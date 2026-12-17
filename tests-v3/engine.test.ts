@@ -6,7 +6,7 @@ import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runReview, rawInputsFromEnv, RunReviewError } from "../src/run/review.js";
-import { runReviewEngine } from "../src/engine/review.js";
+import { runReviewEngine, renderSnapshotManifest } from "../src/engine/review.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 import { runEngineAdmission, admissionStageEnv } from "../src/engine/admission.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
@@ -278,11 +278,11 @@ test("the engine writes nothing implicitly to process streams when sinks are exp
 });
 
 test("#1521: the model-unavailable notice names no obligation row, because no obligation blocked it", async () => {
-  // The same dependency-update fixture, but the model never answers. The
-  // notice's own `request_changes` is the whole block: no enforcement
-  // overlay runs on that path, so no obligation row blocked the review.
-  // Publishing the fallback `must_check` rows as "what blocked it" would
-  // tell a controller the review failed checks it never performed.
+  // The same dependency-update fixture, but the model never answers. The run
+  // settles the canonical unavailable notice (#1994): no enforcement overlay
+  // runs on that path, so no obligation row blocked the review. Publishing
+  // the fallback `must_check` rows as "what blocked it" would tell a
+  // controller the review failed checks it never performed.
   const deadServer = await startMockServer((_req, _body, res) => {
     res.statusCode = 500;
     res.end('{"error":"down"}');
@@ -303,7 +303,7 @@ test("#1521: the model-unavailable notice names no obligation row, because no ob
     const req = request(deadServer.url, f.runDir);
     req.inputs = { ...req.inputs, "on-model-failure": "notice", "ai-primary-retries": "0", "ai-primary-retry-delay-sec": "0" };
     const result = await runReviewEngine(req, engineDeps(f.root, f.runDir, { adapter }));
-    assert.equal(result.outputs.verdict, "request_changes", "the notice is the block");
+    assert.equal(result.outputs.verdict, "unavailable", "the notice is the canonical unavailable outcome, never a fabricated block");
   } finally {
     await deadServer.close();
     f.cleanup();
@@ -1414,4 +1414,44 @@ test("#1930: pending head-bound CI is inert at the engine seam — the pin-bump 
     await failing.close();
     failing.cleanup();
   }
+});
+
+// ---------------------------------------------------------------------------
+// #1994 large-snapshot recovery: the manifest render projection shared by the
+// initial prompt and the fork-lane rendered-completeness check.
+// ---------------------------------------------------------------------------
+
+test("renderSnapshotManifest fits under budget with nothing omitted", () => {
+  const files = [
+    { filename: "a.txt", status: "modified" as const, additions: 2, deletions: 1, previousFilename: null },
+    { filename: "gone.txt", status: "deleted" as const, additions: 0, deletions: 9, previousFilename: null },
+    { filename: "bin.png", status: "added" as const, additions: null, deletions: null, previousFilename: null },
+    { filename: "new-name.ts", status: "renamed" as const, additions: 4, deletions: 4, previousFilename: "old-name.ts" },
+  ];
+  const out = renderSnapshotManifest(files, 10_000);
+  assert.equal(out.omitted, 0);
+  assert.equal(out.lines.length, 4);
+  assert.match(out.lines[0] ?? "", /a\.txt \[modified\] \+2\/-1/);
+  assert.match(out.lines[1] ?? "", /gone\.txt \[deleted\] \+0\/-9/);
+  assert.match(out.lines[2] ?? "", /bin\.png \[added\] binary/);
+  assert.match(out.lines[3] ?? "", /new-name\.ts \[renamed \(from old-name\.ts\)\] \+4\/-4/);
+});
+
+test("renderSnapshotManifest discloses overflow by count instead of dropping names silently", () => {
+  // Budget smaller than two lines forces omission; the count is the disclosure
+  // the fork-lane completeness check and the prompt overflow note both rely on.
+  const files = Array.from({ length: 10 }, (_, i) => ({
+    filename: `f${String(i).padStart(3, "0")}.txt`,
+    status: "modified" as const,
+    additions: 1,
+    deletions: 1,
+    previousFilename: null,
+  }));
+  const oneLineBytes = Buffer.byteLength("- f000.txt [modified] +1/-1", "utf8") + 1;
+  const out = renderSnapshotManifest(files, oneLineBytes);
+  assert.equal(out.lines.length, 1, "only the first line fits");
+  assert.equal(out.omitted, 9, "the rest are disclosed by count");
+  // A manifest that fits entirely reports complete — the fork-lane check must
+  // not refuse when the rendered evidence is actually complete.
+  assert.equal(renderSnapshotManifest(files, 10_000).omitted, 0);
 });

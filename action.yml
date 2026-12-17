@@ -118,7 +118,7 @@ inputs:
     required: false
     default: "15"
   on-model-failure:
-    description: Behavior when both primary and fallback models fail to return a usable review. 'notice' (default) posts a visible request_changes notice explaining the review could not run (never auto-approves), so a provider outage does not fail the check. 'fail' fails the action step instead.
+    description: "Behavior when the review produces no usable verdict — both model lanes fail, or source acquisition is refused before any model call. 'notice' (default) posts a visible notice explaining the review could not run: the canonical machine-unavailable outcome (#1994), with verdict output 'unavailable', verdict-source 'none', no findings, and no certification — it never auto-approves, never becomes a native approve/change-request, and never fails the fail-on-request-changes gate. 'fail' fails the action step instead."
     required: false
     default: "notice"
   fail-on-request-changes:
@@ -471,9 +471,9 @@ inputs:
     default: "true"
 outputs:
   verdict:
-    description: "AI verdict: approve, request_changes, or incomplete"
+    description: "AI verdict: approve, request_changes, or incomplete. #1994: 'unavailable' is the canonical machine outcome when the run produced no review at all — source authority withheld before any model call, or the model lane failed. It carries no findings, certifies nothing, never becomes a native approve/change-request, and the fail-on-request-changes gate never blocks on it; the run's structured reason (acquisition vs provider outage) rides the final disposition and the review attestation, not this output."
   verdict-source:
-    description: Where the final verdict came from ('model' or 'findings' per verdict_policy, 'enforcement' when a fail-closed enforcement layer forced it, or 'carry_forward' when an unchanged-diff skip retains the prior verdict)
+    description: "Where the final verdict came from ('model' or 'findings' per verdict_policy, 'enforcement' when a fail-closed enforcement layer forced it, 'carry_forward' when an unchanged-diff skip retains the prior verdict, or 'none' for the #1994 canonical unavailable outcome, which no model produced)"
   required-checks:
     description: Required-check validation status ('complete', 'incomplete', or 'none' when validation did not run)
   review-result:

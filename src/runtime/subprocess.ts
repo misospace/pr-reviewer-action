@@ -82,6 +82,7 @@ export interface RunProcessOptions {
   signal?: AbortSignal;
   /** Per-stream capture cap in bytes (capture stops, drain continues). */
   maxOutputBytes?: number;
+  stdoutOffsetBytes?: number;
   /** TERM→KILL grace for tree termination. Default 2000ms. */
   terminateGraceMs?: number;
 }
@@ -316,8 +317,11 @@ export function runProcess(options: RunProcessOptions): ProcessHandle {
       if (child === null) resolveExited();
     }
 
+    let stdoutSkip = options.stdoutOffsetBytes ?? 0;
     child.stdout?.on("data", (chunk: Buffer) => {
-      collectChunk(stdoutCapture, chunk);
+      const skip = Math.min(stdoutSkip, chunk.length);
+      stdoutSkip -= skip;
+      collectChunk(stdoutCapture, chunk.subarray(skip));
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       collectChunk(stderrCapture, chunk);

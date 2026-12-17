@@ -130,6 +130,7 @@ async function runGit(
   label: string,
   maxOutputBytes: number,
   signal: AbortSignal | undefined,
+  stdoutOffsetBytes = 0,
 ): Promise<ProcessResult> {
   const handle = runProcess({
     file: gitBinary,
@@ -138,10 +139,12 @@ async function runGit(
     env: gitInvocationEnv(process.env, {
       GIT_NO_REPLACE_OBJECTS: "1",
       GIT_NO_LAZY_FETCH: "1",
+      GIT_LITERAL_PATHSPECS: "1",
     }),
     timeoutMs: SNAPSHOT_GIT_TIMEOUT_MS,
     ...(signal !== undefined ? { signal } : {}),
     maxOutputBytes,
+    stdoutOffsetBytes,
     terminateGraceMs: GIT_TERMINATE_GRACE_MS,
   });
   // Diagnostics name the subcommand and outcome only — never argv content or
@@ -393,4 +396,108 @@ export async function readFileDiff(
   } catch {
     return { available: false, reason: "read_failed" };
   }
+}
+
+/** Window bound for the tool-served per-file diff: one windowed read captures
+ * the FIRST `windowBytes` bytes of the patch, and byte-window continuation
+ * pages within that range. Past the bound the read reports the known lower
+ * bound plus the bound — never an estimated size. The bound matches the
+ * whole-range snapshot capture bound so no single tool read can outgrow the
+ * evidence surface it serves. */
+export const MAX_CHANGED_FILE_WINDOW_BYTES = 8_388_608;
+
+export interface FileDiffWindowCapture {
+  readonly ok: true;
+  /** The first `windowBytes` bytes of the patch as a raw buffer. When
+   * `captureTruncated` is true this is a PREFIX of the patch, not the whole
+   * change — callers must never present it as complete. */
+  readonly captured: Buffer;
+  /** Exact total patch byte count, present only when the capture is
+   * complete (not truncated). */
+  readonly exactTotalBytes: number | null;
+  /** When the capture is truncated, the total EXCEEDS this value: the
+   * capture bound plus one byte is the known lower bound. */
+  readonly lowerBoundBytes: number | null;
+  readonly captureTruncated: boolean;
+}
+
+/** #1994 review correction: the windowed per-file diff read. Same security
+ * envelope as `readFileDiff` (read-only subcommands, allowlisted child env,
+ * object-verified range, literal pathspec refusal before git runs), but the
+ * capture stops at `windowBytes` and the truncated prefix is RETURNED instead
+ * of refused — continuation paging serves windows inside the capture, so a
+ * single file larger than the per-file excerpt bound is never categorically
+ * unavailable. Over the window bound the caller reports lower bound + bound. */
+export async function readFileDiffWindow(
+  workspacePath: string,
+  baseSha: string,
+  headSha: string,
+  filename: string,
+  options: { windowBytes?: number; previousFilename?: string; gitBinary?: string; signal?: AbortSignal } = {},
+): Promise<FileDiffWindowCapture | { ok: false; reason: "invalid_path" | "read_failed" }> {
+  const windowBytes = options.windowBytes ?? MAX_CHANGED_FILE_WINDOW_BYTES;
+  if (filename === "" || filename.startsWith("-") || filename.split("/").includes("..")) {
+    return { ok: false, reason: "invalid_path" };
+  }
+  try {
+    const result = await runGit(
+      options.gitBinary ?? "git",
+      workspacePath,
+      [...SNAPSHOT_DIFF_ARGS, "--patch", baseSha, headSha, "--", filename, ...(options.previousFilename ? [options.previousFilename] : [])],
+      "file diff window",
+      windowBytes,
+      options.signal,
+    );
+    if (result.status !== "exited" || result.exitCode !== 0) {
+      return { ok: false, reason: "read_failed" };
+    }
+    if (result.stdoutTruncated) {
+      return {
+        ok: true,
+        captured: result.stdout,
+        exactTotalBytes: null,
+        lowerBoundBytes: windowBytes + 1,
+        captureTruncated: true,
+      };
+    }
+    return {
+      ok: true,
+      captured: result.stdout,
+      exactTotalBytes: result.stdout.length,
+      lowerBoundBytes: null,
+      captureTruncated: false,
+    };
+  } catch {
+    return { ok: false, reason: "read_failed" };
+  }
+}
+
+/** Snap a byte offset to a UTF-8 sequence boundary: an offset landing inside
+ * a multi-byte sequence snaps BACK to the sequence's leading byte, so a
+ * window never starts with a continuation fragment. */
+export function utf8SequenceStart(buffer: Buffer, offset: number): number {
+  if (offset <= 0) return 0;
+  if (offset >= buffer.length) return buffer.length;
+  let start = offset;
+  // Walk back at most 3 bytes (the longest UTF-8 sequence lead-in).
+  while (start > 0 && start > offset - 4 && (buffer[start]! & 0xc0) === 0x80) start -= 1;
+  return start;
+}
+
+export async function readFileBlobWindow(
+  workspacePath: string,
+  revision: string,
+  filename: string,
+  options: { startByte: number; maxBytes: number; signal?: AbortSignal },
+): Promise<{ bytes: Buffer; total: number; start: number } | null> {
+  if (!EXACT_SHA_RE.test(revision) || filename === "" || filename.split("/").includes("..")) return null;
+  const object = `${revision}:${filename}`;
+  const size = await runGit("git", workspacePath, ["cat-file", "-s", object], "blob size", 64, options.signal);
+  if (size.status !== "exited" || size.exitCode !== 0) return null;
+  const total = Number(size.stdout.toString("ascii").trim());
+  if (!Number.isSafeInteger(total) || total < 0) return null;
+  const start = Math.min(options.startByte, total);
+  const result = await runGit("git", workspacePath, ["cat-file", "blob", object], "blob window", options.maxBytes, options.signal, start);
+  if (result.status !== "exited" || result.exitCode !== 0) return null;
+  return { bytes: result.stdout, total, start };
 }

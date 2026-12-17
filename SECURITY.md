@@ -44,7 +44,7 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 - Linear enrichment is fully opt-in (both API key and team prefixes are required), calls only the pinned Linear GraphQL endpoint, executes the action-owned adapter rather than a workspace-shadowable module, and is skipped on cross-repository PRs by default (`linear_enable_for_forks=false`).
 - Evidence providers execute in the context of the checked-out pull request code, with full access to the PR's working tree, environment variables, and installed tools. Commands run from the repository root.
 - Evidence provider blocker findings can be deterministically enforced (`evidence_blocker_enforcement=true`)
-- A review that cannot produce a verdict settles fail-closed through the `on-model-failure` policy: a hard run failure, or a fixed `request_changes` notice. The `tool_failure_enforcement` and `tool_min_successful_requests` inputs are not consumed by the current runtime
+- A review that cannot produce a verdict settles fail-closed through the `on-model-failure` policy: a hard run failure, or a visible unavailable notice that carries no verdict, no findings, and no certification (#1994). The `tool_failure_enforcement` and `tool_min_successful_requests` inputs are not consumed by the current runtime
 
 ## Reserved Metadata Markers
 

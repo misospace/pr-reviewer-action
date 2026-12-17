@@ -11,7 +11,8 @@ export const MODEL_UNAVAILABLE_ENGINE = "(model unavailable)";
 export type ModelFailureOutcome =
   /** Default `on-model-failure=fail`: the step fails (v2 `exit 1`). */
   | { readonly action: "fail"; readonly reason: string }
-  /** `on-model-failure=notice`: publish a request_changes notice instead. */
+  /** `on-model-failure=notice`: publish the canonical unavailable notice
+   * (machine verdict `unavailable`, verdict source `none`) instead. */
   | {
     readonly action: "notice";
     readonly reason: string;
@@ -21,24 +22,38 @@ export type ModelFailureOutcome =
     readonly aiOutputJson: string;
   };
 
-/** The notice markdown `handle_model_failure` publishes. */
+/** The notice markdown `handle_model_failure` publishes. #1994: cause-neutral
+ * on purpose — the same notice settles an acquisition refusal (the source was
+ * never reviewable) and a provider outage, and `reason` already names which;
+ * the prose must not blame the model endpoint when no model call was made. */
 export function modelFailureNoticeMarkdown(reason: string): string {
   return (
     "## AI review could not run\n\n"
-    + "The configured model endpoint(s) did not return a usable review for this run "
+    + "The review could not be completed for this run "
     + `(reason: ${reason}).\n\n`
-    + "This is an automated notice, not a substantive review. Re-run the workflow "
-    + "once the endpoint is reachable; see the action logs for the underlying error.\n"
+    + "This is an automated notice, not a substantive review: the run produced "
+    + "no review and nothing is certified. See the action logs for the "
+    + "underlying cause and re-run the workflow once it is resolved.\n"
   );
 }
 
 /** Port of `handle_model_failure`. `onModelFailure` is the raw input (v2
  * default `fail`); only a case-insensitive `notice` emits the notice. The
- * caller logs `reason` as the error line either way. */
-export function handleModelFailure(reason: string, onModelFailure = ""): ModelFailureOutcome {
+ * caller logs `reason` as the error line either way.
+ *
+ * #1994: the notice artifact is the canonical UNAVAILABLE outcome — machine
+ * verdict `unavailable`, verdict source `none` (never a model verdict), no
+ * findings. It is engine-composed, not model output, so consumers read it
+ * directly and never re-parse it through the model verdict parser. */
+export function handleModelFailure(reason: string, onModelFailure = "", analysisEngine = MODEL_UNAVAILABLE_ENGINE): ModelFailureOutcome {
   if (bashLowerCapture(onModelFailure || "fail") !== "notice") return { action: "fail", reason };
-  const aiOutputJson = `${pyDumpsAscii({ verdict: "request_changes", review_markdown: modelFailureNoticeMarkdown(reason) })}\n`;
-  return { action: "notice", reason, analysisEngine: MODEL_UNAVAILABLE_ENGINE, aiOutputJson };
+  const aiOutputJson = `${pyDumpsAscii({
+    verdict: "unavailable",
+    review_markdown: modelFailureNoticeMarkdown(reason),
+    findings: [],
+    verdict_source: "none",
+  })}\n`;
+  return { action: "notice", reason, analysisEngine, aiOutputJson };
 }
 
 export type AnalysisEngineOrigin = "primary" | "fallback" | "escalated";

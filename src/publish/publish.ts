@@ -2131,7 +2131,7 @@ export async function publishReview(
   const markers = emitReviewMarkers((() => {
     const preamble: MarkerPreamble = { commentMarker: input.commentMarker, metadataMarker };
     if (input.headSha) preamble.headSha = input.headSha;
-    if (input.broadFingerprint) preamble.broadFingerprint = input.broadFingerprint;
+    if (input.broadFingerprint && disposition.kind !== "unavailable") preamble.broadFingerprint = input.broadFingerprint;
     return preamble;
   })());
   // #1518: the published remediation handoff is built AFTER the inline

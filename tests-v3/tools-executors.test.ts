@@ -1412,80 +1412,241 @@ test("changed_file_diff inventory pagination is bounded and discloses totals", a
   const p3 = await executeToolRequest("changed_file_diff", { inventory_page: 3 }, context);
   assert.ok("page_beyond_end" in (p3.result as Record<string, unknown>), "a page past the end is disclosed, not silently empty");
 }));
-
-test("changed_file_diff continuation pages a file larger than the capture cap (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
-  // A file whose patch exceeds the tool cap must be retrievable in full by
-  // line-window continuation — prefix clipping alone is not paging.
-  fs.writeFileSync(path.join(root, "big.txt"), "line\n".repeat(4000));
+test("changed_file_diff pages a >256 KiB deletion past the per-file excerpt bound (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Blocker proof: a single-file deletion whose patch exceeds the old
+  // 256 KiB capture bound must page to completion — continuation works
+  // past the per-file excerpt bound, bounded by the window capture.
+  fs.writeFileSync(path.join(root, "del-big.txt"), "gone-content-line\n".repeat(15000));
   const git = (args: string[]): string => execFileSync("git", args, {
     cwd: root,
     env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
     encoding: "utf8",
   });
-  git(["add", "-A"]); git(["commit", "-qm", "big-base"]);
-  const bigBase = git(["rev-parse", "HEAD"]).trim();
-  fs.writeFileSync(path.join(root, "big.txt"), "changed\n".repeat(4000));
-  git(["add", "-A"]); git(["commit", "-qm", "big-head"]);
-  const bigHead = git(["rev-parse", "HEAD"]).trim();
-  const context = ctx(root, {
-    snapshotRange: {
-      workspacePath: root, mergeBaseSha: bigBase, headSha: bigHead,
-      inventory: [{ filename: "big.txt", status: "modified", additions: 4000, deletions: 4000, previousFilename: null }],
-    },
-  });
-  const first = await executeToolRequest("changed_file_diff", { path: "big.txt" }, context);
-  assert.equal(first.status, "ok");
-  const r1 = first.result as Record<string, unknown>;
-  assert.equal(r1.truncated, true, "an over-cap file reports truncation");
-  assert.ok(typeof r1.next_start_line === "number" && (r1.next_start_line as number) > 1, "the clipped page names its resume line");
-  assert.match(String(r1.incomplete), /start_line=/, "the incompleteness note carries the resume instruction");
-  // Page through to the end; every page advances and the union covers the patch.
-  let next = r1.next_start_line as number;
-  let pages = 1;
-  let totalLines = String(r1.diff).split("\n").length;
-  for (;;) {
-    const page = await executeToolRequest("changed_file_diff", { path: "big.txt", start_line: next }, context);
-    assert.equal(page.status, "ok");
-    const rp = page.result as Record<string, unknown>;
-    assert.equal(rp.start_line, next, "the requested resume line is echoed");
-    pages += 1;
-    if (rp.truncated !== true) break;
-    next = rp.next_start_line as number;
-    assert.ok(next > (pages - 1), "paging strictly advances");
-    totalLines += String(rp.diff).split("\n").length;
-    if (pages > 60) throw new Error("paging did not terminate");
-  }
-  assert.ok(pages >= 2, "the patch spanned multiple pages");
-  // The full patch line count (4000 removals + 4000 additions + headers) is reachable.
-  assert.ok(totalLines > 7000, `paged coverage reached ${totalLines} lines`);
-}));
-
-test("changed_file_diff continuation serves a deleted file's base side (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
-  // A deleted file has no head blob; the range diff carries the base-side
-  // lines, so continuation works on deletion evidence too.
-  fs.writeFileSync(path.join(root, "del-big.txt"), "gone\n".repeat(4000));
-  const git = (args: string[]): string => execFileSync("git", args, {
-    cwd: root,
-    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
-    encoding: "utf8",
-  });
-  git(["add", "-A"]); git(["commit", "-qm", "del-base"]);
+  git(["add", "-A"]); git(["commit", "-qm", "del-big-base"]);
   const delBase = git(["rev-parse", "HEAD"]).trim();
   fs.rmSync(path.join(root, "del-big.txt"));
-  git(["add", "-A"]); git(["commit", "-qm", "del-head"]);
+  git(["add", "-A"]); git(["commit", "-qm", "del-big-head"]);
   const delHead = git(["rev-parse", "HEAD"]).trim();
   const context = ctx(root, {
     snapshotRange: {
       workspacePath: root, mergeBaseSha: delBase, headSha: delHead,
-      inventory: [{ filename: "del-big.txt", status: "deleted", additions: 0, deletions: 4000, previousFilename: null }],
+      inventory: [{ filename: "del-big.txt", status: "deleted", additions: 0, deletions: 15000, previousFilename: null }],
     },
   });
-  const first = await executeToolRequest("changed_file_diff", { path: "del-big.txt" }, context);
-  assert.equal(first.status, "ok");
-  const r1 = first.result as Record<string, unknown>;
-  assert.equal(r1.truncated, true);
-  assert.match(String(r1.diff), /^-gone/m, "the base-side content is visible on the first page");
-  const second = await executeToolRequest("changed_file_diff", { path: "del-big.txt", start_line: r1.next_start_line as number }, context);
-  assert.equal(second.status, "ok");
-  assert.ok(String((second.result as Record<string, unknown>).diff).includes("gone"), "the continuation carries more base-side lines");
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  let exactBytes: unknown = null;
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "del-big.txt", start_byte: next }, context);
+    assert.equal(page.status, "ok");
+    const rp = page.result as Record<string, unknown>;
+    const chunk = String(rp.diff);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 12000, `page ${pages + 1} respects the byte cap`);
+    assert.equal(rp.start_byte, next, "the requested resume offset is echoed");
+    coverage += chunk;
+    pages += 1;
+    if (rp.truncated !== true) {
+      exactBytes = rp.diff_bytes;
+      break;
+    }
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "paging strictly advances");
+    next = advance;
+    if (pages > 80) throw new Error("paging did not terminate");
+  }
+  assert.ok(pages >= 2, "the deletion spanned multiple pages");
+  assert.ok(typeof exactBytes === "number" && (exactBytes as number) > 262_144,
+    `the complete deletion reports an exact total past 256 KiB (got ${String(exactBytes)})`);
+  assert.match(coverage, /^-gone-content-line/m, "the base-side content is visible");
+  // The `+++`/`---` file headers ride every unified diff; what must not
+  // exist is an ADDED CONTENT line in a deletion.
+  const addedContent = coverage.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+  assert.equal(addedContent.length, 0, "a deletion carries no added content lines");
+}));
+
+test("changed_file_diff byte-continues a line longer than the cap (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Blocker proof: an over-cap single line is never returned whole. The
+  // byte window pages through it; every page stays within the cap and the
+  // union of the pages reconstructs the line.
+  const longLine = "x".repeat(100_000);
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "long.txt"), "before\n");
+  git(["add", "-A"]); git(["commit", "-qm", "long-base"]);
+  const longBase = git(["rev-parse", "HEAD"]).trim();
+  fs.writeFileSync(path.join(root, "long.txt"), `before\n${longLine}\n`);
+  git(["add", "-A"]); git(["commit", "-qm", "long-head"]);
+  const longHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: longBase, headSha: longHead,
+      inventory: [{ filename: "long.txt", status: "modified", additions: 1, deletions: 0, previousFilename: null }],
+    },
+  });
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "long.txt", start_byte: next }, context);
+    assert.equal(page.status, "ok");
+    const rp = page.result as Record<string, unknown>;
+    const chunk = String(rp.diff);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 12000, "no page exceeds the cap — the long line is not returned whole");
+    coverage += chunk;
+    pages += 1;
+    if (rp.truncated !== true) break;
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "paging strictly advances past the long line");
+    next = advance;
+    if (pages > 40) throw new Error("paging did not terminate");
+  }
+  assert.ok(pages >= 2, "the long line spanned multiple byte windows");
+  assert.ok(coverage.includes(longLine), "the union of the windows reconstructs the full long line");
+}));
+
+test("changed_file_diff matches either inventory path of a rename (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // Rename evidence is retrievable from BOTH literal inventory paths: the
+  // diff is served for the destination, and an origin-path match discloses
+  // both names.
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "old-name.txt"), "line-one\nline-two\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-base"]);
+  const renameBase = git(["rev-parse", "HEAD"]).trim();
+  git(["mv", "old-name.txt", "new-name.txt"]);
+  fs.writeFileSync(path.join(root, "new-name.txt"), "line-one\nline-two-modified\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-head"]);
+  const renameHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: renameBase, headSha: renameHead,
+      inventory: [{ filename: "new-name.txt", status: "renamed", additions: 1, deletions: 1, previousFilename: "old-name.txt" }],
+    },
+  });
+  const viaOrigin = await executeToolRequest("changed_file_diff", { path: "old-name.txt" }, context);
+  assert.equal(viaOrigin.status, "ok", "the rename origin path is a literal inventory entry");
+  const r = viaOrigin.result as Record<string, unknown>;
+  assert.equal(r.path, "new-name.txt", "the diff is served for the destination path");
+  assert.equal(r.previous_filename, "old-name.txt", "both names are disclosed");
+  assert.equal(r.matched_via, "previous_filename");
+  assert.match(String(r.diff), /line-two-modified/, "the rename pair's content change is visible");
+  const viaDestination = await executeToolRequest("changed_file_diff", { path: "new-name.txt" }, context);
+  assert.equal(viaDestination.status, "ok");
+  assert.ok(!("matched_via" in (viaDestination.result as Record<string, unknown>)), "a destination match carries no matched_via marker");
+}));
+
+test("changed_file_diff routes an over-window patch to base/head blob windows (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  // The windowBytes qualification seam makes the over-bound route
+  // deterministic without committing an 8 MiB file.
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "route.txt"), "route-line\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "route-base"]);
+  const routeBase = git(["rev-parse", "HEAD"]).trim();
+  fs.writeFileSync(path.join(root, "route.txt"), "changed-line\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "route-head"]);
+  const routeHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: routeBase, headSha: routeHead, windowBytes: 64,
+      inventory: [{ filename: "route.txt", status: "modified", additions: 500, deletions: 500, previousFilename: null }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const r1 = routed.result as Record<string, unknown>;
+  assert.equal(r1.patch_exceeds_window_bound, true, "the over-bound patch routes, never dead-ends");
+  assert.ok(typeof r1.patch_lower_bound_bytes === "number", "the lower bound rides the routing result");
+  const routes = r1.blob_routes as Record<string, { revision: string; path: string } | undefined>;
+  assert.equal(routes.base?.revision, routeBase);
+  assert.equal(routes.head?.revision, routeHead);
+  // The base-side window pages with a byte cursor and advances to completion.
+  let next = 0;
+  let pages = 0;
+  let coverage = "";
+  for (;;) {
+    const page = await executeToolRequest("changed_file_diff", { path: "route.txt", blob_side: "base", start_byte: next }, context);
+    assert.equal(page.status, "ok", `blob page failed: ${JSON.stringify(page.result)}`);
+    const rp = page.result as Record<string, unknown>;
+    assert.equal(rp.blob_side, "base");
+    coverage += String(rp.content);
+    pages += 1;
+    if (rp.truncated !== true) break;
+    const advance = rp.next_start_byte as number;
+    assert.ok(advance > next, "blob window paging strictly advances");
+    next = advance;
+    if (pages > 80) throw new Error("blob window paging did not terminate");
+  }
+  assert.ok(coverage.includes("route-line"), "the base blob content is reachable through the windows");
+  const headPage = await executeToolRequest("changed_file_diff", { path: "route.txt", blob_side: "head" }, context);
+  assert.equal(headPage.status, "ok");
+  assert.match(String((headPage.result as Record<string, unknown>).content), /changed-line/, "the head-side window serves the new content");
+}));
+
+test("changed_file_diff deleted path serves base-only blob windows (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "del-route.txt"), "gone-route\n".repeat(500));
+  git(["add", "-A"]); git(["commit", "-qm", "del-route-base"]);
+  const delBase = git(["rev-parse", "HEAD"]).trim();
+  fs.rmSync(path.join(root, "del-route.txt"));
+  git(["add", "-A"]); git(["commit", "-qm", "del-route-head"]);
+  const delHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: delBase, headSha: delHead, windowBytes: 64,
+      inventory: [{ filename: "del-route.txt", status: "deleted", additions: 0, deletions: 500, previousFilename: null }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "del-route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const routes = (routed.result as Record<string, unknown>).blob_routes as Record<string, unknown>;
+  assert.ok(!("head" in routes), "deleted paths are base-only");
+  const basePage = await executeToolRequest("changed_file_diff", { path: "del-route.txt", blob_side: "base" }, context);
+  assert.equal(basePage.status, "ok");
+  assert.match(String((basePage.result as Record<string, unknown>).content), /gone-route/, "the base-side content is served");
+  const headPage = await executeToolRequest("changed_file_diff", { path: "del-route.txt", blob_side: "head" }, context);
+  assert.equal(headPage.status, "error");
+  assert.match(String((headPage.result as Record<string, unknown>).error), /deleted/, "the head side is typed as a deletion fact");
+}));
+
+test("changed_file_diff rename blob windows resolve through old/new paths (#1994 review)", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  const git = (args: string[]): string => execFileSync("git", args, {
+    cwd: root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.invalid" },
+    encoding: "utf8",
+  });
+  fs.writeFileSync(path.join(root, "old-route.txt"), "rename-origin\n");
+  git(["add", "-A"]); git(["commit", "-qm", "rename-route-base"]);
+  const renameBase = git(["rev-parse", "HEAD"]).trim();
+  git(["mv", "old-route.txt", "new-route.txt"]);
+  git(["add", "-A"]); git(["commit", "-qm", "rename-route-head"]);
+  const renameHead = git(["rev-parse", "HEAD"]).trim();
+  const context = ctx(root, {
+    snapshotRange: {
+      workspacePath: root, mergeBaseSha: renameBase, headSha: renameHead, windowBytes: 16,
+      inventory: [{ filename: "new-route.txt", status: "renamed", additions: 0, deletions: 0, previousFilename: "old-route.txt" }],
+    },
+  });
+  const routed = await executeToolRequest("changed_file_diff", { path: "new-route.txt" }, context);
+  assert.equal(routed.status, "ok");
+  const routes = (routed.result as Record<string, unknown>).blob_routes as Record<string, { revision: string; path: string } | undefined>;
+  assert.equal(routes.base?.path, "old-route.txt", "the base side resolves through the rename origin");
+  assert.equal(routes.head?.path, "new-route.txt", "the head side resolves through the new path");
+  const basePage = await executeToolRequest("changed_file_diff", { path: "new-route.txt", blob_side: "base" }, context);
+  assert.equal(basePage.status, "ok");
+  assert.match(String((basePage.result as Record<string, unknown>).content), /rename-origin/);
 }));

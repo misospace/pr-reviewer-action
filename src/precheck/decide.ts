@@ -1,3 +1,4 @@
+import { PlatformRequestError } from "../platform/http.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
 import { ciGatingChecks, type ExternalCheck } from "../platform/normalize.js";
 import { ownerMatchesIdentity, type IdentityResolution, type TrustedOwnerIdentity } from "../platform/owner-identity.js";
@@ -569,7 +570,10 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   }
 
   // ── Diff content ──────────────────────────────────────────────────────
-  const diffContent = await spec.adapter.getPrDiff();
+  const diffContent = await spec.adapter.getPrDiff().catch((error: unknown) => {
+    if (error instanceof PlatformRequestError && error.kind === "too-large") return "";
+    throw error;
+  });
 
   // ── Last managed review body lookup ───────────────────────────────────
   // #970: only a body whose author is the run's forge-authenticated identity

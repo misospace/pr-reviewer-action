@@ -171,8 +171,8 @@ Findings that can't be anchored to a diff line stay in the review body only.
 
 - Runs **after** publishing — the review comment and inline findings still land on the PR either way.
 - Reads the final disposition (`final-disposition.json`), not the model's raw verdict and not any policy mapping: the disposition's kind is the gate's authority.
-- `on-model-failure: notice` still passes the step: a model outage produces no verdict and must never wedge merges.
-- A **degraded** review warns and passes in the `on-model-failure: notice` case: a model outage produces no verdict and must never wedge merges. A `request_changes` disposition built on a grounded blocker or a proven-unmet mandatory requirement always fails the step — degradation never outranks a proven defect. Set `fail-on-degraded-review: "true"` to fail degraded reviews as well.
+- `on-model-failure: notice` still passes the step: a model outage settles the `unavailable` verdict and must never wedge merges.
+- A **degraded** review warns and passes when it came from the fallback model with no evidence. A `request_changes` disposition built on a grounded blocker or a proven-unmet mandatory requirement always fails the step — degradation never outranks a proven defect. Set `fail-on-degraded-review: "true"` to fail degraded reviews as well.
 
 ## Re-reviews
 
@@ -257,7 +257,7 @@ Objective floors are unchanged: a carried bot thread never reassessed (#1663), a
 
 ## On model failure
 
-`on-model-failure` controls what happens when both the primary and fallback models fail to return a usable review:
+`on-model-failure` controls what happens when a run produces no review: both model lanes fail, or the source cannot be acquired before any model call.
 
-- `notice` (default): publishes a visible `request_changes` notice explaining the review could not run. It never auto-approves and the `verdict` output is `request_changes`, but the notice counts as a degraded review, so `fail-on-request-changes: "true"` warns and passes it (set `fail-on-degraded-review: "true"` to fail instead). A gate of your own on the `verdict` output still sees `request_changes`.
+- `notice` (default): publishes a visible notice explaining the review could not run. The run settles the canonical unavailable outcome (#1994): the `verdict` output is `unavailable`, the `verdict-source` output is `none`, and the artifact carries no findings. The notice never auto-approves, never becomes a native approve or change-request, and does not trigger `fail-on-request-changes` alone. Set `fail-on-degraded-review: "true"` as well to fail the step. The final disposition and the review attestation record the cause: `source_unavailable` for an acquisition refusal, `provider_unavailable` for a provider outage (`model_unavailable` in the attestation).
 - `fail`: fails the action step instead.

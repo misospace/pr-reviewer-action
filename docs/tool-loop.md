@@ -62,7 +62,7 @@ If the primary lane's provider becomes unavailable, the engine relaunches
 the same review once on the fallback lane. That is availability recovery,
 never a quality escalation. A model-turn failure that fallback cannot
 recover settles through the `on-model-failure` policy: a hard run failure,
-or a fixed `request_changes` notice. See
+or a visible unavailable notice (#1994). See
 [Verdicts and publishing](verdicts-and-publishing.md).
 
 ## Repository skills

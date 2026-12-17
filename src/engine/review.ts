@@ -75,7 +75,6 @@ import {
   renderRunInferenceTelemetryLine,
 } from "../model/governor.js";
 import { maskKnownSecrets } from "../context/redact.js";
-import { parseVerdictResponse } from "../model/verdict.js";
 import {
   annotateAnalysisEngine,
   analysisEngineBase,
@@ -86,10 +85,9 @@ import {
   workspaceAt,
   type PromptWorkspace,
 } from "../prompt/index.js";
-import { reviewArtifactFromParsed } from "../enforcement/artifact.js";
 // The production semantic path is the review loop
 // plus the deterministic decision boundary (docs/audits/signoff-semantic-cutover.md).
-import { readReviewSnapshot, ReviewSnapshotError, type ReviewSnapshot } from "../acquisition/review-snapshot.js";
+import { readReviewSnapshot, readFileDiff, MAX_SNAPSHOT_DIFF_BYTES, ReviewSnapshotError, type ReviewSnapshot, type SnapshotFile } from "../acquisition/review-snapshot.js";
 import {
   createCiObservation,
   type CiObservation,
@@ -123,7 +121,7 @@ import { resolveToolMaxRequests } from "../tools/budget.js";
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
 import { gitEnv } from "../acquisition/git-env.js";
-import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition } from "../disposition/final.js";
+import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition, type FinalDispositionInput, type FinalDispositionSourceRefusal } from "../disposition/final.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { enforcementView, listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
@@ -474,6 +472,38 @@ function createRunCancellation(request: ReviewRequest): RunCancellation {
  * completion throws `RunReviewError`, so a verdict reached after the caller
  * cancelled cannot reach a later publisher. Nothing about this changes when
  * `request.signal` is absent (the Action adapter path). */
+/** #1994: the snapshot manifest render budget in bytes. */
+export const MANIFEST_RENDER_BUDGET = 24_000;
+
+/** #1994: render the verified snapshot manifest within a byte budget.
+ * Omitted names are disclosed by count and stay retrievable through
+ * changed_file_diff's inventory_page mode — names are never silently
+ * dropped. The fork-lane rendered-completeness check and the initial-prompt
+ * render share this one projection. Exported for focused tests. */
+export function renderSnapshotManifest(
+  files: readonly SnapshotFile[],
+  budget: number,
+): { lines: string[]; omitted: number } {
+  const lines: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (const file of files) {
+    const counts = file.additions === null || file.deletions === null
+      ? "binary"
+      : `+${file.additions}/-${file.deletions}`;
+    const rename = file.previousFilename !== null ? ` (from ${file.previousFilename})` : "";
+    const line = `- ${file.filename} [${file.status}${rename}] ${counts}`;
+    const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+    if (used + lineBytes > budget) {
+      omitted += 1;
+      continue;
+    }
+    used += lineBytes;
+    lines.push(line);
+  }
+  return { lines, omitted };
+}
+
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {
   if (request.signal !== undefined && request.signal.aborted) throw new RunReviewError("review request cancelled before start", 1);
   const cancellation = createRunCancellation(request);
@@ -855,7 +885,17 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // previous run's skills.
   ws.remove("repository-skills-applied.json");
 
-  let diffText = await adapter.getPrDiff();
+  // #1994: the forge diff is a best-effort placeholder. The verified Git
+  // snapshot (immutable identities + complete inventory, then the bounded
+  // full-range or per-file reads) is the only authority: a missing or
+  // over-limit forge diff must not prevent the run, and an empty string
+  // here means "unavailable" — never a confirmed-empty change.
+  let diffText = "";
+  try {
+    diffText = await adapter.getPrDiff();
+  } catch (cause) {
+    log(`forge diff unavailable (${cause instanceof Error ? cause.message : String(cause)}); the verified snapshot path is authoritative`);
+  }
   checkpoint();
   // #1154: the diff is PR-authored untrusted content, and every artifact it
   // feeds (`pr.diff`, `pr.diff.truncated`, the corpus sections built from it,
@@ -911,14 +951,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   } else {
     const filesResult = await adapter.listPrFiles();
     checkpoint();
-    if (!filesResult.ok) throw new RunReviewError(`platform_pr_files failed: ${filesResult.error}`);
+    if (!filesResult.ok) {
+      // #1994: the forge file listing is a best-effort placeholder; the
+      // verified snapshot inventory is the authority (#F1 overwrites these
+      // artifacts with snapshot bytes once the gate verified the range).
+      // A failed listing degrades the placeholder with explicit disclosure
+      // and never prevents the verified path.
+      log(`platform_pr_files failed (${filesResult.error}); degrading the forge listing placeholder — the verified snapshot inventory is authoritative`);
+    }
     // #1154: the raw platform file entries carry per-file `patch` fields —
     // PR-authored hunks on the same persisted family as the diff itself.
     // A credential-shaped `filename` VALUE is masked too (the accepted
     // false-positive class); the consequence is not cosmetic — the model
     // cannot read_file such a path, so coverage records it as unread —
     // which is preferred to persisting a credential-shaped string.
-    const prFilesRaw = redactPrTextDeep(filesResult.data);
+    const prFilesRaw = redactPrTextDeep(filesResult.ok ? filesResult.data : []);
     ws.write("pr-files.raw.json", pyJsonDumps(prFilesRaw));
     totalChangedFiles = typeof pr.changedFiles === "number" ? pr.changedFiles : 0;
     rawFilesList = Array.isArray(prFilesRaw) ? prFilesRaw as unknown[] : [];
@@ -1175,14 +1222,190 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       }
     }
   }
-  const snapshotUsable = snapshot !== null && snapshot.diff.available && snapshot.files.available;
+  // Committed files only, bound to the reviewed head pin: the snapshot
+  // authority gate proved headSha exists in this object database, so the
+  // file listing and the tools' revision binding read the PINNED tree —
+  // never the checkout's state (which can be dirty, at a merge ref, or —
+  // for a fork — the trusted base checkout). The fork lane advertises no
+  // tools at all, so there is nothing to bind. #F2: a FAILED or truncated
+  // pinned listing cannot prove the tracked surface, so the run advertises
+  // and dispatches NO source tools (the fork-lane posture) rather than fall
+  // back to the checkout's unfiltered state — one bounded reason is logged.
+  // Evaluated BEFORE the authority sufficiency checks: a no-tool run's
+  // rendered-completeness refusal needs to know whether tools are off.
+  let trackedIndex: TrackedIndex | null = null;
+  const sourceRevision: string | null = toolsDisabled ? null : headSha;
+  let pinnedListingFailed = false;
+  if (authorityRefusal === "" && snapshot !== null && snapshot.files.available && !toolsDisabled) {
+    if (dependencies.pinnedListing !== undefined) {
+      // #F2 TEST SEAM: the host-provided listing result replaces the
+      // subprocess; production never sets it.
+      pinnedListingFailed = !dependencies.pinnedListing.ok;
+    } else {
+      try {
+        const listed = await runProcess({
+          file: "git",
+          args: ["ls-tree", "-r", "-z", "--name-only", headSha],
+          cwd: workspace,
+          // gitEnv, not the raw stage env: the stage carries model/forge
+          // credentials no tracked-index listing may inherit (#1260).
+          env: gitEnv(env as NodeJS.ProcessEnv),
+          timeoutMs: 15000,
+          signal: cancellation.scope.signal,
+        }).result;
+        // A truncated listing cannot prove completeness: withhold the tools
+        // rather than filter on a partial index.
+        if (listed.status === "exited" && listed.exitCode === 0 && !listed.stdoutTruncated) {
+          trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"));
+        } else {
+          pinnedListingFailed = true;
+        }
+      } catch {
+        pinnedListingFailed = true;
+      }
+    }
+  }
+  if (pinnedListingFailed) {
+    log("review tools: pinned head listing failed or truncated; no source tools advertised this run");
+  }
+  // #1994: no-tool runs (fork lane, or a failed/truncated pinned listing)
+  // are judged by ACTUAL rendered completeness, not capture status: the
+  // model sees only what the initial prompt renders inline and cannot fetch
+  // more, and tools are never granted as the remedy. The full textual patch
+  // being unavailable, the inline patch being clipped, or manifest entries
+  // being omitted EACH withholds completeness — a partial excerpt cannot
+  // make that review complete. Same-repo runs keep proceeding: their tools
+  // retrieve the rest.
+  const noToolSurface = toolsDisabled || pinnedListingFailed;
+  // #1994 large-snapshot recovery: when the full patch exceeds the snapshot
+  // bound but the COMPLETE inventory is available, pull bounded substantive
+  // excerpts from the verified per-file seam — ranked by change volume,
+  // generated paths yielding to substantive source, every excerpt redacted
+  // and budget-clipped. These are engine-side object-DB reads. Excerpts are
+  // explicitly partial; the manifest is the complete inventory. Excerpt
+  // success is never a start prerequisite — a complete inventory plus the
+  // bounded retrieval tools can serve evidence on their own. No-tool lanes
+  // skip the pulls: an unavailable full patch withholds completeness there
+  // regardless of excerpts, so the subprocesses would be waste.
+  let diffExcerptText: string | null = null;
+  let diffExcerptOmitted = 0;
+  let diffExcerptCount = 0;
+  if (
+    authorityRefusal === "" && snapshot !== null && snapshot.files.available
+    && !snapshot.diff.available && !noToolSurface
+  ) {
+    const snapshotGenerated = await generatedAttributePaths(snapshotRepoPath, snapshot.files.value.map(file => file.filename), budgets.primary.maxDiff, snapshot.headSha);
+    const ranked = [...snapshot.files.value]
+      .filter((file) => (file.additions ?? 0) + (file.deletions ?? 0) > 0)
+      .sort((a, b) => ((b.additions ?? 0) + (b.deletions ?? 0)) - ((a.additions ?? 0) + (a.deletions ?? 0)));
+    const MAX_EXCERPT_FILES = 20;
+    const EXCERPT_FILE_BYTES = 16_384;
+    // Failed attempts count against the bound: a run where every per-file
+    // read fails stops after a bounded number of subprocess spawns instead
+    // of retrying the whole inventory.
+    const MAX_EXCERPT_ATTEMPTS = 24;
+    const parts: string[] = [];
+    let usedBytes = 0;
+    let omitted = 0;
+    let attempts = 0;
+    for (const file of ranked) {
+      if (
+        parts.length >= MAX_EXCERPT_FILES || usedBytes >= budgets.primary.maxDiff
+        || attempts >= MAX_EXCERPT_ATTEMPTS
+      ) {
+        omitted += 1;
+        continue;
+      }
+      if (snapshotGenerated.has(file.filename)) {
+        omitted += 1;
+        continue;
+      }
+      attempts += 1;
+      const ev = await readFileDiff(snapshotRepoPath, snapshot.mergeBaseSha, snapshot.headSha, file.filename, {
+        maxBytes: Math.min(EXCERPT_FILE_BYTES, budgets.primary.maxDiff - usedBytes),
+        ...(cancellation.scope.signal !== undefined ? { signal: cancellation.scope.signal } : {}),
+      });
+      if (!ev.available) {
+        omitted += 1;
+        continue;
+      }
+      const clipped = truncateClean(
+        Buffer.from(redactDiffText(ev.value), "utf8"),
+        budgets.primary.maxDiff - usedBytes,
+        "…[diff clipped to the excerpt budget]",
+      );
+      const text = Buffer.from(clipped).toString("utf8");
+      usedBytes += Buffer.byteLength(text, "utf8");
+      parts.push(`--- ${file.filename} [${file.status}] ---\n${text}`);
+    }
+    diffExcerptCount = parts.length;
+    diffExcerptOmitted = omitted;
+    if (parts.length > 0) diffExcerptText = parts.join("\n\n");
+  }
+
+  // #1994: the immutable identities plus the COMPLETE inventory are the
+  // mandatory evidence; the full patch is only an optional fast path. The
+  // #1994: no-tool runs (fork lane, or a failed/truncated pinned listing)
+  // are judged by ACTUAL rendered completeness, not capture status: the
+  // model sees only what the initial prompt renders inline and cannot fetch
+  // more, and tools are never granted to recover them. The run fails closed
+  // when EITHER rendered surface omits changes — the patch surface (full
+  // diff over the snapshot bound with no retrievable excerpt, or the diff
+  // clipped to the review budget) or the inventory surface (manifest render
+  // overflow). Same-repo runs keep proceeding: their tools retrieve the rest.
+  if (authorityRefusal === "" && snapshot !== null && snapshot.files.available && noToolSurface) {
+    const manifestRender = renderSnapshotManifest(snapshot.files.value, MANIFEST_RENDER_BUDGET);
+    // The full textual patch being unavailable OR the inline patch being
+    // clipped to the review budget OR manifest entries being omitted — each
+    // independently withholds completeness on a no-tool run.
+    const patchOmitsChanges = !snapshot.diff.available
+      || Buffer.byteLength(redactDiffText(snapshot.diff.value), "utf8") > budgets.primary.maxDiff;
+    if (patchOmitsChanges || manifestRender.omitted > 0) {
+      authorityRefusal = "source unavailable: the rendered input omits required changes on a no-tool run and no source tools are granted to recover them";
+      errorLog(`review authority: ${authorityRefusal}`);
+    }
+  }
+  let sourceRefusal: FinalDispositionSourceRefusal | undefined;
+  if (authorityRefusal === "" && (snapshot === null || !snapshot.files.available)) {
+    authorityRefusal = `review snapshot file inventory unavailable (${snapshot?.files.available === false ? snapshot.files.reason : "no snapshot"})`;
+  }
+  if (authorityRefusal !== "") {
+    const files = snapshot?.files.available ? snapshot.files.value : null;
+    const manifest = files === null ? null : renderSnapshotManifest(files, MANIFEST_RENDER_BUDGET);
+    const diff = snapshot?.diff;
+    const numbers: FinalDispositionSourceRefusal["numbers"] = {
+      ...(files && manifest ? { files_total: files.length, manifest_rendered_lines: manifest.lines.length, manifest_omitted: manifest.omitted } : {}),
+      excerpts_retrieved: diffExcerptCount,
+      excerpt_files_omitted: diffExcerptOmitted,
+      diff_capture_bytes: diff?.available ? Buffer.byteLength(redactDiffText(diff.value), "utf8") : null,
+      diff_reason: diff && !diff.available && diff.reason === "too_large" ? "too_large" : diff && !diff.available ? "read_failed" : null,
+      render_budget_bytes: budgets.primary.maxDiff,
+      ...(diff?.available === false && diff.reason === "too_large"
+        ? { diff_limit_bytes: MAX_SNAPSHOT_DIFF_BYTES, diff_lower_bound_bytes: MAX_SNAPSHOT_DIFF_BYTES + 1 } : {}),
+    };
+    if (numbers.diff_lower_bound_bytes !== undefined) {
+      authorityRefusal += `; patch is at least ${numbers.diff_lower_bound_bytes} bytes (capture limit ${numbers.diff_limit_bytes} bytes)`;
+    } else if (numbers.diff_capture_bytes != null && numbers.diff_capture_bytes > budgets.primary.maxDiff) {
+      authorityRefusal += `; rendered patch is ${numbers.diff_capture_bytes} bytes (inline limit ${budgets.primary.maxDiff} bytes)`;
+    }
+    if (manifest && manifest.omitted > 0) authorityRefusal += `; ${manifest.omitted} inventory entries exceed the inline inventory budget`;
+    sourceRefusal = {
+      code: authorityRefusal.startsWith("source unavailable") ? "source_unavailable"
+        : authorityRefusal.startsWith("review snapshot file inventory unavailable") ? "inventory_unavailable" : "authority_refused",
+      reason: authorityRefusal,
+      numbers,
+    };
+    ws.write("review-authority.json", pyJsonDumps(sourceRefusal));
+  }
+  const snapshotUsable = authorityRefusal === "" && snapshot !== null && snapshot.files.available;
 
   // Withheld authority settles through the operator's on-model-failure
-  // policy: `fail` throws, `notice` publishes the fixed request_changes
+  // policy: `fail` throws, `notice` publishes the canonical unavailable
   // notice. The decision is made here so no inference can run first.
   const authorityNotice = snapshotUsable ? null : handleModelFailure(
     `review authority withheld: ${authorityRefusal}`,
     env.ON_MODEL_FAILURE ?? "fail",
+    "(source unavailable)",
   );
   if (authorityNotice !== null && authorityNotice.action === "fail") {
     errorLog(authorityNotice.reason);
@@ -1198,10 +1421,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // is withheld, the stale forge `pr.diff` is removed so no publication
   // can anchor inline comments to an earlier head's bytes.
   const snap = snapshot;
-  if (snap !== null && snap.diff.available && snap.files.available) {
-    const snapshotDiffText = redactDiffText(snap.diff.value);
+  if (snap !== null && snap.files.available) {
+    // #1994: the verified inventory overwrites the forge listing whenever
+    // it exists — even on the too_large path where the full patch is not
+    // written, so no post-gate reader anchors to forge placeholder bytes.
     const snapshotFiles = snap.files.value;
-    ws.write("pr.diff", snapshotDiffText);
     // `deleted` rides the platform vocabulary consumers already parse
     // (`removed`); counts stay null for binary files, as the forge list does.
     ws.write("pr-files.json", pyJsonDumps(snapshotFiles.map((file) => ({
@@ -1212,6 +1436,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       changes: file.additions !== null && file.deletions !== null ? file.additions + file.deletions : null,
       previous_filename: file.previousFilename,
     }))));
+    if (snap.diff.available) {
+      ws.write("pr.diff", redactDiffText(snap.diff.value));
+    } else {
+      ws.remove("pr.diff");
+    }
   } else {
     ws.remove("pr.diff");
   }
@@ -1222,6 +1451,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let acceptedEngineLine: string | null = null;
   let acceptedLaneSecrets: readonly (string | null | undefined)[] = [];
   let unavailableNotice: string | null = null;
+  let unavailableCause: FinalDispositionInput["unavailableCause"] = sourceRefusal ? "source" : "no_usable_verdict";
   let loopStats: {
     lane: "primary" | "fallback";
     counters: ReviewLoopCounters;
@@ -1241,7 +1471,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let reviewEvidenceGaps: readonly ReviewEvidenceGap[] = [];
   const toolCallRecords: Array<{ tier: string; tool: string; status: string }> = [];
 
-  if (snapshot !== null && snapshot.diff.available && snapshot.files.available) {
+  if (snapshot !== null && snapshot.files.available && authorityRefusal === "") {
     // CI observation starts before the first model turn: the loop's turns
     // and the CI polling overlap by construction. Bounded by the
     // observation's own CI deadline; never a silent fallback.
@@ -1253,20 +1483,43 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     });
 
     // Initial user message: PR context, the reviewed file manifest, the
-    // capped redacted diff, and the terminal review contract. Everything
-    // PR-authored stays fenced untrusted data.
-    const snapshotDiff = redactDiffText(snapshot.diff.value);
-    const diffBytes = Buffer.from(snapshotDiff, "utf8");
-    const cappedDiff = diffBytes.length > budgets.primary.maxDiff
-      ? Buffer.from(truncateClean(diffBytes, budgets.primary.maxDiff, "…[diff truncated to the review budget]")).toString("utf8")
-      : snapshotDiff;
-    const manifestLines = snapshot.files.value.map((file) => {
-      const counts = file.additions === null || file.deletions === null
-        ? "binary"
-        : `+${file.additions}/-${file.deletions}`;
-      const rename = file.previousFilename !== null ? ` (from ${file.previousFilename})` : "";
-      return `- ${file.filename} [${file.status}${rename}] ${counts}`;
-    });
+    // capped redacted diff (or the bounded per-file excerpt block when the
+    // full patch is over the snapshot bound), and the terminal review
+    // contract. Everything PR-authored stays fenced untrusted data.
+    let diffSection: string;
+    if (snapshot.diff.available) {
+      const snapshotDiff = redactDiffText(snapshot.diff.value);
+      const diffBytes = Buffer.from(snapshotDiff, "utf8");
+      const cappedDiff = diffBytes.length > budgets.primary.maxDiff
+        ? Buffer.from(truncateClean(diffBytes, budgets.primary.maxDiff, "…[diff truncated to the review budget]")).toString("utf8")
+        : snapshotDiff;
+      diffSection = fenced("Diff from the verified exact-head snapshot (untrusted):", cappedDiff);
+    } else {
+      // #1994 too_large path: the excerpt block is explicitly partial; the
+      // manifest above is the complete inventory. Same-repo runs retrieve
+      // beyond it with changed_file_diff / read_file; the fork lane has no
+      // tool surface, so its disclosure says so instead of naming tools.
+      diffSection = [
+        fenced(
+          "Partial per-file diffs (bounded excerpts from the verified snapshot range; untrusted):",
+          diffExcerptText ?? "(no per-file excerpt was retrievable within the excerpt budget)",
+        ),
+        noToolSurface
+          ? `The manifest above is the COMPLETE change inventory for the reviewed range. Source tools are not available on this run: the excerpt block is the only diff evidence the run receives.${diffExcerptOmitted > 0 ? ` ${diffExcerptOmitted} changed file(s) were omitted by the excerpt budget.` : ""}`
+          : `The excerpt block is partial${diffExcerptOmitted > 0 ? ` (${diffExcerptOmitted} changed file(s) omitted by the excerpt budget)` : ""}. Use changed_file_diff with an exact inventory path for any file's full diff (resume clipped diffs with its start_byte), and read_file for head content. If evidence needed for a decision cannot be retrieved, report an incomplete review.`,
+      ].join("\n");
+    }
+    // The manifest is bounded: when the complete inventory does not fit the
+    // render budget, the overflow is disclosed by count and stays retrievable
+    // through changed_file_diff's inventory_page mode — names are never
+    // silently dropped.
+    const manifest = renderSnapshotManifest(snapshot.files.value, MANIFEST_RENDER_BUDGET);
+    const manifestLines: string[] = [...manifest.lines];
+    if (manifest.omitted > 0) {
+      manifestLines.push(
+        `… ${manifest.omitted} more changed file(s) omitted by the render budget${noToolSurface ? "." : " — retrieve them with changed_file_diff inventory_page mode."}`,
+      );
+    }
     // Unresolved prior material findings — the exact thread ids the decision
     // boundary re-settles — rendered back as bounded fenced untrusted data
     // (20 threads max, 400-byte excerpts, 8 KB total; overflow disclosed as a
@@ -1338,7 +1591,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       "",
       fenced("Changed files in the reviewed snapshot (untrusted):", manifestLines.join("\n")),
       "",
-      fenced("Diff from the verified exact-head snapshot (untrusted):", cappedDiff),
+      diffSection,
       "",
       ...(priorFindingsSection !== "" ? [priorFindingsSection, ""] : []),
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
@@ -1356,50 +1609,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       if (Array.isArray(parsedSkills)) allowedSkills = parsedSkills.filter((item): item is string => typeof item === "string").slice(0, 24);
     } catch {
       allowedSkills = [];
-    }
-    // Committed files only, bound to the reviewed head pin: the snapshot
-    // authority gate proved headSha exists in this object database, so the
-    // file listing and the tools' revision binding read the PINNED tree —
-    // never the checkout's state (which can be dirty, at a merge ref, or —
-    // for a fork — the trusted base checkout). The fork lane advertises no
-    // tools at all, so there is nothing to bind. #F2: a FAILED or truncated
-    // pinned listing cannot prove the tracked surface, so the run advertises
-    // and dispatches NO source tools (the fork-lane posture) rather than fall
-    // back to the checkout's unfiltered state — one bounded reason is logged.
-    let trackedIndex: TrackedIndex | null = null;
-    const sourceRevision: string | null = toolsDisabled ? null : headSha;
-    let pinnedListingFailed = false;
-    if (!toolsDisabled) {
-      if (dependencies.pinnedListing !== undefined) {
-        // #F2 TEST SEAM: the host-provided listing result replaces the
-        // subprocess; production never sets it.
-        pinnedListingFailed = !dependencies.pinnedListing.ok;
-      } else {
-        try {
-          const listed = await runProcess({
-            file: "git",
-            args: ["ls-tree", "-r", "-z", "--name-only", headSha],
-            cwd: workspace,
-            // gitEnv, not the raw stage env: the stage carries model/forge
-            // credentials no tracked-index listing may inherit (#1260).
-            env: gitEnv(env as NodeJS.ProcessEnv),
-            timeoutMs: 15000,
-            signal: cancellation.scope.signal,
-          }).result;
-          // A truncated listing cannot prove completeness: withhold the tools
-          // rather than filter on a partial index.
-          if (listed.status === "exited" && listed.exitCode === 0 && !listed.stdoutTruncated) {
-            trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"));
-          } else {
-            pinnedListingFailed = true;
-          }
-        } catch {
-          pinnedListingFailed = true;
-        }
-      }
-    }
-    if (pinnedListingFailed) {
-      log("review tools: pinned head listing failed or truncated; no source tools advertised this run");
     }
     const contextLimits = loopContextLimits(env, "primary");
     // The fallback lane gets its own window-derived admission budget (#922/
@@ -1419,6 +1628,23 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       searchUrl: (env.SEARCH_URL ?? "").trim(),
       maxSearchResults: envIntBounded(env, "TOOL_MAX_SEARCH_RESULTS", 5, 1, 15),
       sourceRevision,
+      // #1994: the verified snapshot range the changed_file_diff tool
+      // serves. Only ever composed from the object-verified snapshot; the
+      // fork lane advertises no tools at all, so it never gets a range.
+      ...(snapshot !== null && snapshot.files.available && !noToolSurface ? {
+        snapshotRange: {
+          workspacePath: snapshotRepoPath,
+          mergeBaseSha: snapshot.mergeBaseSha,
+          headSha: snapshot.headSha,
+          inventory: snapshot.files.value.map((file) => ({
+            filename: file.filename,
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+            previousFilename: file.previousFilename,
+          })),
+        },
+      } : {}),
       signal: cancellation.scope.signal,
       deps: {
         env: env as NodeJS.ProcessEnv,
@@ -1593,10 +1819,13 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           budget,
           stopReason: loopOutcome.reason,
         };
+        if (loopOutcome.reason === "context_limit_exceeded") unavailableCause = "context_limit";
         unavailableNotice = `the review loop could not produce a usable verdict (${loopOutcome.reason}${loopOutcome.invalidKind !== undefined ? `, ${loopOutcome.invalidKind}` : ""})`;
       }
     } else if (availabilityFailure !== null) {
-      unavailableNotice = fallbackRelaunched
+      const providerFailed = providerUnavailable(availabilityFailure.cause);
+      if (providerFailed) unavailableCause = "availability";
+      unavailableNotice = !providerFailed ? "the model turn failed without a usable verdict" : fallbackRelaunched
         ? "the model lane and its fallback relaunch both failed"
         : fallbackProfile === null
           ? "the model lane was unavailable and no fallback lane is configured"
@@ -1724,11 +1953,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   if (accepted === null) {
     // Notice settle (withheld authority or unavailable loop): the operator's
     // on-model-failure policy decides between a hard run failure and the
-    // fixed request_changes notice. No semantic verdict exists here.
+    // canonical unavailable notice. No semantic verdict exists here.
     const refusal = authorityNotice !== null ? authorityNotice.reason : (unavailableNotice ?? "the review could not run");
     const notice = authorityNotice !== null && authorityNotice.action === "notice"
       ? authorityNotice
-      : handleModelFailure(refusal, env.ON_MODEL_FAILURE ?? "fail");
+      : handleModelFailure(refusal, env.ON_MODEL_FAILURE ?? "fail", unavailableCause === "availability" ? MODEL_UNAVAILABLE_ENGINE : "(no verdict)");
     if (notice.action === "fail") {
       errorLog(notice.reason);
       throw new RunReviewError(notice.reason, 1);
@@ -1835,6 +2064,12 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const certificationMode = (env.PUBLISH_MODE ?? "").trim().toLowerCase() === "review_verdict";
   const finalDisposition = computeFinalDisposition({
     reviewProduced: accepted !== null,
+    // #1994: an unavailable run splits by cause — authority withheld before
+    // any model call is an ACQUISITION failure (`source`), the loop/model
+    // lane failing is a provider outage (`model`). Only read when the review
+    // produced nothing, so a successful run never consults it.
+    unavailableCause,
+    ...(sourceRefusal !== undefined ? { sourceRefusal } : {}),
     validVerdict: outputVerdict === "approve" || outputVerdict === "request_changes" || outputVerdict === "incomplete",
     verdict: outputVerdict,
     degraded: false,
@@ -1887,7 +2122,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // No degraded-fallback bypass on this path: the fallback relaunch is
     // availability recovery under the same allowances, and the gate keeps
     // its fail-on-request-changes behavior.
-    degradedGateBypass: false,
+    degradedGateBypass: finalDisposition.kind === "unavailable",
     verdictSource: String(reviewRecord.verdict_source ?? "model"),
     requiredChecks: "none",
     reviewResult: reviewResultFromDisposition(finalDisposition, {
@@ -1997,7 +2232,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: pre.diff_fingerprint,
+    diffFingerprint: finalDisposition.kind === "unavailable" ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,
@@ -2207,21 +2442,24 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
  * the same cap. */
 export { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES } from "../corpus/budgets.js";
 
-/** `on-model-failure: notice`: the notice verdict is already final JSON, so
- * it is parsed as the content of a provider reply (the same validation and
- * artifact normalization a model answer gets), never as the reply itself.
- * Preconditions pinned: `aiOutputJson` is built entirely from static local
- * literals (src/prompt/failure.ts) — never provider-influenced text — which
- * is why this call passes no known-secret list and the #1094 content gate is
- * correctly inert here. If the notice content ever interpolates
- * provider-influenced text, this call must gain the configured known-secret
- * list so the gate covers it. */
+/** `on-model-failure: notice`: the notice is the engine's canonical
+ * unavailable artifact, composed by handleModelFailure from engine-internal
+ * reason vocabulary only (closed loop-stop tokens, snapshot reason codes,
+ * static refusal literals) — never provider-influenced text — so its bytes
+ * are read directly instead of re-parsed as a model reply. The #1094 content
+ * gate a parse would have applied is inert for this content; if the notice
+ * ever interpolates provider-influenced text, it must be masked against the
+ * configured known secrets before composition. */
 function noticeResult(
   ws: RunWorkspace,
   outcome: { aiOutputJson: string; analysisEngine: string },
 ): { artifact: Record<string, unknown>; analysisEngine: string; fromPrimary: false; fromFallback: false; nativeLoopVerdict: false; fallbackNativeLoopRan: false } {
-  const parsed = parseVerdictResponse({ choices: [{ message: { content: outcome.aiOutputJson } }] });
-  const artifact = reviewArtifactFromParsed(parsed) as unknown as Record<string, unknown>;
+  // #1994: the notice is the engine's canonical unavailable artifact — the
+  // bytes are engine-composed (handleModelFailure), never model output, so
+  // they are read directly instead of re-parsed through the model verdict
+  // parser (which accepts only the three semantic verdicts and would reject
+  // the machine verdict `unavailable`).
+  const artifact = JSON.parse(outcome.aiOutputJson) as Record<string, unknown>;
   ws.write("ai-output.json", Buffer.from(`${pyJsonDumps(artifact)}\n`, "utf8"));
   return { artifact, analysisEngine: outcome.analysisEngine, fromPrimary: false, fromFallback: false, nativeLoopVerdict: false, fallbackNativeLoopRan: false };
 }

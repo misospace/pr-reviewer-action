@@ -125,8 +125,13 @@ test("handleModelFailure: fail by default, notice emits the v2 ai-output.json by
   assert.equal(notice.analysisEngine, MODEL_UNAVAILABLE_ENGINE);
   assert.equal(notice.aiOutputJson.endsWith("}\n"), true);
   assert.equal(notice.aiOutputJson.includes("caf\\u00e9 \\\"x\\\""), true);
-  const parsed = JSON.parse(notice.aiOutputJson) as { verdict: string; review_markdown: string };
-  assert.equal(parsed.verdict, "request_changes");
+  const parsed = JSON.parse(notice.aiOutputJson) as {
+    verdict: string; verdict_source: string; findings: unknown[]; review_markdown: string;
+  };
+  // #1994: the notice artifact is the canonical unavailable outcome.
+  assert.equal(parsed.verdict, "unavailable");
+  assert.equal(parsed.verdict_source, "none");
+  assert.deepEqual(parsed.findings, []);
   assert.equal(parsed.review_markdown.startsWith("## AI review could not run\n\n"), true);
 });
 

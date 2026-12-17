@@ -815,8 +815,16 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
       };
       if (onModelFailure === "notice") {
         const result = await runReview(options);
-        assert.equal(result.outputs.verdict, "request_changes");
-        const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as { review_markdown: string };
+        // #1994: the notice is the canonical unavailable outcome — machine
+        // verdict `unavailable`, verdict source `none`, no findings — on both
+        // the step outputs and the artifact.
+        assert.equal(result.outputs.verdict, "unavailable");
+        const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as {
+          review_markdown: string; verdict: string; verdict_source: string; findings: unknown[];
+        };
+        assert.equal(artifact.verdict, "unavailable");
+        assert.equal(artifact.verdict_source, "none");
+        assert.deepEqual(artifact.findings, []);
         assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
       } else {
         await assert.rejects(() => runReview(options));

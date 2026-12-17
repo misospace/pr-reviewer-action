@@ -98,8 +98,10 @@ const API_FORMATS = vocabulary("openai", "anthropic");
 const COMMANDS = vocabulary("git_status_short", "git_diff_stat", "git_diff_name_only");
 
 const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
-  verdict: vocabulary("approve", "request_changes"),
-  verdict_source: vocabulary("model", "policy", "carried", "notice"),
+  // #1994: the verdict set is the three semantic verdicts plus the canonical
+  // machine `unavailable` outcome; verdict_source names `none` for it.
+  verdict: vocabulary("approve", "request_changes", "incomplete", "unavailable"),
+  verdict_source: vocabulary("model", "policy", "carried", "notice", "none"),
   review_result: vocabulary("clean", "findings", "partial", "issues"),
   required_checks: CHECK_STATES,
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),

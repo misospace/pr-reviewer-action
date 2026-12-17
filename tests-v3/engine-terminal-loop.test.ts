@@ -23,8 +23,10 @@ import { acquireForkHeadStore } from "../src/engine/fork-acquisition.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
 import type { PlatformReadAdapter, ExternalCheck } from "../src/platform/types.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
-import { initRepo, startGitHttpFixture } from "./acquisition-fixture.js";
+import { initRepo, sh, startGitHttpFixture } from "./acquisition-fixture.js";
 import { startMockServer, type MockServer } from "./helpers.js";
+import { buildReviewHandoff } from "../src/publish/handoff.js";
+import { buildReviewBundle, parseReviewBundle } from "../src/publish/bundle.js";
 
 // ---------------------------------------------------------------------------
 // Git fixture: a real repo with a base commit and a head commit. The engine's
@@ -56,7 +58,7 @@ interface GitFixture {
   cleanup(): void;
 }
 
-function gitFixture(baseFiles: Record<string, string> = {}): GitFixture {
+function gitFixture(baseFiles: Record<string, string> = {}, headTransform?: (root: string) => void): GitFixture {
   // The real path, not the tmpdir() spelling: macOS tmpdir() sits under the
   // /var symlink, and the fork lane's bare-object cache root refuses
   // symlinked path components (fail-closed chain check).
@@ -79,6 +81,10 @@ function gitFixture(baseFiles: Record<string, string> = {}): GitFixture {
   gitIn(root, ["commit", "-qm", "base"]);
   const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
   writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return eval(req)\n");
+  // #1994 scenario fixtures stage their own head content (bulk deletions,
+  // generated-heavy trees) on top of the default handler edit before the
+  // head commit is taken.
+  headTransform?.(root);
   gitIn(root, ["add", "-A"]);
   gitIn(root, ["commit", "-qm", "head"]);
   const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
@@ -475,8 +481,10 @@ test("the review engine: ungrounded blocker claims never approve (recovery spent
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    // Never an approval: the run settles through the notice path.
-    assert.equal(result.outputs.verdict, "request_changes");
+    // #1994: no review capability ever settled, so the run states its own
+    // word — an explicit unavailable, never a request_changes dressed up as
+    // a review and never an approval.
+    assert.equal(result.outputs.verdict, "unavailable");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.equal(server.requests.length, 2, "one bounded format recovery was spent");
     assert.ok(existsSync(join(f.root, "run", "ai-output.json")), "notice artifact written");
@@ -511,7 +519,7 @@ test("the review engine: a blocker citing a line beyond the pinned head's blob n
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(result.outputs.verdict, "request_changes");
+    assert.equal(result.outputs.verdict, "unavailable");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.equal(server.requests.length, 2, "one bounded format recovery was spent");
   } finally { await server.close(); f.cleanup(); }
@@ -545,7 +553,7 @@ test("the review engine: a blocker citing a committed symlink never grounds (nev
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(result.outputs.verdict, "request_changes");
+    assert.equal(result.outputs.verdict, "unavailable");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.equal(server.requests.length, 2, "one bounded format recovery was spent");
   } finally { await server.close(); f.cleanup(); }
@@ -559,7 +567,7 @@ test("the review engine: malformed verdicts never approve — notice policy publ
       snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
-    assert.equal(result.outputs.verdict, "request_changes", "the notice is a request_changes, never an approval");
+    assert.equal(result.outputs.verdict, "unavailable", "the notice states an explicit unavailable, never an approval");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.equal(server.requests.length, 2, "initial reply plus one bounded format recovery");
     const outcome = readRunJson(f, "review-loop-outcome.json");
@@ -645,7 +653,7 @@ test("the review engine: snapshot identity head mismatch withholds authority", a
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 0, "no model call ran against a mismatched identity");
-    assert.equal(result.outputs.verdict, "request_changes");
+    assert.equal(result.outputs.verdict, "unavailable");
     assert.notEqual(result.finalDisposition?.kind, "approve");
   } finally { await server.close(); f.cleanup(); }
 });
@@ -736,7 +744,7 @@ test("the review engine: a generic HTTP 400 does not invoke the fallback lane �
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
     assert.equal(server.requests.length, 1, "the fallback lane was never invoked");
-    assert.equal(result.outputs.verdict, "request_changes", "the notice settles the run, never an approval");
+    assert.equal(result.outputs.verdict, "unavailable", "the notice settles the run, never an approval");
     assert.notEqual(result.finalDisposition?.kind, "approve");
     assert.ok(!existsSync(join(f.root, "run", "review-loop-outcome.json")), "the loop never produced an outcome");
   } finally { await server.close(); f.cleanup(); }
@@ -1605,5 +1613,482 @@ test("the review engine: the anthropic wire dispatches tool_use, normalizes inpu
         assert.notEqual(type, "redacted_thinking", "no redacted-thinking replay either");
       }
     }
+  } finally { await server.close(); f.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
+// #1994 workstream 3: offline scenario fixtures over the large-snapshot and
+// availability seams. Deterministic byte-sized content: the large-diff cases
+// must cross MAX_SNAPSHOT_DIFF_BYTES (8 MiB) reliably while individual file
+// patches stay under MAX_SNAPSHOT_FILE_DIFF_BYTES (256 KiB) wherever the
+// excerpt seam is meant to retrieve them. Failure surfaces are checked for
+// disposition/outputs/artifact agreement plus the composed downstream
+// handoff/bundle fields (docs/audits/signoff-downstream-compat.md).
+// ---------------------------------------------------------------------------
+
+function fillerLines(count: number, token: string, padTo: number): string {
+  const lines: string[] = [];
+  for (let i = 0; i < count; i += 1) lines.push(`${token}${String(i).padStart(6, "0")}`.padEnd(padTo));
+  return `${lines.join("\n")}\n`;
+}
+
+type SettledRun = Exclude<Awaited<ReturnType<typeof runReviewEngine>>, { thrown: unknown }>;
+
+/** Every settled surface of one run must tell the same story: the persisted
+ * disposition, the step outputs, the published ai-output artifact, and the
+ * two machine documents a downstream consumer reads (review-handoff/v1,
+ * review-bundle/v1) composed from those same run fields. */
+function assertSurfacesAgree(f: GitFixture, result: SettledRun, bundleState: "complete" | "partial"): void {
+  const artifact = readRunJson(f, "ai-output.json");
+  const disposition = result.finalDisposition;
+  assert.ok(disposition !== undefined, "the settled run carries a final disposition");
+  const verdict = String(artifact.verdict);
+  assert.ok(verdict.length > 0, "the published verdict word is non-empty");
+
+  const handoff = JSON.parse(buildReviewHandoff({
+    reviewId: "wf3-agreement",
+    headSha: result.reviewedHeadSha ?? f.headSha,
+    verdict,
+    reviewResult: result.outputs.reviewResult,
+    disposition,
+    requiredChecks: "none",
+    findings: artifact.findings ?? [],
+  })) as Record<string, unknown>;
+  assert.equal(typeof handoff.verdict, "string");
+  assert.ok((handoff.verdict as string).length > 0, "the handoff never publishes an empty verdict (downstream parsers refuse one)");
+  assert.equal(handoff.verdict, verdict, "the handoff agrees with the published artifact");
+  assert.equal(handoff.review_result, result.outputs.reviewResult);
+  assert.equal(handoff.head_sha, result.reviewedHeadSha ?? f.headSha);
+
+  const bundleText = buildReviewBundle({
+    state: bundleState,
+    reviewId: "wf3-agreement",
+    generatedAt: "2026-01-01T00:00:00Z",
+    repository: "o/r",
+    prNumber: 7,
+    headSha: result.reviewedHeadSha ?? f.headSha,
+    baseSha: f.baseSha,
+    identity: { diffFingerprint: "0".repeat(40), analysisEngine: result.outputs.analysisEngine, actionVersion: "v4-test" },
+    disposition: {
+      verdict,
+      verdictSource: result.outputs.verdictSource,
+      requiredChecks: "none",
+      reviewResult: result.outputs.reviewResult,
+      incompleteReason: result.outputs.incompleteReason,
+      degraded: false,
+      dispositionKind: disposition.kind,
+      dispositionReason: disposition.reason,
+    },
+    findings: artifact.findings ?? [],
+  });
+  assert.ok(parseReviewBundle(bundleText) !== null, "the composed bundle survives the closed-vocabulary round trip");
+  const bundle = JSON.parse(bundleText) as { disposition?: Record<string, unknown> };
+  assert.equal(bundle.disposition?.verdict, verdict);
+  assert.equal(bundle.disposition?.review_result, result.outputs.reviewResult);
+  assert.equal(bundle.disposition?.disposition_kind, disposition.kind);
+
+  const persisted = readRunJson(f, "final-disposition.json");
+  assert.equal(persisted.kind, disposition.kind);
+  assert.equal(persisted.reviewedHeadSha, result.reviewedHeadSha ?? f.headSha);
+}
+
+test("the review engine: an over-8MiB deletion-heavy change is reviewed through bounded excerpts and real tool retrieval", async () => {
+  // 210 files x ~1700 lines push the full patch past the 8 MiB snapshot
+  // bound while every per-file patch stays excerpt-retrievable. The engine
+  // must NOT refuse: the complete inventory plus bounded excerpts is the
+  // mandatory evidence, and the wire discloses the excerpt block as partial.
+  // The scripted review is a GENUINE retrieval: turn one dispatches
+  // changed_file_diff for a deleted file through the real read-only
+  // executor, and turn two FOLLOWS the continuation cursor the first
+  // (full-cap) page returned on the wire — no scripted jump to the capture
+  // end. EXPECTED RED until the envelope-headroom fix lands: a full-cap page
+  // currently re-clips its own metadata away, so the model never sees
+  // next_start_byte or the pinned identities on that page.
+  const bulkNames = Array.from({ length: 210 }, (_, i) => `bulk${String(i).padStart(3, "0")}.py`);
+  const baseFiles: Record<string, string> = {};
+  for (const name of bulkNames) baseFiles[`bulk/${name}`] = fillerLines(1700, "bulk-deleted-line-", 27);
+  let followedCursor = "";
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) {
+      return {
+        body: openAiBody("", [{ id: "call_deleted_1", name: "changed_file_diff", arguments: JSON.stringify({ path: "bulk/bulk000.py" }) }]),
+      };
+    }
+    if (callIndex === 1) {
+      // Follow the cursor exactly as the model would: read the continuation
+      // pointer off the FULL first page of the real wire and resume there.
+      const cursor = /\\"next_start_byte\\": ?(\d+)/.exec(server.requests[1]?.body ?? "");
+      followedCursor = cursor?.[1] ?? "";
+      return {
+        body: openAiBody("", [{
+          id: "call_deleted_2",
+          name: "changed_file_diff",
+          arguments: JSON.stringify({ path: "bulk/bulk000.py", ...(cursor !== null ? { start_byte: Number(cursor[1]) } : {}) }),
+        }]),
+      };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture(baseFiles, (root) => {
+    for (const name of bulkNames) rmSync(join(root, "bulk", name));
+  });
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      // The excerpt block rides the default 140 KB diff tier: declare a real
+      // window so the admission seam sizes against a 200K-token model instead
+      // of the no-window 24000-token constant.
+      extraInputs: { "primary-model-context-tokens": "200000" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
+    const wire = server.requests[0]?.body ?? "";
+    assert.ok(wire.length < 1_000_000, `the request stays bounded (${wire.length} bytes rode the wire)`);
+    assert.ok(wire.includes("Partial per-file diffs"), "the wire states the diff is a bounded excerpt block");
+    const omitted = /\((\d+) changed file\(s\) omitted by the excerpt budget\)/.exec(wire);
+    assert.ok(omitted !== null, "the omitted-file count is disclosed, never silent");
+    assert.ok(Number(omitted?.[1]) >= 150, "the honest count covers every file the excerpt budget dropped");
+    assert.ok(wire.includes("[deleted]"), "the complete inventory names every deleted file");
+    // The executor served the deleted file from the pinned snapshot, and a
+    // full-cap page must stay self-describing: the continuation cursor and
+    // the pinned identities ride the clipped envelope so the model can
+    // actually page. The script then follows that cursor on the real wire
+    // and the second page continues from it (never a replay of the head).
+    const firstResult = server.requests[1]?.body ?? "";
+    assert.ok(!wire.includes('\\"merge_base_sha\\"'), "the first request has no tool result yet");
+    assert.ok(firstResult.includes("bulk-deleted-line-000000"), "the first page carries the deleted patch head");
+    const cursor = /\\"next_start_byte\\": ?(\d+)/.exec(firstResult);
+    assert.ok(cursor !== null, "a full-cap page discloses its continuation cursor inside the result envelope");
+    const pinnedHead = /\\"head_sha\\": ?\\"([0-9a-f]{40})/.exec(firstResult);
+    assert.equal(pinnedHead?.[1], f.headSha, "the full-cap page pins the reviewed head SHA");
+    const pinnedBase = /\\"merge_base_sha\\": ?\\"([0-9a-f]{40})/.exec(firstResult);
+    assert.equal(pinnedBase?.[1], f.baseSha, "the full-cap page pins the snapshot merge base");
+    assert.equal(followedCursor, cursor?.[1], "the follow-up call resumed at the disclosed cursor");
+    const secondResult = server.requests[2]?.body ?? "";
+    const secondCursors = [...secondResult.matchAll(/\\"next_start_byte\\": ?(\d+)/g)];
+    const secondCursor = secondCursors.at(-1);
+    assert.ok(
+      secondCursor !== undefined && Number(secondCursor[1]) > Number(cursor?.[1]),
+      "the resumed page pages onward — the cursor chain is monotonic",
+    );
+    const toolCalls = JSON.parse(result.outputs.toolCalls) as Array<{ tool: string; status: string }>;
+    assert.ok(toolCalls.some((record) => record.tool === "changed_file_diff" && record.status === "ok"), "changed_file_diff dispatched and recorded");
+    assert.equal(readLoopOutcome(f).tool_calls_executed, 2);
+    assert.equal(result.outputs.verdict, "approve");
+    assertSurfacesAgree(f, result, "complete");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: changed_file_diff captures a single-file patch past the former 256 KiB bound", async () => {
+  // The retrieval regression: the old per-file capture refused any patch
+  // over 262_144 bytes, so a big single-file change was unretrievable even
+  // though the window capture now serves it. A deleted ~400 KB patch pages
+  // by BYTES: the result discloses the true capture size beyond the old
+  // bound, and a byte-offset window returns real content from past 262_144
+  // bytes — not a page of a small diff.
+  const f = gitFixture({ "huge.py": fillerLines(7000, "huge_payload_", 56) }, (root) => {
+    rmSync(join(root, "huge.py"));
+  });
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) {
+      return {
+        body: openAiBody("", [{ id: "call_huge_1", name: "changed_file_diff", arguments: JSON.stringify({ path: "huge.py" }) }]),
+      };
+    }
+    if (callIndex === 1) {
+      // ~405 KB into the capture — far past the old 262_144-byte single-file
+      // capture bound — for the window that ends at the patch's end.
+      return {
+        body: openAiBody("", [{ id: "call_huge_2", name: "changed_file_diff", arguments: JSON.stringify({ path: "huge.py", start_byte: 405_000 }) }]),
+      };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "primary-model-context-tokens": "200000" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
+    const first = server.requests[1]?.body ?? "";
+    assert.ok(!server.requests[0]?.body.includes('\\"diff_bytes\\"'), "the first request has no tool result yet");
+    assert.ok(first.includes("huge_payload_000000"), "the capture succeeded from the patch head — the old 256 KiB per-file refusal would have errored instead");
+    assert.ok(!first.includes("changed_file_diff unavailable"), "no typed source refusal on the windowed capture");
+    const tail = server.requests[2]?.body ?? "";
+    assert.ok(tail.includes("huge_payload_006998"), "the byte-offset window returned content from beyond the old bound, near the patch end");
+    const diffBytes = /\\"diff_bytes\\": ?(\d+)/.exec(tail);
+    assert.ok(diffBytes !== null, "the capture-end page discloses the full capture size");
+    assert.ok(Number(diffBytes?.[1]) > 262_144, `capture ${diffBytes?.[1]} bytes exceeds the former 256 KiB single-file bound`);
+    assert.equal(readLoopOutcome(f).tool_calls_executed, 2);
+    assert.equal(result.outputs.verdict, "approve");
+    assertSurfacesAgree(f, result, "complete");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: changed_file_diff continues past the 8 MiB single-file window bound", async () => {
+  // The remaining regression, pinned to the ACTUAL bound: the window capture
+  // caps a single file's patch at MAX_CHANGED_FILE_WINDOW_BYTES (8 MiB). The
+  // over-bound disclosure routes the model to base/head blob windows; those
+  // windows must KEEP SERVING past the 8 MiB prefix, not refuse a start_byte
+  // beyond it. A deleted ~9.1 MiB blob: content from 8.5 MiB into the base
+  // side must come back. An error at start_byte > bound is the dead-end this
+  // case refuses to accept; EXPECTED RED until the source continuation fix
+  // lands (coordinator: "must continue beyond the replacement 8 MiB
+  // single-file prefix").
+  const f = gitFixture({ "titan.py": fillerLines(160_000, "titan_payload_", 56) }, (root) => {
+    rmSync(join(root, "titan.py"));
+  });
+  const server = await responderServer((_model, callIndex) => {
+    if (callIndex === 0) {
+      return {
+        body: openAiBody("", [{ id: "call_titan_1", name: "changed_file_diff", arguments: JSON.stringify({ path: "titan.py" }) }]),
+      };
+    }
+    if (callIndex === 1) {
+      // Follow the disclosed base-side route ~8.5 MiB in — past the 8 MiB
+      // prefix — where blob line 149123 sits wholly inside the next window.
+      return {
+        body: openAiBody("", [{ id: "call_titan_2", name: "changed_file_diff", arguments: JSON.stringify({ path: "titan.py", blob_side: "base", start_byte: 8_500_000 }) }]),
+      };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "primary-model-context-tokens": "200000" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 3, "two retrieval turns plus the verdict turn");
+    assert.ok((server.requests[0]?.body ?? "").includes("titan.py [deleted]"), "the complete inventory names the over-bound deleted file");
+    const first = server.requests[1]?.body ?? "";
+    assert.ok(first.includes("patch_exceeds_window_bound"), "the over-bound patch is disclosed, never silently truncated");
+    const pinnedHead = /\\"head_sha\\": ?\\"([0-9a-f]{40})/.exec(first);
+    assert.equal(pinnedHead?.[1], f.headSha, "the routing disclosure pins the reviewed head");
+    const beyond = server.requests[2]?.body ?? "";
+    assert.ok(beyond.includes("titan_payload_149123"), "bytes beyond the 8 MiB window bound are retrievable — continuation must not stop at the prefix");
+    assert.equal(result.outputs.verdict, "approve");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: a refused snapshot read settles unavailable with zero model calls", async () => {
+  // The snapshot seam refuses a merge base that the object database cannot
+  // prove (a fabricated candidate contradicts `merge-base --all`). A refused
+  // read withholds authority entirely: NO model call runs, and the run
+  // settles through the unavailable notice — the mirror image of a provider
+  // outage, which must reach the provider and spend real attempts.
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: "f".repeat(40) },
+      extraInputs: { "on-model-failure": "notice" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 0, "a refused snapshot read never spends a model call");
+    assert.equal(result.outputs.reviewResult, "partial");
+    assert.equal(result.finalDisposition?.kind, "unavailable", "a capability failure is an explicit unavailable, never a fabricated review");
+    assert.equal(result.finalDisposition?.nativeEvent, "COMMENT", "unavailable never rides a native block");
+    assert.ok(!existsSync(join(f.root, "run", "review-loop-outcome.json")), "the loop never ran");
+    assertSurfacesAgree(f, result, "partial");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: generated-heavy changes yield to substantive source within the excerpt budget", async () => {
+  // 38 linguist-generated files out-rank one substantive edit by change
+  // volume — MORE than the 24-file excerpt attempt budget — and their count
+  // alone exceeds the 20-file excerpt cap. The ranking must yield to the
+  // generated paths so the substantive file is reviewed anyway: generated
+  // content never crowds out real source, and skipping a generated file is
+  // not an attempt against the bounded read budget. EXPECTED RED until the
+  // attempts-counting fix lands (skips currently exhaust MAX_EXCERPT_ATTEMPTS
+  // before the substantive file is ever read).
+  const genNames = Array.from({ length: 38 }, (_, i) => `gen${String(i).padStart(2, "0")}.js`);
+  const baseFiles: Record<string, string> = {
+    ".gitattributes": "dist/** linguist-generated=true\n",
+    "src/util.py": fillerLines(150, "util line ", 40),
+  };
+  const f = gitFixture(baseFiles, (root) => {
+    mkdirSync(join(root, "dist"), { recursive: true });
+    for (const name of genNames) writeFileSync(join(root, "dist", name), fillerLines(4000, "gen_blob_payload_", 55));
+    writeFileSync(join(root, "src", "util.py"), `UTIL_SUBSTANTIVE_MARKER_9F3 = 1\n${fillerLines(160, "util line ", 40)}`);
+  });
+  // The gate's generated-path detection reads the FORGE diff only when it
+  // exceeds the budget, so this fixture feeds the real git diff bytes.
+  const realDiff = execFileSync("git", ["diff", `${f.baseSha}..${f.headSha}`], {
+    cwd: f.root,
+    env: { ...gitEnv(), GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" },
+    encoding: "utf8",
+    maxBuffer: 96 * 1024 * 1024,
+  });
+  assert.ok(Buffer.byteLength(realDiff, "utf8") > 8_388_608, "the fixture diff crosses the 8 MiB snapshot bound");
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const adapter = { ...forgeAdapter(f.headSha, f.baseSha), getPrDiff: async () => realDiff } as unknown as PlatformReadAdapter;
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter,
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "primary-model-context-tokens": "200000" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 1);
+    const wire = server.requests[0]?.body ?? "";
+    assert.ok(wire.includes("Partial per-file diffs"), "the excerpt path settled the review");
+    assert.ok(wire.includes("src/util.py [modified]"), "the substantive file earned an excerpt slot");
+    assert.ok(wire.includes("UTIL_SUBSTANTIVE_MARKER_9F3"), "the substantive change content reached the model");
+    assert.ok(!wire.includes("gen_blob_payload_"), "generated content was yielded, never excerpted");
+    assert.ok(wire.includes("dist/gen00.js"), "the complete inventory still discloses every generated path");
+    assert.equal(result.outputs.verdict, "approve");
+    assertSurfacesAgree(f, result, "complete");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("the review engine: the tool-less fork lane refuses an unrenderable over-bound change with zero model calls", async () => {
+  // Fork-lane judgment is ACTUAL rendered completeness: with tools off the
+  // model only sees what the initial prompt carries inline. The head here is
+  // engineered so nothing renders: every per-file patch exceeds the 256 KiB
+  // excerpt bound (no inline excerpt) AND the inventory itself overflows the
+  // manifest render budget (no complete inventory). That thin evidence is
+  // refused BEFORE any inference — the loop must never review blind.
+  const forge = await startGitHttpFixture();
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  let wsRoot = "";
+  try {
+    const forgeBase = await initRepo(forge, "o/r");
+    const repoDir = join(forge.projectRoot, "o/r.git");
+    const identity = {
+      GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    // 110 generated-looking files: each patch ~274 KB (> the 256 KiB
+    // per-file excerpt bound), long paths so the 110-entry manifest cannot
+    // fit the render budget. Totals ~30 MiB > the 8 MiB full-patch bound.
+    // README.md rides the head tree UNCHANGED: a one-line deletion would be
+    // a retrievable excerpt and the lane would no longer be evidence-empty.
+    const readmeBlob = (await sh(repoDir, ["hash-object", "-w", "--stdin"], identity, "# fixture\n")).trim();
+    const leafRows: string[] = [];
+    for (let i = 0; i < 110; i += 1) {
+      const blob = (await sh(repoDir, ["hash-object", "-w", "--stdin"], identity, fillerLines(4800, "wide_over_bound_payload_", 55))).trim();
+      leafRows.push(`100644 blob ${blob}\theavy_generated_payload_part_${String(i).padStart(3, "0")}.js\n`);
+    }
+    const leafTree = (await sh(repoDir, ["mktree"], identity, leafRows.join(""))).trim();
+    const innerTree = (await sh(repoDir, ["mktree"], identity, `040000 tree ${leafTree}\t${"b".repeat(95)}\n`)).trim();
+    const subTree = (await sh(repoDir, ["mktree"], identity, `040000 tree ${innerTree}\t${"a".repeat(95)}\n`)).trim();
+    const outerTree = (await sh(repoDir, ["mktree"], identity, `100644 blob ${readmeBlob}\tREADME.md\n040000 tree ${subTree}\t${"a".repeat(95)}\n`)).trim();
+    const forgeHead = (await sh(repoDir, ["commit-tree", outerTree, "-p", forgeBase, "-m", "wide over-bound head"], identity)).trim();
+    await forge.updateRef("o/r", "refs/heads/feature", forgeHead);
+    await forge.updateRef("o/r", "refs/pull/7/head", forgeHead);
+
+    wsRoot = realpathSync(mkdtempSync(join(tmpdir(), "fork-ws-")));
+    gitIn(wsRoot, ["init", "-q", "-b", "main", "."]);
+    writeFileSync(join(wsRoot, "README.md"), "# trusted base checkout\n");
+    gitIn(wsRoot, ["add", "-A"]);
+    gitIn(wsRoot, ["commit", "-qm", "base"]);
+
+    const adapter = forgeAdapter(forgeHead, forgeBase, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r");
+    const result = await runEngine(f, server.url, {
+      adapter,
+      workspace: wsRoot,
+      headSha: forgeHead,
+      isForkPr: "",
+      extraInputs: { platform: "github", "on-model-failure": "notice" },
+      ambient: { GITHUB_SERVER_URL: forge.baseUrl, GH_TOKEN: "fork-token" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 0, "the fork lane refuses thin evidence before inference — no model call");
+    assert.equal(result.outputs.reviewResult, "partial");
+    assert.equal(result.finalDisposition?.kind, "unavailable");
+    assert.equal(result.finalDisposition?.nativeEvent, "COMMENT");
+    const authority = readRunJson(f, "review-authority.json");
+    assert.equal(authority.code, "source_unavailable");
+    const numbers = authority.numbers as Record<string, unknown>;
+    assert.equal(numbers.excerpts_retrieved, 0, "no excerpt was retrievable from any over-bound file");
+    assert.ok(Number(numbers.manifest_omitted) > 0, "and the inventory itself could not fully render");
+    assertSurfacesAgree(f, result, "partial");
+  } finally {
+    await server.close();
+    await forge.close();
+    f.cleanup();
+    if (wsRoot !== "") rmSync(wsRoot, { recursive: true, force: true });
+  }
+});
+
+test("the review engine: a no-tool fork refuses an under-8MiB diff that overflows the render budget", async () => {
+  // The other half of the fork-lane rule: the change fits the 8 MiB snapshot
+  // bound and the inventory is SMALL and fully rendered, but the diff itself
+  // exceeds the review render budget. With no tools to page it, the inline
+  // render would silently clip required hunks — refuse with zero dispatches
+  // instead of reviewing a truncated patch.
+  const forge = await startGitHttpFixture();
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  let wsRoot = "";
+  try {
+    const forgeBase = await initRepo(forge, "o/r");
+    await forge.updateRef("o/r", "refs/heads/feature", forgeBase);
+    // ~300 KB single added file: over the 140 KB render budget, nowhere
+    // near 8 MiB.
+    const forgeHead = await forge.commit(
+      "o/r", "large_payload.py", fillerLines(6000, "fork_render_overflow_", 50),
+      "over-budget head", "refs/heads/feature",
+    );
+    await forge.updateRef("o/r", "refs/pull/7/head", forgeHead);
+    wsRoot = realpathSync(mkdtempSync(join(tmpdir(), "fork-ws-")));
+    gitIn(wsRoot, ["init", "-q", "-b", "main", "."]);
+    writeFileSync(join(wsRoot, "README.md"), "# trusted base checkout\n");
+    gitIn(wsRoot, ["add", "-A"]);
+    gitIn(wsRoot, ["commit", "-qm", "base"]);
+
+    const adapter = forgeAdapter(forgeHead, forgeBase, [[{ name: "ci", state: "success" }]], undefined, "fork-user/r");
+    const result = await runEngine(f, server.url, {
+      adapter,
+      workspace: wsRoot,
+      headSha: forgeHead,
+      isForkPr: "",
+      extraInputs: { platform: "github", "on-model-failure": "notice" },
+      ambient: { GITHUB_SERVER_URL: forge.baseUrl, GH_TOKEN: "fork-token" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(server.requests.length, 0, "the clipped-render refusal runs zero model calls");
+    assert.equal(result.outputs.reviewResult, "partial");
+    assert.equal(result.finalDisposition?.kind, "unavailable");
+    assert.equal(result.finalDisposition?.nativeEvent, "COMMENT", "no native authority on a refused fork render");
+    const authority = readRunJson(f, "review-authority.json");
+    assert.equal(authority.code, "source_unavailable");
+    const numbers = authority.numbers as Record<string, unknown>;
+    assert.equal(numbers.manifest_omitted, 0, "the inventory was COMPLETE — the refusal is the render-clipped patch, not the manifest");
+    assert.equal(numbers.diff_reason, null, "the diff itself was captured (under 8 MiB)");
+    assert.equal(numbers.excerpts_retrieved, 0);
+    assert.ok(Number(numbers.diff_capture_bytes) > Number(numbers.render_budget_bytes), "the refusal is recorded as diff-over-render-budget");
+    assertSurfacesAgree(f, result, "partial");
+  } finally {
+    await server.close();
+    await forge.close();
+    f.cleanup();
+    if (wsRoot !== "") rmSync(wsRoot, { recursive: true, force: true });
+  }
+});
+
+test("the review engine: a provider outage attempts real requests, then settles unavailable — never approves", async () => {
+  // Every wire call fails with a retryable 503: unlike a withheld-authority
+  // refusal (zero requests), an outage PROVES it reached the provider — the
+  // bounded transport retries run and spend, then the notice settles the
+  // run at an explicit unavailable.
+  const server = await responderServer(() => ({ status: 503, body: JSON.stringify({ error: { message: "provider down" } }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "on-model-failure": "notice" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.ok(server.requests.length >= 3, `the bounded retry budget was spent against the outage (${server.requests.length} requests)`);
+    assert.equal(result.outputs.verdict, "unavailable", "an outage states its own verdict word — never approval, never a request_changes dressed up as a review");
+    assert.equal(result.outputs.reviewResult, "partial");
+    assert.equal(result.finalDisposition?.kind, "unavailable");
+    assert.equal(result.finalDisposition?.nativeEvent, "COMMENT", "the outage never fabricates a native block");
+    assertSurfacesAgree(f, result, "partial");
   } finally { await server.close(); f.cleanup(); }
 });

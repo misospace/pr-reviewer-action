@@ -161,6 +161,83 @@ test("pin: provider failure before meaningful review => UNAVAILABLE, not a fabri
   assert.equal(computeFinalDisposition(input({ degraded: true, verdict: "approve" })).reason, "degraded_no_evidence");
 });
 
+test("#1994: closed-code unavailable classification — four distinct reasons, one attestation path", () => {
+  // The authority was withheld before any model call: an ACQUISITION failure,
+  // never read as a provider outage downstream.
+  const source = computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable", unavailableCause: "source",
+  }));
+  assert.equal(source.kind, "unavailable");
+  assert.equal(source.reason, "source_unavailable");
+  assert.equal(source.nativeEvent, "COMMENT");
+  assert.equal(source.blockerProven, false);
+  assert.equal(source.approvalCertified, false);
+  // A REAL provider/transport outage keeps the historical reason — the ONE
+  // unavailable reason that attests model_unavailable.
+  const availability = computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable", unavailableCause: "availability",
+  }));
+  assert.equal(availability.kind, "unavailable");
+  assert.equal(availability.reason, "provider_unavailable");
+  // A context limit is a capacity stop, never a provider outage.
+  assert.equal(computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable", unavailableCause: "context_limit",
+  })).reason, "context_limit");
+  // The loop ran but produced no usable verdict (invalid reply, budget or
+  // deadline exhaustion): no_verdict, never model_unavailable.
+  assert.equal(computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable", unavailableCause: "no_usable_verdict",
+  })).reason, "no_verdict");
+  // …and an absent cause keeps the historical mapping (backward compatible).
+  assert.equal(computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable",
+  })).reason, "review_failed");
+  // The cause is only consulted when the review produced nothing: a run that
+  // produced a semantic assessment never reads as source-unavailable.
+  assert.notEqual(computeFinalDisposition(input({
+    validVerdict: false, verdict: "unavailable", unavailableCause: "source",
+  })).reason, "source_unavailable");
+});
+
+test("#1994: source-refusal detail rides ONLY under source_unavailable and round-trips bounded", () => {
+  const refusal = {
+    code: "source_unavailable" as const,
+    numbers: {
+      files_total: 12, manifest_rendered_lines: 40, manifest_omitted: 3,
+      excerpts_retrieved: 2, excerpt_files_omitted: 1, diff_capture_bytes: null,
+      diff_reason: "too_large" as const, render_budget_bytes: 65536,
+    },
+  };
+  const withheld = computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable",
+    unavailableCause: "source", sourceRefusal: refusal,
+  }));
+  assert.equal(withheld.reason, "source_unavailable");
+  assert.deepEqual(withheld.sourceRefusal, refusal);
+  // Round-trip through the persisted artifact: the bounded detail survives.
+  const reparsed = parseFinalDisposition(JSON.parse(JSON.stringify(withheld)));
+  assert.equal(reparsed?.reason, "source_unavailable");
+  assert.deepEqual(reparsed?.sourceRefusal, refusal);
+  // Another cause never carries acquisition detail.
+  const outage = computeFinalDisposition(input({
+    reviewProduced: false, validVerdict: false, verdict: "unavailable",
+    unavailableCause: "availability", sourceRefusal: refusal,
+  }));
+  assert.equal(outage.reason, "provider_unavailable");
+  assert.equal(outage.sourceRefusal, undefined);
+  assert.equal(parseFinalDisposition(JSON.parse(JSON.stringify(outage)))?.sourceRefusal, undefined);
+  // Malformed projections fail closed whole: an out-of-range count, a
+  // non-closed code, and detail under a foreign reason are all refused.
+  const base = JSON.parse(JSON.stringify(withheld));
+  assert.equal(parseFinalDisposition({ ...base, sourceRefusal: { ...refusal, code: "bogus" } }), null);
+  assert.equal(parseFinalDisposition({ ...base, sourceRefusal: { code: refusal.code, numbers: { files_total: -1 } } }), null);
+  assert.equal(parseFinalDisposition({ ...base, sourceRefusal: { code: refusal.code, numbers: { files_total: 1.5 } } }), null);
+  assert.equal(parseFinalDisposition({ ...base, sourceRefusal: { code: refusal.code, numbers: { diff_capture_bytes: "many" } } }), null);
+  assert.equal(parseFinalDisposition({ ...base, sourceRefusal: { code: refusal.code, numbers: { diff_reason: "open_upstream" } } }), null);
+  const forged = { ...base, reason: "no_verdict", nativeEvent: "COMMENT" };
+  assert.equal(parseFinalDisposition(forged), null, "source detail under a foreign reason is refused");
+});
+
 test("pin: bookkeeping identified by TRUSTED reason codes alone => advisory, does not veto APPROVE", () => {
   // #1656 audit round 2: advisory status comes from trusted deterministic
   // reason/source codes (the citation-gate family) — never from prose
