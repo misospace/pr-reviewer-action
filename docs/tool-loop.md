@@ -135,11 +135,11 @@ and the range is 10..900. The closing turn has a reserved share of that time.
 
 ## Context limits
 
-`tool-max-conversation-tokens` is a compaction watermark, not a request or
-spend limit. The reviewer shortens older tool results and keeps the newest
-two intact. Without a declared window, the watermark is 24,000 tokens.
-With a window, it derives from 75% of the window, with a 250,000-token ceiling
-and reserves for investigation completion, framing, and tool schemas.
+The review conversation is append-only. Once a tool result enters the
+conversation, later turns carry it unchanged. Signed thinking blocks stay
+with the same provider and are not sent to a fallback provider. If the
+provider rejects the request because it exceeds the context window, the
+loop ends with `context_limit_exceeded` without dropping evidence.
 
 The default corpus and tool result limits are 50,000 and 12,000 bytes when
 no model window is declared. With a declared window, the limits scale with

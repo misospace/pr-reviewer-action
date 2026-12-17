@@ -30,6 +30,7 @@
  * `unavailable` outcome instead of throwing.
  */
 
+import { takeAnthropicReplay } from "../model/anthropic-replay.js";
 import { Conversation, TOOL_RESULT_MAX_BYTES, type ToolSchema } from "../model/conversation.js";
 import { SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { redactText } from "../context/redact.js";
@@ -448,7 +449,14 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   conversation.system = input.system;
   conversation.addUser(input.user);
   if (input.toolSchemas !== undefined) conversation.toolSchemas = [...input.toolSchemas];
+  try {
+    return await driveReviewLoop(input, conversation);
+  } finally {
+    conversation.clearAnthropicReplay();
+  }
+}
 
+async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conversation): Promise<ReviewLoopOutcome<T>> {
   const counters: ReviewLoopCounters = {
     turns: 0,
     toolCallsIssued: 0,
@@ -496,8 +504,8 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
    * post-truncation length read back from the event. The untrusted-data
    * envelope and fence-defanging apply at wire-render time, never here. */
-  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number, tool?: string): void => {
-    conversation.addToolResult(callId, body, { isError, maxBytes, ...(tool !== undefined ? { tool } : {}) });
+  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number): void => {
+    conversation.addToolResult(callId, body, { isError, maxBytes });
     const last = conversation.events[conversation.events.length - 1];
     if (last !== undefined && last.kind === "tool_result") {
       counters.toolResultBytes += Buffer.byteLength(last.content, "utf8");
@@ -566,11 +574,12 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     } catch (error) {
       if (input.signal?.aborted) return makeUnavailable("cancelled");
       if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
       if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
+      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
+          conversation.clearAnthropicReplay();
           providerRecoveryUsed = true;
           modelTurn = replacement;
           continue;
@@ -649,6 +658,22 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       }
 
       conversation.addAssistantToolCalls(unique);
+      const replay = takeAnthropicReplay(response);
+      if (replay !== undefined && unique.length > 0) {
+        const replayIds = replay.flatMap((block) => block.type === "tool_use" ? [block.id] : []);
+        const sanitize = input.sanitizeReplayText ?? ((value: string) => value);
+        const replayText = replay.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+        const unchanged = (value: string) => sanitize(value) === value;
+        // A filtered or sanitized turn is no longer the provider's original turn.
+        if (rawCalls.length === unique.length && replayIds.length === unique.length && unique.every((call, index) =>
+          replayIds[index] === call.id && call.function.name === rawCalls[index]?.function.name
+          && call.function.arguments === rawCalls[index]?.function.arguments)
+          && replayText === text && unchanged(text)
+          && replay.every((block) => block.type === "text" || block.type === "tool_use"
+            || (block.type === "thinking" ? unchanged(block.thinking) && unchanged(block.signature) : unchanged(block.data)))) {
+          conversation.rememberAnthropicToolTurn(replay, text !== "");
+        }
+      }
 
       const dispatch = input.dispatch;
       const allowed = Math.max(0, Math.min(unique.length, input.budget.maxToolCalls - counters.toolCallsExecuted));
@@ -685,7 +710,6 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
           outcome.ok ? outcome.output : redactText(`tool execution failed: ${outcome.error}`).slice(0, 200),
           !outcome.ok,
           call.function.name === "read_skill" && outcome.ok ? SKILL_RESULT_MAX_BYTES : resultMaxBytes(),
-          call.function.name,
         );
       }
       const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";

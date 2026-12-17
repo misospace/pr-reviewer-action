@@ -68,7 +68,7 @@ test("current canonical contract validates and maps every input once", () => {
   // deep-review family, phase budget knobs, and friends), and the
   // evidence-provider retirement dropped the sarif and evidence-provider
   // config family. The existing per-turn timeout remains supported.
-  assert.equal(contract.inputs.length, 117);
+  assert.equal(contract.inputs.length, 116);
   assert.equal(Object.hasOwn(config, "ai_base_url"), false);
 });
 
