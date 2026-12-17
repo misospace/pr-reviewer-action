@@ -2,7 +2,7 @@ import { V3_CONTRACT } from "../../.v3-generated/contract.generated.js";
 import { AI_MAX_TOKENS_DEFAULT, validateContract } from "../config/contract.js";
 import { loadConfig } from "../config/load-config.js";
 import { resolveRepositoryConfig } from "../config/repository-config.js";
-import { resolveCiTestJobsFromRef } from "../config/ci-test-jobs.js";
+import { CI_WORKFLOW_SURFACE_PATHS, resolveCiTestJobsFromRef } from "../config/ci-test-jobs.js";
 import { TrustedCiTestScope } from "../config/ci-test-jobs.js";
 import { assertSupportedNode } from "../runtime/node-version.js";
 import { createCancellationScope, type CancellationScope } from "../runtime/signals.js";
@@ -1556,8 +1556,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // one-interval window): recorded as "pending or unknown" — never as a
   // clean CI state.
   let ciWindowUnresolved = false;
-  // Review evidence gaps disclosed in the review body (closed vocabulary,
-  // bounded detail — the assembler mints them; nothing here widens them).
   let reviewEvidenceGaps: readonly ReviewEvidenceGap[] = [];
   const toolCallRecords: Array<{ tier: string; tool: string; status: string }> = [];
 
@@ -1939,6 +1937,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       trustedResolutions: [],
     });
     reviewEvidenceGaps = reviewEvidence.gaps;
+    for (const code of new Set(reviewEvidenceGaps.map((gap) => gap.code))) log(`Review evidence: ${code}`);
     if (accepted !== null && loopVerdict !== null) {
       const materialClaims = loopVerdict.findings
         .filter((finding) => finding.severity === "blocker" || finding.severity === "major")
@@ -1980,6 +1979,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     const notice = authorityNotice !== null && authorityNotice.action === "notice"
       ? authorityNotice
       : handleModelFailure(refusal, env.ON_MODEL_FAILURE ?? "fail", unavailableCause === "availability" ? MODEL_UNAVAILABLE_ENGINE : "(no verdict)");
+    if (notice.action === "notice") log(`Review did not finish: ${refusal}`);
     if (notice.action === "fail") {
       errorLog(notice.reason);
       throw new RunReviewError(notice.reason, 1);
@@ -2008,32 +2008,28 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       };
     });
     const bodyLines = ["## Review summary", "", summary, ""];
-    if (findings.length > 0) {
-      bodyLines.push("## Findings", "");
-      for (const finding of findings) {
-        const location = parseCitationLocation(finding.citation);
-        const where = location !== null ? `${location.file}:${location.line}` : finding.citation;
-        bodyLines.push(`- **${finding.severity}** — \`${where}\`: ${finding.explanation}`);
-      }
-      bodyLines.push("");
-    }
     const unknowns = (loopVerdict?.unknowns ?? []).map((unknown) => maskKnownSecrets(unknown, acceptedLaneSecrets));
     if (unknowns.length > 0) {
-      bodyLines.push("## Unresolved questions", "");
+      bodyLines.push(accepted.result === "incomplete" ? "## Questions to resolve before approval" : "## Points to verify", "");
       for (const unknown of unknowns) bodyLines.push(`- ${unknown}`);
       bodyLines.push("");
     }
-    // Boundary grounding provenance: which claims the exact-head snapshot
-    // vouched for. An ungrounded claim stays visible but never reads as
-    // grounded; the evidence gaps ride the closed disclosure vocabulary.
-    const groundedCitations = new Set(accepted.groundedFindings.map((grounded) => grounded.citation));
-    if (reviewEvidenceGaps.length > 0) {
-      bodyLines.push("## Evidence gaps", "");
-      for (const gap of reviewEvidenceGaps) {
-        bodyLines.push(gap.detail === undefined ? `- ${gap.code}` : `- ${gap.code} (${gap.detail})`);
-      }
-      bodyLines.push("");
+    const workflowChanged = files.some((file) => [file.filename, file.previousFilename].some((path) =>
+      path !== null && CI_WORKFLOW_SURFACE_PATHS.some((surface) => path === surface || path.startsWith(`${surface}/`)),
+    ));
+    if (workflowChanged) {
+      bodyLines.push("**CI workflow changes:** This PR modifies CI workflows. Verify that the updated workflows run the intended checks before merging.", "");
+    } else if (reviewEvidenceGaps.some((gap) => gap.code === "ci_workflow_surface_untrusted" || gap.code === "ci_identity_ambiguous")) {
+      bodyLines.push("**CI results:** The review could not confirm which workflows produced the reported checks. Verify the intended checks ran before merging.", "");
     }
+    if (accepted.carriedPriorFindingIds.length > 0) {
+      bodyLines.push("**Earlier findings:** At least one blocking finding still applies. See the open review discussions for details.", "");
+    } else if (accepted.unresolvedPriorFindingIds.length === 0 && reviewEvidenceGaps.some((gap) =>
+      gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
+    )) {
+      bodyLines.push("**Earlier discussions:** The review could not check all previous discussions. Check open threads before merging.", "");
+    }
+    const groundedCitations = new Set(accepted.groundedFindings.map((grounded) => grounded.citation));
     reviewRecord = {
       verdict: accepted.result === "approve" ? "approve" : accepted.result === "request_changes" ? "request_changes" : "incomplete",
       review_markdown: bodyLines.join("\n"),
@@ -2170,17 +2166,10 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ws.write("analysis_engine.txt", `${analysisEngine}\n`);
   persistOutputs(context.outputFilePath, formatReviewStepOutputs(outputs));
   writeStepSummary(context.stepSummaryPath, {
-    outputs,
-    env,
-    ws,
-    reviewRecord,
-    primaryHarness: null,
-    coverage: null,
-    budgets,
-    route: outputs.reviewRoute,
-    routeReason: "terminal-loop",
-    analysisEngine,
-    fallbackUsed: loopStats?.lane === "fallback",
+    disposition: finalDisposition,
+    findings: renderedFindings,
+    ...(loopStats !== null ? { stopReason: loopStats.stopReason } : {}),
+    linkMode: env.UPSTREAM_LINK_MODE === "togithub" ? "togithub" : "inert",
   });
 
   const finished = clock();
@@ -2459,14 +2448,7 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
  * the same cap. */
 export { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES } from "../corpus/budgets.js";
 
-/** `on-model-failure: notice`: the notice is the engine's canonical
- * unavailable artifact, composed by handleModelFailure from engine-internal
- * reason vocabulary only (closed loop-stop tokens, snapshot reason codes,
- * static refusal literals) — never provider-influenced text — so its bytes
- * are read directly instead of re-parsed as a model reply. The #1094 content
- * gate a parse would have applied is inert for this content; if the notice
- * ever interpolates provider-influenced text, it must be masked against the
- * configured known secrets before composition. */
+/** Unavailable notices are engine-authored, not parsed model replies. */
 function noticeResult(
   ws: RunWorkspace,
   outcome: { aiOutputJson: string; analysisEngine: string },

@@ -536,7 +536,7 @@ test("#873/#1447: the CLI publish path (publishInputFromEnv + publishReview) wit
     // publishes as a non-approve COMMENT whose recommendation line names the
     // material unknown that withheld it.
     assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/);
+    assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/);
   });
 });
 
@@ -856,7 +856,7 @@ test("#873/#838 regression: a partial primary harness is never hidden by an omit
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(toolModeOverride));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(toolModeOverride));
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/, JSON.stringify(toolModeOverride));
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/, JSON.stringify(toolModeOverride));
     });
   }
 });
@@ -878,7 +878,7 @@ test("harness files on disk cannot override recorded coverage or disposition", a
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(routeOverride));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(routeOverride));
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/, JSON.stringify(routeOverride));
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/, JSON.stringify(routeOverride));
     });
   }
 });
@@ -904,7 +904,7 @@ test("#873/#838 regression: an incomplete required_checks is never hidden by an 
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(requiredChecksOverride));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(requiredChecksOverride));
-      assert.match(api.submitted[0]!.body, /approval withheld \(a mandatory requirement remains unresolved\)/, JSON.stringify(requiredChecksOverride));
+      assert.match(api.submitted[0]!.body, /A required condition remains unverified/, JSON.stringify(requiredChecksOverride));
     });
   }
 });
@@ -924,7 +924,7 @@ test("#873/#838 regression: missing or malformed recorded coverage remains unkno
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", String(partialCoverage));
       assert.equal(api.submitted[0]!.event, "COMMENT", String(partialCoverage));
-      assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/, String(partialCoverage));
+      assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/, String(partialCoverage));
     });
   }
 });
@@ -956,7 +956,7 @@ test("#873/#838 regression: an absent or invalid persisted required_checks is co
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published", JSON.stringify(artifact));
       assert.equal(api.submitted[0]!.event, "COMMENT", JSON.stringify(artifact));
-      assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/, JSON.stringify(artifact));
+      assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/, JSON.stringify(artifact));
     });
   }
 });
@@ -993,7 +993,7 @@ test("#873/#838 regression: a traversal-looking enforcement_harness value is nev
     const result = await publishReview(input, api, { diffText: "" });
     assert.equal(result.status, "published");
     assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/);
+    assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/);
   } finally {
     rmSync(parentDir, { recursive: true, force: true });
   }
@@ -1027,7 +1027,7 @@ test("#873/#838 regression: a missing review-coverage.json resolves fail-closed 
     const result = await publishReview(input, api, { diffText: "" });
     assert.equal(result.status, "published");
     assert.equal(api.submitted[0]!.event, "COMMENT");
-    assert.match(api.submitted[0]!.body, /approval withheld \(the investigation did not finish\)/);
+    assert.match(api.submitted[0]!.body, /The review could not finish checking a potential issue/);
   });
 });
 
@@ -1066,7 +1066,7 @@ test("#873/#838 cross-process regression: publish reads the real state from an e
       const result = await publishReview(input, api, { diffText: "" });
       assert.equal(result.status, "published");
       assert.equal(api.submitted[0]!.event, "COMMENT");
-      assert.match(api.submitted[0]!.body, /approval withheld \(changed behavior could not be fully inspected\)/);
+      assert.match(api.submitted[0]!.body, /Some changed behavior could not be inspected/);
     }
 
     // 2. No explicit PR_REVIEWER_RUN_DIR (absent, and the empty-string

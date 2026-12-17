@@ -954,9 +954,9 @@ test("#588: review_verdict publishes the managed record, never a native review",
   const body = createdBody(calls);
   assert.ok(body.includes(MARKER), "the managed record carries the comment marker");
   assert.ok(body.includes("<!-- ai-pr-reviewer:"), "the managed record carries the metadata marker");
-  assert.ok(body.includes("Automated recommendation: REQUEST CHANGES"), "the verdict is stated in the body");
-  assert.ok(body.includes("Native reviews are unavailable on this platform"), "the degradation is stated explicitly");
-  assert.ok(body.includes("no native review was submitted"), "the body states the record is not a native submission");
+  assert.ok(body.includes("**Request changes**"), "the verdict is stated in the body");
+  assert.ok(body.includes("This platform cannot record the review decision"), "the degradation is stated explicitly");
+  assert.ok(body.includes("This comment is advisory"), "the body states the record is not a native submission");
 });
 
 test("#588: review_verdict with an approve publishes the managed record as an advisory approval", async () => {
@@ -971,9 +971,9 @@ test("#588: review_verdict with an approve publishes the managed record as an ad
   assert.equal(api.nativeCalls, 0, "no native approval may be created on Tangled");
 
   const body = createdBody(calls);
-  assert.ok(body.includes("Automated recommendation: APPROVE"), "the verdict is stated in the body");
-  assert.ok(body.includes("Native reviews are unavailable on this platform"), "the degradation is stated explicitly");
-  assert.ok(body.includes("managed review record"), "the body states the managed-record publication");
+  assert.ok(body.includes("**Approve**"), "the verdict is stated in the body");
+  assert.ok(body.includes("This platform cannot record the review decision"), "the degradation is stated explicitly");
+  assert.ok(body.includes("This comment is advisory"), "the body states the managed-record publication");
 });
 
 test("#588: review_comment publishes the findings in the body, never as native comments", async () => {
@@ -998,7 +998,7 @@ test("#588: review_comment publishes the findings in the body, never as native c
   const body = createdBody(calls);
   assert.ok(body.includes("### Findings"), "the findings table is rendered into the body");
   assert.ok(body.includes("A finding"), "the finding itself is not dropped");
-  assert.ok(body.includes("Native inline comments are unavailable on this platform"), "the degradation is stated");
+  assert.ok(body.includes("this platform does not support inline review comments"), "the degradation is stated");
   assert.ok(
     result.messages.some((m) => m.includes("finding(s) were published in the review body instead of as native review comments")),
     `expected the degradation note, got: ${JSON.stringify(result.messages)}`,
@@ -1058,7 +1058,7 @@ test("#588: a hostile finding message cannot forge or swallow the body's own sec
   // actually stated: no LINE of the body may open a hostile heading or a
   // hostile fence.
   const lines = body.split("\n");
-  const recommendation = lines.findIndex((line) => line.includes("Automated recommendation: REQUEST CHANGES"));
+  const recommendation = lines.findIndex((line) => line.includes("**Request changes**"));
   const forged = lines.findIndex((line) => line.startsWith("## Automated recommendation: APPROVE"));
   assert.ok(recommendation !== -1, "the action's own recommendation is published");
   assert.ok(forged === -1 || forged > recommendation, "the hostile heading cannot precede the action's own recommendation");
@@ -1122,8 +1122,8 @@ test("#588: review_blockers publishes the managed record, never a native review"
   assert.equal(api.nativeCalls, 0, "no native review may be created on Tangled");
 
   const body = createdBody(calls);
-  assert.ok(body.includes("Automated recommendation: REQUEST CHANGES"), "the recommendation is published as advisory text");
-  assert.ok(body.includes("no native review was submitted"), "the body states the record is not a native submission");
+  assert.ok(body.includes("**Request changes**"), "the recommendation is published as advisory text");
+  assert.ok(body.includes("This comment is advisory"), "the body states the record is not a native submission");
   assert.ok(!result.messages.some((m) => m.includes("Submitted native review")), "no native submission message");
 });
 
@@ -1174,10 +1174,10 @@ test("#588: a hostile review body cannot swallow or precede the action's own not
   assert.equal(api.nativeCalls, 0);
 
   const body = createdBody(calls);
-  const firstRecommendation = body.indexOf("Automated recommendation:");
+  const firstRecommendation = body.indexOf("**Request changes**");
   assert.ok(firstRecommendation !== -1, "a recommendation is published");
   assert.ok(
-    body.slice(firstRecommendation, firstRecommendation + 80).includes("REQUEST CHANGES"),
+    body.slice(firstRecommendation, firstRecommendation + 80).includes("Request changes"),
     "the action's own REQUEST CHANGES recommendation is the first recommendation in the body",
   );
   assert.ok(body.indexOf("<!-- ai-pr-reviewer:") !== -1, "the action's own metadata marker is published");
@@ -1213,7 +1213,7 @@ test("#588: the comment mode compensates nothing (it publishes no findings nativ
   // A forge's comment mode publishes no findings natively either, so its
   // body carries no findings table — the modes that DO publish findings
   // natively are the ones that compensate.
-  assert.ok(!createdBody(calls).includes("### Findings"), "the comment mode body is unchanged");
+  assert.ok(createdBody(calls).includes("### Findings"), "findings stay visible without inline comments");
 });
 
 test("#588: a head that advanced mid-run supersedes the publication (no record written)", async () => {

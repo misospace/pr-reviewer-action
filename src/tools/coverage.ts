@@ -96,7 +96,7 @@ export function renderCoverageGapLines(coverage: PartialCoverage): string[] {
     const listed = coverage.unread_files.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
     const more = coverage.unread_files.length - listed.length;
     lines.push(
-      `Changed files never read (${coverage.unread_files.length} of ` +
+      `Changed files not reviewed (${coverage.unread_files.length} of ` +
         `${coverage.changed_files_total}): ` +
         listed.map((path) => `\`${escapeCodeSpan(path, 200)}\``).join(", ") +
         (more > 0 ? `, … and ${more} more` : ""),
@@ -106,12 +106,10 @@ export function renderCoverageGapLines(coverage: PartialCoverage): string[] {
     const listed = coverage.unresolved_leads.slice(0, COVERAGE_NOTICE_MAX_ITEMS);
     const more = coverage.unresolved_leads.length - listed.length;
     const items = listed.map((lead) =>
-      `\`${escapeCodeSpan(lead.role, 60)}\`` +
-      (lead.file ? ` (\`${escapeCodeSpan(lead.file, 200)}\`)` : " (no file path)") +
-      (lead.excerpt ? `: ${escapeCodeSpan(lead.excerpt, 120)}` : ""),
+      [lead.file ? `\`${escapeCodeSpan(lead.file, 200)}\`` : "", lead.excerpt ? `\`${escapeCodeSpan(lead.excerpt, 120)}\`` : ""].filter(Boolean).join(": ") || "Location and details unavailable",
     );
     lines.push(
-      `Specialist leads never resolved (${coverage.unresolved_leads.length} of ` +
+      `Potential issues not verified (${coverage.unresolved_leads.length} of ` +
         `${coverage.leads_total}): ` +
         items.join("; ") +
         (more > 0 ? `; … and ${more} more` : ""),

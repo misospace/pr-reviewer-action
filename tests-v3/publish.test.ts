@@ -300,12 +300,12 @@ test("#989: provider keys are redacted in published findings and outside-diff li
 test("comment publication upserts a marked body with verdict and sanitized markdown", async () => {
   const api = new MockPublishApi();
   api.stickyResult = { ok: true, created: false };
-  const result = await publishReview(input(), api, { diffText: "" });
+  const result = await publishReview(input({ finalDisposition: recordedDisposition() }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.equal(api.sticky.length, 1);
   const body = api.sticky[0]!.body;
   assert.ok(body.startsWith(`${MARKER}\n`));
-  assert.ok(body.indexOf("✅ **Automated recommendation: APPROVE**") < body.indexOf("_Analysis engine: test-engine_"));
+  assert.ok(body.indexOf("**Approve**") < body.indexOf("Safe."));
   assert.ok(body.includes("upstream acme/lib PR 8"));
   assert.ok(!body.includes("/acme/lib/pull/8"));
   assert.ok(!body.includes("ai-pr-review-sha:forged"));
@@ -316,14 +316,14 @@ test("published body strips the analysis engine's base URL (#832)", async () => 
   const api = new MockPublishApi();
   await publishReview(input({ analysisEngine: "m@https://llm.internal.test/v1 (openai)" }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("_Analysis engine: m (openai)_"));
+  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
 });
 
 test("published body strips a base URL that carries internal whitespace whole (#1474)", async () => {
   const api = new MockPublishApi();
   await publishReview(input({ analysisEngine: analysisEngineBase("m", "https://llm.internal.test/v1 x", "openai") }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("_Analysis engine: m (openai)_"));
+  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
   // The endpoint URL leaves the published body whole: no fragment of it
   // survives next to the format group (#1474).
   assert.ok(!body.includes("llm.internal.test"));
@@ -336,7 +336,7 @@ test("published body strips a base URL that carries a parenthesis group whole (#
   // The endpoint token ends at the API-format group — the group that ends
   // the engine base — so the whole URL leaves and no fragment of it stays
   // behind (#1474).
-  assert.ok(body.includes("_Analysis engine: m (openai)_"));
+  assert.doesNotMatch(body, /Analysis engine|llm\.internal/);
   assert.ok(!body.includes("llm.internal.test"));
 });
 
@@ -355,7 +355,7 @@ test("review_comment publishes sticky summary, cleans previous reviews, then att
   const result = await publishReview(input({ mode: "review_comment", inlineFindings: true, findings: FINDINGS, cleanupPreviousNativeReviews: "true", finalDisposition: recordedDisposition({ blockingFindingOpen: true }) }), api, { diffText: DIFF });
   assert.equal(result.status, "published");
   assert.equal(api.sticky.length, 1);
-  assert.ok(api.sticky[0]!.body.includes("# AI Automated Review"));
+  assert.ok(api.sticky[0]!.body.includes("## AI review"));
   assert.equal(api.submitted.length, 1);
   assert.equal(api.submitted[0]!.event, "COMMENT");
   assert.ok(api.submitted[0]!.body.startsWith(MARKER));
@@ -501,8 +501,8 @@ test("#1161: a fork PR without approve-forks never approves and states the scope
   assert.equal(result.status, "published");
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes("Approval withheld by scope policy"));
-  assert.ok(body.includes("cross-repository pull requests"));
+  assert.ok(body.includes("does not allow automated approvals on fork PRs"));
+  assert.ok(body.includes("Request a maintainer review"));
   // The deprecated input is never named, and the old policy wording is gone.
   assert.ok(!body.includes("Approval blocked by policy"));
   assert.ok(!body.includes("allow_approve"));
@@ -521,7 +521,7 @@ test("#1161: an undeterminable fork status fails closed like a fork PR", async (
   const result = await publishReview(input({ mode: "review_verdict", isForkPr: null, approveForks: false, finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.equal(api.submitted[0]!.event, "COMMENT");
-  assert.ok(api.submitted[0]!.body.includes("Approval withheld by scope policy"));
+  assert.ok(api.submitted[0]!.body.includes("could not verify where this PR came from"));
   // A recorded approve under an undeterminable fork state is refused too —
   // unknown fails closed exactly like a known fork.
   const conflicting = new MockPublishApi();
@@ -597,7 +597,7 @@ test("#1161/#1145: a hostile verdict is never published as an approval, even und
     }), blockersApi, { diffText: "" });
     assert.equal(blockersResult.status, "published", verdict);
     assert.equal(blockersApi.submitted[0]!.event, "COMMENT", verdict);
-    assert.ok(blockersApi.submitted[0]!.body.includes("NO VERDICT"), verdict);
+    assert.ok(blockersApi.submitted[0]!.body.includes("Review unavailable"), verdict);
   }
 });
 
@@ -610,7 +610,7 @@ test("#1161: review_blockers never publishes an approval — a clean review is a
   assert.equal(result.status, "published");
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes("Advisory review (blockers-only mode)"));
+  assert.ok(body.includes("Review complete without approval"));
   assert.ok(!body.includes("Approval blocked by policy"));
   assert.ok(!body.includes("Approval withheld"));
 });
@@ -728,8 +728,8 @@ test("#1161/#1145: a missing or invalid verdict is never published as an approva
     assert.equal(recordedResult.status, "published", `review_verdict/${verdict}`);
     assert.equal(recorded.submitted.length, 1, `review_verdict/${verdict}`);
     assert.equal(recorded.submitted[0]!.event, "COMMENT", `review_verdict/${verdict}`);
-    assert.ok(recorded.submitted[0]!.body.includes("NO VERDICT"), `review_verdict/${verdict}`);
-    assert.ok(recorded.submitted[0]!.body.includes("**Review unavailable**: no review conclusion is certified."), `review_verdict/${verdict}`);
+    assert.ok(recorded.submitted[0]!.body.includes("Review unavailable"), `review_verdict/${verdict}`);
+    assert.ok(recorded.submitted[0]!.body.includes("The automated review did not reach a usable conclusion."), `review_verdict/${verdict}`);
 
     // #1161: the blockers-only mode publishes the same advisory comment.
     const blockersApi = new MockPublishApi();
@@ -740,7 +740,7 @@ test("#1161/#1145: a missing or invalid verdict is never published as an approva
     assert.equal(blockersResult.status, "published", `review_blockers/${verdict}`);
     assert.equal(blockersApi.submitted.length, 1, `review_blockers/${verdict}`);
     assert.equal(blockersApi.submitted[0]!.event, "COMMENT", `review_blockers/${verdict}`);
-    assert.ok(blockersApi.submitted[0]!.body.includes("NO VERDICT"), `review_blockers/${verdict}`);
+    assert.ok(blockersApi.submitted[0]!.body.includes("Review unavailable"), `review_blockers/${verdict}`);
   }
 });
 
@@ -755,7 +755,7 @@ test("#1161: comment mode renders a verdict-neutral header for a missing or inva
     finalDisposition: recordedDisposition({ verdict: "", validVerdict: false, reviewProduced: true }),
   }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: NO VERDICT**"));
+  assert.ok(body.includes("**Review unavailable**"));
   assert.ok(!body.includes("Automated recommendation: APPROVE"));
 });
 
@@ -1227,17 +1227,17 @@ test("#810: partial coverage renders the notice near the top and records it in t
   const result = await publishReview(input({ partialCoverage: PARTIAL_COVERAGE }), api, { diffText: "" });
   assert.equal(result.status, "published");
   const body = api.sticky[0]!.body;
-  const noticeAt = body.indexOf("## Partial Coverage Notice");
+  const noticeAt = body.indexOf("## Review limits");
   assert.ok(noticeAt > -1, "notice section must be present");
   // Near the top: after the engine line, before any model-produced text.
-  assert.ok(noticeAt > body.indexOf("_Analysis engine: test-engine_"));
+  assert.ok(noticeAt > body.indexOf("**Review unavailable**"));
   assert.ok(noticeAt < body.indexOf("Safe."));
   // #1636: a budget stop is worded as disclosure, not as an incomplete review.
-  assert.match(body, /\*\*Coverage disclosure\.\*\* The evidence-gathering tool loop stopped on a budget \(`tool-call-budget-exhausted`\) before finishing/);
+  assert.match(body, /Verify the items below before merging/);
   assert.doesNotMatch(body, /This review is incomplete/);
-  assert.match(body, /Changed files never read \(2 of 3\): `src\/b\.ts`, `src\/c\.ts`/);
-  assert.match(body, /Specialist leads never resolved \(2 of 2\): `security` \(`src\/c\.ts`\): unvalidated input; `tests` \(no file path\): new flag untested/);
-  assert.match(body, /Absence of findings in the unread paths is not evidence they are safe\./);
+  assert.match(body, /Changed files not reviewed \(2 of 3\): `src\/b\.ts`, `src\/c\.ts`/);
+  assert.match(body, /Potential issues not verified.*unvalidated input.*new flag untested/);
+  assert.doesNotMatch(body.split("\n").filter(line => !line.startsWith("<!--")).join("\n"), /tool-call-budget-exhausted/);
   // The metadata marker carries coverage: partial plus the stop reason,
   // appended after the existing keys (insertion order preserved).
   const marker = body.split("\n").find((line) => line.startsWith("<!-- ai-pr-reviewer:"));
@@ -1283,7 +1283,7 @@ test("#810: control characters and NUL in coverage paths are stripped, never ren
   });
   assert.ok(!/[\u0000-\u0008\u000b-\u001f]/.test(notice));
   assert.match(notice, /`src\/ab\[31m\.ts`/);
-  assert.match(notice, /`max-rounds`/);
+  assert.doesNotMatch(notice, /max-rounds/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1436,8 +1436,8 @@ for (const state of INCOMPLETE_STATES) {
 // never publishes as a trusted APPROVE — the coverage gap rides the
 // disposition's material evidence, and the published wording names the cause.
 for (const [cause, code, clause] of [
-  ["required-checks coverage incomplete", "unread_affected_path", "changed behavior could not be fully inspected"],
-  ["#810 tool-loop partial coverage", "investigation_unavailable", "the investigation did not finish"],
+  ["required-checks coverage incomplete", "unread_affected_path", "Some changed behavior could not be inspected"],
+  ["#810 tool-loop partial coverage", "investigation_unavailable", "The review could not finish checking a potential issue"],
 ] as const) {
   test(`review_verdict: ${cause} recorded as a material unknown publishes a COMMENT, never an APPROVE (#1447)`, async () => {
     const api = new MockPublishApi();
@@ -1454,8 +1454,8 @@ for (const [cause, code, clause] of [
     assert.equal(api.submitted[0]!.event, "COMMENT");
     // The shortfall stays machine- and human-readable: partial marker plus
     // the disposition's own withheld recommendation.
-    assert.match(api.submitted[0]!.body, /INCOMPLETE — no blocking code defect proven; approval withheld/);
-    assert.ok(api.submitted[0]!.body.includes(`(${clause})`), "the material code's clause names the cause");
+    assert.match(api.submitted[0]!.body, /Review incomplete/);
+    assert.ok(api.submitted[0]!.body.includes(clause), "the material code's clause names the cause");
     assert.match(api.submitted[0]!.body, /"review_result":"partial"/);
   });
 
@@ -1473,7 +1473,7 @@ for (const [cause, code, clause] of [
     // #1596: one incomplete wording for every withheld reason — the
     // recommendation states that no blocking code defect was proven and
     // that the approval was withheld; the cause rides the code's clause.
-    assert.match(body, /INCOMPLETE — no blocking code defect proven; approval withheld/);
+    assert.match(body, /Review incomplete/);
   });
 }
 
@@ -1503,8 +1503,8 @@ test("review_verdict: degraded approve candidate withholds trusted APPROVE", asy
   }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.equal(api.submitted[0]!.event, "COMMENT");
-  assert.match(api.submitted[0]!.body, /REVIEW UNAVAILABLE — no review conclusion could be certified/);
-  assert.match(api.submitted[0]!.body, /\*\*Review unavailable\*\*: no review conclusion is certified\./);
+  assert.match(api.submitted[0]!.body, /Review unavailable/);
+  assert.match(api.submitted[0]!.body, /The automated review did not reach a usable conclusion/);
   assert.match(api.submitted[0]!.body, /"review_result":"partial"/);
 });
 
@@ -1671,7 +1671,7 @@ test("#1518: a failed inline submission withdraws the handoff suggestions from t
   assert.equal(before!.items[0]!.suggestion, "REPL", "the first publication advertised the replacement");
   assert.equal(after!.items[0]!.suggestion, undefined, "the withdrawal removes the suggestion no review comment backs");
   assert.ok(
-    result.messages.some((line) => line.includes("with the findings summary appended to the review body")),
+    result.messages.some((line) => line.includes("findings remain in the summary")),
     "the step messages disclose the non-strict compensation (summary appended, suggestions gone)",
   );
 
@@ -1691,7 +1691,7 @@ test("#1518: a failed inline submission withdraws the handoff suggestions from t
   assert.ok(strictAfter !== null);
   assert.equal(strictAfter!.items[0]!.suggestion, undefined, "the strict publication carries no unbacked suggestion");
   assert.ok(
-    strictResult.messages.some((line) => line.includes("with the remediation handoff suggestions withdrawn")),
+    strictResult.messages.some((line) => line.includes("findings remain in the summary")),
     "the step messages disclose the withdrawal",
   );
 });
@@ -1749,7 +1749,7 @@ test("#1249: non-strict body-only fallback appends the bounded findings summary"
   assert.ok(plain.body.includes("a.ts:2"), "the fallback findings row keeps the location");
   assert.ok(plain.body.includes("A finding"), "the fallback findings row keeps the message");
   assert.ok(
-    result.messages.some((line) => line.includes("WITHOUT the inline comments with the findings summary appended")),
+    result.messages.some((line) => line.includes("WITHOUT the inline comments; findings are listed in the review body")),
     "the step messages disclose the compensation without disowning the binding",
   );
 });
@@ -1838,7 +1838,7 @@ test("#1282: rejected inline findings review appends the findings summary to the
   assert.equal(result.status, "published");
   assert.equal(api.submitted.length, 1, "the rejected inline batch is not retried as a native review");
   assert.equal(api.sticky.length, 2, "the sticky comment is re-published with the findings");
-  assert.ok(!api.sticky[0]!.body.includes("### Findings"), "the first publication is the unchanged non-strict body");
+  assert.ok(api.sticky[0]!.body.includes("### Findings"));
   const recovered = api.sticky[1]!.body;
   assert.ok(recovered.startsWith(api.sticky[0]!.body), "the recovery keeps the already-published summary intact");
   assert.ok(recovered.includes("### Findings"), "the recovered sticky body carries the findings summary");
@@ -1846,7 +1846,7 @@ test("#1282: rejected inline findings review appends the findings summary to the
   assert.ok(recovered.includes("A finding"), "the recovered findings row keeps the message");
   assert.ok(
     result.messages.some((line) => line.includes("inline findings review submission failed")
-      && line.includes("with the findings summary appended to the review body")),
+      && line.includes("findings remain in the summary")),
     "the warning discloses the compensation",
   );
 });
@@ -1860,7 +1860,7 @@ test("#1282: strict rejected inline findings review republishes nothing (body al
     { diffText: DIFF },
   );
   assert.equal(result.status, "published");
-  assert.equal(api.sticky.length, 1, "no second publication under the strict policy");
+  assert.equal(api.sticky.length, 2, "the update discloses that inline comments could not be posted");
   assert.ok(api.sticky[0]!.body.includes("### Findings"), "the strict body already renders the findings table");
   assert.ok(result.messages.some((line) => line.includes("inline findings review submission failed")));
   assert.ok(
@@ -4355,11 +4355,11 @@ test("#1859: native incomplete body renders bounded, inert reviewer-declared sub
   assert.equal(result.status, "published");
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.match(body, /Reviewer-declared material unknowns/);
+  assert.match(body, /Questions to resolve before approval/);
   assert.match(body, /Missing comparison \[REDACTED\]/);
   assert.doesNotMatch(body, new RegExp(secret));
   assert.doesNotMatch(body, /\n# forged/);
-  assert.match(body, /2 additional reviewer-declared unknown\(s\) omitted/);
+  assert.match(body, /2 more questions not shown/);
   assert.doesNotMatch(body, /question 8/);
 });
 

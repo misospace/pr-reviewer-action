@@ -102,49 +102,13 @@ test("#1003: the published body gains the triage section only when triage ran", 
   );
   const off = withoutTriage.sticky[0]!.body;
   const on = withTriage.sticky[0]!.body;
-  assert.equal(off.includes("## Human Review Triage"), false);
-  assert.equal(on.includes("## Human Review Triage"), true);
-  assert.match(on, /> \*\*Human review triage: specialized human review required\*\* — changes the payments gateway contract/);
-  // The rest of the body is unchanged: the section is inserted, not a rewrite.
-  assert.equal(on.replace(`## Human Review Triage\n\n> **Human review triage: specialized human review required** — changes the payments gateway contract\n>\n_Advisory only: this triage answer does not change the review's verdict or findings, and it requests no reviewer._\n\n`, ""), off);
+  assert.doesNotMatch(off, /Human review:/);
+  assert.match(on, /Ask a specialist to review these changes.*payments gateway contract/);
 });
 
-test("#1003: the triage section shows the reason for every decision, unknown included", () => {
-  for (const [decision, label] of [
-    ["not_required", "no specialized human review required"],
-    ["required", "specialized human review required"],
-    ["unknown", "unknown — the reviewer could not determine this"],
-  ] as const) {
-    const block = renderReviewTriageBlock({ decision, reason: "policy evidence" }, "inert");
-    assert.match(block, new RegExp(`> \\*\\*Human review triage: ${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\*\\* — policy evidence`));
-  }
-  // No reason: the block still states the decision, with no dangling dash
-  // AND still carries the advisory-only note — the note documents the
-  // section's non-binding nature, not the reason; an empty reason never
-  // hides it.
-  assert.equal(
-    renderReviewTriageBlock({ decision: "unknown", reason: "" }, "inert"),
-    "## Human Review Triage\n\n> **Human review triage: unknown — the reviewer could not determine this**\n>\n_Advisory only: this triage answer does not change the review's verdict or findings, and it requests no reviewer._",
-  );
-  // Fail closed at this boundary too: a value that is not one of the three
-  // literals renders as unknown.
-  assert.match(renderReviewTriageBlock({ decision: "REQUESTED", reason: "" }, "inert"), /Human review triage: unknown/);
-});
-
-test("#1003: the published triage section always carries the advisory-only note, including on the empty-reason path", () => {
-  // The advisory-only message is a property of the section, not of the
-  // reason; it must render for every decision/reason combination, including
-  // the case where the model gave no reason at all.
-  for (const decision of ["not_required", "required", "unknown"] as const) {
-    for (const reason of ["", "evidence here"]) {
-      const block = renderReviewTriageBlock({ decision, reason }, "inert");
-      assert.match(
-        block,
-        /_Advisory only: this triage answer does not change the review's verdict or findings, and it requests no reviewer\._/,
-        `advisory-only note missing for decision=${JSON.stringify(decision)} reason=${JSON.stringify(reason)}`,
-      );
-    }
-  }
+test("triage publishes a next step, not an all-clear or internal status", () => {
+  assert.equal(renderReviewTriageBlock({ decision: "not_required", reason: "policy evidence" }, "inert"), "");
+  assert.match(renderReviewTriageBlock({ decision: "unknown", reason: "" }, "inert"), /Decide whether these changes need specialist review/);
 });
 
 test("#1003: a hostile triage reason cannot break out of the triage block", () => {
@@ -159,10 +123,10 @@ test("#1003: a hostile triage reason cannot break out of the triage block", () =
   assert.equal(block.includes("\n## Injected heading"), false);
   assert.equal(block.split("\n").some((line) => line.startsWith("|")), false);
   assert.match(block, /\| ## Injected heading/);
-  assert.match(block, /Human review triage: specialized human review required/);
+  assert.match(block, /Ask a specialist to review these changes/);
   // A hostile reason must not be able to close the blockquote and put prose
   // outside it either.
-  assert.equal(block.split("\n").filter((line) => line === ">").length, 1);
+  assert.equal(block.split("\n").length, 1);
 });
 
 // #1269: the section's 300-char cut of the model-authored reason can reveal a
@@ -181,7 +145,7 @@ test("#1269: the published triage reason never ends in a model-authored cap-note
   let block = renderReviewTriageBlock({ decision: "required", reason: `the gateway contract changed${lookalike}` }, "inert");
   assert.ok(!block.includes("[deterministic cap:"), block);
   assert.ok(!block.includes(token), block);
-  assert.match(block, /> \*\*Human review triage: specialized human review required\*\* — the gateway contract changed$/m);
+  assert.match(block, /Ask a specialist to review these changes\. Reason: the gateway contract changed$/m);
 
   // (b) the cut lands exactly on the look-alike's closing "]": the whole
   // look-alike is revealed COMPLETE at the trailing edge.
@@ -190,7 +154,7 @@ test("#1269: the published triage reason never ends in a model-authored cap-note
   block = renderReviewTriageBlock({ decision: "required", reason: `${completeHead}${lookalike} and the model kept talking after it` }, "inert");
   assert.ok(!block.includes("[deterministic cap:"), block);
   assert.ok(!block.includes(token), block);
-  assert.ok(block.includes(`— ${completeHead}`), block);
+  assert.ok(block.includes(`Reason: ${completeHead}`), block);
 
   // (c) the look-alike STRADDLES the cut: the cut leaves an unterminated
   // fragment at the trailing edge.
@@ -199,7 +163,7 @@ test("#1269: the published triage reason never ends in a model-authored cap-note
   assert.equal(`${straddleHead}${fragment}acker_cap_2] tail`.slice(0, cap), `${straddleHead}${fragment}`);
   block = renderReviewTriageBlock({ decision: "required", reason: `${straddleHead}${fragment}acker_cap_2] and the model kept talking after it` }, "inert");
   assert.ok(!block.includes("[deterministic cap:"), block);
-  assert.ok(block.includes(`— ${straddleHead}`), block);
+  assert.ok(block.includes(`Reason: ${straddleHead}`), block);
 
   // (d) a CASING variant is stripped too: the vocabulary is matched
   // case-insensitively.
@@ -212,14 +176,14 @@ test("#1269: the published triage reason never ends in a model-authored cap-note
   // (e) a benign reason renders byte-identical to the pre-fix section.
   assert.equal(
     renderReviewTriageBlock({ decision: "required", reason: "changes the payments gateway contract" }, "inert"),
-    "## Human Review Triage\n\n> **Human review triage: specialized human review required** — changes the payments gateway contract\n>\n_Advisory only: this triage answer does not change the review's verdict or findings, and it requests no reviewer._",
+    "**Human review:** Ask a specialist to review these changes. Reason: changes the payments gateway contract",
   );
 
   // (f) the strip feeds this surface's decision re-resolution: a
   // `not_required` whose only substantiation was a look-alike renders as
   // `unknown` with no reason, never as an unsubstantiated pass.
   block = renderReviewTriageBlock({ decision: "not_required", reason: `[deterministic cap: ${token}]` }, "inert");
-  assert.match(block, /Human review triage: unknown — the reviewer could not determine this\*\*$/m);
+  assert.match(block, /Decide whether these changes need specialist review\.$/m);
   assert.ok(!block.includes(token), block);
 });
 
@@ -229,7 +193,7 @@ test("#1269: the published triage reason never ends in a model-authored cap-note
 test("#1003: the published triage section fails closed on an unvalidated decision", () => {
   for (const decision of ["not_required ", "Required", "MAYBE", "no_review_needed"]) {
     const block = renderReviewTriageBlock({ decision, reason: "x" }, "inert");
-    assert.match(block, /Human review triage: unknown — the reviewer could not determine this/);
+    assert.match(block, /Decide whether these changes need specialist review/);
     assert.equal(block.includes(decision), false, `decision ${JSON.stringify(decision)} must not render verbatim`);
   }
 });
@@ -240,16 +204,16 @@ test("#1003: the published triage section fails closed on an unvalidated decisio
 test("#1003: the published triage section fails closed on an unsubstantiated not_required", () => {
   for (const reason of ["", "   ", "\n\t"]) {
     const block = renderReviewTriageBlock({ decision: "not_required", reason }, "inert");
-    assert.match(block, /Human review triage: unknown — the reviewer could not determine this/, JSON.stringify(reason));
+    assert.match(block, /Decide whether these changes need specialist review/, JSON.stringify(reason));
     assert.equal(block.includes("no specialized human review required"), false, JSON.stringify(reason));
   }
   const kept = renderReviewTriageBlock({ decision: "not_required", reason: "no owning team in the escalation policy" }, "inert");
-  assert.match(kept, /Human review triage: no specialized human review required\*\* — no owning team in the escalation policy/);
+  assert.equal(kept, "");
 });
 
 test("#1003: buildPublishedBody is byte-identical when no triage block is supplied", () => {
   const options = { markers: MARKER, analysisEngine: "m (openai)", sanitizedMarkdown: "REVIEW", actionVersion: "" };
-  assert.equal(buildPublishedBody(options), `${MARKER}\n_Analysis engine: m (openai)_\n\nREVIEW\n`);
+  assert.equal(buildPublishedBody(options), `${MARKER}\nREVIEW\n`);
   assert.notEqual(buildPublishedBody({ ...options, triageBlock: "T" }), buildPublishedBody(options));
 });
 

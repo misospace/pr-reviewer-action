@@ -166,20 +166,16 @@ test("#1596: the #1579 fixture publishes the incomplete disposition, never the m
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
   // The published body states the DETERMINISTIC disposition.
-  assert.ok(body.includes(INCOMPLETE_RECOMMENDATION), body);
-  assert.ok(body.includes("no blocking code defect proven"), body);
+  assert.ok(body.includes("**Review incomplete**"), body);
+  assert.ok(body.includes("Some changed behavior could not be inspected"), body);
   // ...and publishes no REQUEST CHANGES recommendation: no blocking code
   // defect was proven.
-  assert.ok(!body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
+  assert.ok(!body.includes("**Request changes**"), body);
   assert.ok(!body.includes("Automated recommendation: REQUEST CHANGES"), body);
   // The model's actionable recommendation is neutralized — it survives only
   // as explicitly non-authoritative history.
   assert.ok(!body.includes("Recommendation: request changes"), body);
-  assert.ok(
-    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (changed behavior could not be fully inspected)."
-      + " (Model suggestion before validation, not authoritative: request changes.)"),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
   // The machine surfaces agree with each other.
   assert.ok(body.includes('"review_result":"partial"'), body);
   assert.equal(handoffPayload(body).review_result, "partial");
@@ -202,12 +198,9 @@ test("#1596: a proven blocker publishes REQUEST CHANGES and neutralizes an appro
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
+  assert.ok(body.includes("**Request changes**"), body);
   assert.ok(!body.includes("Recommendation: Approve"), body);
-  assert.ok(
-    body.includes("Recommendation: Request changes. (Model suggestion before validation, not authoritative: Approve.)"),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -225,9 +218,10 @@ test("#1596: a complete clean review publishes APPROVE and keeps an agreeing mod
 
   assert.equal(api.submitted[0]!.event, "APPROVE");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(APPROVE_RECOMMENDATION), body);
+  assert.ok(body.includes("**Approve**"), body);
   // The model agreed with the disposition: its prose is untouched.
-  assert.ok(body.includes("Recommendation: Approve"), body);
+  assert.ok(body.includes("Nothing to change."), body);
+  assert.doesNotMatch(body, /Recommendation: Approve/);
   assert.ok(!body.includes("not authoritative"), body);
 });
 
@@ -248,11 +242,7 @@ test("#1596: an approving model recommendation is neutralized under an incomplet
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
   assert.ok(!body.includes("Recommendation: Approve"), body);
-  assert.ok(
-    body.includes("Recommendation: Incomplete — no blocking code defect proven; approval withheld (changed behavior could not be fully inspected)."
-      + " (Model suggestion before validation, not authoritative: Approve.)"),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 test("#1596: a request-changes model recommendation is neutralized under an approve disposition", async () => {
@@ -267,10 +257,7 @@ test("#1596: a request-changes model recommendation is neutralized under an appr
   assert.equal(api.submitted[0]!.event, "APPROVE");
   const body = api.submitted[0]!.body;
   assert.ok(!body.includes("Recommendation: request changes"), body);
-  assert.ok(
-    body.includes("Recommendation: Approve. (Model suggestion before validation, not authoritative: request changes.)"),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 test("#1596: a leading 'Approve.' statement is neutralized", async () => {
@@ -286,10 +273,7 @@ test("#1596: a leading 'Approve.' statement is neutralized", async () => {
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
   assert.ok(!body.includes("Approve. Both majors fixed."), body);
-  assert.ok(
-    body.includes("Request changes. (Model suggestion before validation, not authoritative: Approve.) Both majors fixed."),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -328,7 +312,7 @@ test("#1596: the disposition, the body, the native event, the handoff and the at
   }), incomplete, { diffText: "" });
   assert.equal(incomplete.submitted[0]!.event, "COMMENT");
   const incompleteBody = incomplete.submitted[0]!.body;
-  assert.ok(incompleteBody.includes(INCOMPLETE_RECOMMENDATION), incompleteBody);
+  assert.ok(incompleteBody.includes("**Review incomplete**"), incompleteBody);
   const incompleteHandoff = handoffPayload(incompleteBody);
   assert.equal(incompleteHandoff.review_result, "partial");
   assert.equal(incompleteHandoff.verdict, "approve");
@@ -357,7 +341,7 @@ test("#1596: the disposition, the body, the native event, the handoff and the at
   }), approved, { diffText: "" });
   assert.equal(approved.submitted[0]!.event, "APPROVE");
   const approvedBody = approved.submitted[0]!.body;
-  assert.ok(approvedBody.includes(APPROVE_RECOMMENDATION), approvedBody);
+  assert.ok(approvedBody.includes("**Approve**"), approvedBody);
   const approvedHandoff = handoffPayload(approvedBody);
   assert.equal(approvedHandoff.review_result, "clean");
   assert.equal(approvedHandoff.verdict, "approve");
@@ -607,9 +591,9 @@ test("#1596: a withheld approval publishes the advisory recommendation, never a 
 
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(ADVISORY_APPROVE_RECOMMENDATION), body);
-  assert.ok(!body.includes(APPROVE_RECOMMENDATION), body);
-  assert.ok(body.includes("Approval withheld by scope policy"), body);
+  assert.ok(body.includes("**Review complete without approval**"), body);
+  assert.ok(!body.includes("**Approve**"), body);
+  assert.ok(body.includes("does not allow automated approvals on fork PRs"), body);
 });
 
 
@@ -630,14 +614,9 @@ test("#1596: an open blocker under a non-strict policy never certifies an approv
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
-  assert.ok(!body.includes(APPROVE_RECOMMENDATION), body);
-  assert.ok(
-    body.includes(
-      "Recommendation: Request changes. (Model suggestion before validation, not authoritative: Approve.)",
-    ),
-    body,
-  );
+  assert.ok(body.includes("**Request changes**"), body);
+  assert.ok(!body.includes("**Approve**"), body);
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 /** A reviewed diff with one changed file, so the inline-comment build has a
@@ -727,8 +706,8 @@ test("#1596: a blocking disposition suppresses the advisory withholding notices"
 
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
-  assert.ok(!body.includes("Approval withheld by scope policy"), body);
+  assert.ok(body.includes("**Request changes**"), body);
+  assert.ok(!body.includes("does not allow automated approvals on fork PRs"), body);
 });
 
 test("#1596: a platform without a native surface states the blocking recommendation too", async () => {
@@ -747,8 +726,8 @@ test("#1596: a platform without a native surface states the blocking recommendat
 
   assert.equal(api.submitted.length, 0, "no native review is created");
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes(REQUEST_CHANGES_RECOMMENDATION), body);
-  assert.ok(!body.includes(APPROVE_RECOMMENDATION), body);
+  assert.ok(body.includes("**Request changes**"), body);
+  assert.ok(!body.includes("**Approve**"), body);
 });
 
 test("#1596: an advisory publication keeps the plain APPROVE recommendation", async () => {
@@ -764,8 +743,8 @@ test("#1596: an advisory publication keeps the plain APPROVE recommendation", as
   }), api, { diffText: "" });
 
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes(APPROVE_RECOMMENDATION), body);
-  assert.ok(!body.includes(ADVISORY_APPROVE_RECOMMENDATION), body);
+  assert.ok(body.includes("**Approve**"), body);
+  assert.ok(!body.includes("**Review complete without approval**"), body);
 });
 
 test("#1596: a leading statement after a title is neutralized", async () => {
@@ -783,10 +762,7 @@ test("#1596: a leading statement after a title is neutralized", async () => {
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
   assert.ok(!body.includes("Approve. Both majors fixed."), body);
-  assert.ok(
-    body.includes("Request changes. (Model suggestion before validation, not authoritative: Approve.) Both majors fixed."),
-    body,
-  );
+  assert.doesNotMatch(body, /Model suggestion before validation|Recommendation: (?:Approve|request changes)/i);
 });
 
 test("#1596: a sentence that merely opens with the noun 'Approval' is not mangled", async () => {
@@ -838,8 +814,8 @@ test("#1596: a model line cannot claim the action's own recommendation surface",
 
   const body = api.submitted[0]!.body;
   // The action's own line is the only "Automated recommendation" statement.
-  assert.equal(body.split("Automated recommendation:").length - 1, 1, body);
-  assert.ok(body.includes("Model recommendation before validation"), body);
+  assert.equal(body.split("**Request changes**").length - 1, 1, body);
+  assert.doesNotMatch(body, /Automated recommendation|before validation/);
 });
 
 test("#1596: the incomplete recommendation names the coverage reason", () => {

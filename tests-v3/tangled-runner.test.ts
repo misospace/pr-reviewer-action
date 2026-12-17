@@ -880,8 +880,8 @@ test("#590: the published comment is the shared engine's review - the runner pub
       // recorded disposition, and the engine line only the shared publisher
       // emits.
       assert.ok(published.body.includes("Looks fine."), "the published body carries the model's review markdown");
-      assert.ok(published.body.includes("Automated recommendation: APPROVE"), "the published body carries the approve verdict");
-      assert.match(published.body, /_Analysis engine: m\b/, "the published body carries the shared publisher's engine line");
+      assert.ok(published.body.includes("Review complete without approval"), "the published body carries the approve verdict");
+      assert.doesNotMatch(published.body, /Analysis engine/);
 
       // The runner has no body of its own: only the shared publisher writes
       // the managed comment through that seam, so the runner must never call

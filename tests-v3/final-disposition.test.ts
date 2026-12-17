@@ -587,8 +587,8 @@ test("same object: INCOMPLETE disposition drives recommendation, handoff, marker
   const body = api.submitted[0]!.body;
   // The native event is the disposition's.
   assert.equal(api.submitted[0]!.event, "COMMENT");
-  // The recommendation line is the disposition's wording.
-  assert.ok(body.includes(disposition.recommendation));
+  // The heading reflects the disposition.
+  assert.ok(body.includes("**Review incomplete**"));
   // The handoff names the disposition's abstention, not a clean approve.
   const handoff = handoffPayload(body);
   assert.equal(handoff.review_result, "partial");
@@ -606,7 +606,7 @@ test("same object: grounded major drives REQUEST_CHANGES everywhere", async () =
   }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "REQUEST_CHANGES");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(disposition.recommendation));
+  assert.ok(body.includes("**Request changes**"));
   const handoff = handoffPayload(body);
   assert.equal(handoff.verdict, "request_changes");
   assert.equal(handoff.review_result, "issues");
@@ -620,7 +620,7 @@ test("same object: advisory-only diagnostics cannot stop a certified APPROVE", a
   await publishReview(publishInput({ finalDisposition: disposition }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "APPROVE");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(disposition.recommendation));
+  assert.ok(body.includes("**Approve**"));
   const handoff = handoffPayload(body);
   assert.equal(handoff.review_result, "clean");
 });
@@ -635,13 +635,12 @@ test("same object: a degraded no-evidence run publishes UNAVAILABLE, COMMENT, no
   }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(disposition.recommendation));
   assert.ok(body.includes("**Review unavailable**"));
   const handoff = handoffPayload(body);
   assert.equal(handoff.review_result, "partial");
 });
 
-test("same object: a fork-scope withholding publishes the advisory-approve line with a COMMENT event", async () => {
+test("same object: a fork-scope withholding explains why approval was withheld with a COMMENT event", async () => {
   const disposition = computeFinalDisposition(input({ approvalScopeAllowed: false }));
   const api = new MockPublishApi();
   await publishReview(publishInput({
@@ -652,8 +651,8 @@ test("same object: a fork-scope withholding publishes the advisory-approve line 
   }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "COMMENT");
   const body = api.submitted[0]!.body;
-  assert.ok(body.includes(disposition.recommendation));
-  assert.ok(body.includes("Approval withheld by scope policy"));
+  assert.ok(body.includes("**Review complete without approval**"));
+  assert.ok(body.includes("does not allow automated approvals on fork PRs"));
   const handoff = handoffPayload(body);
   assert.equal(handoff.review_result, "clean");
 });

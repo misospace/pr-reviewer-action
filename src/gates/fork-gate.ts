@@ -296,7 +296,13 @@ function writeGateOutputs(env: NodeJS.ProcessEnv, decision: ForkGateDecision): v
 
 /** Static decision text only — untrusted PR content never reaches this. */
 function notice(reason: string): void {
-  process.stderr.write(`::notice title=Fork AI review gate::skip: ${reason}\n`);
+  const messages: Record<string, string> = {
+    [REASON_NOT_AUTHORIZED]: "A maintainer must add the fork-review label to request a review.",
+    [REASON_AMBIGUOUS]: "More than one pull request matched this commit. Request a review from the intended pull request.",
+    [REASON_STALE_HEAD]: "A newer commit replaced the one selected for review.",
+  };
+  process.stderr.write(`Fork review skipped: ${reason}\n`);
+  if (Object.hasOwn(messages, reason)) process.stderr.write(`::notice title=Fork review skipped::${messages[reason]}\n`);
 }
 
 // ---------------------------------------------------------------- inputs

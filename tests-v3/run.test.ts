@@ -230,7 +230,8 @@ test("runs the full review end to end: artifacts, outputs, marker", async () => 
     // #832: the step summary (public on the Actions run page) omits the base
     // URL; the action output above keeps the full engine string for logs.
     const stepSummary = readFileSync(stepSummaryFile, "utf8");
-    assert.match(stepSummary, /\| Engine \| m \(openai\) — primary route \|/);
+    assert.match(stepSummary, /### AI review: Review complete without approval|### AI review: Approve/);
+    assert.doesNotMatch(stepSummary, /primary route|127\.0\.0\.1/);
     // Key artifacts persisted for the accepted path.
     for (const name of ["ai-output.json", "classification.json", "pr.json", "pr.diff", "pr-files.json", "pr-body.txt", "final-disposition.json", "review-coverage.json", "review-loop-outcome.json", "review-body.md", "verdict.txt", "analysis_engine.txt"]) {
       assert.ok(existsSync(join(runDir, name)), `missing artifact ${name}`);
@@ -460,7 +461,7 @@ for (const withFallback of [false, true]) {
       assert.equal(result.outputs.degradedGateBypass, true);
       const artifact = JSON.parse(readFileSync(join(runDir, "ai-output.json"), "utf8")) as { verdict: string; review_markdown: string };
       assert.equal(artifact.verdict, "unavailable");
-      assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
+      assert.match(artifact.review_markdown, /^## Review unavailable\n\nThe review did not reach a conclusion/);
     } finally {
       await deadServer.close();
       cleanup();

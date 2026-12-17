@@ -256,15 +256,15 @@ function recordedDisposition(overrides: {
   });
 }
 
-test("comment mode renders counts on the verdict line and the findings section at the top", async () => {
+test("comment mode puts the findings and counts below the verdict", async () => {
   const api = new MockPublishApi();
   await publishReview(publishInput({ findings: [finding("minor"), finding("minor"), finding("info")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("✅ **Automated recommendation: APPROVE** · 2 minor, 1 info"));
-  const engine = body.indexOf("_Analysis engine: test-engine_");
+  assert.ok(body.includes("**Approve**"));
+  const decision = body.indexOf("**Approve**");
   const findingsHeading = body.indexOf("### Findings (2 minor, 1 info)");
   const reviewBody = body.indexOf("## Review");
-  assert.ok(engine < findingsHeading && findingsHeading < reviewBody, "findings render at the top, before the review body");
+  assert.ok(decision < findingsHeading && findingsHeading < reviewBody, "findings render at the top, before the review body");
   assert.ok(body.includes("| Severity | Location | Finding |"));
   assert.ok(body.includes("| Minor | `src/a.ts:4` | finding |"));
   assert.ok(body.includes('"review_result":"findings"'));
@@ -274,7 +274,7 @@ test("clean strict review renders no state block and a clean marker", async () =
   const api = new MockPublishApi();
   await publishReview(publishInput({ finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("✅ **Automated recommendation: APPROVE**\n"));
+  assert.ok(body.includes("**Approve**\n"));
   assert.ok(!body.includes("### Findings"));
   assert.ok(!body.includes("Partial coverage"));
   assert.ok(body.includes('"review_result":"clean"'));
@@ -282,10 +282,10 @@ test("clean strict review renders no state block and a clean marker", async () =
 
 test("partial coverage renders the gap notice above the review and a partial marker", async () => {
   const api = new MockPublishApi();
-  await publishReview(publishInput({ requiredChecks: "incomplete" }), api, { diffText: "" });
+  await publishReview(publishInput({ requiredChecks: "incomplete", finalDisposition: recordedDisposition({ verdict: "incomplete" }) }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("> **Partial coverage**: required-check coverage is incomplete"));
-  assert.ok(body.indexOf("Partial coverage") < body.indexOf("## Review"));
+  assert.ok(body.includes("**Checks not verified**"));
+  assert.ok(body.indexOf("Checks not verified") < body.indexOf("## Review"));
   assert.ok(body.includes('"review_result":"partial"'));
 });
 
@@ -299,10 +299,10 @@ test("#954: trace-only incompleteness renders trace-appropriate prose and preser
   const api = new MockPublishApi();
   await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "requirement_trace", finalDisposition: traceDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (a mandatory requirement remains unresolved)**"));
-  assert.ok(body.includes("**Requirement traceability gap**"));
+  assert.ok(body.includes("**Review incomplete**"));
+  assert.ok(body.includes("A required condition remains unverified"));
   assert.ok(body.includes('"review_result":"partial"'));
-  assert.ok(!body.includes("did not resolve every required check"));
+  assert.ok(!body.includes("Verify the required checks"));
 
   const native = new MockPublishApi();
   await publishReview(publishInput({
@@ -314,7 +314,7 @@ test("#954: trace-only incompleteness renders trace-appropriate prose and preser
   // abstains as COMMENT rather than certifying trusted approval.
   assert.equal(native.submitted[0]!.event, "COMMENT");
   const nativeBody = native.submitted[0]!.body;
-  assert.ok(nativeBody.includes("**Review incomplete**: a mandatory requirement remains unresolved No native approval is certified."));
+  assert.ok(nativeBody.includes("A required condition remains unverified"));
   assert.ok(!nativeBody.includes("did not resolve every required check"));
 });
 
@@ -327,14 +327,14 @@ test("#954: execution plus trace incompleteness gets combined prose", async () =
   const api = new MockPublishApi();
   await publishReview(publishInput({ requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (the investigation did not finish)**"));
-  assert.ok(body.includes("**Partial coverage and requirement traceability gap**"));
-  assert.ok(body.includes("required-check coverage is incomplete, and one or more in-scope requirements could not be verified"));
+  assert.ok(body.includes("**Review incomplete**"));
+  assert.ok(body.includes("**Verification needed**"));
+  assert.ok(body.includes("Confirm that the required checks passed"));
 
   const native = new MockPublishApi();
   await publishReview(publishInput({ mode: "review_verdict", allowApprove: true, requiredChecks: "incomplete", incompleteReason: "both", finalDisposition: bothDisposition }), native, { diffText: "" });
   assert.equal(native.submitted[0]!.event, "COMMENT");  // #1447: incomplete/unknown coverage withholds trusted approval
-  assert.ok(native.submitted[0]!.body.includes("**Review incomplete**: the investigation did not finish No native approval is certified."));
+  assert.ok(native.submitted[0]!.body.includes("The review could not finish checking a potential issue"));
 });
 
 test("#954: execution and legacy incomplete publish callers keep the generic coverage notice", async () => {
@@ -350,8 +350,8 @@ test("#954: execution and legacy incomplete publish callers keep the generic cov
     const api = new MockPublishApi();
     await publishReview(publishInput({ ...overrides, finalDisposition: executionDisposition }), api, { diffText: "" });
     const body = api.sticky[0]!.body;
-    assert.ok(body.includes("did not resolve every required check"));
-    assert.ok(body.includes("🟡 **Automated recommendation: INCOMPLETE — no blocking code defect proven; approval withheld (the investigation did not finish)**"));
+    assert.ok(body.includes("Verify the required checks"));
+    assert.ok(body.includes("**Review incomplete**"));
     assert.ok(!body.includes("Requirement traceability gap"));
   }
 });
@@ -360,7 +360,7 @@ test("blocking strict review shows the blocker beside the verdict and an issues 
   const api = new MockPublishApi();
   await publishReview(publishInput({ verdict: "request_changes", findings: [finding("blocker")], finalDisposition: recordedDisposition({ verdict: "request_changes" }) }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("⚠️ **Automated recommendation: REQUEST CHANGES** · 1 blocker"));
+  assert.ok(body.includes("**Request changes**"));
   assert.ok(body.includes("### Findings (1 blocker)"));
   assert.ok(body.includes('"review_result":"issues"'));
 });
@@ -399,7 +399,7 @@ test("#1161: review_verdict withholds an approval only by the scope policy or by
   const api = new MockPublishApi();
   await publishReview(publishInput({ mode: "review_verdict", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   assert.equal(api.submitted[0]!.event, "APPROVE");
-  assert.ok(api.submitted[0]!.body.includes("✅ **Automated recommendation: APPROVE**"));
+  assert.ok(api.submitted[0]!.body.includes("**Approve**"));
   assert.ok(!api.submitted[0]!.body.includes("Approval withheld"));
 
   // A fork PR without approve-forks still withholds the approval: the
@@ -409,23 +409,23 @@ test("#1161: review_verdict withholds an approval only by the scope policy or by
   const fork = new MockPublishApi();
   await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, findings: [finding("minor")], finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), fork, { diffText: "" });
   assert.equal(fork.submitted[0]!.event, "COMMENT");
-  assert.ok(fork.submitted[0]!.body.includes("Approval withheld by scope policy"));
-  assert.ok(fork.submitted[0]!.body.includes("🟡 **Automated recommendation: APPROVE — advisory, no approval certified**"));
+  assert.ok(fork.submitted[0]!.body.includes("does not allow automated approvals on fork PRs"));
+  assert.ok(fork.submitted[0]!.body.includes("**Review complete without approval**"));
 
   // The same withheld approval on a clean review stays withheld by the
   // scope policy — the fork gate withholds regardless of the findings set.
   const cleanFork = new MockPublishApi();
   await publishReview(publishInput({ mode: "review_verdict", isForkPr: true, finalDisposition: recordedDisposition({ approvalScopeAllowed: false }) }), cleanFork, { diffText: "" });
   assert.equal(cleanFork.submitted[0]!.event, "COMMENT");
-  assert.ok(cleanFork.submitted[0]!.body.includes("Approval withheld by scope policy"));
-  assert.ok(cleanFork.submitted[0]!.body.includes("🟡 **Automated recommendation: APPROVE — advisory, no approval certified**"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("does not allow automated approvals on fork PRs"));
+  assert.ok(cleanFork.submitted[0]!.body.includes("**Review complete without approval**"));
 });
 
-test("non-strict policies keep today's bodies and the binary clean/issues marker", async () => {
+test("non-strict policies show findings without changing the binary marker", async () => {
   const api = new MockPublishApi();
   await publishReview(publishInput({ verdictPolicy: "model", findings: [finding("minor")], finalDisposition: recordedDisposition() }), api, { diffText: "" });
   const body = api.sticky[0]!.body;
-  assert.ok(!body.includes("### Findings"));
+  assert.ok(body.includes("### Findings"));
   assert.ok(!body.includes("· 1 minor"));
   assert.ok(body.includes('"review_result":"clean"'));
   assert.ok(!body.includes("Partial coverage"));
@@ -433,7 +433,7 @@ test("non-strict policies keep today's bodies and the binary clean/issues marker
   const gated = new MockPublishApi();
   await publishReview(publishInput({ verdictPolicy: "findings_severity_gated", findings: [finding("minor")], finalDisposition: recordedDisposition() }), gated, { diffText: "" });
   assert.ok(gated.sticky[0]!.body.includes('"review_result":"clean"'));
-  assert.ok(!gated.sticky[0]!.body.includes("### Findings"));
+  assert.ok(gated.sticky[0]!.body.includes("### Findings"));
 
   // #874 fail closed across policies: an incomplete required-check state
   // (which includes a known-`unmet` requirement trace) never reads as a

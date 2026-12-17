@@ -17,29 +17,18 @@ export type ModelFailureOutcome =
     readonly action: "notice";
     readonly reason: string;
     readonly analysisEngine: string;
-    /** Exact `ai-output.json` bytes v2 writes (Python `json.dumps`, ASCII,
+    /** `ai-output.json` bytes (Python `json.dumps`, ASCII,
      * trailing newline from `print`). */
     readonly aiOutputJson: string;
   };
 
-/** The notice markdown `handle_model_failure` publishes. #1994: cause-neutral
- * on purpose — the same notice settles an acquisition refusal (the source was
- * never reviewable) and a provider outage, and `reason` already names which;
- * the prose must not blame the model endpoint when no model call was made. */
-export function modelFailureNoticeMarkdown(reason: string): string {
-  return (
-    "## AI review could not run\n\n"
-    + "The review could not be completed for this run "
-    + `(reason: ${reason}).\n\n`
-    + "This is an automated notice, not a substantive review: the run produced "
-    + "no review and nothing is certified. See the action logs for the "
-    + "underlying cause and re-run the workflow once it is resolved.\n"
-  );
+export function modelFailureNoticeMarkdown(): string {
+  return "## Review unavailable\n\nThe review did not reach a conclusion. Read the workflow log before retrying, or review the changes manually.\n";
 }
 
 /** Port of `handle_model_failure`. `onModelFailure` is the raw input (v2
  * default `fail`); only a case-insensitive `notice` emits the notice. The
- * caller logs `reason` as the error line either way.
+ * caller can log the reason without publishing it.
  *
  * #1994: the notice artifact is the canonical UNAVAILABLE outcome — machine
  * verdict `unavailable`, verdict source `none` (never a model verdict), no
@@ -49,7 +38,7 @@ export function handleModelFailure(reason: string, onModelFailure = "", analysis
   if (bashLowerCapture(onModelFailure || "fail") !== "notice") return { action: "fail", reason };
   const aiOutputJson = `${pyDumpsAscii({
     verdict: "unavailable",
-    review_markdown: modelFailureNoticeMarkdown(reason),
+    review_markdown: modelFailureNoticeMarkdown(),
     findings: [],
     verdict_source: "none",
   })}\n`;

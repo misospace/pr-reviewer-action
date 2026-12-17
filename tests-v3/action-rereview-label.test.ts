@@ -321,7 +321,7 @@ test("#903: an unrelated-label skip logs its reason and label and writes a one-l
     // a fence-safe code span there, not the JSON form.
     assert.equal(
       readFileSync(env.GITHUB_STEP_SUMMARY!, "utf8"),
-      `**AI PR Review skipped:** \`unrelated-label\` (label: \`bug\`)\n`,
+      `**AI review skipped:** This label does not start a review. Label: \`bug\`.\n`,
     );
   } finally {
     stderr.restore();
@@ -375,7 +375,7 @@ test("#903: a hostile label with boundary/interior backticks and Markdown link s
     // the link syntax renders as literal text.
     assert.equal(
       readFileSync(env.GITHUB_STEP_SUMMARY!, "utf8"),
-      "**AI PR Review skipped:** `unrelated-label` (label: `` `x` [click](https://example.invalid)` ``)\n",
+      "**AI review skipped:** This label does not start a review. Label: `` `x` [click](https://example.invalid)` ``.\n",
     );
   } finally {
     stderr.restore();

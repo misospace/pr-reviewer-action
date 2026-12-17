@@ -47,8 +47,8 @@ test("#978: fail-on-request-changes respects the full gate-bypass truth table", 
 
     assert.equal(writes.filter((line) => line.startsWith("::warning::")).length, 1);
     assert.equal(writes.filter((line) => line.startsWith("::error::")).length, 2);
-    assert.ok(writes.some((line) => line.startsWith("::warning::") && line.includes("degraded")));
-    assert.ok(writes.every((line) => !line.startsWith("::error::") || line.includes("request_changes")));
+    assert.ok(writes.some((line) => line.startsWith("::warning::") && line.includes("The automated review did not complete")));
+    assert.ok(writes.every((line) => !line.startsWith("::error::") || line.includes("The review requested changes")));
   } finally {
     process.stdout.write = originalWrite;
   }

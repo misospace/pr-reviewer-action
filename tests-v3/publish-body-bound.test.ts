@@ -6,7 +6,6 @@ import {
   MAX_PUBLISHED_BODY_BYTES,
   PublishedBodyCeilingError,
   publishReview,
-  renderFindingsSummary,
 } from "../src/publish/publish.js";
 import { computeFinalDisposition } from "../src/disposition/final.js";
 import { REVIEW_HANDOFF_ANCHOR } from "../src/publish/handoff.js";
@@ -25,9 +24,9 @@ const HANDOFF = `${REVIEW_HANDOFF_ANCHOR}\n\`\`\`json\n{"schema":"review-handoff
 const DIFF = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n old\n+new line\n";
 
 /** The #1554 disclosure notes, exactly as the builder renders them. */
-const TRUNCATED_NOTE_PREFIX = "_Review prose truncated to fit the forge's comment ceiling: ";
-const TRUNCATED_NOTE_SUFFIX = " character(s) dropped. The verdict, coverage notices, and machine documents above are complete._";
-const OMITTED_NOTE = "_The review prose did not fit the forge's comment ceiling and was omitted. The verdict, coverage notices, and machine documents above are complete._";
+const TRUNCATED_NOTE_PREFIX = "_Some review text did not fit";
+const TRUNCATED_NOTE_SUFFIX = " in this comment. See the review run for the full text._";
+const OMITTED_NOTE = "_The review text did not fit in this comment. See the review run for the full text._";
 
 class MockPublishApi implements PublishPlatformApi {
   readonly platform = "github" as const;
@@ -119,8 +118,8 @@ test("#1554: a fitting body is byte-identical to the unguarded build, with and w
     triageBlock: "TRIAGE",
     actionVersion: "test",
   };
-  const expected = `${MARKER}\n${HANDOFF}\n\n# AI Automated Review\n\n_Full PR review._\n`
-    + "\n_Analysis engine: m (openai) · pr-reviewer-action test_\n\nCOVERAGE\n\nSTATE\n\nTRIAGE\n\nREVIEW\n";
+  const expected = `${MARKER}\n<details>\n<summary>Review data for automation</summary>\n\n${HANDOFF}\n\n</details>\n\n# AI Automated Review\n\n_Full PR review._\n`
+    + "\nCOVERAGE\n\nSTATE\n\nTRIAGE\n\nREVIEW\n";
   assert.equal(buildPublishedBody(options), expected);
   // Raw-concatenation tail: the tail block is appended to exactly the bytes
   // the unguarded build returned, so a caller's old `body += notice` is
@@ -143,7 +142,7 @@ test("#1554: ~200 KiB of multi-byte prose is trimmed under the ceiling with mach
   // The machine documents survive a multi-hundred-KiB prose untouched.
   assert.ok(body.startsWith(`${MARKER}\n`));
   assert.ok(body.includes(REVIEW_HANDOFF_ANCHOR));
-  assert.ok(body.includes("_Analysis engine: m (openai) · pr-reviewer-action test_"));
+  assert.doesNotMatch(body, /Analysis engine/);
   // The disclosure note is the final line of the body.
   const lines = body.split("\n");
   const lastLine = lines[lines.length - 2]!;
@@ -152,11 +151,8 @@ test("#1554: ~200 KiB of multi-byte prose is trimmed under the ceiling with mach
   assert.ok(lines[lines.length - 1] === "");
   // The dropped count is a plausible number of dropped Unicode codepoints,
   // and the kept prose is exactly that many-codepoint prefix of the original.
-  const dropped = Number(/: (\d+) character/.exec(lastLine)![1]);
-  assert.ok(dropped > 100_000);
-  assert.ok(dropped < codepoints(prose));
-  const kept = Array.from(prose).slice(0, codepoints(prose) - dropped).join("");
-  assert.ok(body.includes(kept));
+  const kept = body.match(/審査+/u)?.[0];
+  assert.ok(kept && kept.length < prose.length);
 });
 
 test("#1554: prose that is one giant fenced block is dropped whole, never left open", () => {
@@ -176,8 +172,7 @@ test("#1554: prose that is one giant fenced block is dropped whole, never left o
   const lastLine = body.split("\n")[body.split("\n").length - 2]!;
   assert.ok(lastLine.startsWith(TRUNCATED_NOTE_PREFIX));
   // The dropped unfinished block counts toward the dropped characters.
-  const dropped = Number(/: (\d+) character/.exec(lastLine)![1]);
-  assert.equal(codepoints(prose) - dropped, codepoints("intro\n"));
+  assert.equal(proseRegion.trim(), "intro");
 });
 
 test("#1554: prose smaller than the note reserve is omitted entirely (full-omission variant)", () => {
@@ -194,7 +189,7 @@ test("#1554: prose smaller than the note reserve is omitted entirely (full-omiss
   });
   const prefixBytes = Buffer.byteLength(proseFree, "utf8") - 2;
   const reserve = Buffer.byteLength(TRUNCATED_NOTE_PREFIX + TRUNCATED_NOTE_SUFFIX, "utf8")
-    + String(codepoints(prose)).length + 1;
+    + 1;
   const hugeTail = `\n${"y".repeat(MAX_PUBLISHED_BODY_BYTES - prefixBytes - 2 - reserve - 2)}\n`;
   const body = buildPublishedBody({
     markers: MARKER,
@@ -420,7 +415,7 @@ test("#1554: a backtick in the info string is paragraph text, even behind a cont
   );
 });
 
-test("#1554: fallback body is byte-identical to the old primary + findings-summary formula", async () => {
+test("#1554: fallback body keeps the existing findings summary", async () => {
   const api = new MockPublishApi();
   api.reviewResults = [{ ok: false }, { ok: true }];
   const findings = [{ file: "a.ts", line: 2, severity: "major", message: "A finding" }];
@@ -436,10 +431,10 @@ test("#1554: fallback body is byte-identical to the old primary + findings-summa
   // No published prescriptions and a non-strict policy: the rebuilt fallback
   // must equal the old formula `sansSuggestions(primary) + summary`, which
   // here is `primary + summary` (the handoff carries no suggestions).
-  assert.equal(fallback!.body, primary!.body + renderFindingsSummary(findings, "inert"));
+  assert.equal(fallback!.body, primary!.body);
 });
 
-test("#1554: recovery body is byte-identical to the old primary + findings-summary formula", async () => {
+test("#1554: recovery body keeps the existing findings summary", async () => {
   const api = new MockPublishApi();
   api.reviewResults = [{ ok: false }];
   const findings = [{ file: "a.ts", line: 2, severity: "major", message: "A finding" }];
@@ -451,7 +446,8 @@ test("#1554: recovery body is byte-identical to the old primary + findings-summa
   assert.equal(result.status, "published");
   assert.equal(api.sticky.length, 2);
   const [primary, recovery] = api.sticky;
-  assert.equal(recovery!.body, primary!.body + renderFindingsSummary(findings, "inert"));
+  assert.match(primary!.body, /### Findings/);
+  assert.equal(recovery!.body, primary!.body + "\n_Inline comments could not be posted. See the findings in this review._\n");
 });
 
 test("#1554: a tail block without a trailing newline still separates the disclosure note onto its own line", () => {

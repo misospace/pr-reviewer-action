@@ -825,7 +825,7 @@ test("#1080: no fallback configured — on-model-failure behavior is unchanged (
         assert.equal(artifact.verdict, "unavailable");
         assert.equal(artifact.verdict_source, "none");
         assert.deepEqual(artifact.findings, []);
-        assert.match(artifact.review_markdown, /automated notice, not a substantive review/);
+        assert.match(artifact.review_markdown, /^## Review unavailable\n\nThe review did not reach a conclusion/);
       } else {
         await assert.rejects(() => runReview(options));
       }

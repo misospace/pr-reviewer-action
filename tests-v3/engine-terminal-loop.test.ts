@@ -391,7 +391,9 @@ test("the review engine: a clean v4 review publishes APPROVE without a coverage 
     const review = submissions[0]!;
     assert.equal(review.event, "APPROVE");
     assert.equal(review.commit_id, f.headSha);
-    assert.doesNotMatch(review.body, /partial coverage/i);
+    assert.match(review.body, /\*\*Approve\*\*/);
+    assert.doesNotMatch(review.body, /partial coverage|Review limits|Analysis engine|Evidence gaps/i);
+    assert.match(review.body, /<details>\n<summary>Review data for automation<\/summary>/);
     const metadata = parseMetadata(review.body);
     assert.equal(metadata?.review_result, "clean");
     assert.equal(metadata?.coverage, undefined);
@@ -504,8 +506,8 @@ test("the review engine: grounded blocker under a contradictory approve becomes 
     assert.equal(result.finalDisposition?.reason, "blocker_proven");
     assert.equal(result.outputs.reviewResult, "issues");
     const body = readFileSync(join(f.root, "run", "review-body.md"), "utf8");
-    assert.match(body, /app\.py:5/);
-    assert.match(body, /blocker/i);
+    assert.match(result.outputs.findings, /app\.py:5/);
+    assert.doesNotMatch(body, /## Findings/);
   } finally { await server.close(); f.cleanup(); }
 });
 
@@ -1148,7 +1150,9 @@ for (const workflowChanged of [false, true]) {
       assert.equal(result.outputs.verdict, "approve");
       assert.equal(result.finalDisposition?.kind, "approve");
       assert.equal(result.finalDisposition?.reason, "approval_certified");
-      if (workflowChanged) assert.match(result.outputs.reviewMarkdown, /ci_workflow_surface_untrusted/);
+      assert.doesNotMatch(result.outputs.reviewMarkdown, /ci_workflow_surface_untrusted|Evidence gaps/);
+      if (workflowChanged) assert.match(result.outputs.reviewMarkdown, /Verify that the updated workflows run the intended checks/);
+      else assert.doesNotMatch(result.outputs.reviewMarkdown, /This PR modifies CI workflows|before merging/);
     } finally { await server.close(); f.cleanup(); }
   });
 }

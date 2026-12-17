@@ -116,7 +116,7 @@ test("jqRawPrKind mirrors the jq capture", () => {
   assert.equal(jqRawPrKind(""), "");
 });
 
-test("handleModelFailure: fail by default, notice emits the v2 ai-output.json bytes", () => {
+test("handleModelFailure: fail by default, notice keeps diagnostics out of review text", () => {
   assert.deepEqual(handleModelFailure("boom"), { action: "fail", reason: "boom" });
   assert.deepEqual(handleModelFailure("boom", "Fail"), { action: "fail", reason: "boom" });
   const notice = handleModelFailure("café \"x\"", "NOTICE");
@@ -124,7 +124,7 @@ test("handleModelFailure: fail by default, notice emits the v2 ai-output.json by
   if (notice.action !== "notice") return;
   assert.equal(notice.analysisEngine, MODEL_UNAVAILABLE_ENGINE);
   assert.equal(notice.aiOutputJson.endsWith("}\n"), true);
-  assert.equal(notice.aiOutputJson.includes("caf\\u00e9 \\\"x\\\""), true);
+  assert.equal(notice.reason, 'café "x"');
   const parsed = JSON.parse(notice.aiOutputJson) as {
     verdict: string; verdict_source: string; findings: unknown[]; review_markdown: string;
   };
@@ -132,7 +132,8 @@ test("handleModelFailure: fail by default, notice emits the v2 ai-output.json by
   assert.equal(parsed.verdict, "unavailable");
   assert.equal(parsed.verdict_source, "none");
   assert.deepEqual(parsed.findings, []);
-  assert.equal(parsed.review_markdown.startsWith("## AI review could not run\n\n"), true);
+  assert.match(parsed.review_markdown, /^## Review unavailable\n\n/);
+  assert.doesNotMatch(parsed.review_markdown, /café/);
 });
 
 test("annotateAnalysisEngine explains the route", () => {

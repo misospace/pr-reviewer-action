@@ -293,8 +293,8 @@ test("#1005: publish performs the request for status request and reports it in t
   await publishReview(publishInput({ reviewRouting: REQUEST_PLAN }), api, { diffText: "" });
   assert.deepEqual(api.requests, [{ users: ["alice"], teams: ["platform-team"] }]);
   const body = api.sticky[0]!.body;
-  assert.ok(body.includes("## Reviewer Routing"));
-  assert.ok(body.includes("configured reviewers requested"));
+  assert.ok(body.includes("**Reviewers:**"));
+  assert.ok(body.includes("Review requested from"));
 });
 
 test("#1005: publish never mutates for advisory, fork_blocked, or invalid", async () => {
@@ -302,7 +302,7 @@ test("#1005: publish never mutates for advisory, fork_blocked, or invalid", asyn
     const api = new CapturingPublishApi();
     await publishReview(publishInput({ reviewRouting: { ...REQUEST_PLAN, status } }), api, { diffText: "" });
     assert.equal(api.requests.length, 0, `status ${status} must not request`);
-    assert.ok(api.sticky[0]!.body.includes("## Reviewer Routing"));
+    assert.ok(api.sticky[0]!.body.includes("**Reviewers:**"));
   }
 });
 
@@ -312,14 +312,14 @@ test("#1005: publish surfaces a request failure without substituting and still p
   const result = await publishReview(publishInput({ reviewRouting: REQUEST_PLAN }), api, { diffText: "" });
   assert.equal(result.status, "published");
   assert.ok(result.messages.some((m) => /reviewer routing failed.*403/.test(m)));
-  assert.ok(api.sticky[0]!.body.includes("reviewer request failed"));
+  assert.ok(api.sticky[0]!.body.includes("The request failed"));
 });
 
 test("#1005: no routing plan renders no routing section (byte-compatible)", async () => {
   const api = new CapturingPublishApi();
   await publishReview(publishInput(), api, { diffText: "" });
   assert.equal(api.requests.length, 0);
-  assert.ok(!api.sticky[0]!.body.includes("Reviewer Routing"));
+  assert.ok(!api.sticky[0]!.body.includes("Reviewers:"));
 });
 
 test("#1005: renderReviewRoutingBlock renders nothing for non-decision statuses", () => {
@@ -346,7 +346,7 @@ test("#1005: publish boundary refuses a carried-forward request plan whose mode 
   const result = await publishReview(publishInput({ reviewRouting: { ...REQUEST_PLAN, mode: "advisory" } }), api, { diffText: "" });
   assert.equal(api.requests.length, 0);
   assert.ok(result.messages.some((m) => /inconsistent at the publish boundary/.test(m)));
-  assert.ok(api.sticky[0]!.body.includes("invalid selection"));
+  assert.ok(api.sticky[0]!.body.includes("No reviewer was requested"));
 });
 
 test("#1005: publish boundary refuses a request plan on a fork or an unknown fork state", async () => {
@@ -383,6 +383,6 @@ test("#1005: routing block and step-summary row neutralize hostile trusted-confi
   // Backticks are stripped inside code spans and no raw pipe can forge table
   // structure in the blockquote section.
   assert.ok(!block.includes("plat`form"));
-  assert.ok(block.includes("Reviewer Routing"));
+  assert.ok(block.includes("Reviewers:"));
 });
 

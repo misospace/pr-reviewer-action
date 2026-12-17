@@ -378,7 +378,7 @@ test("deny path emits no untrusted PR text", async (t) => {
   assert.equal(result.output.head_sha, "");
   assert.ok(!(result.output.reason ?? "").includes("$"));
   assert.ok(!(result.output.reason ?? "").includes("pwn"));
-  assert.match(result.stderr, /::notice title=Fork AI review gate::skip: /);
+  assert.match(result.stderr, /::notice title=Fork review skipped::A maintainer must add the fork-review label/);
 });
 
 test("gate module carries no subprocess affordance", () => {

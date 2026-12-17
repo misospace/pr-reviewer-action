@@ -277,7 +277,7 @@ test("failOnRequestChanges: blocking verdict fails, annotations precede the gate
     assert.equal(code, 1);
     const out = captured.join("");
     const annotation = "::error file=prometheus/x.yml,line=12::[blocker] alert rule is broken\n";
-    const gate = "::error::fail-on-request-changes=true and the final verdict is request_changes: "
+    const gate = "::error::The review requested changes: "
       + "1 blocking finding(s): [blocker] prometheus/x.yml:12 — alert rule is broken "
       + `${pointer}\n`;
     // The annotation lands FIRST (it is what the check and Files tab show),
@@ -287,7 +287,7 @@ test("failOnRequestChanges: blocking verdict fails, annotations precede the gate
     // message wrapped in the fence-safe code span (no backticks in the
     // payload → single-backtick delimiters).
     const summaryMessage =
-      `fail-on-request-changes=true and the final verdict is request_changes: 1 blocking finding(s): [blocker] prometheus/x.yml:12 — alert rule is broken ${pointer}`;
+      `The review requested changes: 1 blocking finding(s): [blocker] prometheus/x.yml:12 — alert rule is broken ${pointer}`;
     assert.equal(readFileSync(summaryFile, "utf8"), `**AI PR Review failed:** \`${summaryMessage}\`\n`);
   } finally {
     process.stdout.write = originalWrite;
@@ -313,7 +313,7 @@ test("failOnRequestChanges: no findings and no pointer — the gate says so and 
       false,
     );
     assert.equal(code, 1);
-    assert.equal(captured.join(""), "::error::fail-on-request-changes=true and the final verdict is request_changes: no blocker/major finding was recorded\n");
+    assert.equal(captured.join(""), "::error::The review requested changes: see the review for the blocking concern\n");
     assert.equal(readFileSync(summaryFile, "utf8"), "");
   } finally {
     process.stdout.write = originalWrite;
@@ -330,11 +330,11 @@ test("failOnRequestChanges: malformed findings degrade to no findings, and an un
   }) as unknown) as typeof process.stdout.write;
   try {
     assert.equal(failOnRequestChanges({ FAIL_ON_REQUEST_CHANGES: "true" }, "request_changes", false, false, "{not json"), 1);
-    assert.equal(captured.join(""), "::error::fail-on-request-changes=true and the final verdict is request_changes: no blocker/major finding was recorded\n");
+    assert.equal(captured.join(""), "::error::The review requested changes: see the review for the blocking concern\n");
     captured.length = 0;
     // A pointer with a raw newline must not split the command line.
     assert.equal(failOnRequestChanges({ FAIL_ON_REQUEST_CHANGES: "true" }, "request_changes", false, false, "[]", "p1\np2"), 1);
-    assert.equal(captured.join(""), "::error::fail-on-request-changes=true and the final verdict is request_changes: no blocker/major finding was recorded p1 p2\n");
+    assert.equal(captured.join(""), "::error::The review requested changes: see the review for the blocking concern p1 p2\n");
   } finally {
     process.stdout.write = originalWrite;
   }
@@ -425,7 +425,7 @@ test("#975 #252: a literal %0A in a finding message cannot forge a line on the g
     assert.ok(gate.includes("and %2525"), gate);
     assert.equal(
       gate,
-      "::error::fail-on-request-changes=true and the final verdict is request_changes: "
+      "::error::The review requested changes: "
       + "1 blocking finding(s): [blocker] prom/x.yml:12 — see %250A::error file=innocent.ts::forged and %2525",
     );
     // The only live (line-start) annotation command is ours; the forged one
@@ -479,7 +479,7 @@ test("#975 #252: the carried-failure step-summary line wraps the untrusted findi
     // `###` mid-line (never a line-start heading), and the raw live link
     // form `](` exists only inside that span.
     const message =
-      "fail-on-request-changes=true and the final verdict is request_changes: "
+      "The review requested changes: "
       + "1 blocking finding(s): [blocker] prom/x.yml:12 — open [ADMIN PANEL](https://evil.example/x) now ### Forged "
       + pointer;
     const expectedSpan = `\`${message}\``;
