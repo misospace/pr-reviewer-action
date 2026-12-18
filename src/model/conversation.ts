@@ -432,17 +432,14 @@ parameters: { type: "object", properties: { path: { type: "string", description:
   },
 ]);
 
-/** Opt-in tool: advertised only when a search endpoint is configured.
- * web_fetch needs the exact URL up front; web_search lets a weaker model
- * DISCOVER the right URL and then web_fetch it — the two-step that closes
- * multi-hop verification chains. */
+/** Opt-in tool: advertised only when a search endpoint is configured. */
 export const WEB_SEARCH_SCHEMA: ToolSchema = {
   name: "web_search",
   description:
     "Search the web via the action's configured search engine. Returns a " +
     "ranked list of {title, url, snippet}. Use it to find an authoritative " +
     "page (release notes, a support/compatibility matrix, an advisory) when " +
-    "you do not already know its exact URL, then web_fetch the best result.",
+    "you do not already know its exact URL. Use web_fetch if available and the host is allowed.",
   parameters: {
     type: "object",
     properties: {

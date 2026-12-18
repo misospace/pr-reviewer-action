@@ -324,6 +324,33 @@ function readRunJson(f: GitFixture, name: string): Record<string, unknown> {
 // Cases
 // ---------------------------------------------------------------------------
 
+test("the review engine advertises only configured evidence tools per run", async () => {
+  const requests: string[][] = [];
+  const server = await responderServer((_model, _index, body) => {
+    const wire = JSON.parse(body) as { tools: { function: { name: string } }[] };
+    requests.push(wire.tools.map(tool => tool.function.name));
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture({ ".agents/skills/example/SKILL.md": "---\nname: example\ndescription: Example review\n---\nReview examples." });
+  try {
+    const snapshotIdentity = { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha };
+    for (const enabled of [true, false]) {
+      const result = await runEngine(f, server.url, { snapshotIdentity, extraInputs: {
+        "repository-skills": String(enabled),
+        "search-url": enabled ? "https://search.invalid/search" : "",
+        "allowed-source-hosts": enabled ? "example.org" : "",
+      } });
+      if ("thrown" in result) assert.fail(result.thrown.message);
+      assert.equal(result.outputs.verdict, "approve");
+    }
+    assert.equal(requests.length, 2);
+    for (const name of ["web_search", "web_fetch", "read_skill"]) {
+      assert.deepEqual(requests.map(names => names.includes(name)), [true, false], name);
+    }
+    assert.ok(requests.every(names => names.includes("read_file") && names.includes("changed_file_diff")));
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("the review engine: clean natural verdict approves and certifies", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
@@ -763,7 +790,7 @@ test("the review engine: a fork PR acquires its head into a bare store — the b
       // The declared family: an explicit github platform keeps resolution
       // off the forgejo auto-detect (a local server URL would otherwise
       // resolve to the forgejo family and its write-permission preflight).
-      extraInputs: { platform: "github" },
+      extraInputs: { platform: "github", "search-url": "https://search.invalid/search" },
       ambient: { GITHUB_SERVER_URL: forge.baseUrl, GH_TOKEN: "fork-token" },
     });
     if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);

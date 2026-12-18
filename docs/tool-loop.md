@@ -82,8 +82,12 @@ this feature.
 
 ## Tools
 
+Kanmon lists tools for each review. Fork reviews and reviews without a verified file listing receive no tools.
+
 | Tool | Reads | Gated by |
 | --- | --- | --- |
+| `read_skill` | One skill from the trusted base commit. | A trusted base reference and a nonempty skill catalog |
+| `changed_file_diff` | A page of changed files or the patch for a listed file. | A verified snapshot range |
 | `read_file` | file in checked-out workspace, optionally line window (`offset`/`limit`). Path traversal, symlink escapes, and sensitive files (`.env`, `.pem`, `credentials`, `id_rsa`, `.kube/config`, …) blocked. Output capped at per-result limit (12 KB by default; [Context limits](#context-limits)). | workspace path guard; tracked-files filter (see below) |
 | `find_files` | Repository file paths (not contents) matching glob against relative path or basename, e.g. `*config*`, `*.toml`, `*/route.ts`. Sorted, capped at `max_results` (default 100, max 300). Never descends into `.git` or follows symlinks. | tracked-files filter |
 | `list_tree` | Repository entries (`{path, type}`, no contents) bounded by `depth` (default 2, clamped 1..4) and `max_entries` (default 200, max 500). A file path returns one-row listing. | tracked-files filter |
@@ -93,8 +97,8 @@ this feature.
 | `run_command` | stdout/stderr of one named command in a fixed allowlist — `git_status_short`, `git_diff_stat`, `git_diff_name_only`. The model supplies only the name; no shell text is ever accepted. | fixed argv catalog |
 | `gh_api` | Structured JSON read-only API endpoint (`repos/`, `issues/`, `search/`, `releases/`, `git/` prefixes only; GitHub-REST-shaped paths), allowlisted repo. Calls are served through the run's configured forge capability — the same `PlatformAdapter.ghApi` seam every platform read uses — so GitHub runs honor `github-api-url` and non-GitHub forges serve translated endpoints, refusing unmapped ones in-band. Blob content (`git/blobs`) refused: the channel has no file path, so it cannot apply the path-aware source masking blob bytes need, and base64-encoded bytes hide credential shapes from the redactor. | `tool-allowed-gh-api-repos`; endpoint allowlist; deny-listed paths (`/actions/secrets`, `/actions/variables`, `/dependabot/secrets`, `/environments/`, `/dispatches`, `/git/blobs/`) |
 | `repo_contents` | Source files or directory listings of an explicitly allowlisted related GitHub repository (file reads go through the blob API and the masked path-aware source-safe policy, so a credential in a file never reaches the model in clear; directories return sorted name/type rows capped at `max_entries`, default 200, max 500). Unsupported on Forgejo. | same allowlist as `gh_api` |
-| `web_fetch` | A URL on an allowlisted host; output capped at ~10 KB decoded text. Redirects followed up to 10 hops, each re-validated against the host allowlist. | `allowed-source-hosts`, `allowed-source-hosts-mode` |
-| `web_search` | A ranked `{title, url, snippet}` list from the configured search endpoint — advertised only when `search-url` is set. The model supplies only the query; the host is fixed by input, and the result count is bounded 1..15 (`tool-max-search-results`). | `search-url` |
+| `web_fetch` | A URL on an allowed host. Kanmon checks the host at each redirect and follows up to 10 redirects. | A nonempty host list after Kanmon applies `allowed-source-hosts-mode` to `allowed-source-hosts` |
+| `web_search` | Set `search-url` to the final search endpoint. Kanmon sends the query there and rejects redirects. The endpoint returns ranked `{title, url, snippet}` results. `tool-max-search-results` limits the count to 1 through 15. | `search-url` |
 
 `tool-allowed-gh-api-repos` is a comma-separated `owner/repo` list (`*`
 allows any repo the path allowlist still permits); empty means the current

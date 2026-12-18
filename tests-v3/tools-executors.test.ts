@@ -730,6 +730,17 @@ test("web fetch checks exact hosts and every redirect; search sanitizes result s
   const res = await webSearch("x&host=evil", search); assert.equal(new URL(called).hostname, "search.test"); assert.deepEqual(res.results.map((x: any) => x.url), ["", ""]);
 });
 
+test("web_search keeps queries on the configured endpoint", async () => {
+  const result = await webSearch("query", ctx("/tmp", {
+    searchUrl: "https://search.test/search",
+    deps: { ...deps(), fetch: async (_url, init) => {
+      assert.equal(init.redirect, "manual");
+      return { status: 302, headers: { location: "https://other.test/" }, body: "" };
+    } },
+  }));
+  assert.match(result.error, /HTTP Error 302/);
+});
+
 test("outbound tool fetches carry the non-default reviewer User-Agent (#221/#252)", async () => {
   // Cloudflare bot-fight fronting self-hosted forges blocks the default
   // fetch/curl agents: every outbound tool request must identify itself.
