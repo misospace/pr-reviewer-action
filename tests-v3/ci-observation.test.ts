@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createCiObservation } from "../src/gates/ci-observation.js";
 import { createCancellationScope } from "../src/runtime/signals.js";
 import { forgejoSelfRunOrigin } from "../src/platform/normalize.js";
@@ -16,6 +17,26 @@ import type { ExternalCheck, ExternalChecksOptions, PlatformReadAdapter } from "
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const MOVED_HEAD = "abcdef0123456789abcdef0123456789abcdef01";
 const CLOCK_START_MS = 1_700_000_000_000;
+
+test("a foreground CI wait survives the last unrelated handle closing", () => {
+  const modulePath = require.resolve("../src/gates/ci-observation.js");
+  const child = spawnSync(process.execPath, ["-e", `
+    const { createCiObservation } = require(${JSON.stringify(modulePath)});
+    let reads = 0;
+    const ci = createCiObservation({
+      headSha: "${HEAD}",
+      env: { CI_INTERVAL_SEC: "1", CI_TIMEOUT_SEC: "30" },
+      adapter: {
+        platform: "github",
+        externalChecks: async () => [{ name: "build", state: ++reads === 1 ? "pending" : "success" }],
+      },
+    });
+    ci.settled().then(({ final }) => console.log(final, reads));
+  `], { env: {}, encoding: "utf8", timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), "success 2");
+});
 
 type Reply = ExternalCheck[] | null;
 type Responder = () => Reply | Promise<Reply>;
