@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import http from "node:http";
 import {
   runHttpRequest,
   resolveEndpoint,
@@ -22,6 +24,30 @@ import { classifyTerminalProviderFailure } from "../src/transport/terminal.js";
 import { callKnownSecrets, ExtraHeadersError } from "../src/transport/headers.js";
 import { startMockServer, sseResponse } from "./helpers.js";
 import type { TransportWirePayload } from "../src/model/types.js";
+
+for (const kind of ["connect_timeout", "request_timeout"] as const) {
+  test(`${kind} settles even if destroying the socket emits no error`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const request = Object.assign(new EventEmitter(), {
+      destroy: t.mock.fn(),
+      end: () => request.emit("socket", Object.assign(new EventEmitter(), { connecting: true })),
+    });
+    t.mock.method(http, "request", () => request);
+    const pending = runHttpRequest({
+      baseUrl: "http://localhost", apiFormat: "openai", bodyText: "{}", apiKey: "",
+      anthropicVersion: "", stream: false,
+      connectTimeoutSec: kind === "connect_timeout" ? 1 : 3,
+      requestTimeoutSec: 2,
+    });
+    t.mock.timers.tick(kind === "connect_timeout" ? 1000 : 2000);
+    assert.equal(request.destroy.mock.callCount(), 1);
+    const result = await Promise.race([pending.catch(error => error), new Promise(resolve => setImmediate(resolve))]);
+    assert.ok(result instanceof TransportFailure, "the deadline must settle the request directly");
+    assert.equal(result.kind, kind);
+    t.mock.timers.tick(3000);
+    assert.equal(request.destroy.mock.callCount(), 1);
+  });
+}
 
 function payload(body: Record<string, unknown>): TransportWirePayload {
   return { endpointPath: "/chat/completions", body: body as unknown as TransportWirePayload["body"] };

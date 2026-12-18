@@ -159,8 +159,12 @@ if (require.main === module) {
       process.exitCode = 1;
     }
   } else if (firstArg === "") {
-    // The JavaScript action entry (`runs.using: node24`, `main: dist/index.js`).
     assertSupportedNode(process.versions.node);
+    // A pending promise alone cannot keep Node alive. Normal completion exits through exitAfterFlush.
+    process.once("beforeExit", () => {
+      process.exitCode = 1;
+      process.stderr.write("Kanmon action did not finish before the Node.js event loop stopped.\n");
+    });
     actionMain(process.env)
       .then((code) => { exitAfterFlush(code); })
       .catch((error: unknown) => {
