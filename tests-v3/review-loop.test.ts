@@ -728,6 +728,33 @@ test("an investigation timeout enters closing on the same model without resettin
   ]);
 });
 
+test("the investigation deadline stops queued tools before the timer callback fires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const investigationDeadlineAtMs = Date.now() + 5000;
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 2, maxToolCalls: 8, maxToolConcurrency: 8, investigationDeadlineAtMs, deadlineAtMs: investigationDeadlineAtMs + 5000 },
+    modelTurn: async ({ turnIndex, terminalOnly }) => {
+      if (turnIndex === 0) return modelResponse({
+        calls: ["a", "b"].map(id => ({ id, name: "read_file", arguments: JSON.stringify({ path: id }) })),
+      });
+      assert.equal(terminalOnly, true);
+      return modelResponse({ content: verdictContent("approve") });
+    },
+    dispatch: async () => {
+      t.mock.timers.setTime(investigationDeadlineAtMs);
+      return { ok: true, output: "retained evidence" };
+    },
+  }));
+  assert.equal(outcome.status, "verdict");
+  assert.equal(outcome.counters.toolCallsExecuted, 1);
+  assert.equal(outcome.counters.toolCallsRefused, 1);
+  const results = toolResults(outcome.conversation);
+  assert.equal(results[0]?.content, "retained evidence");
+  assert.match(results[1]!.content, /deadline/);
+  assert.equal(outcome.conversation.openToolCallIds().size, 0);
+  assert.match(turnNotes(outcome.conversation).map(note => note.content).join("\n"), /Investigation allowance ended/);
+});
+
 test("an elapsed deadline stops the run before any model turn", async () => {
   let called = 0;
   const outcome = await runReviewLoop(

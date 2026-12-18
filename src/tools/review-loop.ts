@@ -727,24 +727,23 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
       const allowed = Math.max(0, Math.min(unique.length, input.budget.maxToolCalls - counters.toolCallsExecuted));
       const dispatched: ReviewToolDispatchOutcome[] = [];
       if (allowed > 0 && dispatch !== undefined) {
-        // Bounded fan-out: at most `concurrency` dispatches in flight,
-        // results appended in issue order so the transcript stays
-        // deterministic under concurrency.
-        for (let start = 0; start < allowed; start += concurrency) {
-          if (turnSignal?.aborted) break;
-          const settled = await Promise.all(
-            unique.slice(start, Math.min(start + concurrency, allowed)).map(async (call) => {
-              try {
-                return await dispatch({
-                  call,
-                  turnIndex,
-                  ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
-                });
-              } catch (error) {
-                return { ok: false as const, error: errorMessage(error) };
-              }
-            }),
-          );
+        const run = async (call: NormalizedToolCall): Promise<ReviewToolDispatchOutcome> => {
+          try {
+            return await dispatch({ call, turnIndex, ...(turnSignal !== undefined ? { signal: turnSignal } : {}) });
+          } catch (error) {
+            return { ok: false, error: errorMessage(error) };
+          }
+        };
+        while (dispatched.length < allowed) {
+          const batch: Promise<ReviewToolDispatchOutcome>[] = [];
+          const end = Math.min(dispatched.length + concurrency, allowed);
+          for (let i = dispatched.length; i < end; i++) {
+            // Synchronous tool setup can cross the deadline before the abort timer runs.
+            if (turnSignal?.aborted || (turnDeadline !== undefined && Date.now() >= turnDeadline)) break;
+            batch.push(run(unique[i]!));
+          }
+          if (batch.length === 0) break;
+          const settled = await Promise.all(batch);
           counters.toolCallsExecuted += settled.length;
           dispatched.push(...settled);
         }
@@ -760,7 +759,10 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
           call.function.name === "read_skill" && outcome.ok ? SKILL_RESULT_MAX_BYTES : resultMaxBytes(),
         );
       }
-      const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";
+      const refusalReason = dispatch === undefined ? "no tool dispatcher configured"
+        : input.signal?.aborted ? "review cancelled; no result"
+        : dispatched.length < allowed ? "tool deadline reached; no result"
+        : "tool call budget exhausted; no result";
       for (let i = dispatched.length; i < unique.length; i++) {
         const call = unique[i]!;
         appendToolResult(call.id, refusalReason, true, resultMaxBytes());
@@ -771,7 +773,7 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
       if (
         dispatch !== undefined &&
         !toolExhaustionNoteAdded &&
-        (dispatched.length < unique.length || counters.toolCallsExecuted >= input.budget.maxToolCalls)
+        counters.toolCallsExecuted >= input.budget.maxToolCalls
       ) {
         toolExhaustionNoteAdded = true;
         if (input.budget.investigationTurns !== undefined) terminalOnly = true;
