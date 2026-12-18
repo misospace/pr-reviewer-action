@@ -25,7 +25,7 @@ const outputs = {};
 for (const output of contract.outputs) outputs[output.id] = { description: output.description };
 
 const action = {
-  name: "Miso PR Review",
+  name: "Kanmon PR Review",
   description: "AI pull request reviews with any OpenAI- or Anthropic-compatible model, cloud or self-hosted, grounded in the code.",
   author: "misospace",
   branding: { icon: "git-pull-request", color: "orange" },

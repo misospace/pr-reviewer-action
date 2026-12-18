@@ -233,6 +233,44 @@ test("the provenance heading inside an HTML comment does not satisfy the element
   }
 });
 
+test("a large file with a valid heading passes the heading check", () => {
+  const dir = makeFixture();
+  try {
+    // Regression guard: a reader that exits on the first match (grep -q)
+    // SIGPIPEs the awk stripper mid-write, and pipefail turns that into a
+    // false FAIL once the file outgrows the pipe buffer. The consumer must
+    // drain the whole stream.
+    const filler = Array.from({ length: 60_000 }, (_, i) => `filler line ${i} with enough text to overflow the pipe buffer`).join("\n");
+    writeFileSync(join(dir, "docs", "licensing.md"), `# Licensing\n\n## Release provenance\n\n${filler}\n`);
+    const { status, output } = runGate(dir);
+    assert.equal(status, 0, `a valid heading in a large file must pass the gate:\n${output}`);
+    assert.match(output, /ok\s+docs\/licensing\.md records the release provenance contract/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("commented-out and missing headings still fail on a large file", () => {
+  const dir = makeFixture();
+  try {
+    const filler = Array.from({ length: 60_000 }, (_, i) => `filler line ${i} with enough text to overflow the pipe buffer`).join("\n");
+    for (const doc of [
+      `# Licensing\n\n<!--\n## Release provenance\n-->\n\n${filler}\n`,
+      `# Licensing\n\n<!-- ## Release provenance -->\n\n${filler}\n`,
+      `# Licensing\n\n## Notes\n\n${filler}\n`,
+    ]) {
+      writeFileSync(join(dir, "docs", "licensing.md"), doc);
+      const { status, output } = runGate(dir);
+      assert.notEqual(status, 0, "a commented-out or missing heading must fail the gate");
+      const failures = failedLines(output);
+      assert.equal(failures.length, 1, `only the provenance element must fail:\n${output}`);
+      assert.match(failures[0] ?? "", /release provenance contract/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the provenance heading is checked in the verified tree", () => {
   const dir = makeFixture();
   try {
