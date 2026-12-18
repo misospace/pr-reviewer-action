@@ -87,7 +87,7 @@ this feature.
 | `read_file` | file in checked-out workspace, optionally line window (`offset`/`limit`). Path traversal, symlink escapes, and sensitive files (`.env`, `.pem`, `credentials`, `id_rsa`, `.kube/config`, …) blocked. Output capped at per-result limit (12 KB by default; [Context limits](#context-limits)). | workspace path guard; tracked-files filter (see below) |
 | `find_files` | Repository file paths (not contents) matching glob against relative path or basename, e.g. `*config*`, `*.toml`, `*/route.ts`. Sorted, capped at `max_results` (default 100, max 300). Never descends into `.git` or follows symlinks. | tracked-files filter |
 | `list_tree` | Repository entries (`{path, type}`, no contents) bounded by `depth` (default 2, clamped 1..4) and `max_entries` (default 200, max 500). A file path returns one-row listing. | tracked-files filter |
-| `git_grep` | Matching lines (`path:lineno:content`) via `git grep -E`, optionally scoped to a `path` subtree, capped at `max_results` (1..200, default 60). An invalid regex retried as fixed string. | workspace path guard; tracked-files filter |
+| `git_grep` | Search a file, directory, or the repository with `git grep -E`. Return matching lines or counts by file. The tool retries invalid patterns as fixed strings. | workspace path guard; tracked-files filter |
 | `git_log` | Recent commit history (hash, date, author, subject), optionally scoped path; no file content. Capped at `max_count` (1..100, default 20). | workspace path guard |
 | `git_blame` | Line-level authorship of a tracked file, optionally `start`/`end` range. | workspace path guard; sensitive-file block |
 | `run_command` | stdout/stderr of one named command in a fixed allowlist — `git_status_short`, `git_diff_stat`, `git_diff_name_only`. The model supplies only the name; no shell text is ever accepted. | fixed argv catalog |
@@ -101,6 +101,16 @@ allows any repo the path allowlist still permits); empty means the current
 repo only. Every result — file reads, grep matches, blame, API JSON, web
 content — passes secret redaction and the byte cap (`tool-max-response-bytes`)
 before it reaches the conversation.
+
+In `git_grep`, `mode: "matches"` (default) returns `path:lineno:content`.
+`mode: "counts"` returns the number of matching lines per text file.
+Counts help locate files and never serve as source evidence.
+When present, `total` counts matches in `matches` mode and files in `counts` mode.
+
+`offset` starts at 1. `max_results` limits each page to 1 through 200 entries (default 60).
+To continue, pass `next_offset` as `offset` with the same search parameters.
+`truncated` means the page omits results, including earlier pages. Even the last page alone cannot prove a complete search.
+If `capture_truncated` is true, Git output exceeded the capture limit. Narrow the search to see results beyond that limit.
 
 **Tracked-files filter**: inside a git checkout, `read_file`, `find_files`,
 `list_tree`, and `git_grep` only see committed files (`git ls-files
