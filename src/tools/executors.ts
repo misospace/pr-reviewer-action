@@ -1235,6 +1235,7 @@ export async function webSearch(query: string, ctx: ToolContext): Promise<Obj> {
   try {
     const res = await (ctx.deps.fetch ?? defaultFetch)(full, {
       headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      redirect: "manual",
       timeoutMs: (ctx.requestTimeout ?? 20) * 1000,
       ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     });

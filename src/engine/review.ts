@@ -62,6 +62,7 @@ import {
 } from "../gates/gates.js";
 import { ciGateBranch } from "../gates/workloads.js";
 import { type TierProfile } from "../model/call.js";
+import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA } from "../model/conversation.js";
 import {
   DEFAULT_MAX_CONCURRENT_REQUESTS,
   MAX_CONFIGURABLE_CONCURRENCY,
@@ -1579,10 +1580,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       TERMINAL_REVIEW_CONTRACT,
     ].join("\n");
 
-    // Tool dispatch: the loop's read-only surface over the engine's built-in
-    // executors, with one recording closure for the run's toolCalls output.
-    // No MCP surface, no shell: the executors are the fixed read-only
-    // catalog, and the built-in tool schemas are advertised by omission.
     const allowedGhRepos = parseAllowedRepos(env.TOOL_ALLOWED_GH_API_REPOS ?? "");
     let allowedSkills: readonly string[] = [];
     try {
@@ -1632,6 +1629,13 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         ...(dependencies.toolIo !== undefined ? dependencies.toolIo : {}),
       },
     };
+    const toolSchemas = TOOL_SCHEMAS.filter(({ name }) => {
+      if (name === "read_skill") return Boolean(toolCtx.skillRef) && allowedSkills.length > 0;
+      if (name === "web_fetch") return (toolCtx.allowedHosts?.length ?? 0) > 0;
+      if (name === "changed_file_diff") return toolCtx.snapshotRange !== undefined;
+      return true;
+    });
+    if (toolCtx.searchUrl) toolSchemas.push(WEB_SEARCH_SCHEMA);
     let laneLabel = "primary";
     let resultCap = contextLimits.maxResponseBytes;
     const dispatch: ReviewToolDispatcher = async ({ call, signal }) => {
@@ -1763,7 +1767,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         // #F2: a failed or truncated pinned listing withholds the source
         // tools the same way — no honest pinned surface, so no tool is
         // advertised or dispatched.
-        ...(toolsDisabled || pinnedListingFailed ? { toolSchemas: [] } : { dispatch }),
+        ...(noToolSurface ? { toolSchemas: [] } : { toolSchemas, dispatch }),
         signal: cancellation.scope.signal,
       });
     } catch (cause: unknown) {
