@@ -1446,6 +1446,48 @@ test("the review engine: a provider context refusal does not trigger availabilit
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("the review engine preserves the beginning of a long PR description within the corpus budget", async () => {
+  const f = gitFixture({}, root => writeFileSync(join(root, "added.txt"), fillerLines(1000, "added_line_", 50)));
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  try {
+    const base = forgeAdapter(f.headSha, f.baseSha);
+    const innerFence = "`".repeat(11);
+    const fakeToken = "ghp_abcdefghijklmnopqrstuvwxyz012345";
+    const body = [
+      "Acceptance criterion: preserve the original request identity.",
+      innerFence, fakeToken, innerFence,
+      "Additional context.\n".repeat(300),
+      "PR-DESCRIPTION-TAIL",
+    ].join("\n");
+    const result = await runEngine(f, server.url, {
+      adapter: {
+        ...base,
+        getPr: async () => ({
+          ...((await base.getPr()) as Record<string, unknown>),
+          body,
+        }),
+      },
+      extraInputs: { "tool-corpus-max-bytes": "16000" },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    const user = firstUserMessage(server.requests.map((request) => request.body));
+    const start = user.indexOf("Pull request title (untrusted):");
+    const end = user.indexOf("Ground every finding citation");
+    assert.ok(start >= 0 && end > start);
+    const corpus = user.slice(start, end).trimEnd();
+    assert.ok(Buffer.byteLength(corpus) <= 16000);
+    const excerpt = /Pull request description \(untrusted\):\n(`{12})\n([\s\S]*?)\n\1\n/.exec(corpus)?.[2];
+    assert.ok(excerpt, "description remains inside the adaptive fence");
+    assert.match(excerpt, /Acceptance criterion: preserve the original request identity/);
+    assert.ok(excerpt.split("\n").includes(innerFence));
+    assert.ok(!excerpt.includes(fakeToken));
+    assert.match(excerpt, /\[PR description truncated\]/);
+    assert.doesNotMatch(corpus, /PR-DESCRIPTION-TAIL/);
+    assert.match(corpus, /Diff from the verified exact-head snapshot/);
+    assert.match(corpus, /diff truncated to the review budget/);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("the review engine: the corpus override bounds the initial source sections together", async () => {
   const f = gitFixture({}, root => writeFileSync(join(root, "added.txt"), fillerLines(1000, "added_line_", 50)));
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));

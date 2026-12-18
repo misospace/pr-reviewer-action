@@ -140,11 +140,11 @@ parameters: { type: "object", properties: { path: { type: "string", description:
   {
     name: "read_file",
     description:
-      "Read a file from the workspace. Path-traversal and sensitive " +
-      "files (.env, .pem, credentials, id_rsa, …) are blocked. Output " +
-      "is truncated to ~12 KB. For a large file, pass offset/limit to " +
-      "read a line window (also the way to expand context around a " +
-      "diff hunk) instead of blowing the cap.",
+      "Read a file from the reviewed snapshot. Path-traversal and sensitive " +
+      "files (.env, .pem, credentials, id_rsa, …) are blocked. Use offset/limit " +
+      "to read around a diff hunk or search match. If the result has next_offset, " +
+      "pass it as offset to continue. partial_last_line means the final returned " +
+      "line did not fit in full.",
     parameters: {
       type: "object",
       properties: {
