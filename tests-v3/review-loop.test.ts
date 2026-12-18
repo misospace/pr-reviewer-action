@@ -354,7 +354,7 @@ test("closing refuses tools even alongside a valid verdict and explains the refu
   assert.equal(outcome.counters.toolCallsExecuted, 0);
   const notes = turnNotes(outcome.conversation);
   assert.equal(notes.length, 1);
-  assert.match(notes[0]!.content, /requested tools did not run/);
+  assert.match(notes[0]!.content, /Tools are unavailable during closing/);
   assert.ok(notes[0]!.content.includes(TERMINAL_REVIEW_CONTRACT));
 });
 

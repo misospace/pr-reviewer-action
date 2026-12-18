@@ -557,7 +557,7 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
       recoveryUsed = true;
       if (input.budget.investigationTurns !== undefined) terminalOnly = true;
       const correction = kind === "tool_call_during_closing"
-        ? "The review is closing. The requested tools did not run. Use only the evidence already collected."
+        ? "Tools are unavailable during closing. Use only the evidence already collected."
         : `The previous reply was not a valid terminal review (${kind}).`;
       conversation.addTurnNote(`${correction} ${TERMINAL_REVIEW_CONTRACT}`);
       return { recover: true };

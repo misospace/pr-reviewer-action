@@ -175,7 +175,7 @@ salvaged into a verdict.
 | `deadline_exceeded` | `tool-loop-wall-clock-sec` elapsed. |
 | `cancelled` | The run was cancelled. The engine raises a cancellation error. |
 
-The `invalidKind` values: `empty_response`, `truncated_finish`, `not_json`,
+The `invalidKind` values: `empty_response`, `truncated_finish`, `tool_call_during_closing`, `not_json`,
 `not_object`, `missing_decision`, `invalid_decision`, `empty_summary`,
 `missing_findings`, `invalid_findings`, `invalid_unknowns`,
 `invalid_prior_finding_checks`, `terminal_validation_failed`. No reply text
