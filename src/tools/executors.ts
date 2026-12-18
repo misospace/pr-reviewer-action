@@ -37,7 +37,7 @@ import { createToolFetch, resolvePublicAddresses, systemResolver, type Resolver 
 import { pyCodepointSlice } from "../platform/py.js";
 import { runProcess, type ProcessResult } from "../runtime/subprocess.js";
 import { pyDumpsCompact, pyDumpsSorted } from "../model/conversation.js";
-import { readFileBlobWindow, readFileDiffWindow, utf8SequenceStart, MAX_CHANGED_FILE_WINDOW_BYTES } from "../acquisition/review-snapshot.js";
+import { readSnapshotTextBlob, readFileDiffWindow, utf8SequenceStart, MAX_CHANGED_FILE_WINDOW_BYTES } from "../acquisition/review-snapshot.js";
 
 export const GH_DENY_SUBSTRINGS = [
   "/actions/secrets",
@@ -1817,24 +1817,24 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           if (blobSide === "head" && entry.status === "deleted") throw new Error("file deleted; only the base blob exists");
           const revision = blobSide === "base" ? range.mergeBaseSha : range.headSha;
           const blobPath = blobSide === "base" ? (entry.previousFilename ?? entry.filename) : entry.filename;
+          if (!eligiblePinnedPath(blobPath)) throw new Error("Source path is not eligible for a snapshot read");
           const offset = Number(args.start_byte ?? 0);
           if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("invalid blob byte offset");
-          const window = await readFileBlobWindow(range.workspacePath, revision, blobPath, {
-            startByte: offset, maxBytes: cap,
+          const blob = await readSnapshotTextBlob(range.workspacePath, revision, blobPath, {
             ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
-          if (window === null) throw new Error(`${blobSide}-side blob unavailable`);
-          // The cursor counts source bytes, not characters added by redaction.
+          if (!blob.ok) throw new Error(`${blobSide}-side source unavailable (${blob.reason}); try the diff instead`);
+          // Mask before paging so a page never contains an unmasked fragment of a redacted value.
+          const masked = Buffer.from(redactSourceText(blob.text, blobPath), "utf8");
+          const start = utf8SequenceStart(masked, offset);
           const build = (chunk: string, end: number): Obj => {
-            const next = window.start + end;
             return { path: entry.filename, blob_side: blobSide, revision, blob_path: blobPath,
-              start_byte: window.start, blob_bytes: window.total,
-              content: maskAndTruncateSourceDetailed(chunk, Number.MAX_SAFE_INTEGER, blobPath).text,
-              truncated: next < window.total, ...(next < window.total ? { next_start_byte: next } : {}) };
+              start_byte: start, blob_bytes: masked.length, content: chunk,
+              truncated: end < masked.length, ...(end < masked.length ? { next_start_byte: end } : {}) };
           };
           provenance = untrustedTextProvenance(blobPath);
-          const fitted = fitWindowToSerializedCap(window.bytes, 0, cap, { tool, provenance }, build);
-          if (fitted.endByte === 0 && window.bytes.length > 0) throw new Error("blob page cannot fit the response budget");
+          const fitted = fitWindowToSerializedCap(masked, start, cap, { tool, provenance }, build);
+          if (fitted.endByte === start && start < masked.length) throw new Error("blob page cannot fit the response budget");
           result = build(fitted.chunk, fitted.endByte);
           break;
         }
@@ -1867,7 +1867,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
                   : {}),
               },
               truncated: true,
-              incomplete: `the patch for ${entry.filename} exceeds the window bound (exact total unknown; at least ${(capture.lowerBoundBytes ?? 0)} bytes observed). Request blob_side="base" or "head" for bounded content windows with a start_byte cursor.`,
+              incomplete: `the patch for ${entry.filename} exceeds the window bound (exact total unknown; at least ${(capture.lowerBoundBytes ?? 0)} bytes observed). Use blob_side="base" or "head" to read regular UTF-8 source within the blob size limit.`,
             };
             provenance = untrustedTextProvenance(entry.filename);
             break;
@@ -1892,7 +1892,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const startByte = utf8SequenceStart(masked, requestedStart);
         const buildDiffResult = (chunk: string, endByte: number): Obj => {
           const atCaptureEnd = endByte >= masked.length;
-          const truncated = !atCaptureEnd || capture.captureTruncated;
+          const truncated = !atCaptureEnd;
           return {
             path: entry.filename,
             ...(entry.filename !== p && entry.previousFilename !== null
@@ -1903,19 +1903,11 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
             start_byte: startByte,
             diff: chunk,
             truncated,
-            ...(capture.captureTruncated
-              ? {
-                // Known lower bound + the bound — never an estimated size.
-                lower_bound_bytes: capture.lowerBoundBytes,
-                window_bound_bytes: MAX_CHANGED_FILE_WINDOW_BYTES,
-              }
-              : { diff_bytes: masked.length }),
+            diff_bytes: masked.length,
             ...(truncated
               ? {
                 next_start_byte: endByte,
-                incomplete: capture.captureTruncated && atCaptureEnd
-                  ? `the patch for ${entry.filename} exceeds the ${MAX_CHANGED_FILE_WINDOW_BYTES}-byte window bound (at least ${(capture.lowerBoundBytes ?? 0)} bytes observed; exact total unknown) — no further pages exist past the bound`
-                  : `diff for ${entry.filename} continues — call changed_file_diff again with start_byte=${endByte} for the next window`,
+                incomplete: `diff for ${entry.filename} continues — call changed_file_diff again with start_byte=${endByte} for the next window`,
               }
               : {}),
           };

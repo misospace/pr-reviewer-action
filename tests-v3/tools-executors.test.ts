@@ -1632,6 +1632,30 @@ test("changed_file_diff serves one file's verified-range diff with head binding"
   assert.ok(res.provenance !== undefined, "the result carries provenance");
 }));
 
+test("changed_file_diff reads either side of an ordinary patch from the snapshot", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  fs.writeFileSync(path.join(root, "a.txt"), "local only\n");
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  for (const [side, revision, content] of [["base", baseSha, "one\n"], ["head", headSha, "two\n"]]) {
+    const result = await executeToolRequest("changed_file_diff", { path: "a.txt", blob_side: side }, context);
+    assert.equal(result.status, "ok");
+    assert.equal(result.result.revision, revision);
+    assert.equal(result.result.content, content);
+    assert.equal(result.result.truncated, false);
+    assert.equal(result.provenance?.representation, "untrusted_text");
+  }
+  const masked = await executeToolRequest("changed_file_diff", { path: "cred.txt", blob_side: "base" }, context);
+  assert.equal(masked.status, "ok");
+  assert.match(masked.result.content, /redacted:credential/);
+  assert.doesNotMatch(masked.result.content, /ghp_/);
+  const offset = Buffer.byteLength("token = ⟦redacted:");
+  const suffix = await executeToolRequest("changed_file_diff", {
+    path: "cred.txt", blob_side: "base", start_byte: offset,
+  }, context);
+  assert.equal(suffix.status, "ok");
+  assert.equal(suffix.result.content, Buffer.from(masked.result.content).subarray(offset).toString("utf8"));
+  assert.equal(suffix.result.blob_bytes, Buffer.byteLength(masked.result.content));
+}));
+
 test("changed_file_diff deletion evidence: the base-side content is visible for a removed file", async () => snapshotRepo(async (root, baseSha, headSha) => {
   const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
   const res = await executeToolRequest("changed_file_diff", { path: "del.txt" }, context);

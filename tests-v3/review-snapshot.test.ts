@@ -7,11 +7,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "../src/acquisition/git-env.js";
-import { MAX_SNAPSHOT_DIFF_BYTES, readFileDiff, readFileDiffWindow, readReviewSnapshot, ReviewSnapshotError, utf8SequenceStart, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
+import { MAX_SNAPSHOT_DIFF_BYTES, MAX_SNAPSHOT_TEXT_BLOB_BYTES, readFileDiff, readFileDiffWindow, readReviewSnapshot, readSnapshotTextBlob, ReviewSnapshotError, utf8SequenceStart, type SnapshotFile } from "../src/acquisition/review-snapshot.js";
 
 const FIXTURE_IDENTITY = {
   GIT_AUTHOR_NAME: "fixture",
@@ -352,6 +352,23 @@ test("readFileDiffWindow: invalid paths are refused before git runs", async () =
   for (const bad of ["-rf", "../escape", "a/../../escape"]) {
     const res = await readFileDiffWindow(dir, base, head, bad);
     assert.deepEqual(res, { ok: false, reason: "invalid_path" }, `path ${bad} refused`);
+  }
+});
+
+test("snapshot source reads refuse binary, oversized and nonregular files", async () => {
+  const dir = await initRepo();
+  try {
+    const head = await commit(dir, [
+      ["binary.txt", Buffer.from([0, 1, 2])],
+      ["large.txt", Buffer.alloc(MAX_SNAPSHOT_TEXT_BLOB_BYTES + 1, 97)],
+    ], "source boundaries");
+    assert.deepEqual(await readSnapshotTextBlob(dir, head, "binary.txt", {}), { ok: false, reason: "not_text" });
+    assert.deepEqual(await readSnapshotTextBlob(dir, head, "large.txt", {}), { ok: false, reason: "too_large" });
+    await symlink("binary.txt", join(dir, "link.txt"));
+    const withLink = await commit(dir, [], "link");
+    assert.deepEqual(await readSnapshotTextBlob(dir, withLink, "link.txt", {}), { ok: false, reason: "unavailable" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
