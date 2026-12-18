@@ -696,6 +696,7 @@ export interface LinkedIssueContextInput {
 }
 
 export interface LinkedIssueContextResult {
+  closingIssueText: string[];
   /** `linked-issues.json`, `linked-issues.md`, `linear-issues.json`,
    * `linear-issues.md`, `linked-metadata-status.json`. */
   artifacts: Map<string, Uint8Array>;
@@ -777,6 +778,7 @@ export async function buildLinkedIssueContext(input: LinkedIssueContextInput): P
     (linkedIssueFetchAllowed(item, input.repo, isForkPr) ? fetchableRefs : forkSkippedRefs).push(item);
   }
   const md: Buffer[] = [];
+  const closingIssueText: string[] = [];
   const githubFailures: string[] = [];
   const pullRequestSkips: string[] = [];
   const forkSkips: string[] = forkSkippedRefs.map((item) => item.ref);
@@ -796,6 +798,12 @@ export async function buildLinkedIssueContext(input: LinkedIssueContextInput): P
       pullRequestSkips.push(item.ref);
     } else if (outcome.kind === "accepted") {
       const filtered = projectLinkedIssue(outcome.data);
+      if (!isForkPr && item.closing && item.repo.toLowerCase() === input.repo.toLowerCase()
+          && filtered.number === item.number && !isPullRequestPayload(outcome.data)) {
+        const title = typeof filtered.title === "string" ? filtered.title : "";
+        const body = typeof filtered.body === "string" ? filtered.body : "";
+        if (title || body) closingIssueText.push(`#${item.number} ${title}\n${body}`);
+      }
       labelsByRef.set(item.ref, (filtered.labels as unknown[]).map((name) => ({ name })));
       anyLabels = true;
       // #1749: the reference shape the PR itself used — the one relationship
@@ -917,6 +925,7 @@ export async function buildLinkedIssueContext(input: LinkedIssueContextInput): P
   })}\n`));
   return {
     artifacts,
+    closingIssueText,
     linkedIssues: linked,
     githubFetchFailures: githubFailures,
     githubPullRequestSkips: pullRequestSkips,

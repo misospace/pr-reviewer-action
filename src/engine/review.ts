@@ -1560,13 +1560,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         partialDiffNotice(diffExcerptOmitted),
       ].join("\n");
     }
+    // Only use spare space after the snapshot and required rechecks have been rendered.
+    const issueLabel = "Linked issues (untrusted, advisory):";
+    const issueRoom = Math.min(4500, contextLimits.corpusMaxBytes - bytes(priorFindingsSection)
+      - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
+    const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
+      ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
+        "[linked issues truncated]")).toString("utf8")) : "";
     const userMessage = [
       `Review pull request #${prNumber} in ${repo}.`,
       `Reviewed head: ${headSha}`,
       `Trusted base: ${pre.base_sha}`,
       `Merge base: ${snapshot.mergeBaseSha}`,
       "",
-      [metadataSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
+      [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
       TERMINAL_REVIEW_CONTRACT,
