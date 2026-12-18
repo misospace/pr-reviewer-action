@@ -1,5 +1,12 @@
 # Re-review evidence reuse
 
+> **Historical (v4).** The re-review evidence-reuse plan is retired. The v4
+> terminal review loop builds its input directly and does not consume it;
+> `src/context/rereview-evidence.ts` and its tests are removed. Reused run
+> directories still clear `re-review-evidence.md` and
+> `re-review-evidence.json` for safety. The #1426 scope module and barrel
+> exports in `src/context/rereview-scope.ts` remain.
+
 Issue #1516 extends the #1426 re-review scope seam with **evidence reuse**: on a re-review, files that are provably byte-identical to the prior reviewed head may be seeded as "prior evidence candidates" in the review corpus, while everything changed, renamed, deleted, or related to a change is forced to a fresh read. Reuse is **advisory evidence guidance only** — the verdict, merge gating, and every deterministic enforcement surface are validated for the current head exactly as in any review.
 
 The module lives in `src/context/rereview-evidence.ts` and is wired in `src/engine/review.ts` immediately after the related-code context is built (the impact rule consumes it). The corpus section rides immediately after the `# Re-Review Scope` section, ahead of the file list and diff, minimizing the chance a body-budget truncation drops it; the section is additionally byte-bounded by its own shrink-render loop.
