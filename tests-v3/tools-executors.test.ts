@@ -1187,11 +1187,11 @@ test("git grep uses extended regex and retries an invalid pattern as a fixed str
   const ok = scriptedProcess([0], "a.sh\0" + "1\0" + "apply() {\n");
   const res = await gitGrep("A|B", { workspaceRoot: root, deps: ok.deps });
   assert.deepEqual(res, { matches: ["a.sh:1:apply() {"], truncated: false });
-  assert.deepEqual(ok.argvs, [["git", "grep", "-n", "-z", "-E", "--", "A|B", "."]]);
+  assert.deepEqual(ok.argvs, [["git", "grep", "-n", "-z", "-E", "-e", "A|B", "--", "."]]);
   const retry = scriptedProcess([128, 0], "a.py\0" + "1\0" + "x = foo(1)\n");
   const scoped = await gitGrep("foo(", { workspaceRoot: root, deps: retry.deps }, "sub");
   assert.equal(retry.argvs.length, 2);
-  assert.deepEqual(retry.argvs[0]!.slice(0, 7), ["git", "grep", "-n", "-z", "-E", "--", "foo("]);
+  assert.deepEqual(retry.argvs[0]!.slice(0, 7), ["git", "grep", "-n", "-z", "-E", "-e", "foo("]);
   assert.deepEqual(retry.argvs[1], retry.argvs[0]!.map((a) => (a === "-E" ? "-F" : a)));
   assert.equal(retry.argvs[1]![7], "--");
   assert.deepEqual(scoped, { matches: ["a.py:1:x = foo(1)"], truncated: false, note: "pattern is not a valid extended regex; searched as a fixed string" });
@@ -1217,6 +1217,34 @@ test("workspace tools expose only the committed tree when a tracked index is pre
   const unfiltered = ctx(root);
   assert.deepEqual(findFiles("*.json", unfiltered).files, ["pr.json"]);
   assert.equal((await readFile("pr.json", unfiltered)).content, "{}\n");
+}));
+
+test("pinned file discovery uses the committed index without walking the checkout", async () => fixture((root) => {
+  fs.mkdirSync(path.join(root, "local-only"));
+  fs.writeFileSync(path.join(root, "local-only", "noise.ts"), "local");
+  const trackedIndex = buildTrackedIndex("committed/absent.ts\0nested/keep.json\0");
+  const pinned = ctx(root, { sourceRevision: "a".repeat(40), trackedIndex });
+  assert.deepEqual(findFiles("*", pinned).files, ["committed/absent.ts", "nested/keep.json"]);
+  assert.deepEqual(findFiles("*.json", pinned, "nested").files, ["nested/keep.json"]);
+  assert.equal(findFiles("*", ctx(root, { sourceRevision: "a".repeat(40) })).error, "Pinned repository index unavailable");
+  assert.equal(listTree(".", ctx(root, { sourceRevision: "a".repeat(40) })).error, "Pinned repository index unavailable");
+  assert.deepEqual(listTree(".", pinned).entries, [
+    { path: "committed", type: "dir" },
+    { path: "committed/absent.ts", type: "file" },
+    { path: "nested", type: "dir" },
+    { path: "nested/keep.json", type: "file" },
+  ]);
+  assert.equal(listTree("committed/absent.ts", pinned).entries[0].path, "committed/absent.ts");
+  assert.equal(findFiles("*", pinned, "../").error, UNTRACKED_PATH_ERROR);
+  assert.equal(listTree("../", pinned).error, UNTRACKED_PATH_ERROR);
+  const oid = "b".repeat(40);
+  const tree = [
+    ...[".env", "folder/secret.pem", "dispatches/file", ".git/config", "safe/readme"].map((name) => `100644 blob ${oid}\t${name}`),
+    `120000 blob ${oid}\tsafe/link`, `160000 commit ${oid}\tsafe/submodule`, "",
+  ].join("\0");
+  const guarded = ctx(root, { sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(tree, true) });
+  assert.deepEqual(findFiles("*", guarded).files, ["safe/readme"]);
+  assert.deepEqual(listTree(".", guarded).entries, [{ path: "safe", type: "dir" }, { path: "safe/readme", type: "file" }]);
 }));
 
 test("source-derived tools attach evidence provenance (#1015)", async () => fixture(async (root) => {
@@ -1280,7 +1308,7 @@ test("gh_api Contents provenance records the blob sha as the revision (#1015)", 
 
 test("non-source tools carry no provenance (#1015)", async () => fixture(async (root) => {
   fs.writeFileSync(path.join(root, "a.txt"), "x");
-  const res = await executeToolRequest("find_files", { pattern: "*" }, ctx(root, { sourceRevision: "a".repeat(40) }));
+  const res = await executeToolRequest("find_files", { pattern: "*" }, ctx(root, { sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("a.txt\0") }));
   assert.equal(res.status, "ok");
   assert.equal(res.provenance, undefined);
 }));
@@ -1460,8 +1488,11 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     const phantom = await gitGrep("PHANTOM", ctx4);
     assert.deepEqual(phantom.matches, [], "a literal that exists ONLY in the working tree must not surface from a bound grep");
 
+    fs.rmSync(path.join(root, "grep-target.ts"));
+    assert.match((await readFile("grep-target.ts", ctx4)).content, /committed-grep-literal/);
+    assert.deepEqual((await gitGrep("CANARY", ctx4, "grep-target.ts")).matches, grepRes.matches);
     // git_blame routes through `<rev>` when bound: blame against the
-    // committed revision shows lines from that tree, not the working tree.
+    // committed revision works even when the file is absent locally.
     const blameRes = await gitBlame("grep-target.ts", ctx4);
     assert.ok(!blameRes.error);
     assert.ok(blameRes.blame.includes("committed-grep-literal"), "blame must show committed bytes, not the working-tree mutation");

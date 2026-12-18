@@ -109,7 +109,7 @@ export type TerminalVerdictParse =
  * the first user message; the loop re-states it in the format-recovery note.
  * It describes shape only — review policy belongs to the caller. */
 export const TERMINAL_REVIEW_CONTRACT =
-  "Terminal review format: reply with exactly one raw JSON object, no tool calls, no code fence: " +
+  "Final answer format: one raw JSON object, without a code fence: " +
   '{"decision": "approve" | "request_changes" | "incomplete", ' +
   '"summary": "non-empty concise review prose", ' +
   '"findings": [{"citation": "repository-relative path:LINE or path:START-LINE in the reviewed source", ' +

@@ -26,7 +26,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitEnv } from "../acquisition/git-env.js";
+import { gitEnv, gitInvocationEnv } from "../acquisition/git-env.js";
 import { COMPARISON_BYTES, compareMappingKeys } from "./key-comparison.js";
 import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactSourceTextDetailed, redactText } from "../context/redact.js";
 import { committedSourceProvenance, sanitizedSourceProvenance, untrustedTextProvenance, type EvidenceProvenance } from "../context/evidence-provenance.js";
@@ -130,12 +130,7 @@ export type ToolDeps = {
   runProcess?: (options: Parameters<typeof runProcess>[0]) => Promise<ProcessResult>;
 };
 
-/** Committed files and their directories (`git ls-files -z --cached`). The
- * workspace tools expose only what the PR commits: the review pipeline writes
- * its own scratch artifacts into the checkout, and a model that lists or reads
- * those spends evidence budget on text it already has. Absent/null = the
- * workspace is not a git checkout; nothing is filtered (port of
- * `_tracked_index`). */
+/** Repository files and their ancestor directories. */
 export interface TrackedIndex {
   files: Set<string>;
   dirs: Set<string>;
@@ -143,11 +138,13 @@ export interface TrackedIndex {
 
 export const UNTRACKED_PATH_ERROR = "Path is not part of the repository checkout";
 
-export function buildTrackedIndex(lsFilesStdout: string): TrackedIndex {
+export function buildTrackedIndex(listing: string, treeEntries = false): TrackedIndex {
   const files = new Set<string>();
   const dirs = new Set<string>();
-  for (const rel of lsFilesStdout.split("\0")) {
-    if (!rel) continue;
+  for (const entry of listing.split("\0")) {
+    if (!entry) continue;
+    const rel = treeEntries ? /^100(?:644|755) blob [a-f0-9]+\t([\s\S]+)$/.exec(entry)?.[1] : entry;
+    if (rel === undefined || (treeEntries && !eligiblePinnedPath(rel))) continue;
     files.add(rel);
     const parts = rel.split("/");
     for (let depth = 1; depth < parts.length; depth++) dirs.add(parts.slice(0, depth).join("/"));
@@ -296,7 +293,9 @@ const processOutput = async (ctx: ToolContext, argv: readonly string[], timeout:
     // catalog) shares this seam, so the allowlist here covers all of them:
     // the child gets `gitEnv` built from the stage env (PATH/HOME plus the
     // forced neutral git config), never the stage env's credentials (#1260).
-    env: gitEnv(ctx.deps.env),
+    env: exactSourceRevision(ctx) && ctx.trackedIndex
+      ? gitInvocationEnv(ctx.deps.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" })
+      : gitEnv(ctx.deps.env),
     timeoutMs: timeout * 1000,
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
   };
@@ -354,6 +353,25 @@ export function resolveWorkspacePath(input: string, workspaceRoot: string): { pa
     if (resolved.includes(deny)) return { path: null, error: `Path denied: ${deny}` };
   }
   return { path: resolved, error: null };
+}
+
+function eligiblePinnedPath(input: string): boolean {
+  return !/[\x00-\x1f\x7f\\\uFFFD]/.test(input)
+    && input.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git")
+    && !SENSITIVE_PATH_RE.test(input)
+    && !GH_DENY_SUBSTRINGS.some((denied) => `/${input}/`.includes(denied));
+}
+
+function pinnedWorkspacePath(input: string, ctx: ToolContext): { relative: string | null; error: string | null } {
+  if (!ctx.trackedIndex) return { relative: null, error: "Pinned repository listing unavailable" };
+  if (input === "." || (eligiblePinnedPath(input) && (ctx.trackedIndex.files.has(input) || ctx.trackedIndex.dirs.has(input)))) {
+    return { relative: input, error: null };
+  }
+  return { relative: null, error: UNTRACKED_PATH_ERROR };
+}
+
+function exactSourceRevision(ctx: ToolContext): boolean {
+  return typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
 }
 
 export function normalizeHost(host: string): string {
@@ -691,9 +709,12 @@ function isBase64ContentPayload(data: unknown): boolean {
 }
 
 export async function readFile(input: string, ctx: ToolContext, offset?: number | null, limit?: number | null): Promise<Obj> {
-  const guarded = resolveWorkspacePath(input, ctx.workspaceRoot);
-  if (guarded.error) return { error: guarded.error };
-  const relative = workspaceRel(guarded.path!, ctx.workspaceRoot);
+  const pinned = exactSourceRevision(ctx) && ctx.trackedIndex != null;
+  const guarded = pinned ? null : resolveWorkspacePath(input, ctx.workspaceRoot);
+  const indexed = pinned ? pinnedWorkspacePath(input, ctx) : null;
+  if (guarded?.error) return { error: guarded.error };
+  if (indexed?.error) return { error: indexed.error };
+  const relative = indexed?.relative ?? workspaceRel(guarded!.path!, ctx.workspaceRoot);
   if (ctx.trackedIndex && !ctx.trackedIndex.files.has(relative)) {
     return { error: UNTRACKED_PATH_ERROR };
   }
@@ -721,7 +742,7 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
     return { error: `pinned revision ${ctx.sourceRevision} could not serve ${relative} (${committed.error}); refusing working-tree bytes from another tree` };
   } else {
     try {
-      content = fs.readFileSync(guarded.path!, "utf8");
+      content = fs.readFileSync(guarded!.path!, "utf8");
     } catch (e) {
       return { error: String(e) };
     }
@@ -734,8 +755,7 @@ async function compareWithHead(file: string, text: string, ctx: ToolContext) {
   if (!/\.(?:ya?ml|json)$/i.test(file) || !ctx.trackedIndex?.files.has(file) || Buffer.byteLength(text) > COMPARISON_BYTES) return;
   if (!ctx.sourceRevision || !SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision) || SENSITIVE_PATH_RE.test(file)) return;
   try {
-    const guarded = resolveWorkspacePath(file, ctx.workspaceRoot);
-    if (!guarded.path || workspaceRel(guarded.path, ctx.workspaceRoot) !== file) return;
+    if (pinnedWorkspacePath(file, ctx).error) return;
     const head = await readCommittedFileBytes(file, ctx.sourceRevision, ctx);
     if (!head.ok || head.truncated) return;
     const changes = compareMappingKeys(text, head.text, /\.json$/i.test(file));
@@ -859,35 +879,40 @@ function fnmatchCase(name: string, pattern: string): boolean {
 
 export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxResults: unknown = FIND_FILES_DEFAULT_MAX): Obj {
   if (!pattern || typeof pattern !== "string") return { error: "Missing 'pattern' argument" };
+  const pinned = exactSourceRevision(ctx);
+  if (pinned) {
+    if (!ctx.trackedIndex) return { error: "Pinned repository index unavailable" };
+    const checkedScope = pinnedWorkspacePath(scope, ctx);
+    if (checkedScope.error) return { error: checkedScope.error };
+    const scopeRel = checkedScope.relative!;
+    if (scopeRel !== "." && !ctx.trackedIndex.dirs.has(scopeRel)) return { error: `Path is not a directory: ${scope}` };
+    const rawCap = optInt(maxResults) ?? FIND_FILES_DEFAULT_MAX;
+    const cap = Math.max(1, Math.min(rawCap, FIND_FILES_MAX_CAP));
+    const matches = [...ctx.trackedIndex.files].filter((rel) => {
+      if (pinnedWorkspacePath(rel, ctx).error) return false;
+      if (scopeRel !== "." && !rel.startsWith(`${scopeRel}/`)) return false;
+      return fnmatchCase(rel, pattern) || fnmatchCase(path.posix.basename(rel), pattern);
+    }).sort();
+    const files = matches.slice(0, cap);
+    return { files, total: files.length, truncated: matches.length > cap };
+  }
   const guarded = resolveWorkspacePath(scope, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const scopePath = guarded.path!;
-  if (!fs.statSync(scopePath).isDirectory()) {
-    return { error: `Path is not a directory: ${scope}` };
-  }
+  if (!fs.statSync(scopePath).isDirectory()) return { error: `Path is not a directory: ${scope}` };
   const root = fs.realpathSync(ctx.workspaceRoot);
-  if (path.relative(root, scopePath).split(path.sep).includes(".git")) {
-    return { error: "Path inside .git is not searchable" };
-  }
-  // Clamp the model-supplied cap into the safe range; a malformed value falls
-  // back to the default, never widening the cap.
+  if (path.relative(root, scopePath).split(path.sep).includes(".git")) return { error: "Path inside .git is not searchable" };
   const rawCap = optInt(maxResults) ?? FIND_FILES_DEFAULT_MAX;
   const cap = Math.max(1, Math.min(rawCap, FIND_FILES_MAX_CAP));
   const matches: string[] = [];
   const walk = (dir: string) => {
     let dirEntries: fs.Dirent[];
-    try {
-      dirEntries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    try { dirEntries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of dirEntries) {
-      if (ent.name === ".git") continue; // never descend into .git
+      if (ent.name === ".git") continue;
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        // followlinks=False equivalent: symlinked dirs are never descended.
-        if (ent.isSymbolicLink()) continue;
-        walk(abs);
+        if (!ent.isSymbolicLink()) walk(abs);
       } else if (ent.isFile() && !ent.isSymbolicLink()) {
         const rel = path.relative(root, abs).split(path.sep).join("/");
         if (ctx.trackedIndex && !ctx.trackedIndex.files.has(rel)) continue;
@@ -896,8 +921,6 @@ export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxRes
     }
   };
   walk(scopePath);
-  // Sort BEFORE applying the cap so the returned window is the lexicographic
-  // head of ALL matches — identical on every run.
   matches.sort();
   const files = matches.slice(0, cap);
   return { files, total: files.length, truncated: matches.length > cap };
@@ -905,46 +928,56 @@ export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxRes
 
 export function listTree(input: unknown, ctx: ToolContext, depthValue: unknown = 2, maxValue: unknown = 200): Obj {
   const relPath = typeof input === "string" && input ? input : ".";
+  const pinned = exactSourceRevision(ctx);
+  if (pinned) {
+    if (!ctx.trackedIndex) return { error: "Pinned repository index unavailable" };
+    const checked = pinnedWorkspacePath(relPath, ctx);
+    if (checked.error) return { error: checked.error };
+    const requested = checked.relative!;
+    const index = ctx.trackedIndex;
+    const isDir = requested === "." || index.dirs.has(requested);
+    const isFile = index.files.has(requested);
+    if (!isDir && !isFile) return { error: `Path not found: ${relPath}` };
+    if (isFile) return { entries: [{ path: requested, type: "file" }], total: 1, truncated: false };
+    const depth = Math.max(1, Math.min(optInt(depthValue) ?? 2, 4));
+    const cap = Math.max(1, Math.min(optInt(maxValue) ?? 200, 500));
+    const prefix = requested === "." ? "" : `${requested}/`;
+    const candidates = new Set<string>();
+    for (const dir of index.dirs) if (dir.startsWith(prefix) && dir !== requested) candidates.add(dir);
+    for (const file of index.files) if (file.startsWith(prefix)) candidates.add(file);
+    const entries: Obj[] = [];
+    let truncated = false;
+    for (const rel of [...candidates].sort()) {
+      if (pinnedWorkspacePath(rel, ctx).error) continue;
+      const level = (requested === "." ? rel : rel.slice(prefix.length)).split("/").length;
+      if (level > depth) continue;
+      if (entries.length >= cap) { truncated = true; break; }
+      entries.push({ path: rel, type: index.dirs.has(rel) ? "dir" : "file" });
+    }
+    return { entries, total: entries.length, truncated };
+  }
   const guarded = resolveWorkspacePath(relPath, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const resolved = guarded.path!;
   const root = fs.realpathSync(ctx.workspaceRoot);
   if (!fs.existsSync(resolved)) return { error: `Path not found: ${relPath}` };
-  if (path.relative(root, resolved).split(path.sep).includes(".git")) {
-    return { error: "Path inside .git is not listable" };
-  }
+  if (path.relative(root, resolved).split(path.sep).includes(".git")) return { error: "Path inside .git is not listable" };
   const depth = Math.max(1, Math.min(optInt(depthValue) ?? 2, 4));
   const cap = Math.max(1, Math.min(optInt(maxValue) ?? 200, 500));
   if (!fs.statSync(resolved).isDirectory()) {
-    // A file is a valid single-row listing, consistent with read_file.
-    if (ctx.trackedIndex && !ctx.trackedIndex.files.has(workspaceRel(resolved, ctx.workspaceRoot))) {
-      return { error: UNTRACKED_PATH_ERROR };
-    }
-    return {
-      entries: [{ path: path.relative(root, resolved).split(path.sep).join("/"), type: "file" }],
-      total: 1,
-      truncated: false,
-    };
+    if (ctx.trackedIndex && !ctx.trackedIndex.files.has(workspaceRel(resolved, ctx.workspaceRoot))) return { error: UNTRACKED_PATH_ERROR };
+    return { entries: [{ path: path.relative(root, resolved).split(path.sep).join("/"), type: "file" }], total: 1, truncated: false };
   }
   const entries: Obj[] = [];
   let truncated = false;
-  const relOf = (dir: string): string =>
-    dir === resolved ? "." : path.relative(root, dir).split(path.sep).join("/");
+  const relOf = (dir: string): string => dir === resolved ? "." : path.relative(root, dir).split(path.sep).join("/");
   const walk = (dir: string, level: number) => {
     if (level > depth) return;
     let children: fs.Dirent[];
-    try {
-      children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    } catch {
-      return;
-    }
+    try { children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); } catch { return; }
     for (const child of children) {
-      if (entries.length >= cap) {
-        truncated = true;
-        return;
-      }
-      if (child.name === ".git") continue;
-      if (child.isSymbolicLink()) continue; // never followed or listed
+      if (entries.length >= cap) { truncated = true; return; }
+      if (child.name === ".git" || child.isSymbolicLink()) continue;
       const abs = path.join(dir, child.name);
       const isDir = child.isDirectory();
       if (ctx.trackedIndex && !(isDir ? ctx.trackedIndex.dirs : ctx.trackedIndex.files).has(relOf(abs))) continue;
@@ -1041,7 +1074,7 @@ export function redactGrepRecord(
   return `${rec.path}:${rec.lineno}:[redacted: sensitive path]`;
 }
 
-export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS, mode = "matches", offset = 1): Promise<Obj> {
+export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS, mode = "matches", offset = 1, options: { literal?: boolean; excludePath?: string } = {}): Promise<Obj> {
   if (mode !== "matches" && mode !== "counts") return { error: "Expected matches or counts" };
   if (!Number.isSafeInteger(offset) || offset < 1) return { error: "Expected a positive offset" };
   const start = offset - 1;
@@ -1050,22 +1083,29 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
   // basic-regex default `FOO|BAR` silently matched nothing. A pattern that is
   // not a valid ERE (`foo(`) is retried once as a fixed string, noted in the
   // result (port of `git_grep`).
-  const argv = ["git", "grep", ...(mode === "counts" ? ["-c", "-I"] : ["-n"]), "-z", "-E", "--", pattern];
+  const bound = exactSourceRevision(ctx);
+  const pinned = bound && ctx.trackedIndex != null;
+  const argv = ["git", "grep", ...(mode === "counts" ? ["-c", "-I"] : pinned ? ["-n", "-I"] : ["-n"]), "-z", options.literal ? "-F" : "-E", "-e", pattern];
   // Only the pinned tree can support committed-source claims.
-  const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
   if (bound) argv.push(ctx.sourceRevision as string);
-  if (scope === null || scope === undefined) {
-    argv.push(".");
+  if (pinned) {
+    const requested = scope == null || scope === "" ? "." : String(scope);
+    if (pinnedWorkspacePath(requested, ctx).error) return { error: UNTRACKED_PATH_ERROR };
+    argv.push("--");
+    if (requested !== ".") argv.push(`:(top,literal)${requested}`);
   } else {
-    const text = String(scope).trim();
-    if (!text) {
-      // A model-emitted blank path means "whole worktree".
-      argv.push(".");
-    } else {
+    const text = scope == null ? "" : String(scope).trim();
+    if (text) {
       const guarded = resolveWorkspacePath(text, ctx.workspaceRoot);
       if (guarded.error) return { error: guarded.error };
       argv.push("--", grepPathspec(guarded.path!, ctx.workspaceRoot));
+    } else argv.push("--", ".");
+  }
+  if (options.excludePath !== undefined) {
+    if (!pinned || pinnedWorkspacePath(options.excludePath, ctx).error || !ctx.trackedIndex?.files.has(options.excludePath)) {
+      return { error: "Expected a file in the pinned repository for exclude_path" };
     }
+    argv.push(`:(top,literal,exclude)${options.excludePath}`);
   }
   const timeout = ctx.requestTimeout ?? 15;
   let r = await processOutput(ctx, argv, timeout);
@@ -1073,7 +1113,10 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
   if (r.status === "spawn_error") return { error: r.launchError ?? "git grep failed to start" };
   let note: string | null = null;
   if (r.exitCode !== 0 && r.exitCode !== 1) {
-    const fixed = await processOutput(ctx, argv.map((a) => (a === "-E" ? "-F" : a)), timeout);
+    if (options.literal) return { error: `git grep failed: ${toText(r.stderr).trim()}` };
+    const fixedArgs = [...argv];
+    fixedArgs[argv.indexOf("-E")] = "-F";
+    const fixed = await processOutput(ctx, fixedArgs, timeout);
     if (fixed.status === "timeout") return { error: `git grep timed out after ${timeout}s` };
     if (fixed.status === "spawn_error") return { error: fixed.launchError ?? "git grep failed to start" };
     if (fixed.exitCode !== 0 && fixed.exitCode !== 1) {
@@ -1092,19 +1135,27 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
     let consumed = 0;
     for (let match; (match = row.exec(raw)); ) {
       consumed = row.lastIndex;
-      if (total++ < start || counts.length >= cap) continue;
       const file = stripRevisionPrefix(match[1]!);
+      if (pinned && (!eligiblePinnedPath(file) || !ctx.trackedIndex?.files.has(file))) continue;
+      if (total++ < start || counts.length >= cap) continue;
+      if (pinned) {
+        counts.push({ path: redactText(file), count: Number(match[2]) });
+        continue;
+      }
       counts.push(resolveWorkspacePath(file, ctx.workspaceRoot).error
         ? { redacted: true } : { path: redactText(file), count: Number(match[2]) });
     }
     if (consumed !== raw.length && !r.stdoutTruncated) return { error: "Malformed grep counts" };
     out.counts = counts;
   } else {
-    const records = parseGrepZRecords(raw);
+    let records = parseGrepZRecords(raw);
     // A partial final record cannot be redacted reliably.
     if (r.stdoutTruncated) records.pop();
+    if (pinned) records = records.filter((rec) => rec.kind === "text" && eligiblePinnedPath(rec.path) && ctx.trackedIndex?.files.has(rec.path));
     total = records.length;
-    out.matches = records.slice(start, start + cap).map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
+    out.matches = records.slice(start, start + cap).map((rec) => pinned && rec.kind === "text"
+      ? `${rec.path}:${rec.lineno}:${redactSourceText(rec.content, rec.path)}`
+      : redactGrepRecord(rec, ctx.workspaceRoot));
   }
   out.truncated = r.stdoutTruncated === true || start > 0 || total > cap;
   if (!r.stdoutTruncated && out.truncated) out.total = total;
@@ -1122,7 +1173,12 @@ export function clampGrepMaxResults(value: unknown, defaultValue = GIT_GREP_DEFA
 
 export async function gitLog(scope: string, ctx: ToolContext, maxCount = 20): Promise<Obj> {
   const argv = ["git", "log", `-n${maxCount}`, "--no-color", "--date=short", "--pretty=format:%h %ad %an %s"];
-  if (scope) {
+  if (exactSourceRevision(ctx) && ctx.trackedIndex) {
+    argv.push(ctx.sourceRevision!, "--");
+    const checked = pinnedWorkspacePath(scope || ".", ctx);
+    if (checked.error) return { error: checked.error };
+    if (checked.relative !== ".") argv.push(`:(top,literal)${checked.relative}`);
+  } else if (scope) {
     const guarded = resolveWorkspacePath(scope, ctx.workspaceRoot);
     if (guarded.error) return { error: guarded.error };
     argv.push("--", guarded.path!);
@@ -1135,7 +1191,10 @@ export async function gitLog(scope: string, ctx: ToolContext, maxCount = 20): Pr
 }
 
 export async function gitBlame(input: string, ctx: ToolContext, start?: number | null, end?: number | null): Promise<Obj> {
-  const guarded = resolveWorkspacePath(input, ctx.workspaceRoot);
+  const bound = exactSourceRevision(ctx);
+  const pinned = bound && ctx.trackedIndex;
+  if (pinned && (pinnedWorkspacePath(input, ctx).error || !pinned.files.has(input))) return { error: UNTRACKED_PATH_ERROR };
+  const guarded = pinned ? { path: input, error: null } : resolveWorkspacePath(input, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const argv = ["git", "blame", "-w"];
   if (start != null && end != null) {
@@ -1151,7 +1210,6 @@ export async function gitBlame(input: string, ctx: ToolContext, start?: number |
   // when `-w` is set; with a SHA, blame against the bound revision is the
   // only way the displayed bytes are guaranteed to equal the blob at that
   // revision. Without a SHA, blame runs against the working tree as before.
-  const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
   if (bound) argv.push(ctx.sourceRevision as string);
   argv.push("--", guarded.path!);
   const t = ctx.requestTimeout ?? 15;
@@ -1524,7 +1582,11 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         if (!pattern) throw new Error("Missing 'pattern' argument");
         const maxResults = clampGrepMaxResults(args.max_results);
         const offset = args.offset === undefined ? 1 : optInt(args.offset) ?? 0;
-        const res = await gitGrep(pattern, ctx, args.path, maxResults, args.mode, offset);
+        if (args.exclude_path !== undefined && typeof args.exclude_path !== "string") throw new Error("Expected a string for exclude_path");
+        const res = await gitGrep(pattern, ctx, args.path, maxResults, args.mode, offset, {
+          literal: args.literal === true,
+          ...(args.exclude_path !== undefined ? { excludePath: args.exclude_path } : {}),
+        });
         if (res.error) throw new Error(res.error);
         result = res;
         if (res.counts) {

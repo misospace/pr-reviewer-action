@@ -317,7 +317,8 @@ parameters: { type: "object", properties: { path: { type: "string", description:
       "line counts by text file. Patterns are extended " +
       "regular expressions ('a|b' alternates; escape '.', '(' etc. " +
       "to match literally); an invalid regex is retried as a fixed " +
-      "string.",
+      "string. Use literal and exclude_path to look for a changed name in other files. " +
+      "Matches are leads, not proof of reachability; a truncated search can omit matches.",
     parameters: {
       type: "object",
       properties: {
@@ -326,6 +327,14 @@ parameters: { type: "object", properties: { path: { type: "string", description:
           description:
             "Extended-regex pattern ('a|b' alternates; escape " +
             "metacharacters for a literal search).",
+        },
+        literal: {
+          type: "boolean",
+          description: "Search for exact text instead of an extended regex.",
+        },
+        exclude_path: {
+          type: "string",
+          description: "Optional exact repository-relative file to omit from the reviewed snapshot search.",
         },
         path: {
           type: "string",
