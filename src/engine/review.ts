@@ -661,9 +661,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ? resolveCiTestJobsFromRef({ baseRef, headRef: headSha, workspace: dependencies.workspace })
     : { jobs: new Map<string, TrustedCiTestScope>(), refusedJobs: new Map<string, TrustedCiTestScope>(), warnings: [], sourcePath: null, identitiesRefused: false, workflowSurfaceTrusted: true };
   for (const warning of ciTestJobs.warnings) errorLog(`ci test jobs: ${warning}`);
-  // Applied-config visibility (#1820 review): the reason codes alone should
-  // not be the only trace of a trusted config that failed to match.
-  if (ciTestJobs.sourcePath !== null) errorLog(`ci test jobs: applied ${ciTestJobs.sourcePath} (${ciTestJobs.jobs.size} identities)`);
+  if (ciTestJobs.sourcePath !== null) log(`ci test jobs: applied ${ciTestJobs.sourcePath} (${ciTestJobs.jobs.size} identities)`);
   const config = loadConfig(contract, effectiveRaw);
   // Assigned unconditionally below, once the resolved fork flag is known —
   // skill discovery must wait for the fail-closed fork gate (#1043 review:
