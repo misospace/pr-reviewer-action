@@ -1236,6 +1236,27 @@ function firstUserMessage(requestBodies: readonly string[]): string {
   return String(user?.content ?? "");
 }
 
+test("a grounded persistent blocker alone supports request_changes on the first reply", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "request_changes",
+    summary: "The original blocker still applies.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:5", explanation: "The handler still evaluates request input." }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(server.requests.length, 1);
+    assert.equal(result.outputs.verdict, "request_changes");
+    assert.equal(result.finalDisposition?.kind, "request_changes");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("the review engine: an unresolved action blocker thread rides the first user message as bounded fenced recheck data", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, _callIndex, body) => {

@@ -18,8 +18,8 @@ unique. A run that cannot prove this fails closed with a named code such as
 `commit_not_found`.
 
 The loop reads the checkout through bounded, read-only tools and gathers
-evidence while it works. CI observation runs concurrently with the review.
-Every CI observation binds to the exact reviewed head or it proves nothing.
+evidence while it works. The review uses one CI observer, which polls the
+exact reviewed head while the model works.
 
 For YAML and JSON files, `repo_contents` and `gh_api` can compare an explicit
 ref in the same repository with the reviewed head. The first page can include
@@ -42,17 +42,14 @@ output and it performs no IO. Its decision vocabulary is closed:
 
 A material finding needs a grounded citation in the one canonical citation
 grammar, plus its failure condition and effect. A citation alone never
-proves a defect. Mandatory requirements need evidence, assembled by
-`src/disposition/review-evidence.ts` from trusted producers only:
+proves a defect. The boundary checks prior findings when it validates the
+model's reply. A grounded recheck can support `request_changes` without a
+duplicate finding.
 
-- Applicable requirements come only from the trusted CI test-jobs
-  configuration. Every declared leg is applicable.
-- Every applicable requirement must be settled at the exact reviewed head.
-  A missing, stale, or non-pass/fail observation is an unsettled absence.
-  It is never a dropped requirement and never a negative finding.
-- Prior material findings keep their forge identity. A carried blocker
-  needs a current review that supports it with a grounded current-head
-  citation.
+CI job declarations identify evidence. They do not create mandatory
+requirements. The final disposition uses the CI conclusion separately. A
+confirmed failure withholds approval. Pending or missing checks do not prove
+a failure.
 
 Publication requires a recorded disposition bound to the reviewed head. The
 engine writes `final-disposition.json` into the run directory, and the

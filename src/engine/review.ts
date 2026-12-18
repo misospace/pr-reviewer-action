@@ -60,7 +60,6 @@ import {
   type GateName,
   type GateOutcome,
 } from "../gates/gates.js";
-import { ciGateBranch } from "../gates/workloads.js";
 import { type TierProfile } from "../model/call.js";
 import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA } from "../model/conversation.js";
 import {
@@ -1058,28 +1057,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   }, ws);
   env.SYSTEM_PROMPT = `${promptState.systemPrompt}${env.REPOSITORY_SKILLS_CATALOG ?? ""}`;
 
-  // ── CI gate child (independent merge gate) — unchanged spawn ───────────
+  // Only an explicitly supplied host workload runs alongside the head-pinned observer.
   let ciFork: ForkedGate | null = null;
-  if ((env.CI_STATUS_CHECK ?? "false").toLowerCase() === "true" && dependencies.ciGate !== null) {
-    const entry = dependencies.ciGate ? "" : (dependencies.ciGateEntry ?? "");
-    if (dependencies.ciGate || entry !== "") {
-      // Never launch an owned gate run the caller already cancelled.
-      checkpoint();
-      // The gate child is marked so it never starts (or reviews) itself:
-      // recursion stops at depth one. Claimed before the await — a
-      // cancellation landing while the launch suspends is still awaited by
-      // finalize() (#1183). Owned landing join: cancellation finalizes even
-      // when the run dies in between.
-      ciFork = await cancellation.claimFork(forkGate("ci", dependencies.ciGate ?? ciGateBranch({ entry }), {
-        // GITHUB_OUTPUT is the ported v2 stage ABI the CI gate child writes.
-        ambientEnv: { ...request.ambient, [GATE_CHILD_ENV]: "1", GITHUB_OUTPUT: join(runDir, CI_GATE_OUTPUT_FILE) },
-        scope: cancellation.scope,
-      }));
-      log("CI status gating launched concurrently");
-      env.CI_GATE_ACTIVE = "true";
-    } else {
-      log("CI status gating skipped: no runtime bundle entry to launch it from");
-    }
+  if (dependencies.ciGate && (env.CI_STATUS_CHECK ?? "false").toLowerCase() === "true") {
+    checkpoint();
+    ciFork = await cancellation.claimFork(forkGate("ci", dependencies.ciGate, {
+      ambientEnv: { ...request.ambient, [GATE_CHILD_ENV]: "1", GITHUB_OUTPUT: join(runDir, CI_GATE_OUTPUT_FILE) },
+      scope: cancellation.scope,
+    }));
   }
 
   // ── Snapshot authority gate ────────────────────────────────────────────
@@ -1252,8 +1237,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // Unresolved prior material findings — the exact thread ids the decision
   // boundary re-settles — rendered back as bounded fenced untrusted data
   // (20 threads max, 400-byte excerpts, 8 KB total; overflow disclosed as a
-  // count). The pre-loop assembler call is the SAME pure projection the
-  // post-loop boundary feed runs, so rendered ids ARE the settled ids.
+  // count). Terminal validation uses this same projection.
   const priorProjection = assembleReviewEvidence({
     reviewedHead: headSha,
     trustedCiJobs: null,
@@ -1701,13 +1685,12 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           unknowns: verdict.unknowns,
           priorFindingChecks: verdict.priorFindingChecks,
         },
-        // This slice has no mandatory-requirements policy source, no
-        // prior-finding feed, and no trusted resolutions: the boundary
-        // settles only what the review itself proves (reported gap).
-        mandatoryRequirements: [],
+        // CI job declarations identify evidence, not mandatory requirements.
+        // The CI conclusion goes to final disposition after the loop.
+        mandatoryRequirements: priorProjection.mandatoryRequirements,
         mandatoryObservations: [],
-        priorFindings: [],
-        trustedResolutions: [],
+        priorFindings: priorProjection.priorFindings,
+        trustedResolutions: priorProjection.trustedResolutions,
         snapshot: snapshotValidation,
       });
       if (boundaryDecision.result === "unavailable") return { ok: false };
@@ -1891,12 +1874,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       ciObservation.stop();
     }
 
-    // ── Review evidence: ONE assembler folds the trusted producers ───────
-    // The in-loop boundary gate settled shape and grounding with EMPTY
-    // mandatory feeds (pending CI never forces incomplete); this is the
-    // authoritative settle with the full feed: trusted CI config, the
-    // head-pinned CI observation, the forge thread read with its listing
-    // completeness. Gaps ride the disclosure vocabulary, never silence.
+    // The terminal boundary has settled the review. Fold CI evidence for gap disclosure.
     const settledObservation: ReviewCiObservation | null =
       ciSettlement !== null && ciSettlement.outcome === "settled"
         ? { headSha: ciSettlement.headSha, checks: ciSettlement.checks }
@@ -1914,34 +1892,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     });
     reviewEvidenceGaps = reviewEvidence.gaps;
     for (const code of new Set(reviewEvidenceGaps.map((gap) => gap.code))) log(`Review evidence: ${code}`);
-    if (accepted !== null && loopVerdict !== null) {
-      const materialClaims = loopVerdict.findings
-        .filter((finding) => finding.severity === "blocker" || finding.severity === "major")
-        .map((finding) => ({ citation: finding.citation, explanation: finding.explanation }));
-      const authoritative = decideReviewBoundary({
-        reviewedHead: headSha,
-        review: {
-          decision: loopVerdict.decision,
-          summary: loopVerdict.summary,
-          findings: materialClaims,
-          unknowns: loopVerdict.unknowns,
-          priorFindingChecks: loopVerdict.priorFindingChecks,
-        },
-        mandatoryRequirements: reviewEvidence.mandatoryRequirements,
-        mandatoryObservations: reviewEvidence.mandatoryObservations,
-        priorFindings: reviewEvidence.priorFindings,
-        trustedResolutions: reviewEvidence.trustedResolutions,
-        snapshot: snapshotValidation,
-      });
-      if (authoritative.result === "unavailable") {
-        // The full feed is monotonically stricter than the empty in-loop
-        // feed, so this cannot happen; keep the in-loop decision and
-        // disclose the anomaly rather than lose an accepted review.
-        errorLog("authoritative re-run returned unavailable with the full feed; keeping the in-loop boundary decision");
-      } else {
-        accepted = authoritative;
-      }
-    }
   }
 
   // ── Review record + analysis engine ────────────────────────────────────
