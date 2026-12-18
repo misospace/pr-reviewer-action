@@ -335,8 +335,14 @@ parameters: { type: "object", properties: { path: { type: "string", description:
             "workspace; traversal, symlink escapes, and sensitive " +
             "paths are rejected.",
         },
-        mode: { type: "string", enum: ["matches", "counts"], description: "Return matches (default) or counts by file without source text." },
-        offset: { type: "integer", minimum: 1, description: "First match or file to return (1-based)." },
+        mode: {
+          type: "string", enum: ["matches", "counts"],
+          description: "In matches mode (default), total counts matches. In counts mode, total counts files. Counts are for discovery only.",
+        },
+        offset: {
+          type: "integer", minimum: 1,
+          description: "First match or file (1-based). Continue with next_offset. Skipping earlier results also sets truncated.",
+        },
         max_results: {
           type: "integer",
           description:
