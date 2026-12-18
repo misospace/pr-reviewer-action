@@ -46,8 +46,6 @@ import {
   type StageEnv,
 } from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
-import { computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
-import { buildReReviewEvidenceMd, computeReReviewEvidencePlan, renderReReviewEvidenceJson } from "../context/rereview-evidence.js";
 import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
 import {
   buildLinkedIssueContext,
@@ -286,11 +284,6 @@ const NO_GATE_OUTCOME = (gate: GateName): GateOutcome => ({
 
 /** Scratch file the CI gate child writes its step outputs to. */
 const CI_GATE_OUTPUT_FILE = "ci-gate-outputs.txt";
-
-/** #1426: the commit-sha shape a prior reviewed head must prove before it
- * becomes a delta identity (the same rule the #975 carried pointer applies
- * to marker head_sha — untrusted comment content until shape-checked). */
-const SHA_SHAPE = /^[0-9a-f]{7,64}$/i;
 
 /** #978: the annotation is a workflow-command line, so untrusted provider
  * body text must not be able to break out of it — a newline would emit a
@@ -976,40 +969,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
   ws.write("pr-body.txt", String(pr.body ?? ""));
 
-  // Re-review delta probe (#1426): the previous-reviewed-head→current-head
-  // delta prioritizes inspection and seeds the evidence-reuse plan below.
-  // The delta probe is fail-soft: a shallow checkout that no longer
-  // holds the force-pushed-away prior head still gets the identities-only
-  // delta, never a guessed delta.
-  const priorReviewedHead = typeof pre.prior_head_sha === "string" ? pre.prior_head_sha : "";
-  // #1516: the evidence-reuse artifacts follow the unconditional-empty
-  // pattern — a reused run directory never carries a previous run's section.
+  // Clear obsolete evidence in reused run directories.
   ws.write("re-review-evidence.md", new Uint8Array(0));
   ws.write("re-review-evidence.json", new Uint8Array(0));
-  const priorHeadUsable = SHA_SHAPE.test(priorReviewedHead) && priorReviewedHead.toLowerCase() !== headSha.toLowerCase();
-  let delta: ReReviewScopeDelta | null = null;
-  if (priorHeadUsable) {
-    delta = await computeReReviewDelta(workspace, priorReviewedHead, headSha);
-  }
-
-  // ── Re-review evidence reuse (#1516) ─────────────────────────────────
-  // Advisory only: seed prior evidence candidates for paths proven
-  // byte-identical to the prior reviewed head, force fresh reads for
-  // everything changed/renamed/deleted/impact-affected. The verdict, merge
-  // gating, and every deterministic gate are untouched — the JSON artifact
-  // is written whenever a re-review plan was computed (including degraded
-  // plans, so the reason reuse was refused is recorded), while the corpus
-  // section is written only when there is something to say.
-  if (priorHeadUsable && delta !== null) {
-    const evidencePlan = await computeReReviewEvidencePlan(workspace, delta);
-    const evidenceSection = buildReReviewEvidenceMd(evidencePlan, { priorHeadSha: priorReviewedHead, headSha });
-    if (evidenceSection !== "") {
-      ws.write("re-review-evidence.md", evidenceSection);
-      log(`Re-review evidence reuse: ${evidencePlan.seeded.length} seeded, ${evidencePlan.impactInvalidated.length} invalidated, ${evidencePlan.changed.length}+${evidencePlan.renamed.length}+${evidencePlan.deleted.length} forced fresh`);
-    }
-    const evidenceJson = renderReReviewEvidenceJson(evidencePlan, { priorHeadSha: priorReviewedHead, headSha, baseSha: pre.base_sha });
-    if (evidenceJson !== "") ws.write("re-review-evidence.json", evidenceJson);
-  }
 
   // PR-metadata-derived context (context.sh): linked issues + Linear, review
   // threads and human reviews. Built exactly once
@@ -1598,13 +1560,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         partialDiffNotice(diffExcerptOmitted),
       ].join("\n");
     }
+    // Only use spare space after the snapshot and required rechecks have been rendered.
+    const issueLabel = "Linked issues (untrusted, advisory):";
+    const issueRoom = Math.min(4500, contextLimits.corpusMaxBytes - bytes(priorFindingsSection)
+      - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
+    const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
+      ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
+        "[linked issues truncated]")).toString("utf8")) : "";
     const userMessage = [
       `Review pull request #${prNumber} in ${repo}.`,
       `Reviewed head: ${headSha}`,
       `Trusted base: ${pre.base_sha}`,
       `Merge base: ${snapshot.mergeBaseSha}`,
       "",
-      [metadataSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
+      [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
       TERMINAL_REVIEW_CONTRACT,

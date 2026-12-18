@@ -256,6 +256,29 @@ test("comparison enrichment stays on page 1 of the same repo/ref read and never 
   assert.equal(tight.result.content, ref);
   assert.equal(tight.result.truncated, false);
   assert.equal(tight.provenance.representation, "committed_source");
+  // A large tagged file still compares its full text even when the source window truncates.
+  const largeRef = `routes:\n  old: 1\n  keep: 2\nnote: "${"A".repeat(12000)}"\n`;
+  fs.writeFileSync(path.join(root, file), `routes:\n  keep: 2\n  new: 3\nnote: "${"A".repeat(12000)}"\n`);
+  const { ctx: largeContext } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  largeContext.deps.ghApi = async url => url === "/repos/o/r/contents?ref=v1"
+    ? { data: [entry] } : { data: { ...entry, encoding: "base64", content: Buffer.from(largeRef).toString("base64") } };
+  const largeCtx = { ...largeContext, maxResponseBytes: 12000 };
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint, offset: 1 }, largeCtx),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1", offset: 1 }, largeCtx),
+  ]) {
+    assert.equal(read.result.truncated, true);
+    assert.ok(read.result.content.startsWith("routes:\n  old: 1\n  keep: 2\nnote: \"AAA"));
+    assert.ok(read.result.content.endsWith("\n[truncated]"));
+    assert.deepEqual(read.result.comparison, [{ group: "routes", refCount: 2, headCount: 2,
+      removed: { count: 1, examples: [{ key: "old", line: 2 }] }, added: { count: 1, examples: [{ key: "new", line: 3 }] } }]);
+    assert.equal(read.provenance.representation, "untrusted_text");
+    assert.equal(read.provenance.revision, null);
+    assert.deepEqual(read.result.range, { offset: 1, lines: 4, total_lines: 4 });
+    assert.ok(envelope(read) <= 12000);
+  }
 }));
 
 test("gh_api decodes Contents API file objects instead of slicing base64 (#913)", async () => {
@@ -1421,6 +1444,8 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     assert.deepEqual(grepRes.matches, ["grep-target.ts:1:const CANARY = 'committed-grep-literal';"]);
     const counts = await executeToolRequest("git_grep", { pattern: "CANARY", path: "grep-target.ts", mode: "counts" }, ctx4);
     assert.deepEqual(counts.result.counts, [{ path: "grep-target.ts", count: 1 }]);
+    const scoped = await gitGrep("CANARY", ctx4, "grep-target.ts");
+    assert.deepEqual(scoped.matches, grepRes.matches);
     const phantom = await gitGrep("PHANTOM", ctx4);
     assert.deepEqual(phantom.matches, [], "a literal that exists ONLY in the working tree must not surface from a bound grep");
 
