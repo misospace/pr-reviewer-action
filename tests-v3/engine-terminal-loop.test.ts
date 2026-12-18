@@ -351,6 +351,36 @@ test("the review engine advertises only configured evidence tools per run", asyn
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("one literal search finds an unchanged consumer in the reviewed tree", async () => {
+  const server = await responderServer((_model, index) => {
+    if (index === 0) return { body: openAiBody("", [{
+      id: "consumer-search", name: "git_grep",
+      arguments: JSON.stringify({ pattern: "labels.primary", literal: true, exclude_path: "app.py", max_results: 1 }),
+    }]) };
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = gitFixture({ "lib/consumer.py": 'label = "labels.primary"\n', "lib/decoy.py": 'label = "labelsXprimary"\n' }, (root) => {
+    writeFileSync(join(root, "app.py"), 'label = "labels.primary"\n');
+  });
+  try {
+    rmSync(join(f.root, "lib"), { recursive: true });
+    writeFileSync(join(f.root, "local.py"), 'label = "labels.primary"\n');
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 2);
+    const first = JSON.parse(server.requests[0]!.body) as { messages: { role: string; content: string }[] };
+    assert.match(first.messages.find((message) => message.role === "user")!.content, /Use the available tools/);
+    const second = JSON.parse(server.requests[1]!.body) as { messages: { role: string; content: string }[] };
+    const toolMessage = second.messages.find((message) => message.role === "tool")?.content ?? "";
+    assert.match(toolMessage, /lib\/consumer\.py:1:/);
+    assert.doesNotMatch(toolMessage, /app\.py:1:|decoy\.py|local\.py/);
+    assert.match(toolMessage, /"truncated":\s*false/);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("the review engine: clean natural verdict approves and certifies", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();

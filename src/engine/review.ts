@@ -119,7 +119,7 @@ import {
 import { resolveToolMaxRequests } from "../tools/budget.js";
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
-import { gitEnv } from "../acquisition/git-env.js";
+import { gitInvocationEnv } from "../acquisition/git-env.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition, type FinalDispositionInput, type FinalDispositionSourceRefusal } from "../disposition/final.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
@@ -1185,26 +1185,24 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const sourceRevision: string | null = toolsDisabled ? null : headSha;
   let pinnedListingFailed = false;
   if (authorityRefusal === "" && snapshot !== null && snapshot.files.available && !toolsDisabled) {
-    if (dependencies.pinnedListing !== undefined) {
-      // #F2 TEST SEAM: the host-provided listing result replaces the
-      // subprocess; production never sets it.
-      pinnedListingFailed = !dependencies.pinnedListing.ok;
+    if (dependencies.pinnedListing?.ok === false) {
+      pinnedListingFailed = true;
     } else {
       try {
         const listed = await runProcess({
           file: "git",
-          args: ["ls-tree", "-r", "-z", "--name-only", headSha],
+          args: ["ls-tree", "-r", "-z", "--full-tree", headSha],
           cwd: workspace,
-          // gitEnv, not the raw stage env: the stage carries model/forge
-          // credentials no tracked-index listing may inherit (#1260).
-          env: gitEnv(env as NodeJS.ProcessEnv),
+          env: gitInvocationEnv(env as NodeJS.ProcessEnv, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }),
+          // Modes and object names make this listing larger than a path-only listing.
+          maxOutputBytes: 4 * 1024 * 1024,
           timeoutMs: 15000,
           signal: cancellation.scope.signal,
         }).result;
         // A truncated listing cannot prove completeness: withhold the tools
         // rather than filter on a partial index.
         if (listed.status === "exited" && listed.exitCode === 0 && !listed.stdoutTruncated) {
-          trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"));
+          trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"), true);
         } else {
           pinnedListingFailed = true;
         }
@@ -1559,6 +1557,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
+      noToolSurface ? "Use the evidence above to finish the review." : "Use the available tools when more evidence would help. When ready, finish with the review format below.",
       TERMINAL_REVIEW_CONTRACT,
     ].join("\n");
 

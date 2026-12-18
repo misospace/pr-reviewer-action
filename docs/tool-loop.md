@@ -110,18 +110,18 @@ In `git_grep`, `mode: "matches"` (default) returns `path:lineno:content`.
 `mode: "counts"` returns the number of matching lines per text file.
 Counts help locate files and never serve as source evidence.
 When present, `total` counts matches in `matches` mode and files in `counts` mode.
+Set `literal: true` to search for exact text. Set `exclude_path` to omit one
+file from the reviewed snapshot, such as the changed file that defines a name.
+A match helps locate related code. It does not prove that the code runs.
 
 `offset` starts at 1. `max_results` limits each page to 1 through 200 entries (default 60).
 To continue, pass `next_offset` as `offset` with the same search parameters.
 `truncated` means the page omits results, including earlier pages. Even the last page alone cannot prove a complete search.
 If `capture_truncated` is true, Git output exceeded the capture limit. Narrow the search to see results beyond that limit.
 
-**Tracked-files filter**: inside a git checkout, `read_file`, `find_files`,
-`list_tree`, and `git_grep` only see committed files (`git ls-files
---cached`), bound to the pinned reviewed head. The review pipeline writes
-its own scratch artifacts into the checkout, and a model that lists or
-reads them spends evidence budget on text it already has. Outside a git
-checkout the filter is inert.
+During a review, `read_file`, `find_files`, `list_tree`, and `git_grep` use
+the reviewed commit. They do not depend on which files exist in the local
+checkout. The source index excludes sensitive paths, symlinks, and submodules.
 
 ### MCP servers (removed)
 
