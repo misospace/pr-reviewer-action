@@ -1514,31 +1514,44 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const offset = args.offset === undefined ? 1 : optInt(args.offset) ?? 0;
         const res = await gitGrep(pattern, ctx, args.path, maxResults, args.mode, offset);
         if (res.error) throw new Error(res.error);
+        result = res;
         if (res.counts) {
-          result = res;
           provenance = untrustedTextProvenance(null);
-          while (result.counts.length && Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) > cap) {
-            result.counts.pop();
-            result.truncated = true;
-            result.next_offset = offset + result.counts.length;
-          }
-          if (!result.counts.length && result.next_offset) throw new Error("File count exceeds response limit");
-          break;
+        } else {
+          // Keep each Git record on one line so offsets survive masking.
+          const lines = res.matches.map((row: string) => row.replaceAll("\n", "\\n"));
+          const det = redactSourceTextDetailed(lines.join("\n"));
+          result.matches = lines.length ? det.text.split(/\r?\n/) : [];
+          if (result.matches.length !== lines.length) throw new Error("Cannot page masked grep records");
+          const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
+          provenance = bound ? provenanceFor(det.redactionCount, null, ctx.sourceRevision ?? null) : provenanceForWorkingTreeFallback(null);
         }
-        const det = maskAndTruncateSourceDetailed(res.matches.join("\n"), cap);
-        result = { matches: res.matches.length ? det.text.split(/\r?\n/) : [], truncated: det.truncated || res.truncated === true };
-        if (res.total !== undefined) result.total = res.total;
-        if (!det.truncated && res.next_offset) result.next_offset = res.next_offset;
-        if (res.capture_truncated) result.capture_truncated = true;
-        if (res.note) result.note = res.note;
-        // #1015: grep bound to the committed tree at `sourceRevision` returns
-        // matches that exist at that revision; without a SHA, the matches came
-        // from the working tree and literal claims against them cannot be
-        // authorized.
-        const grepBound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
-        provenance = grepBound
-          ? provenanceFor(det.redactionCount, null, ctx.sourceRevision ?? null)
-          : provenanceForWorkingTreeFallback(null);
+        const rows = result.counts ?? result.matches;
+        const fits = () => Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) <= cap;
+        if (fits()) break;
+        result.truncated = true;
+        // Find the longest whole-record prefix without repeatedly serializing the entire page.
+        const field = result.counts ? "counts" : "matches";
+        let low = 1, high = rows.length;
+        while (low < high) {
+          const mid = Math.floor((low + high) / 2);
+          result[field] = rows.slice(0, mid);
+          result.next_offset = offset + mid;
+          if (fits()) low = mid + 1;
+          else high = mid;
+        }
+        if (rows.length > 1) {
+          const kept = Math.max(1, low - 1);
+          result[field] = rows.slice(0, kept);
+          result.next_offset = offset + kept;
+        }
+        if (!fits()) {
+          if (!result.matches?.length) throw new Error("File count exceeds response limit");
+          const page = (chunk: string) => ({ ...result, matches: [chunk + "[truncated]"] });
+          const { chunk } = fitWindowToSerializedCap(Buffer.from(rows[0]), 0, cap, { tool, provenance }, page);
+          if (!chunk) throw new Error("Grep match exceeds response limit");
+          result = page(chunk);
+        }
         break;
       }
       case "repo_contents": {

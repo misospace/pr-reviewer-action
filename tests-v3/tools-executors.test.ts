@@ -1095,6 +1095,48 @@ test("grep pages use one-based record offsets and keep sensitive file counts pri
   assert.ok(Buffer.byteLength(pyDumpsSorted(page)) <= 512);
 }));
 
+test("git_grep byte-capped pages advance across quoted and oversized matches", async () => fixture(async (root) => {
+  const records = [
+    ...Array.from({ length: 5 }, (_, i) => {
+      const file = `quoted-${i}.txt`;
+      fs.writeFileSync(path.join(root, file), `needle "${String(i).repeat(220)}"\n`);
+      return `${file}\0${i + 1}\0needle "${String(i).repeat(220)}"\n`;
+    }),
+    (() => {
+      fs.writeFileSync(path.join(root, "oversized.txt"), `needle "${"x".repeat(1800)}"\n`);
+      return `oversized.txt\0${7}\0needle "${"x".repeat(1800)}"\n`;
+    })(),
+    (() => {
+      fs.writeFileSync(path.join(root, "after.txt"), 'needle "after"\n');
+      return `after.txt\0${8}\0needle "after"\n`;
+    })(),
+  ];
+  const stdout = records.join("");
+  const cap = 900;
+  let offset = 1;
+  const returned: string[] = [];
+  for (let pageNo = 0; pageNo < records.length; pageNo += 1) {
+    const page = await executeToolRequest("git_grep", { pattern: "needle", offset }, {
+      workspaceRoot: root, maxResponseBytes: cap, deps: scriptedProcess([0], stdout).deps,
+    });
+    assert.equal(page.status, "ok");
+    assert.equal(page.result.truncated, true, "paged or byte-clipped results must remain marked incomplete");
+    assert.ok(Buffer.byteLength(pyDumpsSorted(page), "utf8") <= cap);
+    assert.ok(Array.isArray(page.result.matches));
+    returned.push(...page.result.matches);
+    if (page.result.next_offset === undefined) break;
+    assert.ok(page.result.next_offset > offset, "pagination cursor must advance, including after an oversized line");
+    offset = page.result.next_offset;
+  }
+  assert.equal(returned.length, records.length);
+  for (let i = 0; i < records.length; i += 1) {
+    const expectedPrefix = i === 5 ? "oversized.txt:7:needle" : i === 6 ? 'after.txt:8:needle "after"' : `quoted-${i}.txt:${i + 1}:needle`;
+    assert.ok(returned[i]?.startsWith(expectedPrefix), `record ${i} should appear once in order`);
+  }
+  assert.equal(returned.filter((line) => line.startsWith("oversized.txt:7:")).length, 1);
+  assert.equal(returned.filter((line) => line.startsWith("after.txt:8:")).length, 1);
+}));
+
 test("git grep distinguishes an empty result from a clipped match set", async () => fixture(async (root) => {
   fs.writeFileSync(path.join(root, "a.py"), "foo\nfoo\n");
   const grep = (stdout: string) => executeToolRequest("git_grep", { pattern: "foo", max_results: 1 },
