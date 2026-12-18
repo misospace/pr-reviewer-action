@@ -419,21 +419,17 @@ parameters: { type: "object", properties: { path: { type: "string", description:
         start_byte: {
           type: "integer",
           description:
-            "Optional byte offset of the diff to continue from (default 0; " +
-            "snapped to a UTF-8 sequence boundary). When a page reports " +
-            "truncated with next_start_byte, call again with that value for " +
-            "the next window. A file larger than the per-file excerpt bound " +
-            "is fully reachable by paging within the window capture.",
+            "Byte offset in the masked diff or source (default 0). " +
+            "Use next_start_byte with the same path and mode to continue.",
         },
         blob_side: {
           type: "string",
           enum: ["base", "head"],
           description:
-            "Only meaningful when the patch exceeds the window bound: serve " +
-            "a bounded content window of the base-side or head-side blob " +
-            "instead. Deleted paths exist base-only; renames resolve " +
-            "through the old/new paths. Pages with start_byte the same way " +
-            "as diff windows.",
+            "Read the changed file before (base) or after (head) the change, " +
+            "instead of its diff. Works even if the diff fits. Deleted files " +
+            "have only a base side; renames use the old and new paths. " +
+            "Supports regular UTF-8 files up to 16 MiB.",
         },
       },
       additionalProperties: false,

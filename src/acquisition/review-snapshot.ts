@@ -38,6 +38,7 @@ const MAX_MERGE_BASE_OUTPUT_BYTES = 65_536;
  * bounded independently of the whole-range bound; over it the read reports
  * `too_large`, never a truncated patch silently presented as the change. */
 export const MAX_SNAPSHOT_FILE_DIFF_BYTES = 262_144;
+export const MAX_SNAPSHOT_TEXT_BLOB_BYTES = 16 * 1024 * 1024;
 
 /** The read-only diff subcommand shape shared by the whole-range and
  * per-file reads: external-diff and textconv filters off so no repository
@@ -130,7 +131,6 @@ async function runGit(
   label: string,
   maxOutputBytes: number,
   signal: AbortSignal | undefined,
-  stdoutOffsetBytes = 0,
 ): Promise<ProcessResult> {
   const handle = runProcess({
     file: gitBinary,
@@ -144,7 +144,6 @@ async function runGit(
     timeoutMs: SNAPSHOT_GIT_TIMEOUT_MS,
     ...(signal !== undefined ? { signal } : {}),
     maxOutputBytes,
-    stdoutOffsetBytes,
     terminateGraceMs: GIT_TERMINATE_GRACE_MS,
   });
   // Diagnostics name the subcommand and outcome only — never argv content or
@@ -484,20 +483,24 @@ export function utf8SequenceStart(buffer: Buffer, offset: number): number {
   return start;
 }
 
-export async function readFileBlobWindow(
+export async function readSnapshotTextBlob(
   workspacePath: string,
   revision: string,
   filename: string,
-  options: { startByte: number; maxBytes: number; signal?: AbortSignal },
-): Promise<{ bytes: Buffer; total: number; start: number } | null> {
-  if (!EXACT_SHA_RE.test(revision) || filename === "" || filename.split("/").includes("..")) return null;
-  const object = `${revision}:${filename}`;
-  const size = await runGit("git", workspacePath, ["cat-file", "-s", object], "blob size", 64, options.signal);
-  if (size.status !== "exited" || size.exitCode !== 0) return null;
-  const total = Number(size.stdout.toString("ascii").trim());
-  if (!Number.isSafeInteger(total) || total < 0) return null;
-  const start = Math.min(options.startByte, total);
-  const result = await runGit("git", workspacePath, ["cat-file", "blob", object], "blob window", options.maxBytes, options.signal, start);
-  if (result.status !== "exited" || result.exitCode !== 0) return null;
-  return { bytes: result.stdout, total, start };
+  options: { signal?: AbortSignal },
+): Promise<{ ok: true; text: string } | { ok: false; reason: "unavailable" | "too_large" | "not_text" }> {
+  if (!EXACT_SHA_RE.test(revision) || !filename || filename.split("/").includes("..")) {
+    return { ok: false, reason: "unavailable" };
+  }
+  const tree = await runGit("git", workspacePath, ["ls-tree", "-z", "--full-tree", revision, "--", filename], "blob entry", 8192, options.signal);
+  const record = /^100(?:644|755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([^\0]+)\0$/.exec(tree.stdout.toString("utf8"));
+  if (tree.status !== "exited" || tree.exitCode !== 0 || tree.stdoutTruncated || !record || record[2] !== filename) {
+    return { ok: false, reason: "unavailable" };
+  }
+  const result = await runGit("git", workspacePath, ["cat-file", "blob", record[1]!], "text blob", MAX_SNAPSHOT_TEXT_BLOB_BYTES, options.signal);
+  if (result.status !== "exited" || result.exitCode !== 0) return { ok: false, reason: "unavailable" };
+  if (result.stdoutTruncated) return { ok: false, reason: "too_large" };
+  const text = result.stdout.toString("utf8");
+  if (text.includes("\0") || !result.stdout.equals(Buffer.from(text, "utf8"))) return { ok: false, reason: "not_text" };
+  return { ok: true, text };
 }
