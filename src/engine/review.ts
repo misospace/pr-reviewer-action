@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
 import { npmReviewInventory } from "../context/npm-review-inventory.js";
-import { fenced } from "../context/fence.js";
+import { fenced, MAX_FENCE_BYTES } from "../context/fence.js";
 import { type BoundedIdList } from "../context/id-lists.js";
 import {
   redactDiffText,
@@ -1293,7 +1293,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ].join("\n");
   const title = fenced("Pull request title (untrusted):", redactText(String(pr.title ?? "")));
   const descriptionLabel = "Pull request description (untrusted):";
-  const description = fenced(descriptionLabel, redactText(String(pr.body ?? "")));
+  const descriptionText = redactText(String(pr.body ?? ""));
   const patchLabel = snapshot?.diff.available ? diffLabel : partialDiffLabel;
   const patchNoticeBytes = patchLabel === diffLabel ? 0 : bytes(partialDiffNotice(files.length)) + 1;
   const corpusRoom = contextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
@@ -1304,10 +1304,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const manifest = renderSnapshotManifest(files, manifestBudget);
   const manifestSection = fenced(manifestLabel, [...manifest.lines, ...(manifest.omitted ? [manifestNotice(manifest.omitted)] : [])].join("\n"));
   const sourceRoom = corpusRoom - bytes(manifestSection) - fenceOverhead(patchLabel) - 8;
-  const metadata = [title, description].join("\n");
-  // v3 allocates up to 4,500 bytes to PR metadata before the diff.
-  const metadataSection = bytes(metadata) <= Math.min(4500, sourceRoom) ? metadata :
-    bytes(title) <= Math.min(4500, sourceRoom) ? title : "";
+  const metadataBudget = Math.min(4500, sourceRoom);
+  const descriptionBudget = metadataBudget - bytes(title) - 1;
+  const description = fenced(descriptionLabel, descriptionText);
+  let metadataSection = bytes(title) <= metadataBudget ? title : "";
+  if (bytes(description) <= descriptionBudget) {
+    metadataSection += `\n${description}`;
+  } else {
+    const marker = "[PR description truncated]";
+    // Allow for a longer adaptive delimiter when rendering the excerpt.
+    const bodyBudget = descriptionBudget - bytes(descriptionLabel) - 2 * MAX_FENCE_BYTES - 3;
+    if (bodyBudget > bytes(`\n${marker}\n`)) {
+      const excerpt = Buffer.from(truncateClean(Buffer.from(descriptionText), bodyBudget, marker)).toString("utf8");
+      metadataSection += `\n${fenced(descriptionLabel, excerpt)}`;
+    }
+  }
   const diffRenderBudget = Math.max(0, Math.min(budgets.primary.maxDiff, sourceRoom - bytes(metadataSection)));
   // #1994 large-snapshot recovery: when the full patch exceeds the snapshot
   // bound but the COMPLETE inventory is available, pull bounded substantive
