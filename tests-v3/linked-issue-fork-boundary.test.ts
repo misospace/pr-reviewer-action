@@ -92,6 +92,7 @@ test("fork PR: an explicit same-repo spelling in any case is same-repo, like the
     linear: noLinear,
   });
   assert.deepEqual(calls, ["Reviewer/Sample#9"], "allowed as same-repo (case-insensitive identity), fetched with its literal spelling");
+  assert.deepEqual(result.closingIssueText, []);
   assert.deepEqual(result.githubForkSkips, []);
 });
 
@@ -106,6 +107,7 @@ test("non-fork review: the gate is inert — the refusal above is the gate, not 
   });
   assert.deepEqual(calls, ["reviewer/private-vault#7", "trusted/elsewhere#1"], "cross-repo links remain supported outside forks");
   assert.match(text(result.artifacts.get("linked-issues.md")), new RegExp(VAULT_MARKER));
+  assert.deepEqual(result.closingIssueText, []);
   assert.deepEqual(result.githubForkSkips, []);
   // Byte-compatibility: with no refusals the status artifact keeps its
   // pre-#1617 key set — github_fork_skips is absent, not empty.
