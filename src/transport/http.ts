@@ -682,8 +682,6 @@ export async function runHttpRequest(input: HttpCallInput): Promise<HttpCallResu
     let settled = false;
     let connectTimer: NodeJS.Timeout | null = null;
     let requestTimer: NodeJS.Timeout | null = null;
-    let timedOut = false;
-    let connectTimedOut = false;
     let cancelListener: (() => void) | null = null;
     // #1466: the dispatch instant every timing measurement is measured
     // FROM — set where the request body is actually sent (below). It is a
@@ -848,13 +846,18 @@ export async function runHttpRequest(input: HttpCallInput): Promise<HttpCallResu
       if (input.signal.aborted) cancelListener();
     }
 
+    // Destroying a request does not guarantee a later error event.
+    const timeout = (failure: TransportFailure): void => {
+      settle(() => {
+        reject(withObservation(failure));
+        request.destroy();
+      });
+    };
+
     request.on("socket", (socket) => {
-      // Connect phase: bound by connectTimeoutSec, cleared once the
-      // TCP (and TLS) handshake completes.
-      if (socket.connecting) {
+      if (!settled && socket.connecting) {
         connectTimer = setTimeout(() => {
-          connectTimedOut = true;
-          request.destroy(new TransportFailure("connect_timeout", "model endpoint connect timed out"));
+          timeout(new TransportFailure("connect_timeout", "model endpoint connect timed out"));
         }, Math.max(0, input.connectTimeoutSec * 1000));
         socket.once("connect", () => {
           if (connectTimer) clearTimeout(connectTimer);
@@ -866,26 +869,13 @@ export async function runHttpRequest(input: HttpCallInput): Promise<HttpCallResu
     });
 
     request.on("error", (error: unknown) => {
-      // #1628: every wire-phase failure carries the observation of how far
-      // the response got — no byte, bytes without a content event, or content
-      // without termination — so a discarded streamed attempt is classifiable
-      // with its own first-event/first-content answer, not just "it failed".
-      if (connectTimedOut) {
-        settle(() => reject(withObservation(new TransportFailure("connect_timeout", "model endpoint connect timed out", { cause: error }))));
-        return;
-      }
-      if (timedOut) {
-        settle(() => reject(withObservation(new TransportFailure("request_timeout", "model request timed out", { cause: error }))));
-        return;
-      }
       settle(() => reject(withObservation(classifySocketError(error))));
     });
 
     // Whole-request deadline (curl --max-time), absolute rather than idle.
     requestTimer = setTimeout(() => {
-      timedOut = true;
-      request.destroy(new TransportFailure("request_timeout", "model request timed out"));
-    }, Math.max(0, input.requestTimeoutSec * 1000));
+      timeout(new TransportFailure("request_timeout", "model request timed out"));
+    }, Math.max(0, Math.ceil(input.requestTimeoutSec * 1000)));
 
     // #1466: the dispatch instant — the request body goes out here, so
     // every timing measurement is measured from here.

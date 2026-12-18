@@ -82,19 +82,23 @@ this feature.
 
 ## Tools
 
+Kanmon lists tools for each review. Fork reviews and reviews without a verified file listing receive no tools.
+
 | Tool | Reads | Gated by |
 | --- | --- | --- |
+| `read_skill` | One skill from the trusted base commit. | A trusted base reference and a nonempty skill catalog |
+| `changed_file_diff` | A page of changed files, a patch, or source before or after the change. | A verified snapshot range |
 | `read_file` | file in checked-out workspace, optionally line window (`offset`/`limit`). Path traversal, symlink escapes, and sensitive files (`.env`, `.pem`, `credentials`, `id_rsa`, `.kube/config`, …) blocked. Output capped at per-result limit (12 KB by default; [Context limits](#context-limits)). | workspace path guard; tracked-files filter (see below) |
 | `find_files` | Repository file paths (not contents) matching glob against relative path or basename, e.g. `*config*`, `*.toml`, `*/route.ts`. Sorted, capped at `max_results` (default 100, max 300). Never descends into `.git` or follows symlinks. | tracked-files filter |
 | `list_tree` | Repository entries (`{path, type}`, no contents) bounded by `depth` (default 2, clamped 1..4) and `max_entries` (default 200, max 500). A file path returns one-row listing. | tracked-files filter |
-| `git_grep` | Matching lines (`path:lineno:content`) via `git grep -E`, optionally scoped to a `path` subtree, capped at `max_results` (1..200, default 60). An invalid regex retried as fixed string. | workspace path guard; tracked-files filter |
+| `git_grep` | Search a file, directory, or the repository with `git grep -E`. Return matching lines or counts by file. The tool retries invalid patterns as fixed strings. | workspace path guard; tracked-files filter |
 | `git_log` | Recent commit history (hash, date, author, subject), optionally scoped path; no file content. Capped at `max_count` (1..100, default 20). | workspace path guard |
 | `git_blame` | Line-level authorship of a tracked file, optionally `start`/`end` range. | workspace path guard; sensitive-file block |
 | `run_command` | stdout/stderr of one named command in a fixed allowlist — `git_status_short`, `git_diff_stat`, `git_diff_name_only`. The model supplies only the name; no shell text is ever accepted. | fixed argv catalog |
 | `gh_api` | Structured JSON read-only API endpoint (`repos/`, `issues/`, `search/`, `releases/`, `git/` prefixes only; GitHub-REST-shaped paths), allowlisted repo. Calls are served through the run's configured forge capability — the same `PlatformAdapter.ghApi` seam every platform read uses — so GitHub runs honor `github-api-url` and non-GitHub forges serve translated endpoints, refusing unmapped ones in-band. Blob content (`git/blobs`) refused: the channel has no file path, so it cannot apply the path-aware source masking blob bytes need, and base64-encoded bytes hide credential shapes from the redactor. | `tool-allowed-gh-api-repos`; endpoint allowlist; deny-listed paths (`/actions/secrets`, `/actions/variables`, `/dependabot/secrets`, `/environments/`, `/dispatches`, `/git/blobs/`) |
 | `repo_contents` | Source files or directory listings of an explicitly allowlisted related GitHub repository (file reads go through the blob API and the masked path-aware source-safe policy, so a credential in a file never reaches the model in clear; directories return sorted name/type rows capped at `max_entries`, default 200, max 500). Unsupported on Forgejo. | same allowlist as `gh_api` |
-| `web_fetch` | A URL on an allowlisted host; output capped at ~10 KB decoded text. Redirects followed up to 10 hops, each re-validated against the host allowlist. | `allowed-source-hosts`, `allowed-source-hosts-mode` |
-| `web_search` | A ranked `{title, url, snippet}` list from the configured search endpoint — advertised only when `search-url` is set. The model supplies only the query; the host is fixed by input, and the result count is bounded 1..15 (`tool-max-search-results`). | `search-url` |
+| `web_fetch` | A URL on an allowed host. Kanmon checks the host at each redirect and follows up to 10 redirects. | A nonempty host list after Kanmon applies `allowed-source-hosts-mode` to `allowed-source-hosts` |
+| `web_search` | Set `search-url` to the final search endpoint. Kanmon sends the query there and rejects redirects. The endpoint returns ranked `{title, url, snippet}` results. `tool-max-search-results` limits the count to 1 through 15. | `search-url` |
 
 `tool-allowed-gh-api-repos` is a comma-separated `owner/repo` list (`*`
 allows any repo the path allowlist still permits); empty means the current
@@ -102,12 +106,27 @@ repo only. Every result — file reads, grep matches, blame, API JSON, web
 content — passes secret redaction and the byte cap (`tool-max-response-bytes`)
 before it reaches the conversation.
 
-**Tracked-files filter**: inside a git checkout, `read_file`, `find_files`,
-`list_tree`, and `git_grep` only see committed files (`git ls-files
---cached`), bound to the pinned reviewed head. The review pipeline writes
-its own scratch artifacts into the checkout, and a model that lists or
-reads them spends evidence budget on text it already has. Outside a git
-checkout the filter is inert.
+In `changed_file_diff`, set `blob_side` to `base` or `head` to read a
+listed file at the merge base or reviewed head. The tool supports regular
+UTF-8 files up to 16 MiB. The page cursor refers to the masked text. Use
+`next_start_byte` with the same path and side to continue.
+
+In `git_grep`, `mode: "matches"` (default) returns `path:lineno:content`.
+`mode: "counts"` returns the number of matching lines per text file.
+Counts help locate files and never serve as source evidence.
+When present, `total` counts matches in `matches` mode and files in `counts` mode.
+Set `literal: true` to search for exact text. Set `exclude_path` to omit one
+file from the reviewed snapshot, such as the changed file that defines a name.
+A match helps locate related code. It does not prove that the code runs.
+
+`offset` starts at 1. `max_results` limits each page to 1 through 200 entries (default 60).
+To continue, pass `next_offset` as `offset` with the same search parameters.
+`truncated` means the page omits results, including earlier pages. Even the last page alone cannot prove a complete search.
+If `capture_truncated` is true, Git output exceeded the capture limit. Narrow the search to see results beyond that limit.
+
+During a review, `read_file`, `find_files`, `list_tree`, and `git_grep` use
+the reviewed commit. They do not depend on which files exist in the local
+checkout. The source index excludes sensitive paths, symlinks, and submodules.
 
 ### MCP servers (removed)
 
@@ -161,7 +180,7 @@ salvaged into a verdict.
 | `deadline_exceeded` | `tool-loop-wall-clock-sec` elapsed. |
 | `cancelled` | The run was cancelled. The engine raises a cancellation error. |
 
-The `invalidKind` values: `empty_response`, `truncated_finish`, `not_json`,
+The `invalidKind` values: `empty_response`, `truncated_finish`, `tool_call_during_closing`, `not_json`,
 `not_object`, `missing_decision`, `invalid_decision`, `empty_summary`,
 `missing_findings`, `invalid_findings`, `invalid_unknowns`,
 `invalid_prior_finding_checks`, `terminal_validation_failed`. No reply text

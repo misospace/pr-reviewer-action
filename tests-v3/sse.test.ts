@@ -246,6 +246,7 @@ test("#1466: the real MiniMax/LiteLLM Anthropic usage shape counts the counters 
   assert.equal(response.usage?.promptTokens, 447);
   assert.equal(response.usage?.cacheReadTokens, 189952);
   assert.equal(response.usage?.completionTokens, 1330);
+  assert.equal(response.usage?.reasoningTokens, 512);
   assert.equal(response.usage?.totalTokens, 1777);
   // No cache write was reported, so no cache-write field appears at all.
   assert.equal(response.usage?.cacheWriteTokens, undefined);

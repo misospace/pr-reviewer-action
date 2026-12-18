@@ -5,7 +5,7 @@
  * The run handles text that may be confidential (other repositories, model
  * output, fetched pages), and no heuristic redaction can clear such text for
  * publication. So nothing free-form is exported. Every emitted value is one of:
- *   - a number or boolean the harness itself produced;
+ *   - a number or boolean the runtime produced;
  *   - a member of a closed vocabulary (anything else becomes "other");
  *   - a path that exactly names a tracked file or directory of the public
  *     repository checkout, which is already public by definition.
@@ -22,11 +22,9 @@ import {
 } from "../src/disposition/final.js";
 import { ACTION_VERSION } from "../src/version.js";
 
-export const DIAGNOSTICS_SCHEMA = "review-diagnostics/v2";
+export const DIAGNOSTICS_SCHEMA = "review-diagnostics/v3";
 export const OTHER = "other";
 
-const MAX_CALLS = 400;
-const MAX_ROUNDS = 200;
 const MAX_LIST = 200;
 const MAX_INT = 100_000_000;
 
@@ -49,35 +47,17 @@ function vocabulary(...values: Array<string | Iterable<string>>): ReadonlySet<st
   return out;
 }
 
-/** Wire vocabulary of the retired native tool loop's stop reasons (#810) and
- * streamed-attempt classifier (#1628). No live loop emits them; persisted
- * diagnostics artifacts from older runs still carry them, so the exporter
- * keeps classifying them instead of importing retired modules. */
-const STOP_REASONS = vocabulary(
-  "model-stopped", "no-tool-calls", "max-rounds", "tool-call-budget-exhausted",
-  "wall-clock-exceeded", "wall-clock-verdict-reserve", "request-error",
-  "investigation-complete", "obligations-settled", "harness-unreadable",
-);
-const STREAMED_ATTEMPT_FAILURE_REASONS = new Set<string>([
-  "http_status", "transport_timeout", "connection_closed", "cancelled",
-  "sse_malformed", "provider_error_object", "empty_completion", "unknown",
-]);
-const CALL_STATUSES = vocabulary("ok", "error");
-const MODES = vocabulary("native_loop", "off");
-const TIERS = vocabulary("primary", "smart", "fallback");
 const ROUTES = vocabulary("primary", "smart", "fallback", "legacy");
-const PHASES = vocabulary("loop", "pre-loop");
-const BUDGET_SOURCES = vocabulary("derived", "explicit", "size-scaled", "tier-default", "low-risk-cap");
-const FINISH_REASONS = vocabulary(
-  "stop", "length", "tool_calls", "function_call", "content_filter",
-  "end_turn", "max_tokens", "tool_use", "stop_sequence", "pause_turn", "refusal",
+const LOOP_LANES = vocabulary("primary", "fallback");
+const TURN_FAILURES = vocabulary(
+  "investigation_deadline", "deadline_exceeded", "context_limit_exceeded", "cancelled",
+  "request_timeout", "connect_timeout", "http_status", "provider_in_band_error", "network",
+  "response_too_large", "unknown",
 );
-const VERDICT_STATUSES = vocabulary("accepted", "fallback");
-const VERDICT_REASONS = vocabulary(
-  "accepted", "transport", "parse", "empty", "contract", "deadline", "error", "terminal-provider-failure", "tool-error",
-);
-const RETRY_KINDS = vocabulary("stream", "transport");
-const WIRE_ROUTES = vocabulary("streamed", "non-streamed", "non_streamed");
+const TURN_USAGE_FIELDS: Record<string, Sanitizer> = {
+  promptTokens: boundedInt, completionTokens: boundedInt, totalTokens: boundedInt,
+  cacheReadTokens: boundedInt, cacheWriteTokens: boundedInt, reasoningTokens: boundedInt,
+};
 const SETTLEMENT_KINDS = vocabulary("prose", "dependency", "trace");
 const MATERIALITIES = vocabulary("material", "advisory");
 const EVIDENCE_STATES = vocabulary("acquired", "cap-released", "open");
@@ -95,7 +75,6 @@ const CHECK_STATES = vocabulary("none", "complete", "incomplete");
 const EVIDENCE_CONTRACT_STATES = vocabulary("complete", "unresolved", "incomplete");
 const CONTRACT_REASONS = vocabulary("not-discharged");
 const API_FORMATS = vocabulary("openai", "anthropic");
-const COMMANDS = vocabulary("git_status_short", "git_diff_stat", "git_diff_name_only");
 
 const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   // #1994: the verdict set is the three semantic verdicts plus the canonical
@@ -107,25 +86,6 @@ const OUTPUT_VOCABULARIES: Record<string, ReadonlySet<string>> = {
   incomplete_reason: vocabulary("none", "execution", "requirement_trace", "both"),
   review_route: ROUTES,
 };
-
-/** Per-tool argument policy. An argument not named here is never emitted. */
-type ArgKind = "int" | "path" | "command" | "size";
-const TOOL_ARGUMENTS: Record<string, Record<string, ArgKind>> = {
-  read_skill: { path: "path" },
-  read_file: { path: "path", offset: "int", limit: "int" },
-  find_files: { pattern: "size", path: "path", max_results: "int" },
-  list_tree: { path: "path", depth: "int", max_entries: "int" },
-  git_log: { path: "path", max_count: "int" },
-  git_blame: { path: "path", start: "int", end: "int" },
-  git_grep: { pattern: "size", path: "path", max_results: "int" },
-  // Another repository's coordinates may be private: sizes only.
-  repo_contents: { repo: "size", path: "size", ref: "size", max_entries: "int" },
-  gh_api: { endpoint: "size" },
-  web_fetch: { url: "size" },
-  web_search: { query: "size" },
-  run_command: { command: "command" },
-};
-const TOOLS = vocabulary(Object.keys(TOOL_ARGUMENTS));
 
 function isRec(value: unknown): value is Rec {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -209,87 +169,6 @@ function pathList(value: unknown, paths: PublicPaths): Json {
   return { total: entries.length, public_paths: shown, withheld: entries.length - shown.length };
 }
 
-function sanitizeArgs(tool: string | null, args: unknown, paths: PublicPaths): { [key: string]: Json } {
-  const policy = tool === null ? undefined : TOOL_ARGUMENTS[tool];
-  const record = isRec(args) ? args : {};
-  const out: { [key: string]: Json } = {};
-  let unlisted = 0;
-  for (const key of Object.keys(record)) {
-    if (policy === undefined || !Object.hasOwn(policy, key)) unlisted++;
-  }
-  if (policy !== undefined) {
-    for (const [key, kind] of Object.entries(policy)) {
-      if (!Object.hasOwn(record, key)) continue;
-      const value = record[key];
-      if (kind === "int") {
-        out[key] = boundedInt(value);
-      } else if (kind === "command") {
-        out[key] = oneOf(COMMANDS)(value);
-      } else if (kind === "path") {
-        const path = paths.verified(value);
-        out[key] = path !== null ? path : { withheld: true, bytes: byteLength(value) };
-      } else {
-        out[key] = { withheld: true, bytes: byteLength(value) };
-      }
-    }
-  }
-  out.unlisted_arguments = unlisted;
-  out.arguments_bytes = byteLength(args);
-  return out;
-}
-
-/** The round each executed call ran in, from the per-round executed counts. */
-function roundOfCall(harness: Rec): Array<number | null> {
-  const telemetry = isRec(harness.tool_loop_telemetry) ? harness.tool_loop_telemetry : {};
-  const rounds = Array.isArray(telemetry.rounds) ? telemetry.rounds : [];
-  const owners: Array<number | null> = [];
-  for (const round of rounds.slice(0, MAX_ROUNDS)) {
-    const record = isRec(round) ? round : {};
-    const executed = Math.min(MAX_CALLS, boundedInt(record.tools_executed) ?? 0);
-    for (let i = 0; i < executed && owners.length < MAX_CALLS; i++) owners.push(boundedInt(record.round));
-  }
-  return owners;
-}
-
-function toolCalls(harness: Rec, paths: PublicPaths): Json[] {
-  const calls = Array.isArray(harness.tool_calls) ? harness.tool_calls : [];
-  const results = Array.isArray(harness.tool_results) ? harness.tool_results : [];
-  const rounds = roundOfCall(harness);
-  return calls.slice(0, MAX_CALLS).map((call, index): Json => {
-    const record = isRec(call) ? call : {};
-    const result = isRec(results[index]) ? (results[index] as Rec) : {};
-    const body = isRec(result.result) ? result.result : {};
-    const tool = typeof record.tool === "string" && TOOLS.has(record.tool) ? record.tool : null;
-    return {
-      index: index + 1,
-      round: rounds[index] ?? null,
-      tool: tool ?? OTHER,
-      status: oneOf(CALL_STATUSES)(record.status),
-      args: sanitizeArgs(tool, record.args, paths),
-      result_bytes: byteLength(result.result),
-      result_truncated: bool(body.truncated),
-    };
-  });
-}
-
-const FAILURE_FIELDS: Record<string, Sanitizer> = {
-  reason: oneOf(STREAMED_ATTEMPT_FAILURE_REASONS), status: boundedInt, elapsed_sec: num, first_byte_sec: num,
-  first_sse_event_sec: num, first_content_sec: num, retry_elapsed_sec: num, route: oneOf(WIRE_ROUTES),
-};
-
-const TIMING_FIELDS: Record<string, Sanitizer> = {
-  model_sec: num, prompt_tokens: num, completion_tokens: num, cached_tokens: num, cache_write_tokens: num,
-  uncached_prompt_tokens: num, ttft_sec: num, first_event_sec: num, decode_tokens_per_sec: num,
-  attempts: num, wire_calls: num, finish_reason: oneOf(FINISH_REASONS), streamed_fallback: bool,
-};
-
-const ROUND_FIELDS: Record<string, Sanitizer> = {
-  ...TIMING_FIELDS,
-  round: num, tools_requested: num, tools_executed: num, tools_refused: num, tools_deduplicated: num,
-  tool_elapsed_sec: num, requests_remaining: num, rounds_remaining: num, wall_clock_remaining_sec: num,
-  stream_failure: (value) => pick(value, FAILURE_FIELDS),
-};
-
 const SETTLEMENT_FIELDS: Record<string, Sanitizer> = {
   id: rowId, kind: oneOf(SETTLEMENT_KINDS), materiality: oneOf(MATERIALITIES), source: oneOf(OBLIGATION_SOURCES),
   evidence_state: oneOf(EVIDENCE_STATES), successful_attempt: bool, admitted_by: rowIdList, successful_by: rowIdList,
@@ -300,81 +179,41 @@ function settlementRows(value: unknown): Json {
   return (Array.isArray(value) ? value : []).slice(0, MAX_LIST).map((row) => pick(row, SETTLEMENT_FIELDS));
 }
 
-const BUDGET_FIELDS: Record<string, Sanitizer> = {
-  source: oneOf(BUDGET_SOURCES), effective_max_requests: num, configured_max_requests: num, max_rounds: num,
-  wall_clock_sec: num, verdict_reserve_sec: num, max_conversation_tokens: num, declared_window_tokens: num,
-  required_evidence_requests_hint: num, required_evidence_refusals: num, required_evidence_required: num,
-  required_evidence_attempts: num, required_evidence_released: bool, required_evidence_settled_stop: bool,
-  required_evidence_credits: rowIdList, required_evidence_settlements: settlementRows,
-};
-
-const USAGE_FIELDS: Record<string, Sanitizer> = {
-  tool_calls_issued: num, tool_calls_executed: num, tool_calls_successful: num, tool_calls_refused: num,
-  tool_calls_deduplicated: num, rounds_used: num, requests_remaining_at_stop: num, elapsed_sec: num,
-  tool_result_bytes: num, peak_conversation_tokens: num,
-};
-
 function coverageGap(value: unknown, paths: PublicPaths): Json {
   return pick(value, {
-    stop_reason: oneOf(STOP_REASONS), changed_files_total: num, leads_total: num,
+    stop_reason: oneOf(vocabulary("context_limit_exceeded", "budget_exhausted")), changed_files_total: num, leads_total: num,
     unread_files: (entries) => pathList(entries, paths),
     unresolved_leads: (entries) => (Array.isArray(entries) ? entries.length : 0),
   });
 }
 
-function loopTelemetry(harness: Rec): Json {
-  const telemetry = isRec(harness.tool_loop_telemetry) ? harness.tool_loop_telemetry : {};
-  const rounds = Array.isArray(telemetry.rounds) ? telemetry.rounds : [];
-  return {
-    phase: oneOf(PHASES)(telemetry.phase),
-    route: oneOf(ROUTES)(telemetry.route),
-    stop_reason: oneOf(STOP_REASONS)(telemetry.stop_reason ?? harness.stop_reason),
-    budget_exhausted: bool(telemetry.budget_exhausted),
-    degraded: bool(telemetry.degraded),
-    escalated: bool(telemetry.escalated),
-    budget: pick(telemetry.budget, BUDGET_FIELDS),
-    usage: pick(telemetry.usage, USAGE_FIELDS),
-    compaction: pick(telemetry.compaction, { summarize: num, truncate: num }),
-    rounds: rounds.slice(0, MAX_ROUNDS).map((round) => pick(round, ROUND_FIELDS)),
-  };
+function turnTelemetry(value: unknown): Json[] {
+  const rows = isRec(value) && Array.isArray(value.turn_telemetry) ? value.turn_telemetry : [];
+  return rows.slice(0, MAX_LIST).map((row) => pick(row, {
+    turn: boundedInt,
+    lane: oneOf(LOOP_LANES),
+    phase: oneOf(vocabulary("investigation", "closing")),
+    duration_ms: boundedInt,
+    signed_blocks_received: boundedInt,
+    signed_blocks_replayed: boundedInt,
+    usage: (usage) => pick(usage, TURN_USAGE_FIELDS),
+    failure: oneOf(TURN_FAILURES),
+  }));
 }
 
-function closingVerdict(harness: Rec): Json {
-  const telemetry = isRec(harness.tool_loop_telemetry) ? harness.tool_loop_telemetry : {};
-  const failed = Array.isArray(harness.native_loop_verdict_failed_attempts) ? harness.native_loop_verdict_failed_attempts : [];
+function reviewLoopOutcome(value: unknown): Json {
+  if (!isRec(value)) return null;
   return {
-    produced: bool(harness.native_loop_verdict_produced),
-    status: oneOf(VERDICT_STATUSES)(harness.native_loop_verdict_status),
-    reason: oneOf(VERDICT_REASONS)(harness.native_loop_verdict_reason),
-    attempts: boundedInt(harness.native_loop_verdict_attempts),
-    retried: bool(harness.native_loop_verdict_retried),
-    retry_kind: oneOf(RETRY_KINDS)(harness.native_loop_verdict_retry_kind),
-    transport: oneOf(WIRE_ROUTES)(harness.native_loop_verdict_transport),
-    error_recorded: typeof harness.native_loop_verdict_error === "string" && harness.native_loop_verdict_error !== "",
-    timing: pick(telemetry.verdict, TIMING_FIELDS),
-    stream_failure: pick(harness.native_loop_verdict_stream_failure, FAILURE_FIELDS),
-    failed_attempts: failed.slice(0, 8).map((entry) => pick(entry, FAILURE_FIELDS)),
-  };
-}
-
-function harnessTrace(harness: unknown, paths: PublicPaths): Json {
-  if (!isRec(harness)) return null;
-  return {
-    mode: oneOf(MODES)(harness.mode),
-    tier: oneOf(TIERS)(harness.tool_budget_tier ?? harness.tier),
-    stop_reason: oneOf(STOP_REASONS)(harness.stop_reason),
-    rounds: boundedInt(harness.rounds),
-    counts: pick(harness, {
-      planned_request_count: num, executed_request_count: num, successful_request_count: num,
-      refused_request_count: num, deduplicated_request_count: num,
-    }),
-    loop_error_recorded: ["native_loop_error", "loop_error", "planning_error", "error"]
-      .some((key) => typeof harness[key] === "string" && harness[key] !== ""),
-    coverage_gap: coverageGap(harness.partial_coverage, paths),
-    corpus_diff_covered_files: pathList(harness.corpus_diff_covered_files, paths),
-    tool_calls: toolCalls(harness, paths),
-    loop: loopTelemetry(harness),
-    closing_verdict: closingVerdict(harness),
+    lane: oneOf(LOOP_LANES)(value.lane),
+    stop_reason: oneOf(vocabulary("verdict", "budget_exhausted", "invalid_format", "deadline_exceeded", "context_limit_exceeded", "cancelled", "provider_failure"))(value.stop_reason),
+    turns: boundedInt(value.turns),
+    tool_calls_issued: boundedInt(value.tool_calls_issued),
+    tool_calls_executed: boundedInt(value.tool_calls_executed),
+    tool_calls_refused: boundedInt(value.tool_calls_refused),
+    tool_result_bytes: boundedInt(value.tool_result_bytes),
+    usage: pick(value.usage, TURN_USAGE_FIELDS),
+    budget: pick(value.budget, { max_turns: boundedInt, max_tool_calls: boundedInt }),
+    turn_telemetry: turnTelemetry(value),
   };
 }
 
@@ -469,6 +308,9 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
   const models = vocabulary((context.configuredModels ?? []).filter((model): model is string => typeof model === "string" && model !== ""));
   const outputs: { [key: string]: Json } = {};
   for (const [key, allowed] of Object.entries(OUTPUT_VOCABULARIES)) outputs[key] = oneOf(allowed)(context.outputs?.[key]);
+  const loopOutcome = json("review-loop-outcome.json");
+  const lane = isRec(loopOutcome) ? loopOutcome.lane : null;
+  if (lane === "primary" || lane === "fallback") outputs.review_route = lane;
   return {
     schema: DIAGNOSTICS_SCHEMA,
     identity: {
@@ -478,7 +320,7 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
       base_sha: sha(base.sha) ?? sha(context.baseSha),
       head_sha: sha(head.sha) ?? sha(context.headSha),
       model: engine === "" ? null : oneOf(models)(engine.split("@")[0]),
-      api_format: oneOf(API_FORMATS)(/\(([a-z]+)\)$/.exec(engine)?.[1]),
+      api_format: oneOf(API_FORMATS)(/\((openai|anthropic)\)(?:$| — )/.exec(engine)?.[1]),
       action_version: typeof context.actionVersion === "string" && VERSION_RE.test(context.actionVersion) ? context.actionVersion : null,
       run_id: contextInt(context.runId),
       run_attempt: contextInt(context.runAttempt),
@@ -487,11 +329,7 @@ export function buildDiagnostics(read: (name: string) => string | null, context:
     final_disposition: finalDisposition(json("final-disposition.json")),
     coverage: coverage(json("review-coverage.json"), paths),
     obligations: obligations(json("required-evidence-state.json")),
-    harness: {
-      primary: harnessTrace(json("tool-harness.json"), paths),
-      fallback: harnessTrace(json("tool-harness.fallback.json"), paths),
-      smart: harnessTrace(json("tool-harness.smart.json"), paths),
-    },
+    review_loop: reviewLoopOutcome(loopOutcome),
   };
 }
 

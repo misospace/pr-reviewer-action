@@ -56,9 +56,13 @@ test("error results carry status=error and the Anthropic is_error flag", () => {
 
 test("tool results are truncated to the per-result byte cap", () => {
   const c = new Conversation();
-  c.addToolResult("t", { blob: "x".repeat(20000) });
+  c.addAssistantToolCalls([{ id: "t", name: "git_grep", arguments: "{}" }]);
+  c.addToolResult("t", { matches: ["x".repeat(20000)], truncated: false });
   const events = c.events as Array<{ kind: string; content: string }>;
-  assert.ok(Buffer.byteLength(events[0]!.content, "utf8") <= 8000);
+  assert.ok(Buffer.byteLength(events[1]!.content, "utf8") <= 8000);
+  for (const messages of [c.renderOpenAiMessages(), c.renderAnthropicMessages()]) {
+    assert.match(JSON.stringify(messages), /truncated=\\"true\\">/);
+  }
 });
 
 test("malformed arguments survive as opaque strings (round-trip property)", () => {

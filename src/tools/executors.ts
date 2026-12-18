@@ -26,8 +26,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitEnv } from "../acquisition/git-env.js";
-import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactText } from "../context/redact.js";
+import { gitEnv, gitInvocationEnv } from "../acquisition/git-env.js";
+import { COMPARISON_BYTES, compareMappingKeys } from "./key-comparison.js";
+import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactSourceTextDetailed, redactText } from "../context/redact.js";
 import { committedSourceProvenance, sanitizedSourceProvenance, untrustedTextProvenance, type EvidenceProvenance } from "../context/evidence-provenance.js";
 import { isRepositorySkillPath, readRepositorySkill, SKILL_LIMITS, SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { USER_AGENT } from "../platform/user-agent.js";
@@ -36,7 +37,7 @@ import { createToolFetch, resolvePublicAddresses, systemResolver, type Resolver 
 import { pyCodepointSlice } from "../platform/py.js";
 import { runProcess, type ProcessResult } from "../runtime/subprocess.js";
 import { pyDumpsCompact, pyDumpsSorted } from "../model/conversation.js";
-import { readFileBlobWindow, readFileDiffWindow, utf8SequenceStart, MAX_CHANGED_FILE_WINDOW_BYTES } from "../acquisition/review-snapshot.js";
+import { readSnapshotTextBlob, readFileDiffWindow, utf8SequenceStart, MAX_CHANGED_FILE_WINDOW_BYTES } from "../acquisition/review-snapshot.js";
 
 export const GH_DENY_SUBSTRINGS = [
   "/actions/secrets",
@@ -129,12 +130,7 @@ export type ToolDeps = {
   runProcess?: (options: Parameters<typeof runProcess>[0]) => Promise<ProcessResult>;
 };
 
-/** Committed files and their directories (`git ls-files -z --cached`). The
- * workspace tools expose only what the PR commits: the review pipeline writes
- * its own scratch artifacts into the checkout, and a model that lists or reads
- * those spends evidence budget on text it already has. Absent/null = the
- * workspace is not a git checkout; nothing is filtered (port of
- * `_tracked_index`). */
+/** Repository files and their ancestor directories. */
 export interface TrackedIndex {
   files: Set<string>;
   dirs: Set<string>;
@@ -142,11 +138,13 @@ export interface TrackedIndex {
 
 export const UNTRACKED_PATH_ERROR = "Path is not part of the repository checkout";
 
-export function buildTrackedIndex(lsFilesStdout: string): TrackedIndex {
+export function buildTrackedIndex(listing: string, treeEntries = false): TrackedIndex {
   const files = new Set<string>();
   const dirs = new Set<string>();
-  for (const rel of lsFilesStdout.split("\0")) {
-    if (!rel) continue;
+  for (const entry of listing.split("\0")) {
+    if (!entry) continue;
+    const rel = treeEntries ? /^100(?:644|755) blob [a-f0-9]+\t([\s\S]+)$/.exec(entry)?.[1] : entry;
+    if (rel === undefined || (treeEntries && !eligiblePinnedPath(rel))) continue;
     files.add(rel);
     const parts = rel.split("/");
     for (let depth = 1; depth < parts.length; depth++) dirs.add(parts.slice(0, depth).join("/"));
@@ -295,7 +293,9 @@ const processOutput = async (ctx: ToolContext, argv: readonly string[], timeout:
     // catalog) shares this seam, so the allowlist here covers all of them:
     // the child gets `gitEnv` built from the stage env (PATH/HOME plus the
     // forced neutral git config), never the stage env's credentials (#1260).
-    env: gitEnv(ctx.deps.env),
+    env: exactSourceRevision(ctx) && ctx.trackedIndex
+      ? gitInvocationEnv(ctx.deps.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" })
+      : gitEnv(ctx.deps.env),
     timeoutMs: timeout * 1000,
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
   };
@@ -353,6 +353,25 @@ export function resolveWorkspacePath(input: string, workspaceRoot: string): { pa
     if (resolved.includes(deny)) return { path: null, error: `Path denied: ${deny}` };
   }
   return { path: resolved, error: null };
+}
+
+function eligiblePinnedPath(input: string): boolean {
+  return !/[\x00-\x1f\x7f\\\uFFFD]/.test(input)
+    && input.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git")
+    && !SENSITIVE_PATH_RE.test(input)
+    && !GH_DENY_SUBSTRINGS.some((denied) => `/${input}/`.includes(denied));
+}
+
+function pinnedWorkspacePath(input: string, ctx: ToolContext): { relative: string | null; error: string | null } {
+  if (!ctx.trackedIndex) return { relative: null, error: "Pinned repository listing unavailable" };
+  if (input === "." || (eligiblePinnedPath(input) && (ctx.trackedIndex.files.has(input) || ctx.trackedIndex.dirs.has(input)))) {
+    return { relative: input, error: null };
+  }
+  return { relative: null, error: UNTRACKED_PATH_ERROR };
+}
+
+function exactSourceRevision(ctx: ToolContext): boolean {
+  return typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
 }
 
 export function normalizeHost(host: string): string {
@@ -624,17 +643,19 @@ export async function repoContents(
   if (Buffer.from(text, "utf8").toString("base64") !== decoded.toString("base64")) {
     return { repo, path: path_, type: "file", binary: true, truncated: false };
   }
-  return { repo, path: path_, type: "file", content: text };
+  return { repo, path: path_, type: "file", content: text, ...sourceClip(payload, decoded.length) };
+}
+
+function sourceClip(payload: Obj, bytes: number) {
+  return payload.truncated === true || (payload.size !== undefined && payload.size !== bytes) ? { truncated: true } : {};
 }
 
 /** Contents API file decode for `gh_api` (#913): a file object is one base64
  * string ~33% larger than the file, so any byte-slice of the compact JSON is
  * unreadable to the model. Decoding mirrors `repoContents` (NUL and
  * invalid-UTF-8 round-trip checks) over the FULL file; the text path returns
- * the complete decoded text and the caller must run
- * `maskAndTruncateSource(fullText, cap, path)` — masking before any
- * truncation (#926), so a credential straddling the cap boundary is masked
- * whole instead of cut in half. Returns null for anything that is not a
+ * the complete decoded text for masking before window selection.
+ * Returns null for anything that is not a
  * base64 file object — directory listings and every other endpoint keep the
  * raw compact-JSON response. */
 function decodeGhApiContentsFile(data: unknown): Obj | null {
@@ -654,7 +675,7 @@ function decodeGhApiContentsFile(data: unknown): Obj | null {
   if (Buffer.from(text, "utf8").toString("base64") !== decoded.toString("base64")) {
     return { path, sha, size, binary: true, truncated: false };
   }
-  return { path, sha, size, content: text };
+  return { path, sha, size, content: text, ...sourceClip(payload, decoded.length) };
 }
 
 /** A response payload that still carries base64-encoded bytes after the
@@ -688,9 +709,12 @@ function isBase64ContentPayload(data: unknown): boolean {
 }
 
 export async function readFile(input: string, ctx: ToolContext, offset?: number | null, limit?: number | null): Promise<Obj> {
-  const guarded = resolveWorkspacePath(input, ctx.workspaceRoot);
-  if (guarded.error) return { error: guarded.error };
-  const relative = workspaceRel(guarded.path!, ctx.workspaceRoot);
+  const pinned = exactSourceRevision(ctx) && ctx.trackedIndex != null;
+  const guarded = pinned ? null : resolveWorkspacePath(input, ctx.workspaceRoot);
+  const indexed = pinned ? pinnedWorkspacePath(input, ctx) : null;
+  if (guarded?.error) return { error: guarded.error };
+  if (indexed?.error) return { error: indexed.error };
+  const relative = indexed?.relative ?? workspaceRel(guarded!.path!, ctx.workspaceRoot);
   if (ctx.trackedIndex && !ctx.trackedIndex.files.has(relative)) {
     return { error: UNTRACKED_PATH_ERROR };
   }
@@ -718,30 +742,79 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
     return { error: `pinned revision ${ctx.sourceRevision} could not serve ${relative} (${committed.error}); refusing working-tree bytes from another tree` };
   } else {
     try {
-      content = fs.readFileSync(guarded.path!, "utf8");
+      content = fs.readFileSync(guarded!.path!, "utf8");
     } catch (e) {
       return { error: String(e) };
     }
   }
-  if (offset == null && limit == null) {
-    // A default whole-file read that the 12k-codepoint slice actually
-    // discards bytes from is a clipped observation, not a complete one:
-    // the receipt layer records only the path (no window identity), so an
-    // unflagged slice would credit whole-file acquisition the reviewer
-    // never saw (#1657 round 11). Transport loss on the git-committed read
-    // is the same kind of discarding and already flags (#1657 round 10).
-    const retained = pyCodepointSlice(content, 12000);
-    return { content: retained, committed: bound, truncated: captureTruncated || retained !== content };
+  const window = fileWindow(content, relative, offset, limit, ctx.maxResponseBytes ?? 12000, true);
+  return { ...window, committed: bound, truncated: captureTruncated || window.truncated };
+}
+
+async function compareWithHead(file: string, text: string, ctx: ToolContext) {
+  if (!/\.(?:ya?ml|json)$/i.test(file) || !ctx.trackedIndex?.files.has(file) || Buffer.byteLength(text) > COMPARISON_BYTES) return;
+  if (!ctx.sourceRevision || !SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision) || SENSITIVE_PATH_RE.test(file)) return;
+  try {
+    if (pinnedWorkspacePath(file, ctx).error) return;
+    const head = await readCommittedFileBytes(file, ctx.sourceRevision, ctx);
+    if (!head.ok || head.truncated) return;
+    const changes = compareMappingKeys(text, head.text, /\.json$/i.test(file));
+    if (changes && Buffer.byteLength(pyDumpsSorted(changes)) <= Math.min(4096, (ctx.maxResponseBytes ?? 12000) / 3)) {
+      return changes;
+    }
+  } catch {
+    // A comparison failure must not discard the requested source window.
+    return;
   }
-  const lines = splitKeepEnds(content);
+}
+
+function sameRepoContentsWithRef(endpoint: string, currentRepo: string | undefined, file: Obj): boolean {
+  if (!currentRepo || file.truncated) return false;
+  const [route, query, extra] = endpoint.replace(/^\/?(?:repos\/)?/, "").split("?");
+  return extra === undefined && route === `${currentRepo}/contents/${file.path}` && /^ref=[\w./-]+$/.test(query ?? "");
+}
+
+// Derived evidence cannot authorize literal claims or displace the requested source.
+function attachComparison(
+  result: Obj,
+  comparison: unknown,
+  tool: string,
+  provenance: EvidenceProvenance,
+  cap: number,
+): { result: Obj; provenance: EvidenceProvenance } {
+  const comparisonProvenance = untrustedTextProvenance(provenance.file, provenance.redactionCount);
+  const enriched = { ...result, comparison };
+  const envelope = Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result: enriched, provenance: comparisonProvenance }), "utf8");
+  if (envelope <= cap) return { result: enriched, provenance: comparisonProvenance };
+  if (Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) <= cap) return { result, provenance };
+
+  // The source alone would be cut mid-JSON. Fit the masked prefix and comparison together.
+  const marker = "\n[truncated]";
+  const source = result.truncated && result.content.endsWith(marker) ? result.content.slice(0, -marker.length) : result.content;
+  const page = (chunk: string) => ({
+    ...enriched, content: chunk + marker, truncated: true,
+    ...(result.range ? { range: { ...result.range, lines: splitKeepEnds(chunk).length } } : {}),
+  });
+  const { chunk } = fitWindowToSerializedCap(Buffer.from(source), 0, cap, { tool, provenance: comparisonProvenance }, page);
+  if (!chunk) return { result, provenance };
+  return { result: page(chunk), provenance: comparisonProvenance };
+}
+
+function fileWindow(content: string, file: string, offset: number | null | undefined, limit: number | null | undefined, cap: number, local = false) {
+  // Mask before selecting lines or bytes so a window cannot expose part of a secret.
+  const full = redactSourceTextDetailed(content, file);
+  const lines = offset == null && limit == null ? null : splitKeepEnds(full.text);
   const start = Math.max((offset || 1) - 1, 0);
-  const end = limit != null ? start + limit : lines.length;
-  const window = lines.slice(start, end).join("");
+  const selected = lines ? lines.slice(start, limit == null ? undefined : start + Math.max(0, limit)).join("") : full.text;
+  const retained = local ? pyCodepointSlice(selected, 12000) : selected;
+  const bytes = Buffer.from(retained);
+  const clipped = bytes.length > cap;
+  const text = clipped ? bytes.subarray(0, utf8SequenceStart(bytes, cap)).toString("utf8") : retained;
   return {
-    content: pyCodepointSlice(window, 12000),
-    range: { offset: start + 1, lines: end - start, total_lines: lines.length },
-    committed: bound,
-    truncated: captureTruncated,
+    content: clipped ? `${text}\n[truncated]` : text,
+    redactionCount: full.redactionCount,
+    truncated: clipped || selected !== retained,
+    ...(lines ? { range: { offset: start + 1, lines: splitKeepEnds(text).length, total_lines: lines.length } } : {}),
   };
 }
 
@@ -806,35 +879,40 @@ function fnmatchCase(name: string, pattern: string): boolean {
 
 export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxResults: unknown = FIND_FILES_DEFAULT_MAX): Obj {
   if (!pattern || typeof pattern !== "string") return { error: "Missing 'pattern' argument" };
+  const pinned = exactSourceRevision(ctx);
+  if (pinned) {
+    if (!ctx.trackedIndex) return { error: "Pinned repository index unavailable" };
+    const checkedScope = pinnedWorkspacePath(scope, ctx);
+    if (checkedScope.error) return { error: checkedScope.error };
+    const scopeRel = checkedScope.relative!;
+    if (scopeRel !== "." && !ctx.trackedIndex.dirs.has(scopeRel)) return { error: `Path is not a directory: ${scope}` };
+    const rawCap = optInt(maxResults) ?? FIND_FILES_DEFAULT_MAX;
+    const cap = Math.max(1, Math.min(rawCap, FIND_FILES_MAX_CAP));
+    const matches = [...ctx.trackedIndex.files].filter((rel) => {
+      if (pinnedWorkspacePath(rel, ctx).error) return false;
+      if (scopeRel !== "." && !rel.startsWith(`${scopeRel}/`)) return false;
+      return fnmatchCase(rel, pattern) || fnmatchCase(path.posix.basename(rel), pattern);
+    }).sort();
+    const files = matches.slice(0, cap);
+    return { files, total: files.length, truncated: matches.length > cap };
+  }
   const guarded = resolveWorkspacePath(scope, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const scopePath = guarded.path!;
-  if (!fs.statSync(scopePath).isDirectory()) {
-    return { error: `Path is not a directory: ${scope}` };
-  }
+  if (!fs.statSync(scopePath).isDirectory()) return { error: `Path is not a directory: ${scope}` };
   const root = fs.realpathSync(ctx.workspaceRoot);
-  if (path.relative(root, scopePath).split(path.sep).includes(".git")) {
-    return { error: "Path inside .git is not searchable" };
-  }
-  // Clamp the model-supplied cap into the safe range; a malformed value falls
-  // back to the default, never widening the cap.
+  if (path.relative(root, scopePath).split(path.sep).includes(".git")) return { error: "Path inside .git is not searchable" };
   const rawCap = optInt(maxResults) ?? FIND_FILES_DEFAULT_MAX;
   const cap = Math.max(1, Math.min(rawCap, FIND_FILES_MAX_CAP));
   const matches: string[] = [];
   const walk = (dir: string) => {
     let dirEntries: fs.Dirent[];
-    try {
-      dirEntries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    try { dirEntries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of dirEntries) {
-      if (ent.name === ".git") continue; // never descend into .git
+      if (ent.name === ".git") continue;
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        // followlinks=False equivalent: symlinked dirs are never descended.
-        if (ent.isSymbolicLink()) continue;
-        walk(abs);
+        if (!ent.isSymbolicLink()) walk(abs);
       } else if (ent.isFile() && !ent.isSymbolicLink()) {
         const rel = path.relative(root, abs).split(path.sep).join("/");
         if (ctx.trackedIndex && !ctx.trackedIndex.files.has(rel)) continue;
@@ -843,8 +921,6 @@ export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxRes
     }
   };
   walk(scopePath);
-  // Sort BEFORE applying the cap so the returned window is the lexicographic
-  // head of ALL matches — identical on every run.
   matches.sort();
   const files = matches.slice(0, cap);
   return { files, total: files.length, truncated: matches.length > cap };
@@ -852,46 +928,56 @@ export function findFiles(pattern: string, ctx: ToolContext, scope = ".", maxRes
 
 export function listTree(input: unknown, ctx: ToolContext, depthValue: unknown = 2, maxValue: unknown = 200): Obj {
   const relPath = typeof input === "string" && input ? input : ".";
+  const pinned = exactSourceRevision(ctx);
+  if (pinned) {
+    if (!ctx.trackedIndex) return { error: "Pinned repository index unavailable" };
+    const checked = pinnedWorkspacePath(relPath, ctx);
+    if (checked.error) return { error: checked.error };
+    const requested = checked.relative!;
+    const index = ctx.trackedIndex;
+    const isDir = requested === "." || index.dirs.has(requested);
+    const isFile = index.files.has(requested);
+    if (!isDir && !isFile) return { error: `Path not found: ${relPath}` };
+    if (isFile) return { entries: [{ path: requested, type: "file" }], total: 1, truncated: false };
+    const depth = Math.max(1, Math.min(optInt(depthValue) ?? 2, 4));
+    const cap = Math.max(1, Math.min(optInt(maxValue) ?? 200, 500));
+    const prefix = requested === "." ? "" : `${requested}/`;
+    const candidates = new Set<string>();
+    for (const dir of index.dirs) if (dir.startsWith(prefix) && dir !== requested) candidates.add(dir);
+    for (const file of index.files) if (file.startsWith(prefix)) candidates.add(file);
+    const entries: Obj[] = [];
+    let truncated = false;
+    for (const rel of [...candidates].sort()) {
+      if (pinnedWorkspacePath(rel, ctx).error) continue;
+      const level = (requested === "." ? rel : rel.slice(prefix.length)).split("/").length;
+      if (level > depth) continue;
+      if (entries.length >= cap) { truncated = true; break; }
+      entries.push({ path: rel, type: index.dirs.has(rel) ? "dir" : "file" });
+    }
+    return { entries, total: entries.length, truncated };
+  }
   const guarded = resolveWorkspacePath(relPath, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const resolved = guarded.path!;
   const root = fs.realpathSync(ctx.workspaceRoot);
   if (!fs.existsSync(resolved)) return { error: `Path not found: ${relPath}` };
-  if (path.relative(root, resolved).split(path.sep).includes(".git")) {
-    return { error: "Path inside .git is not listable" };
-  }
+  if (path.relative(root, resolved).split(path.sep).includes(".git")) return { error: "Path inside .git is not listable" };
   const depth = Math.max(1, Math.min(optInt(depthValue) ?? 2, 4));
   const cap = Math.max(1, Math.min(optInt(maxValue) ?? 200, 500));
   if (!fs.statSync(resolved).isDirectory()) {
-    // A file is a valid single-row listing, consistent with read_file.
-    if (ctx.trackedIndex && !ctx.trackedIndex.files.has(workspaceRel(resolved, ctx.workspaceRoot))) {
-      return { error: UNTRACKED_PATH_ERROR };
-    }
-    return {
-      entries: [{ path: path.relative(root, resolved).split(path.sep).join("/"), type: "file" }],
-      total: 1,
-      truncated: false,
-    };
+    if (ctx.trackedIndex && !ctx.trackedIndex.files.has(workspaceRel(resolved, ctx.workspaceRoot))) return { error: UNTRACKED_PATH_ERROR };
+    return { entries: [{ path: path.relative(root, resolved).split(path.sep).join("/"), type: "file" }], total: 1, truncated: false };
   }
   const entries: Obj[] = [];
   let truncated = false;
-  const relOf = (dir: string): string =>
-    dir === resolved ? "." : path.relative(root, dir).split(path.sep).join("/");
+  const relOf = (dir: string): string => dir === resolved ? "." : path.relative(root, dir).split(path.sep).join("/");
   const walk = (dir: string, level: number) => {
     if (level > depth) return;
     let children: fs.Dirent[];
-    try {
-      children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    } catch {
-      return;
-    }
+    try { children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); } catch { return; }
     for (const child of children) {
-      if (entries.length >= cap) {
-        truncated = true;
-        return;
-      }
-      if (child.name === ".git") continue;
-      if (child.isSymbolicLink()) continue; // never followed or listed
+      if (entries.length >= cap) { truncated = true; return; }
+      if (child.name === ".git" || child.isSymbolicLink()) continue;
       const abs = path.join(dir, child.name);
       const isDir = child.isDirectory();
       if (ctx.trackedIndex && !(isDir ? ctx.trackedIndex.dirs : ctx.trackedIndex.files).has(relOf(abs))) continue;
@@ -988,37 +1074,38 @@ export function redactGrepRecord(
   return `${rec.path}:${rec.lineno}:[redacted: sensitive path]`;
 }
 
-export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS): Promise<Obj> {
+export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown, maxResults: unknown = GIT_GREP_DEFAULT_MAX_RESULTS, mode = "matches", offset = 1, options: { literal?: boolean; excludePath?: string } = {}): Promise<Obj> {
+  if (mode !== "matches" && mode !== "counts") return { error: "Expected matches or counts" };
+  if (!Number.isSafeInteger(offset) || offset < 1) return { error: "Expected a positive offset" };
+  const start = offset - 1;
   const cap = clampGrepMaxResults(maxResults);
   // Extended regex: `a|b` alternates, the dialect models write. Under git's
   // basic-regex default `FOO|BAR` silently matched nothing. A pattern that is
   // not a valid ERE (`foo(`) is retried once as a fixed string, noted in the
   // result (port of `git_grep`).
-  const argv = ["git", "grep", "-n", "-z", "-E", "--", pattern];
-  // #1015: when the harness bound an exact revision, search THAT commit's
-  // tree (`git grep <pattern> <rev>`), not the working tree. The default
-  // (working-tree grep) reads bytes that may have been modified on disk and
-  // never committed, and stamping `committed_source` over those bytes would
-  // authorize literal claims that do not exist at the claimed revision. With
-  // a SHA, the `<rev>` position argument is a literal revision token; without
-  // one, the historical whole-worktree form is preserved byte-for-byte so the
-  // existing byte-exact tests stay green.
-  const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
+  const bound = exactSourceRevision(ctx);
+  const pinned = bound && ctx.trackedIndex != null;
+  const argv = ["git", "grep", ...(mode === "counts" ? ["-c", "-I"] : pinned ? ["-n", "-I"] : ["-n"]), "-z", options.literal ? "-F" : "-E", "-e", pattern];
+  // Only the pinned tree can support committed-source claims.
   if (bound) argv.push(ctx.sourceRevision as string);
-  if (scope === null || scope === undefined) {
-    // No explicit path: preserve the historical whole-worktree invocation
-    // byte-for-byte (single `--` before the pattern, `.` pathspec).
-    argv.push(".");
+  if (pinned) {
+    const requested = scope == null || scope === "" ? "." : String(scope);
+    if (pinnedWorkspacePath(requested, ctx).error) return { error: UNTRACKED_PATH_ERROR };
+    argv.push("--");
+    if (requested !== ".") argv.push(`:(top,literal)${requested}`);
   } else {
-    const text = String(scope).trim();
-    if (!text) {
-      // A model-emitted blank path means "whole worktree".
-      argv.push(".");
-    } else {
+    const text = scope == null ? "" : String(scope).trim();
+    if (text) {
       const guarded = resolveWorkspacePath(text, ctx.workspaceRoot);
       if (guarded.error) return { error: guarded.error };
       argv.push("--", grepPathspec(guarded.path!, ctx.workspaceRoot));
+    } else argv.push("--", ".");
+  }
+  if (options.excludePath !== undefined) {
+    if (!pinned || pinnedWorkspacePath(options.excludePath, ctx).error || !ctx.trackedIndex?.files.has(options.excludePath)) {
+      return { error: "Expected a file in the pinned repository for exclude_path" };
     }
+    argv.push(`:(top,literal,exclude)${options.excludePath}`);
   }
   const timeout = ctx.requestTimeout ?? 15;
   let r = await processOutput(ctx, argv, timeout);
@@ -1026,7 +1113,10 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
   if (r.status === "spawn_error") return { error: r.launchError ?? "git grep failed to start" };
   let note: string | null = null;
   if (r.exitCode !== 0 && r.exitCode !== 1) {
-    const fixed = await processOutput(ctx, argv.map((a) => (a === "-E" ? "-F" : a)), timeout);
+    if (options.literal) return { error: `git grep failed: ${toText(r.stderr).trim()}` };
+    const fixedArgs = [...argv];
+    fixedArgs[argv.indexOf("-E")] = "-F";
+    const fixed = await processOutput(ctx, fixedArgs, timeout);
     if (fixed.status === "timeout") return { error: `git grep timed out after ${timeout}s` };
     if (fixed.status === "spawn_error") return { error: fixed.launchError ?? "git grep failed to start" };
     if (fixed.exitCode !== 0 && fixed.exitCode !== 1) {
@@ -1035,14 +1125,42 @@ export async function gitGrep(pattern: string, ctx: ToolContext, scope?: unknown
     r = fixed;
     note = "pattern is not a valid extended regex; searched as a fixed string";
   }
-  // Parse all raw -z records before applying max_results: a path may contain
-  // a newline, so line-splitting first could break a record before redaction.
-  const records = parseGrepZRecords(toText(r.stdout));
-  const matches = records.map((rec) => redactGrepRecord(rec, ctx.workspaceRoot));
-  const out: Obj = { matches: matches.slice(0, cap) };
-  // The record cap is bounded-read semantics (not flagged); transport
-  // capture loss of the git output itself is (#1657 round 10).
-  out.truncated = r.stdoutTruncated === true;
+  const raw = toText(r.stdout);
+  const out: Obj = {};
+  let total = 0;
+  if (mode === "counts") {
+    // Git -c -z emits path NUL count LF. A path can itself contain LF.
+    const counts = [];
+    const row = /([^\0]+)\0(\d+)\n/y;
+    let consumed = 0;
+    for (let match; (match = row.exec(raw)); ) {
+      consumed = row.lastIndex;
+      const file = stripRevisionPrefix(match[1]!);
+      if (pinned && (!eligiblePinnedPath(file) || !ctx.trackedIndex?.files.has(file))) continue;
+      if (total++ < start || counts.length >= cap) continue;
+      if (pinned) {
+        counts.push({ path: redactText(file), count: Number(match[2]) });
+        continue;
+      }
+      counts.push(resolveWorkspacePath(file, ctx.workspaceRoot).error
+        ? { redacted: true } : { path: redactText(file), count: Number(match[2]) });
+    }
+    if (consumed !== raw.length && !r.stdoutTruncated) return { error: "Malformed grep counts" };
+    out.counts = counts;
+  } else {
+    let records = parseGrepZRecords(raw);
+    // A partial final record cannot be redacted reliably.
+    if (r.stdoutTruncated) records.pop();
+    if (pinned) records = records.filter((rec) => rec.kind === "text" && eligiblePinnedPath(rec.path) && ctx.trackedIndex?.files.has(rec.path));
+    total = records.length;
+    out.matches = records.slice(start, start + cap).map((rec) => pinned && rec.kind === "text"
+      ? `${rec.path}:${rec.lineno}:${redactSourceText(rec.content, rec.path)}`
+      : redactGrepRecord(rec, ctx.workspaceRoot));
+  }
+  out.truncated = r.stdoutTruncated === true || start > 0 || total > cap;
+  if (!r.stdoutTruncated && out.truncated) out.total = total;
+  if (start + cap < total) out.next_offset = start + cap + 1;
+  if (r.stdoutTruncated) out.capture_truncated = true;
   if (note) out.note = note;
   return out;
 }
@@ -1055,7 +1173,12 @@ export function clampGrepMaxResults(value: unknown, defaultValue = GIT_GREP_DEFA
 
 export async function gitLog(scope: string, ctx: ToolContext, maxCount = 20): Promise<Obj> {
   const argv = ["git", "log", `-n${maxCount}`, "--no-color", "--date=short", "--pretty=format:%h %ad %an %s"];
-  if (scope) {
+  if (exactSourceRevision(ctx) && ctx.trackedIndex) {
+    argv.push(ctx.sourceRevision!, "--");
+    const checked = pinnedWorkspacePath(scope || ".", ctx);
+    if (checked.error) return { error: checked.error };
+    if (checked.relative !== ".") argv.push(`:(top,literal)${checked.relative}`);
+  } else if (scope) {
     const guarded = resolveWorkspacePath(scope, ctx.workspaceRoot);
     if (guarded.error) return { error: guarded.error };
     argv.push("--", guarded.path!);
@@ -1068,7 +1191,10 @@ export async function gitLog(scope: string, ctx: ToolContext, maxCount = 20): Pr
 }
 
 export async function gitBlame(input: string, ctx: ToolContext, start?: number | null, end?: number | null): Promise<Obj> {
-  const guarded = resolveWorkspacePath(input, ctx.workspaceRoot);
+  const bound = exactSourceRevision(ctx);
+  const pinned = bound && ctx.trackedIndex;
+  if (pinned && (pinnedWorkspacePath(input, ctx).error || !pinned.files.has(input))) return { error: UNTRACKED_PATH_ERROR };
+  const guarded = pinned ? { path: input, error: null } : resolveWorkspacePath(input, ctx.workspaceRoot);
   if (guarded.error) return { error: guarded.error };
   const argv = ["git", "blame", "-w"];
   if (start != null && end != null) {
@@ -1084,7 +1210,6 @@ export async function gitBlame(input: string, ctx: ToolContext, start?: number |
   // when `-w` is set; with a SHA, blame against the bound revision is the
   // only way the displayed bytes are guaranteed to equal the blob at that
   // revision. Without a SHA, blame runs against the working tree as before.
-  const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
   if (bound) argv.push(ctx.sourceRevision as string);
   argv.push("--", guarded.path!);
   const t = ctx.requestTimeout ?? 15;
@@ -1184,6 +1309,7 @@ export async function webSearch(query: string, ctx: ToolContext): Promise<Obj> {
   try {
     const res = await (ctx.deps.fetch ?? defaultFetch)(full, {
       headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      redirect: "manual",
       timeoutMs: (ctx.requestTimeout ?? 20) * 1000,
       ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     });
@@ -1378,18 +1504,8 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         if (!p) throw new Error("Missing 'path' argument");
         const res = await readFile(p, ctx, optInt(args.offset), optInt(args.limit));
         if (res.error) throw new Error(res.error);
-        // Mask over the FULL pre-truncation text (#926), then truncate the
-        // masked text; provenance counts the redactions the masker made.
-        const full = maskAndTruncateSourceDetailed(res.content, Number.MAX_SAFE_INTEGER, p);
-        // The cap pass reports its own clipping into the payload so completeness
-        // is readable at the layer the cap was applied (#1657 round 10); the
-        // second detailed pass re-masks already-masked text (no-op) then applies
-        // the byte cap, keeping the #926 mask-then-truncate order. Provenance
-        // still counts only the full-pass redactions.
-        const capped = maskAndTruncateSourceDetailed(full.text, cap, p);
-        const payload: Obj = { content: capped.text, truncated: capped.truncated || res.truncated === true };
-        if (res.range) payload.range = res.range;
-        result = payload;
+        result = { content: res.content, truncated: res.truncated };
+        if (res.range) result.range = res.range;
         // #1015: `readFile` reads from the committed tree at `sourceRevision`
         // when possible, so a literal claim against this provenance can be
         // byte-verified against the same revision. When the read fell back to
@@ -1398,7 +1514,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         // so `authorizesLiteralClaim` cannot succeed for a claim whose
         // authoritative bytes are not in evidence.
         provenance = res.committed
-          ? provenanceFor(full.redactionCount, p, ctx.sourceRevision ?? null)
+          ? provenanceFor(res.redactionCount, p, ctx.sourceRevision ?? null)
           : provenanceForWorkingTreeFallback(p);
         break;
       }
@@ -1465,19 +1581,51 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const pattern = args.pattern ?? "";
         if (!pattern) throw new Error("Missing 'pattern' argument");
         const maxResults = clampGrepMaxResults(args.max_results);
-        const res = await gitGrep(pattern, ctx, args.path, maxResults);
+        const offset = args.offset === undefined ? 1 : optInt(args.offset) ?? 0;
+        if (args.exclude_path !== undefined && typeof args.exclude_path !== "string") throw new Error("Expected a string for exclude_path");
+        const res = await gitGrep(pattern, ctx, args.path, maxResults, args.mode, offset, {
+          literal: args.literal === true,
+          ...(args.exclude_path !== undefined ? { excludePath: args.exclude_path } : {}),
+        });
         if (res.error) throw new Error(res.error);
-        const det = maskAndTruncateSourceDetailed(res.matches.join("\n"), cap);
-        result = { matches: det.text.split(/\r?\n/), truncated: det.truncated || res.truncated === true };
-        if (res.note) result.note = res.note;
-        // #1015: grep bound to the committed tree at `sourceRevision` returns
-        // matches that exist at that revision; without a SHA, the matches came
-        // from the working tree and literal claims against them cannot be
-        // authorized.
-        const grepBound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
-        provenance = grepBound
-          ? provenanceFor(det.redactionCount, null, ctx.sourceRevision ?? null)
-          : provenanceForWorkingTreeFallback(null);
+        result = res;
+        if (res.counts) {
+          provenance = untrustedTextProvenance(null);
+        } else {
+          // Keep each Git record on one line so offsets survive masking.
+          const lines = res.matches.map((row: string) => row.replaceAll("\n", "\\n"));
+          const det = redactSourceTextDetailed(lines.join("\n"));
+          result.matches = lines.length ? det.text.split(/\r?\n/) : [];
+          if (result.matches.length !== lines.length) throw new Error("Cannot page masked grep records");
+          const bound = typeof ctx.sourceRevision === "string" && SOURCE_REVISION_SHA_RE.test(ctx.sourceRevision);
+          provenance = bound ? provenanceFor(det.redactionCount, null, ctx.sourceRevision ?? null) : provenanceForWorkingTreeFallback(null);
+        }
+        const rows = result.counts ?? result.matches;
+        const fits = () => Buffer.byteLength(pyDumpsSorted({ tool, status: "ok", result, provenance })) <= cap;
+        if (fits()) break;
+        result.truncated = true;
+        // Find the longest whole-record prefix without repeatedly serializing the entire page.
+        const field = result.counts ? "counts" : "matches";
+        let low = 1, high = rows.length;
+        while (low < high) {
+          const mid = Math.floor((low + high) / 2);
+          result[field] = rows.slice(0, mid);
+          result.next_offset = offset + mid;
+          if (fits()) low = mid + 1;
+          else high = mid;
+        }
+        if (rows.length > 1) {
+          const kept = Math.max(1, low - 1);
+          result[field] = rows.slice(0, kept);
+          result.next_offset = offset + kept;
+        }
+        if (!fits()) {
+          if (!result.matches?.length) throw new Error("File count exceeds response limit");
+          const page = (chunk: string) => ({ ...result, matches: [chunk + "[truncated]"] });
+          const { chunk } = fitWindowToSerializedCap(Buffer.from(rows[0]), 0, cap, { tool, provenance }, page);
+          if (!chunk) throw new Error("Grep match exceeds response limit");
+          result = page(chunk);
+        }
         break;
       }
       case "repo_contents": {
@@ -1489,13 +1637,17 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const res = await repoContents(repo, contentsPath, args.ref, ctx, maxEntries);
         if (res.error) throw new Error(res.error);
         if (res.type === "file" && "content" in res) {
-          // Masking sees the full decoded text; this owns mask-then-truncate (#927).
-          const det = maskAndTruncateSourceDetailed(res.content, Math.min(cap, REPO_CONTENTS_MAX_BYTES), contentsPath);
-          result = { ...res, content: det.text, truncated: (res.truncated ?? false) || det.truncated };
+          const offset = optInt(args.offset);
+          const { redactionCount, ...window } = fileWindow(res.content, contentsPath, offset, optInt(args.limit), Math.min(cap, REPO_CONTENTS_MAX_BYTES));
+          result = { ...res, ...window, truncated: window.truncated || res.truncated === true };
           // Only an explicit SHA-shaped ref is an exact revision; a branch
           // name or default-branch read fails closed to null.
           const revision = typeof args.ref === "string" && REVISION_SHA_RE.test(args.ref) ? args.ref : null;
-          provenance = provenanceFor(det.redactionCount, contentsPath, revision);
+          provenance = provenanceFor(redactionCount, contentsPath, revision);
+          if (!res.truncated && ctx.currentRepo && res.repo === ctx.currentRepo && typeof args.ref === "string" && args.ref.trim() && (offset ?? 1) <= 1) {
+            const comparison = await compareWithHead(res.path, res.content, ctx);
+            if (comparison) ({ result, provenance } = attachComparison(result, comparison, tool, provenance, cap));
+          }
         } else if (res.type === "directory" && cap > 0) {
           const entries: Obj[] = res.entries;
           const kept: Obj[] = [];
@@ -1521,15 +1673,15 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const contentsFile = decodeGhApiContentsFile(res.data);
         if (contentsFile) {
           if (typeof contentsFile.content === "string") {
-            // Repository source content: the source-safe masking policy
-            // (#876), same treatment as a repo_contents file read. Masking
-            // runs over the FULL decoded text and maskAndTruncateSource owns
-            // the mask-then-truncate order (#926): a credential straddling
-            // the cap boundary is masked whole, never cut in half.
-            const det = maskAndTruncateSourceDetailed(contentsFile.content, cap, contentsFile.path);
-            result = { ...contentsFile, content: det.text, truncated: det.truncated };
+            const offset = optInt(args.offset);
+            const { redactionCount, ...window } = fileWindow(contentsFile.content, contentsFile.path, offset, optInt(args.limit), cap);
+            result = { ...contentsFile, ...window, truncated: window.truncated || contentsFile.truncated === true };
             const revision = typeof contentsFile.sha === "string" && contentsFile.sha ? contentsFile.sha : null;
-            provenance = provenanceFor(det.redactionCount, contentsFile.path, revision);
+            provenance = provenanceFor(redactionCount, contentsFile.path, revision);
+            if ((offset ?? 1) <= 1 && sameRepoContentsWithRef(endpoint, ctx.currentRepo, contentsFile)) {
+              const comparison = await compareWithHead(contentsFile.path, contentsFile.content, ctx);
+              if (comparison) ({ result, provenance } = attachComparison(result, comparison, tool, provenance, cap));
+            }
           } else {
             result = contentsFile;
           }
@@ -1665,24 +1817,24 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
           if (blobSide === "head" && entry.status === "deleted") throw new Error("file deleted; only the base blob exists");
           const revision = blobSide === "base" ? range.mergeBaseSha : range.headSha;
           const blobPath = blobSide === "base" ? (entry.previousFilename ?? entry.filename) : entry.filename;
+          if (!eligiblePinnedPath(blobPath)) throw new Error("Source path is not eligible for a snapshot read");
           const offset = Number(args.start_byte ?? 0);
           if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("invalid blob byte offset");
-          const window = await readFileBlobWindow(range.workspacePath, revision, blobPath, {
-            startByte: offset, maxBytes: cap,
+          const blob = await readSnapshotTextBlob(range.workspacePath, revision, blobPath, {
             ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
-          if (window === null) throw new Error(`${blobSide}-side blob unavailable`);
-          // The cursor counts source bytes, not characters added by redaction.
+          if (!blob.ok) throw new Error(`${blobSide}-side source unavailable (${blob.reason}); try the diff instead`);
+          // Mask before paging so a page never contains an unmasked fragment of a redacted value.
+          const masked = Buffer.from(redactSourceText(blob.text, blobPath), "utf8");
+          const start = utf8SequenceStart(masked, offset);
           const build = (chunk: string, end: number): Obj => {
-            const next = window.start + end;
             return { path: entry.filename, blob_side: blobSide, revision, blob_path: blobPath,
-              start_byte: window.start, blob_bytes: window.total,
-              content: maskAndTruncateSourceDetailed(chunk, Number.MAX_SAFE_INTEGER, blobPath).text,
-              truncated: next < window.total, ...(next < window.total ? { next_start_byte: next } : {}) };
+              start_byte: start, blob_bytes: masked.length, content: chunk,
+              truncated: end < masked.length, ...(end < masked.length ? { next_start_byte: end } : {}) };
           };
           provenance = untrustedTextProvenance(blobPath);
-          const fitted = fitWindowToSerializedCap(window.bytes, 0, cap, { tool, provenance }, build);
-          if (fitted.endByte === 0 && window.bytes.length > 0) throw new Error("blob page cannot fit the response budget");
+          const fitted = fitWindowToSerializedCap(masked, start, cap, { tool, provenance }, build);
+          if (fitted.endByte === start && start < masked.length) throw new Error("blob page cannot fit the response budget");
           result = build(fitted.chunk, fitted.endByte);
           break;
         }
@@ -1715,7 +1867,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
                   : {}),
               },
               truncated: true,
-              incomplete: `the patch for ${entry.filename} exceeds the window bound (exact total unknown; at least ${(capture.lowerBoundBytes ?? 0)} bytes observed). Request blob_side="base" or "head" for bounded content windows with a start_byte cursor.`,
+              incomplete: `the patch for ${entry.filename} exceeds the window bound (exact total unknown; at least ${(capture.lowerBoundBytes ?? 0)} bytes observed). Use blob_side="base" or "head" to read regular UTF-8 source within the blob size limit.`,
             };
             provenance = untrustedTextProvenance(entry.filename);
             break;
@@ -1740,7 +1892,7 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         const startByte = utf8SequenceStart(masked, requestedStart);
         const buildDiffResult = (chunk: string, endByte: number): Obj => {
           const atCaptureEnd = endByte >= masked.length;
-          const truncated = !atCaptureEnd || capture.captureTruncated;
+          const truncated = !atCaptureEnd;
           return {
             path: entry.filename,
             ...(entry.filename !== p && entry.previousFilename !== null
@@ -1751,19 +1903,11 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
             start_byte: startByte,
             diff: chunk,
             truncated,
-            ...(capture.captureTruncated
-              ? {
-                // Known lower bound + the bound — never an estimated size.
-                lower_bound_bytes: capture.lowerBoundBytes,
-                window_bound_bytes: MAX_CHANGED_FILE_WINDOW_BYTES,
-              }
-              : { diff_bytes: masked.length }),
+            diff_bytes: masked.length,
             ...(truncated
               ? {
                 next_start_byte: endByte,
-                incomplete: capture.captureTruncated && atCaptureEnd
-                  ? `the patch for ${entry.filename} exceeds the ${MAX_CHANGED_FILE_WINDOW_BYTES}-byte window bound (at least ${(capture.lowerBoundBytes ?? 0)} bytes observed; exact total unknown) — no further pages exist past the bound`
-                  : `diff for ${entry.filename} continues — call changed_file_diff again with start_byte=${endByte} for the next window`,
+                incomplete: `diff for ${entry.filename} continues — call changed_file_diff again with start_byte=${endByte} for the next window`,
               }
               : {}),
           };

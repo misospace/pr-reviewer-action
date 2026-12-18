@@ -20,14 +20,7 @@
  * "the delta could not be enumerated" with the identities still stated —
  * never a guessed delta and never a failure of the review.
  *
- * This module is also the SHARED home of the read-only bounded git probe
- * (the twin-helper dedupe collapsed the #1426 and #1516 copies into one):
- * `runGit`, `GitOutcome` and `hasControlChar` are exported for the #1516
- * re-review evidence renderer (src/context/rereview-evidence.ts), as is
- * `fencedList`. The evidence renderer imports these directly as a sibling
- * module; they are deliberately NOT re-exported through
- * `src/context/index.ts` — the index keeps publishing only the scope-delta
- * API. */
+ * The v4 engine does not use this legacy scope renderer. */
 
 import { runProcess } from "../runtime/subprocess.js";
 import { endsWithNewline, fenceDelimiterFor } from "./fence.js";
@@ -89,8 +82,7 @@ export interface GitOutcome {
 }
 
 /** Read-only git probe in the reviewed checkout, bounded and fail-soft.
- * Shared by this module's delta enumeration (#1426) and the #1516 re-review
- * evidence renderer. The restricted environment matches
+ * The restricted environment matches
  * `generatedAttributePaths` (src/run/stages.ts): no tenant-controlled git
  * config, no hooks on a read path. */
 export async function runGit(
@@ -295,9 +287,7 @@ export function buildReReviewScopeMd(
 
 /** An adaptive-fenced block for untrusted one-per-line entries: the
  * delimiter is longer than any backtick run in the payload, and the closer
- * always begins on its own line (#1261). Exported for the #1516 re-review
- * evidence renderer, which renders untrusted paths under the same
- * discipline. */
+ * always begins on its own line (#1261). */
 export function fencedList(entries: readonly string[]): string[] {
   const payload = `${entries.join("\n")}\n`;
   const fence = fenceDelimiterFor(payload);

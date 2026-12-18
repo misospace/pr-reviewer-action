@@ -357,6 +357,10 @@ export function reviewModelTurn(
         if (remainingSeconds() <= 0) {
           throw new TransportFailure("request_timeout", "The review deadline elapsed before the model request started");
         }
+        if (wireFormat === "anthropic" && Array.isArray(payload.messages)) {
+          const blocks = payload.messages.flatMap((message) => Array.isArray(message.content) ? message.content : []);
+          request.onReplay?.(blocks.filter((block) => block.type === "thinking" || block.type === "redacted_thinking").length);
+        }
         return runChatRequest({
           baseUrl: profile.baseUrl,
           apiFormat: wireFormat,

@@ -323,7 +323,7 @@ export function createCiObservation(options: CiObservationOptions): CiObservatio
           if (index !== -1) waiters.splice(index, 1);
           resolve(settlement("timeout"));
         }, budget);
-        waiter.timer.unref?.();
+        // An explicit wait must keep Node alive between background polls.
         waiters.push(waiter);
       });
     },
