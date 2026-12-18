@@ -38,7 +38,16 @@ stand in the way, one per class of trigger:
    unchanged head mints the SAME generation id as the head's existing
    review. The durable generation claim (seven-day default TTL,
    released only on a failed handoff) then suppresses the projection as
-   a `duplicate` (`src/ingress/dispatch.ts`). Nothing is scheduled.
+   a `duplicate` (`src/ingress/dispatch.ts`). The comment path stops
+   there: the follow-up host returns on the duplicate and nothing is
+   scheduled (`src/ingress/followup-host.ts`). The label path runs
+   through the daemon intake, whose duplicate branch re-enqueues the
+   generation when the queue no longer knows the claimed jobId — the
+   reservation was taken, but the job never reached the queue (the
+   daemon died between the claim and the enqueue)
+   (`src/controller/daemon.ts`). In that state a generation IS
+   scheduled, and it then fails at the engine's diff-unchanged skip
+   (mechanism 2 below) instead of being silently deduped.
 2. **Engine diff-unchanged skip (admin path).** The forced rereview
    carries a fresh nonce, so a NEW generation is scheduled and a worker
    runs. But the execution envelope has no re-review-intent field
@@ -53,8 +62,9 @@ stand in the way, one per class of trigger:
    `worker_error` failure, and the queue's bounded retries re-dispatch
    the same generation and fail the same way.
 
-In both classes the operator's authorized request silently does
-nothing: no new review, no refreshed verdict on the pull request.
+In both classes the operator-visible outcome is the same: the
+authorized request produces no new review and no refreshed verdict on
+the pull request.
 
 ## Why this is not the dedupe working as designed
 
@@ -85,7 +95,9 @@ controller scheduled the generation deliberately.
   review bypass the superseded-head guard: a forced review of a head
   the build did not check out still skips fail closed.
 - **Ordinary dedupe keeps working.** Duplicate webhook deliveries and
-  reconciliation polls of one head still converge on one generation;
+  reconciliation polls of one head still converge on one generation,
+  and the daemon intake's duplicate re-enqueue branch keeps recovering
+  generations the queue never received (`src/controller/daemon.ts`);
   only an authorized request may mint a fresh review of an unchanged
   head.
 - **The force gate overrides only the diff-unchanged skip.** That is
