@@ -89,6 +89,7 @@ export interface TerminalReviewVerdict {
 export type TerminalVerdictInvalidKind =
   | "empty_response"
   | "truncated_finish"
+  | "tool_call_during_closing"
   | "not_json"
   | "not_object"
   | "missing_decision"
@@ -555,7 +556,10 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
     if (!recoveryUsed) {
       recoveryUsed = true;
       if (input.budget.investigationTurns !== undefined) terminalOnly = true;
-      conversation.addTurnNote(`The previous reply was not a valid terminal review (${kind}). ${TERMINAL_REVIEW_CONTRACT}`);
+      const correction = kind === "tool_call_during_closing"
+        ? "The review is closing. The requested tools did not run. Use only the evidence already collected."
+        : `The previous reply was not a valid terminal review (${kind}).`;
+      conversation.addTurnNote(`${correction} ${TERMINAL_REVIEW_CONTRACT}`);
       return { recover: true };
     }
     return { recover: false, outcome: makeUnavailable("invalid_format", kind) };
@@ -667,7 +671,7 @@ async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conve
       if (terminalOnly && input.dispatch !== undefined) {
         counters.toolCallsIssued += rawCalls.length;
         counters.toolCallsRefused += rawCalls.length;
-        const settled = settleInvalidReply("not_json");
+        const settled = settleInvalidReply("tool_call_during_closing");
         if (settled.recover) continue;
         return settled.outcome;
       }

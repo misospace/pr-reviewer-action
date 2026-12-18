@@ -337,6 +337,27 @@ test("semantic validation shares the format repair and returns the accepted resu
   assert.match(turnNotes(result.conversation)[0]?.content ?? "", /terminal_validation_failed/);
 });
 
+test("closing refuses tools even alongside a valid verdict and explains the refusal once", async () => {
+  const mixed = modelResponse({
+    content: verdictContent("approve"),
+    calls: [{ id: "c1", name: "read_file", arguments: '{"path":"src/a.ts"}' }],
+  });
+  const { turn } = scriptedTurn([mixed, mixed]);
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 3, investigationTurns: 0, maxToolCalls: 8 },
+    modelTurn: turn,
+    dispatch: async () => assert.fail("closing cannot execute tools"),
+  }));
+  if (outcome.status !== "unavailable") assert.fail("a mixed reply cannot approve");
+  assert.equal(outcome.invalidKind, "tool_call_during_closing");
+  assert.equal(outcome.counters.toolCallsRefused, 2);
+  assert.equal(outcome.counters.toolCallsExecuted, 0);
+  const notes = turnNotes(outcome.conversation);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!.content, /requested tools did not run/);
+  assert.ok(notes[0]!.content.includes(TERMINAL_REVIEW_CONTRACT));
+});
+
 test("a second unusable terminal reply ends the review unavailable, never salvaged", async () => {
   const { turn } = scriptedTurn([
     modelResponse({ content: "I think it is fine" }),
