@@ -332,7 +332,7 @@ parameters: { type: "object", properties: { path: { type: "string", description:
         path: {
           type: "string",
           description:
-            "Optional repository-relative directory to search " +
+            "Optional repository-relative file or directory to search " +
             "(default: the whole repository). Must stay inside the " +
             "workspace; traversal, symlink escapes, and sensitive " +
             "paths are rejected.",
