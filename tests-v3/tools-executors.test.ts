@@ -768,6 +768,70 @@ test("read_file masks a credential across the internal character cap", async () 
   assert.equal(read.result.truncated, true);
 }));
 
+test("pinned read_file stays within the wire budget and can resume at the next line", async () => fixture(async (root) => {
+  const rows = Array.from({ length: 235 }, (_, i) => `${i + 1}: ${'"quoted text" '.repeat(7)}\n`);
+  rows.push("236: later evidence\n");
+  fs.writeFileSync(path.join(root, "source.txt"), rows.join(""));
+  const cap = 12000;
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"), maxResponseBytes: cap,
+  });
+  let offset = 1;
+  for (let page = 0; page < 4; page++) {
+    const response = await executeToolRequest("read_file", { path: "source.txt", offset }, context);
+    assert.equal(response.status, "ok");
+    assert.ok(Buffer.byteLength(pyDumpsSorted(response)) <= cap);
+    assert.equal(response.provenance.revision, context.sourceRevision);
+    const { content, range, next_offset: nextOffset } = response.result;
+    assert.ok(range.lines > 0);
+    assert.equal(content, rows.slice(offset - 1, offset - 1 + range.lines).join(""));
+    assert.equal(response.result.truncated, offset !== 1 || nextOffset !== undefined);
+    if (nextOffset === undefined) {
+      assert.equal(offset + range.lines, rows.length + 1);
+      return;
+    }
+    assert.equal(nextOffset, offset + range.lines);
+    offset = nextOffset;
+  }
+  assert.fail("the pinned read did not reach the last page");
+}));
+
+test("pinned read_file marks an oversized line and resumes on the following line", async () => fixture(async (root) => {
+  const first = '"quoted" '.repeat(300);
+  fs.writeFileSync(path.join(root, "source.txt"), `${first}\nlater evidence\n`);
+  const cap = 512;
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"), maxResponseBytes: cap,
+  });
+  const page = await executeToolRequest("read_file", { path: "source.txt", limit: 1 }, context);
+  assert.equal(page.status, "ok");
+  assert.ok(Buffer.byteLength(pyDumpsSorted(page)) <= cap);
+  assert.equal(page.result.partial_last_line, true);
+  assert.equal(page.result.truncated, true);
+  assert.ok(page.result.content.length > 0 && first.startsWith(page.result.content));
+  assert.equal(page.result.next_offset, 2);
+  const next = await executeToolRequest("read_file", { path: "source.txt", offset: page.result.next_offset }, context);
+  assert.equal(next.result.content, "later evidence\n");
+  assert.equal(next.result.next_offset, undefined);
+}));
+
+test("pinned read_file refuses a partial capture before masking", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "source.txt"), "capture-boundary-canary");
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"),
+  });
+  const response = await executeToolRequest("read_file", { path: "source.txt" }, {
+    ...context,
+    deps: {
+      ...context.deps,
+      runProcess: async options => ({ ...await context.deps.runProcess!(options), stdoutTruncated: true }),
+    },
+  });
+  assert.equal(response.status, "error");
+  assert.match(response.result.error, /exceeds the read capture limit/);
+  assert.doesNotMatch(pyDumpsSorted(response), /capture-boundary-canary/);
+}));
+
 test("tool wrapper applies byte truncation and redaction", async () => fixture(async (root) => {
   const p = path.join(root, "sample.txt"); fs.writeFileSync(p, "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 AKIA1234567890ABCDEF");
   const result = await executeToolRequest("read_file", { path: "sample.txt" }, ctx(root, { maxResponseBytes: 12000 }));

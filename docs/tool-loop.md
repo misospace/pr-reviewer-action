@@ -88,7 +88,7 @@ Kanmon lists tools for each review. Fork reviews and reviews without a verified 
 | --- | --- | --- |
 | `read_skill` | One skill from the trusted base commit. | A trusted base reference and a nonempty skill catalog |
 | `changed_file_diff` | A page of changed files, a patch, or source before or after the change. | A verified snapshot range |
-| `read_file` | file in checked-out workspace, optionally line window (`offset`/`limit`). Path traversal, symlink escapes, and sensitive files (`.env`, `.pem`, `credentials`, `id_rsa`, `.kube/config`, …) blocked. Output capped at per-result limit (12 KB by default; [Context limits](#context-limits)). | workspace path guard; tracked-files filter (see below) |
+| `read_file` | Read a source file, with an optional line window (`offset`/`limit`). The response fits the per-result limit (12 KB by default; [Context limits](#context-limits)). | workspace path guard; tracked-files filter (see below) |
 | `find_files` | Repository file paths (not contents) matching glob against relative path or basename, e.g. `*config*`, `*.toml`, `*/route.ts`. Sorted, capped at `max_results` (default 100, max 300). Never descends into `.git` or follows symlinks. | tracked-files filter |
 | `list_tree` | Repository entries (`{path, type}`, no contents) bounded by `depth` (default 2, clamped 1..4) and `max_entries` (default 200, max 500). A file path returns one-row listing. | tracked-files filter |
 | `git_grep` | Search a file, directory, or the repository with `git grep -E`. Return matching lines or counts by file. The tool retries invalid patterns as fixed strings. | workspace path guard; tracked-files filter |
@@ -105,6 +105,10 @@ allows any repo the path allowlist still permits); empty means the current
 repo only. Every result — file reads, grep matches, blame, API JSON, web
 content — passes secret redaction and the byte cap (`tool-max-response-bytes`)
 before it reaches the conversation.
+
+If a snapshot `read_file` result has `next_offset`, pass it as `offset` to
+continue. If `partial_last_line` is true, the response includes only the start
+of the final returned line. The next page starts on the following line.
 
 In `changed_file_diff`, set `blob_side` to `base` or `head` to read a
 listed file at the merge base or reviewed head. The tool supports regular

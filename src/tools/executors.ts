@@ -747,6 +747,11 @@ export async function readFile(input: string, ctx: ToolContext, offset?: number 
       return { error: String(e) };
     }
   }
+  if (pinned) {
+    // Masking a partial capture can miss a credential that crosses the cut.
+    if (captureTruncated) return { error: "Pinned source exceeds the read capture limit; use scoped git_grep or changed_file_diff" };
+    return pinnedFileWindow(content, relative, input, ctx, offset, limit);
+  }
   const window = fileWindow(content, relative, offset, limit, ctx.maxResponseBytes ?? 12000, true);
   return { ...window, committed: bound, truncated: captureTruncated || window.truncated };
 }
@@ -1444,6 +1449,43 @@ function fitWindowToSerializedCap(
   return { chunk: masked.subarray(startByte, lo).toString("utf8"), endByte: lo };
 }
 
+function pinnedFileWindow(content: string, file: string, input: string, ctx: ToolContext, offset?: number | null, limit?: number | null): Obj {
+  const masked = redactSourceTextDetailed(content, file);
+  const lines = splitKeepEnds(masked.text);
+  const start = Math.max(0, (offset || 1) - 1);
+  const requested = Math.max(0, Math.min(lines.length - start, limit ?? lines.length));
+  const cap = ctx.maxResponseBytes ?? 12000;
+  const provenance = provenanceFor(masked.redactionCount, input, ctx.sourceRevision ?? null);
+  const envelope = { tool: "read_file", status: "ok", provenance };
+  const build = (text: string, count: number, partialLine = false): Obj => ({
+    content: text,
+    range: { offset: start + 1, lines: count, total_lines: lines.length },
+    truncated: partialLine || start > 0 || count < lines.length,
+    ...(partialLine ? { partial_last_line: true } : {}),
+    ...(count > 0 && start + count < lines.length ? { next_offset: start + count + 1 } : {}),
+  });
+  const page = (count: number) => build(lines.slice(start, start + count).join(""), count);
+  const fits = (result: Obj) => Buffer.byteLength(pyDumpsSorted({ ...envelope, result })) <= cap;
+  let result = page(requested);
+  if (!fits(result)) {
+    let low = 0, high = requested;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (fits(page(mid))) low = mid;
+      else high = mid;
+    }
+    result = page(low);
+    if (low === 0 && requested > 0) {
+      const partial = (chunk: string) => build(chunk, 1, true);
+      const { chunk } = fitWindowToSerializedCap(Buffer.from(lines[start]!), 0, cap, envelope, partial);
+      if (!chunk) return { error: "Source line cannot fit the tool response budget" };
+      result = partial(chunk);
+    }
+    if (!fits(result)) return { error: "Source page cannot fit the tool response budget" };
+  }
+  return { ...result, redactionCount: masked.redactionCount, committed: true };
+}
+
 /**
  * Execute a single tool request and return the result dict — the port of
  * `execute_tool_request`. Every tool result passes redaction + byte caps
@@ -1506,6 +1548,8 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         if (res.error) throw new Error(res.error);
         result = { content: res.content, truncated: res.truncated };
         if (res.range) result.range = res.range;
+        if (res.next_offset !== undefined) result.next_offset = res.next_offset;
+        if (res.partial_last_line) result.partial_last_line = true;
         // #1015: `readFile` reads from the committed tree at `sourceRevision`
         // when possible, so a literal claim against this provenance can be
         // byte-verified against the same revision. When the read fell back to
