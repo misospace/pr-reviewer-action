@@ -62,7 +62,7 @@ export function gitEnv(
   const base = buildChildEnv(GIT_ENV_ALLOWLIST, ambient);
   // Empty means unset here too, matching the stage-env convention: a PATH-less
   // child is the failure being fixed, whichever way the source lost it.
-  if (!base.PATH) base.PATH = fallback.PATH ?? DEFAULT_GIT_PATH;
+  if (!base.PATH) base.PATH = fallback.PATH || DEFAULT_GIT_PATH;
   return { ...base, ...GIT_FORCED_ENV };
 }
 

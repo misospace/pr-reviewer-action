@@ -73,6 +73,11 @@ test("gitEnv: PATH falls back when the source env omits it; only PATH is taken",
   assert.equal(gitEnv({ PATH: "/usr/bin" }, { PATH: "/custom/git/bin" }).PATH, "/usr/bin");
   // An empty PATH is unset here too.
   assert.equal(gitEnv({ PATH: "" }, { PATH: "/custom/git/bin" }).PATH, "/custom/git/bin");
+  // An empty fallback PATH is unset too, so the default applies instead of an
+  // empty PATH, which would resolve binaries relative to the child cwd.
+  const emptyFallback = gitEnv({ HOME: "/tmp" }, { PATH: "" });
+  assert.notEqual(emptyFallback.PATH, "");
+  assert.ok(emptyFallback.PATH?.split(":").includes("/usr/bin"));
   // Forced git-config neutralization is unchanged by the fallback.
   assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
 });
