@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.1](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.0...source-v4.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **executor:** carry the model profile's context window to the worker ([#1997](https://github.com/misospace/pr-reviewer-action/issues/1997)) ([#2029](https://github.com/misospace/pr-reviewer-action/issues/2029)) ([62b4dae](https://github.com/misospace/pr-reviewer-action/commit/62b4dae6eeaa4b64108c7c97c693f9ab703fbb40))
+
 ## [4.0.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.2...source-v4.0.0) (2026-12-19)
 
 
