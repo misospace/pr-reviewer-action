@@ -49,12 +49,16 @@ credential-free http(s) endpoint check this envelope has — because the AI
 base URL is persisted verbatim into every envelope exactly like the forge
 base, and a token riding it would be persisted with it. `modelId` is a
 bounded, control-free identifier; `apiFormat` is the closed two-value
-union. The asymmetry with `forgeApiUrl` is deliberate: the forge base may
-be `""` where the platform carries a default, the AI base may not — a
-review without a model endpoint can produce no verdict, so absence is
-refusal at validation, never an empty engine input (#1496). The wire
-credential stays on the #735 path end to end: the envelope carries only
-the `model` reference, the executor projects resolved material under
+union. The optional `contextTokens` (#1997) is the one component that may
+be absent: when present it is an integer within the instance config's own
+window bounds (`1`..`MAX_MODEL_CONTEXT_TOKENS`), and a bare number carries
+no credential; when absent it stays absent. The asymmetry with `forgeApiUrl`
+is deliberate: the forge base may be `""` where the platform carries a
+default, the AI base may not — a review without a model endpoint can
+produce no verdict, so absence is refusal at validation, never an empty
+engine input (#1496). The wire credential stays on the #735 path end to
+end: the envelope carries only the `model` reference, the executor
+projects resolved material under
 `executionCredentialEnvName("model")` (`PR_REVIEWER_CREDENTIAL_MODEL`),
 and the worker reads that one variable into the engine's `ai-api-key`
 input — never into a log line, the result file, or the envelope.
