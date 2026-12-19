@@ -36,9 +36,16 @@ const GIT_FORCED_ENV: NodeJS.ProcessEnv = {
   GIT_TERMINAL_PROMPT: "0",
 };
 
+/** Fallback non-secret PATH when the ambient/stage env omits PATH (e.g. off-default images). */
+const DEFAULT_GIT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /** Minimal allowlisted git environment with global/system config neutralized. */
 export function gitEnv(ambient: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...buildChildEnv(GIT_ENV_ALLOWLIST, ambient), ...GIT_FORCED_ENV };
+  const base = buildChildEnv(GIT_ENV_ALLOWLIST, ambient);
+  if (!base.PATH) {
+    base.PATH = process.env.PATH || DEFAULT_GIT_PATH;
+  }
+  return { ...base, ...GIT_FORCED_ENV };
 }
 
 /** Validate a clone URL for git use: http(s), a hostname, and no embedded
