@@ -1950,6 +1950,12 @@ export async function startControllerDaemon(
         baseUrl: profile.endpoint,
         modelId: profile.model,
         apiFormat: profile.apiFormat,
+        // #1997: the profile's declared context window rides the envelope
+        // (the worker maps it to the engine's `model-context-tokens`
+        // input). `null` means the operator declared no window: the
+        // envelope carries no field and the engine keeps its default
+        // window mode, byte-identical to pre-#1997 runs.
+        ...(profile.contextTokens === null ? {} : { contextTokens: profile.contextTokens }),
       });
     },
     credentialRefs: (job, runId) => options.credentialRefs(job, runId),

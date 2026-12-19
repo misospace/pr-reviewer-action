@@ -803,7 +803,9 @@ it also never gates a merge.
   `worker-main.ts`, #1433), and the operator's model selection
   (`ExecutionRequest.modelSelection`: the AI base URL, the wire model id,
   and the wire format, mapped to `ai-base-url` / `ai-model` /
-  `ai-api-format` engine inputs, #1496). The model credential never rides
+  `ai-api-format` engine inputs, #1496), plus the model profile's declared
+  context window when it carries one (mapped to the `model-context-tokens`
+  engine input, #1997). The model credential never rides
   the envelope: it stays the #735 `model` reference, whose projected
   material the worker reads into `ai-api-key`. A model profile must name
   a `model` id; selecting a profile without one refuses the review at

@@ -71,7 +71,9 @@ model-profiles:                       # required, >= 1
                                       # required for worker-driven reviews
                                       # (a run whose profile omits it is
                                       # refused)
-    context-tokens: 200000            # optional, hard-capped
+    context-tokens: 200000            # optional, hard-capped; rides the
+                                      # execution envelope as the engine's
+                                      # model-context-tokens input (#1997)
     pricing:                          # optional cost metadata
       input-per-million: 0.5
       output-per-million: 1.5
