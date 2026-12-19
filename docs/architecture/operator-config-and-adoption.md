@@ -73,7 +73,17 @@ model-profiles:                       # required, >= 1
                                       # refused)
     context-tokens: 200000            # optional, hard-capped; rides the
                                       # execution envelope as the engine's
-                                      # model-context-tokens input (#1997)
+                                      # model-context-tokens input (#1997).
+                                      # The declared window must clear the
+                                      # tool loop's fixed reserves (~24.7k
+                                      # tokens at defaults,
+                                      # src/tools/loop-limits.ts): below it
+                                      # every worker review of this profile
+                                      # refuses up front with a
+                                      # LoopContextError instead of the
+                                      # engine's default window mode — the
+                                      # same floor the Action path's
+                                      # model-context-tokens input applies.
     pricing:                          # optional cost metadata
       input-per-million: 0.5
       output-per-million: 1.5
