@@ -2,9 +2,13 @@
 # worker service account, the allowed worker image REPOSITORY (prefix —
 # tags/digests are free, so upgrades never touch this), and the controller
 # identities whose writes are guarded even when object identity is missing.
-# Copy, edit to your deployment (these values must match the instance-config
-# 'kubernetes' executor spec), and apply into the worker namespace named by
-# paramRef.namespace in the binding manifests.
+# Copy this ConfigMap, edit it to your deployment (the data values must
+# match the instance-config 'kubernetes' executor spec), and set its
+# metadata.namespace below to your worker namespace — then edit
+# paramRef.namespace in BOTH binding manifests (worker-job-policy.yaml,
+# worker-secret-policy.yaml) to that same namespace. The chart's standard
+# topology runs workers in the release namespace; a mismatch makes
+# parameterNotFoundAction: Deny reject every worker write.
 apiVersion: v1
 kind: ConfigMap
 metadata:
