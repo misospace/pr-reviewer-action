@@ -815,6 +815,41 @@ test("the daemon stamps the operator's model selection into every execution enve
   });
 });
 
+test("the daemon stamps the profile's declared context window into every execution envelope (#1997)", async (t) => {
+  const h = await start({
+    options: {
+      instance: {
+        ...instanceConfig(),
+        modelProfiles: [
+          {
+            name: "m",
+            endpoint: "https://model.invalid/v1",
+            apiFormat: "openai",
+            credential: "m-cred",
+            model: "daemon-test-model",
+            contextTokens: 32768,
+            pricing: null,
+          },
+        ],
+      } as InstanceConfig,
+    },
+  });
+  t.after(async () => {
+    await h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length === 1);
+  // The declared window rides the envelope as operator-side state; a
+  // profile that declares none (contextTokens null) carries no field.
+  assert.deepEqual(h.fake.started[0]!.modelSelection, {
+    baseUrl: "https://model.invalid/v1",
+    modelId: "daemon-test-model",
+    apiFormat: "openai",
+    contextTokens: 32768,
+  });
+});
+
 test("a selected model profile with no wire model id refuses the build, never launches (#1496)", async (t) => {
   // The #1496 gap itself, rail-guarded: a profile that names an endpoint
   // but no model id can never reach the model, so composing the envelope
