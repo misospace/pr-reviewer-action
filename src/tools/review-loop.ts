@@ -30,6 +30,8 @@
  * `unavailable` outcome instead of throwing.
  */
 
+import { TransportFailure, type TransportFailureKind } from "../transport/http.js";
+import { takeAnthropicReplay } from "../model/anthropic-replay.js";
 import { Conversation, TOOL_RESULT_MAX_BYTES, type ToolSchema } from "../model/conversation.js";
 import { SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { redactText } from "../context/redact.js";
@@ -87,6 +89,7 @@ export interface TerminalReviewVerdict {
 export type TerminalVerdictInvalidKind =
   | "empty_response"
   | "truncated_finish"
+  | "tool_call_during_closing"
   | "not_json"
   | "not_object"
   | "missing_decision"
@@ -106,7 +109,7 @@ export type TerminalVerdictParse =
  * the first user message; the loop re-states it in the format-recovery note.
  * It describes shape only — review policy belongs to the caller. */
 export const TERMINAL_REVIEW_CONTRACT =
-  "Terminal review format: reply with exactly one raw JSON object, no tool calls, no code fence: " +
+  "Final answer format: one raw JSON object, without a code fence: " +
   '{"decision": "approve" | "request_changes" | "incomplete", ' +
   '"summary": "non-empty concise review prose", ' +
   '"findings": [{"citation": "repository-relative path:LINE or path:START-LINE in the reviewed source", ' +
@@ -210,7 +213,7 @@ export function parseTerminalReviewVerdict(content: string): TerminalVerdictPars
 // Injected boundaries
 // ---------------------------------------------------------------------------
 
-/** An explicit context capacity refusal, not a compaction-watermark crossing. */
+/** An explicit provider context capacity refusal. */
 export class ContextLimitRefusedError extends Error {
   constructor() {
     super("The provider rejected the review request for exceeding its context window");
@@ -240,10 +243,22 @@ export interface ReviewLoopBudget {
  * transport call, including any transport-level retries; the loop treats the
  * promise as one turn and never retries it itself. Must resolve a
  * `NormalizedModelResponse` or reject — rejection is an availability failure. */
+export interface ReviewTurnTelemetry {
+  turn: number;
+  lane: "primary" | "fallback";
+  phase: "investigation" | "closing";
+  duration_ms: number;
+  signed_blocks_received: number;
+  signed_blocks_replayed: number;
+  usage: NormalizedUsage | null;
+  failure: TransportFailureKind | "investigation_deadline" | "deadline_exceeded" | "context_limit_exceeded" | "unknown" | null;
+}
+
 export interface ReviewLoopTurnRequest {
   conversation: Conversation;
   /** 0-based index of the model turn within the run. */
   turnIndex: number;
+  onReplay?: (blocks: number) => void;
   terminalOnly?: boolean;
   deadlineAtMs?: number;
   signal?: AbortSignal;
@@ -276,6 +291,7 @@ export interface ReviewLoopInput<T = unknown> {
   budget: ReviewLoopBudget;
   modelTurn: ReviewModelTurn;
   /** Select a replacement provider once, without resetting the review. */
+  onTurn?: (row: ReviewTurnTelemetry) => void;
   recoverModelTurn?: (cause: unknown) => ReviewModelTurn | undefined;
   sanitizeReplayText?: (text: string) => string;
   validateTerminal?: (verdict: TerminalReviewVerdict) => TerminalValidation<T> | Promise<TerminalValidation<T>>;
@@ -347,6 +363,8 @@ export type ReviewLoopOutcome<T = unknown> =
  * failure boundary. Provider error bodies never enter that conversation.
  */
 export class ReviewLoopAvailabilityError extends Error {
+  readonly counters: ReviewLoopCounters;
+  readonly usage: ReviewLoopUsage;
   readonly turnsCompleted: number;
   readonly toolCallsExecuted: number;
   readonly conversation: Conversation;
@@ -355,6 +373,8 @@ export class ReviewLoopAvailabilityError extends Error {
     message: string,
     state: {
       cause?: unknown;
+      counters: ReviewLoopCounters;
+      usage: ReviewLoopUsage;
       turnsCompleted: number;
       toolCallsExecuted: number;
       conversation: Conversation;
@@ -362,6 +382,8 @@ export class ReviewLoopAvailabilityError extends Error {
   ) {
     super(message, state.cause === undefined ? {} : { cause: state.cause });
     this.name = "ReviewLoopAvailabilityError";
+    this.counters = state.counters;
+    this.usage = state.usage;
     this.turnsCompleted = state.turnsCompleted;
     this.toolCallsExecuted = state.toolCallsExecuted;
     this.conversation = state.conversation;
@@ -448,7 +470,14 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
   conversation.system = input.system;
   conversation.addUser(input.user);
   if (input.toolSchemas !== undefined) conversation.toolSchemas = [...input.toolSchemas];
+  try {
+    return await driveReviewLoop(input, conversation);
+  } finally {
+    conversation.clearAnthropicReplay();
+  }
+}
 
+async function driveReviewLoop<T>(input: ReviewLoopInput<T>, conversation: Conversation): Promise<ReviewLoopOutcome<T>> {
   const counters: ReviewLoopCounters = {
     turns: 0,
     toolCallsIssued: 0,
@@ -496,8 +525,8 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
    * truncates to `maxBytes`, the per-result cap; the accounted bytes are the
    * post-truncation length read back from the event. The untrusted-data
    * envelope and fence-defanging apply at wire-render time, never here. */
-  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number, tool?: string): void => {
-    conversation.addToolResult(callId, body, { isError, maxBytes, ...(tool !== undefined ? { tool } : {}) });
+  const appendToolResult = (callId: string, body: unknown, isError: boolean, maxBytes: number): void => {
+    conversation.addToolResult(callId, body, { isError, maxBytes });
     const last = conversation.events[conversation.events.length - 1];
     if (last !== undefined && last.kind === "tool_result") {
       counters.toolResultBytes += Buffer.byteLength(last.content, "utf8");
@@ -527,7 +556,10 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     if (!recoveryUsed) {
       recoveryUsed = true;
       if (input.budget.investigationTurns !== undefined) terminalOnly = true;
-      conversation.addTurnNote(`The previous reply was not a valid terminal review (${kind}). ${TERMINAL_REVIEW_CONTRACT}`);
+      const correction = kind === "tool_call_during_closing"
+        ? "Tools are unavailable during closing. Use only the evidence already collected."
+        : `The previous reply was not a valid terminal review (${kind}).`;
+      conversation.addTurnNote(`${correction} ${TERMINAL_REVIEW_CONTRACT}`);
       return { recover: true };
     }
     return { recover: false, outcome: makeUnavailable("invalid_format", kind) };
@@ -539,38 +571,64 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
     if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
 
     const investigationDeadline = input.budget.investigationDeadlineAtMs;
-    if (!terminalOnly && input.budget.investigationTurns !== undefined && (
-      counters.turns >= input.budget.investigationTurns ||
+    if (!terminalOnly && (
+      (input.budget.investigationTurns !== undefined && counters.turns >= input.budget.investigationTurns) ||
       (investigationDeadline !== undefined && Date.now() >= investigationDeadline)
     )) {
       terminalOnly = true;
       conversation.addTurnNote(`Investigation allowance ended. Close the review using the evidence already collected. ${TERMINAL_REVIEW_CONTRACT}`);
     }
     const turnDeadline = terminalOnly ? input.budget.deadlineAtMs : investigationDeadline ?? input.budget.deadlineAtMs;
-    const turnSignal = turnDeadline === undefined ? input.signal : input.signal === undefined
-      ? AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))
-      : AbortSignal.any([input.signal, AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()))]);
+    const phaseSignal = turnDeadline === undefined ? undefined : AbortSignal.timeout(Math.max(1, turnDeadline - Date.now()));
+    const turnSignal = phaseSignal === undefined ? input.signal : input.signal === undefined
+      ? phaseSignal : AbortSignal.any([input.signal, phaseSignal]);
 
     counters.turns += 1;
     const turnIndex = counters.turns - 1;
     let response: NormalizedModelResponse;
+    let replayed = 0;
+    const started = performance.now();
+    const report = (failure: ReviewTurnTelemetry["failure"], result?: NormalizedModelResponse): void => {
+      const usage = result?.usage;
+      input.onTurn?.({
+        turn: turnIndex,
+        lane: providerRecoveryUsed ? "fallback" : "primary",
+        phase: terminalOnly ? "closing" : "investigation",
+        duration_ms: Math.round(performance.now() - started),
+        signed_blocks_received: result?.signedBlocksReceived ?? 0,
+        signed_blocks_replayed: replayed,
+        usage: usage ? {
+          promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens,
+          ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+          ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+          ...(usage.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
+        } : null,
+        failure,
+      });
+    };
     try {
       response = await modelTurn({
         conversation,
         turnIndex,
+        onReplay: (blocks) => { replayed = blocks; },
         terminalOnly,
         ...(turnDeadline !== undefined ? { deadlineAtMs: turnDeadline } : {}),
         ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
       });
       if (response.error) throw response.error;
     } catch (error) {
-      if (input.signal?.aborted) return makeUnavailable("cancelled");
-      if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
-      if (!terminalOnly && investigationDeadline !== undefined && Date.now() >= investigationDeadline) continue;
-      if (error instanceof ContextLimitRefusedError) return makeUnavailable("context_limit_exceeded");
+      if (input.signal?.aborted) { report("cancelled"); return makeUnavailable("cancelled"); }
+      if (deadlineExceeded()) { report("deadline_exceeded"); return makeUnavailable("deadline_exceeded"); }
+      if (error instanceof ContextLimitRefusedError) { report("context_limit_exceeded"); return makeUnavailable("context_limit_exceeded"); }
+      if (!terminalOnly && investigationDeadline !== undefined && (phaseSignal?.aborted || Date.now() >= investigationDeadline)) {
+        report("investigation_deadline");
+        continue;
+      }
+      report(error instanceof TransportFailure ? error.kind : "unknown");
       if (!providerRecoveryUsed && counters.turns < input.budget.maxTurns) {
         const replacement = input.recoverModelTurn?.(error);
         if (replacement !== undefined) {
+          conversation.clearAnthropicReplay();
           providerRecoveryUsed = true;
           modelTurn = replacement;
           continue;
@@ -578,6 +636,8 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       }
       throw new ReviewLoopAvailabilityError("review loop model turn failed", {
         cause: error,
+        counters: { ...counters },
+        usage: snapshotUsage(),
         turnsCompleted: turnIndex,
         toolCallsExecuted: counters.toolCallsExecuted,
         conversation,
@@ -586,8 +646,9 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
 
     // Cancellation or deadline observed during the turn: stop before any
     // further work; the abandoned turn leaves no conversation trace.
-    if (input.signal !== undefined && input.signal.aborted) return makeUnavailable("cancelled");
-    if (deadlineExceeded()) return makeUnavailable("deadline_exceeded");
+    if (input.signal?.aborted) { report("cancelled", response); return makeUnavailable("cancelled"); }
+    if (deadlineExceeded()) { report("deadline_exceeded", response); return makeUnavailable("deadline_exceeded"); }
+    report(null, response);
 
     const usage: NormalizedUsage | null = response.usage;
     if (usage !== null && isPlainObject(usage)) {
@@ -610,7 +671,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       if (terminalOnly && input.dispatch !== undefined) {
         counters.toolCallsIssued += rawCalls.length;
         counters.toolCallsRefused += rawCalls.length;
-        const settled = settleInvalidReply("not_json");
+        const settled = settleInvalidReply("tool_call_during_closing");
         if (settled.recover) continue;
         return settled.outcome;
       }
@@ -649,29 +710,44 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       }
 
       conversation.addAssistantToolCalls(unique);
+      const replay = takeAnthropicReplay(response);
+      if (replay !== undefined && unique.length > 0) {
+        const replayIds = replay.flatMap((block) => block.type === "tool_use" ? [block.id] : []);
+        const sanitize = input.sanitizeReplayText ?? ((value: string) => value);
+        const replayText = replay.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+        const unchanged = (value: string) => sanitize(value) === value;
+        // A filtered or sanitized turn is no longer the provider's original turn.
+        if (rawCalls.length === unique.length && replayIds.length === unique.length && unique.every((call, index) =>
+          replayIds[index] === call.id && call.function.name === rawCalls[index]?.function.name
+          && call.function.arguments === rawCalls[index]?.function.arguments)
+          && replayText === text && unchanged(text)
+          && replay.every((block) => block.type === "text" || block.type === "tool_use"
+            || (block.type === "thinking" ? unchanged(block.thinking) && unchanged(block.signature) : unchanged(block.data)))) {
+          conversation.rememberAnthropicToolTurn(replay, text !== "");
+        }
+      }
 
       const dispatch = input.dispatch;
       const allowed = Math.max(0, Math.min(unique.length, input.budget.maxToolCalls - counters.toolCallsExecuted));
       const dispatched: ReviewToolDispatchOutcome[] = [];
       if (allowed > 0 && dispatch !== undefined) {
-        // Bounded fan-out: at most `concurrency` dispatches in flight,
-        // results appended in issue order so the transcript stays
-        // deterministic under concurrency.
-        for (let start = 0; start < allowed; start += concurrency) {
-          if (turnSignal?.aborted) break;
-          const settled = await Promise.all(
-            unique.slice(start, Math.min(start + concurrency, allowed)).map(async (call) => {
-              try {
-                return await dispatch({
-                  call,
-                  turnIndex,
-                  ...(turnSignal !== undefined ? { signal: turnSignal } : {}),
-                });
-              } catch (error) {
-                return { ok: false as const, error: errorMessage(error) };
-              }
-            }),
-          );
+        const run = async (call: NormalizedToolCall): Promise<ReviewToolDispatchOutcome> => {
+          try {
+            return await dispatch({ call, turnIndex, ...(turnSignal !== undefined ? { signal: turnSignal } : {}) });
+          } catch (error) {
+            return { ok: false, error: errorMessage(error) };
+          }
+        };
+        while (dispatched.length < allowed) {
+          const batch: Promise<ReviewToolDispatchOutcome>[] = [];
+          const end = Math.min(dispatched.length + concurrency, allowed);
+          for (let i = dispatched.length; i < end; i++) {
+            // Synchronous tool setup can cross the deadline before the abort timer runs.
+            if (turnSignal?.aborted || (turnDeadline !== undefined && Date.now() >= turnDeadline)) break;
+            batch.push(run(unique[i]!));
+          }
+          if (batch.length === 0) break;
+          const settled = await Promise.all(batch);
           counters.toolCallsExecuted += settled.length;
           dispatched.push(...settled);
         }
@@ -685,10 +761,12 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
           outcome.ok ? outcome.output : redactText(`tool execution failed: ${outcome.error}`).slice(0, 200),
           !outcome.ok,
           call.function.name === "read_skill" && outcome.ok ? SKILL_RESULT_MAX_BYTES : resultMaxBytes(),
-          call.function.name,
         );
       }
-      const refusalReason = dispatch === undefined ? "no tool dispatcher configured" : "tool call budget exhausted; no result";
+      const refusalReason = dispatch === undefined ? "no tool dispatcher configured"
+        : input.signal?.aborted ? "review cancelled; no result"
+        : dispatched.length < allowed ? "tool deadline reached; no result"
+        : "tool call budget exhausted; no result";
       for (let i = dispatched.length; i < unique.length; i++) {
         const call = unique[i]!;
         appendToolResult(call.id, refusalReason, true, resultMaxBytes());
@@ -699,7 +777,7 @@ export async function runReviewLoop<T>(input: ReviewLoopInput<T>): Promise<Revie
       if (
         dispatch !== undefined &&
         !toolExhaustionNoteAdded &&
-        (dispatched.length < unique.length || counters.toolCallsExecuted >= input.budget.maxToolCalls)
+        counters.toolCallsExecuted >= input.budget.maxToolCalls
       ) {
         toolExhaustionNoteAdded = true;
         if (input.budget.investigationTurns !== undefined) terminalOnly = true;

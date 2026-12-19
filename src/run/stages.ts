@@ -329,7 +329,7 @@ export function reviewModelTurn(
   env: StageEnv,
   profile: TierProfile,
   priority: "authoritative" | "recovery",
-  limits: { maxConversationTokens: number; investigationTokens: number; turnTimeoutSec: number },
+  limits: { investigationTokens: number; turnTimeoutSec: number },
 ): (request: ReviewLoopTurnRequest) => Promise<NormalizedModelResponse> {
   const secrets = callKnownSecrets(profile.apiKey, profile.extraHeaders, endpointUrlCredentialOrEmpty(profile.baseUrl));
   return async (request: ReviewLoopTurnRequest): Promise<NormalizedModelResponse> => {
@@ -337,7 +337,6 @@ export function reviewModelTurn(
     const wireFormat = profile.apiFormat === "anthropic" ? "anthropic" : "openai";
     const deadline = Math.min(request.deadlineAtMs ?? Infinity, Date.now() + limits.turnTimeoutSec * 1000);
     const remainingSeconds = () => (deadline - Date.now()) / 1000;
-    request.conversation.compactToolResults(limits.maxConversationTokens);
     const payload = request.conversation.toRequestPayload(profile.apiFormat, profile.model, {
       stream: profile.stream,
       maxTokens: request.terminalOnly ? profile.maxTokens : limits.investigationTokens,
@@ -358,9 +357,14 @@ export function reviewModelTurn(
         if (remainingSeconds() <= 0) {
           throw new TransportFailure("request_timeout", "The review deadline elapsed before the model request started");
         }
+        if (wireFormat === "anthropic" && Array.isArray(payload.messages)) {
+          const blocks = payload.messages.flatMap((message) => Array.isArray(message.content) ? message.content : []);
+          request.onReplay?.(blocks.filter((block) => block.type === "thinking" || block.type === "redacted_thinking").length);
+        }
         return runChatRequest({
           baseUrl: profile.baseUrl,
           apiFormat: wireFormat,
+          retainAnthropicReplay: wireFormat === "anthropic",
           payload: {
             endpointPath: wireFormat === "anthropic" ? "/messages" : "/chat/completions",
             body: payload as unknown as TransportWirePayload["body"],
@@ -387,8 +391,10 @@ export function reviewModelTurn(
     // back). No body ever crosses the seam unredacted.
     if (outcome.status === "failure") {
       if (isContextRefusal(outcome.failure)) throw new ContextLimitRefusedError();
+      // A provider can quote signed blocks in a request-validation error.
       const failure = describedTransportFailure(outcome.failure, {
         secrets,
+        ...(wireFormat === "anthropic" ? { maxBodyChars: 0 } : {}),
       });
       const terminal = classifyTerminalProviderFailure(outcome.failure);
       if (terminal !== null) failure.markTerminalProviderFailure(terminal.reason);

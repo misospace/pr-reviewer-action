@@ -176,6 +176,7 @@ export interface NormalizedUsage {
    * its value is zero, and leaves an unreported counter absent. */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  reasoningTokens?: number;
 }
 
 /**
@@ -201,6 +202,7 @@ export interface NormalizedModelResponse {
    * `reasoning_content`/`reasoning` deltas alike; `text` counts text
    * segments; `toolUse` counts tool-use blocks. Absent when a stream carried
    * none of a block kind. */
+  signedBlocksReceived?: number;
   blockCounts?: { text: number; thinking: number; toolUse: number };
 }
 

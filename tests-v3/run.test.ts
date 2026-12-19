@@ -794,32 +794,44 @@ test("recursion guard: a gate child process never starts a review", async () => 
   );
 });
 
-test("the CI gate only launches from a real bundle entry, never the test runner file", async () => {
-  const { runtimeBundleEntry } = await import("../src/run/review.js");
-  // This process's argv[1] is a test file, not dist/index.js.
-  assert.equal(runtimeBundleEntry({}), null);
-  assert.equal(runtimeBundleEntry({ PR_REVIEWER_ENTRY: "/x/dist/index.js" }), "/x/dist/index.js");
-  // CI gating on with no override: skipped with a log line, no child spawned.
+test("the review uses pinned CI checks without launching a gate child", async () => {
   const server = await startMockServer((_req, _body, res) => {
     res.setHeader("Content-Type", "application/json");
-    res.end(verdictBody(baseVerdict()));
+    res.end(verdictBody(cleanVerdict()));
   });
+  const fixture = reviewFixture();
   const { runDir, cleanup } = withRunDir();
-  const lines: string[] = [];
+  const marker = join(runDir, "gate-child-ran.txt");
+  const entry = join(runDir, "fake-bundle.cjs");
+  writeFileSync(entry, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`, "utf8");
+  const checkedHeads: string[] = [];
   try {
     const result = await runReview({
-      env: { GITHUB_OUTPUT: join(runDir, "gh-output.txt") },
+      env: {
+        GITHUB_OUTPUT: join(runDir, "gh-output.txt"),
+        PR_REVIEWER_ENTRY: entry,
+      },
       inputs: { "github-token": "tok", repo: "o/r", "pr-number": "7", "ai-base-url": server.url, "ai-model": "m", "ai-stream": "false", "ai-api-key": "k", "ci-status-check": "true" },
       runDir,
-      workspace: runDir,
-      platformAdapter: mockPlatform(),
+      workspace: fixture.root,
+      platformAdapter: {
+        ...fixtureAdapter(fixture),
+        externalChecks: async (headSha) => {
+          checkedHeads.push(headSha);
+          return [{ name: "build", state: "failure" }];
+        },
+      },
       persistArtifacts: false,
-      log: (line) => lines.push(line),
+      quiet: true,
     });
+    assert.equal(result.outputs.verdict, "approve");
+    assert.ok(result.finalDisposition?.materialUnknowns.some((entry) => entry.code === "required_ci_failing"));
+    assert.deepEqual(checkedHeads, [fixture.headSha]);
     assert.equal(result.ciGate.ran, false);
-    assert.ok(lines.some((line) => /CI status gating skipped/.test(line)));
+    assert.equal(existsSync(marker), false, "no CI gate child was launched");
   } finally {
     await server.close();
+    fixture.cleanup();
     cleanup();
   }
 });

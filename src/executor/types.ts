@@ -25,7 +25,7 @@
  * never branch on `undefined`.
  */
 
-import { hasControlCharacters } from "../config/instance-config.js";
+import { hasControlCharacters, MAX_MODEL_CONTEXT_TOKENS } from "../config/instance-config.js";
 import type { ApiFormat } from "../config/types.js";
 import type { ReviewJobKind } from "../jobs/types.js";
 import type { WorkspaceInfo } from "../acquisition/types.js";
@@ -237,6 +237,13 @@ export interface ExecutionModelSelection {
   readonly modelId: string;
   /** The wire format of the endpoint (the selected profile's API format). */
   readonly apiFormat: ApiFormat;
+  /** The context window the operator declared on the selected model
+   * profile (the instance config's `context-tokens`, #1997). Optional:
+   * absent means the profile declares no window and the engine applies its
+   * default window mode — pre-existing envelopes validate and behave
+   * unchanged. The worker maps it to the engine's `model-context-tokens`
+   * input, the same knob the Action path reads from the workflow. */
+  readonly contextTokens?: number;
 }
 
 /** The #1855 checkpoint-recovery context: present ONLY when the
@@ -872,19 +879,21 @@ function aiBaseUrlProblem(value: string): string {
 }
 
 /** Fail-closed check of the operator's model selection (#1496). Every
- * component is required: `baseUrl` must be a credential-free http(s)
- * endpoint, `modelId` a non-empty bounded control-free identifier, and
- * `apiFormat` one of the two wire formats. An absent or partial selection
- * throws — a worker-driven review must be able to start a model call, and
- * "we'll find out at model-call time" is exactly the failure this field
- * closes. */
+ * required component is validated: `baseUrl` must be a credential-free
+ * http(s) endpoint, `modelId` a non-empty bounded control-free identifier,
+ * and `apiFormat` one of the two wire formats. An absent or partial
+ * selection throws — a worker-driven review must be able to start a model
+ * call, and "we'll find out at model-call time" is exactly the failure this
+ * field closes. The optional `contextTokens` (#1997) is validated against
+ * the instance config's own window bounds when present; absent stays
+ * absent (the engine's default window mode). */
 function validateModelSelectionShape(value: unknown, path: string): ExecutionModelSelection {
   if (!isPlainObject(value)) {
     throw new ExecutionRequestError(
       `${path} must be a mapping (a review execution cannot reach the model without a model selection)`,
     );
   }
-  rejectUnknownFields(value, ["baseUrl", "modelId", "apiFormat"], path);
+  rejectUnknownFields(value, ["baseUrl", "modelId", "apiFormat", "contextTokens"], path);
   const baseUrl = requireString(value, "baseUrl", path, { nonEmpty: true });
   const baseProblem = aiBaseUrlProblem(baseUrl);
   if (baseProblem !== "") {
@@ -903,7 +912,21 @@ function validateModelSelectionShape(value: unknown, path: string): ExecutionMod
   if (apiFormat !== "openai" && apiFormat !== "anthropic") {
     throw new ExecutionRequestError(`${path}.apiFormat must be 'openai' or 'anthropic'`);
   }
-  return Object.freeze({ baseUrl, modelId, apiFormat });
+  let contextTokens: number | undefined;
+  if (value["contextTokens"] !== undefined) {
+    contextTokens = requireInteger(value, "contextTokens", path, 1);
+    if (contextTokens > MAX_MODEL_CONTEXT_TOKENS) {
+      throw new ExecutionRequestError(
+        `${path}.contextTokens must be at most ${MAX_MODEL_CONTEXT_TOKENS}`,
+      );
+    }
+  }
+  return Object.freeze({
+    baseUrl,
+    modelId,
+    apiFormat,
+    ...(contextTokens === undefined ? {} : { contextTokens }),
+  });
 }
 
 /** Fail-closed check of the optional #1855 checkpoint context. Every

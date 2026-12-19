@@ -685,6 +685,7 @@ function evidencePayloadShape(
     case "git_blame":
       return typeof payload.blame === "string" ? "evidence" : "invalid";
     case "git_grep":
+      if (Array.isArray(payload.counts)) return "metadata";
       return Array.isArray(payload.matches) ? "evidence" : "invalid";
     case "repo_contents":
       if (payload.type === "file") {
@@ -758,6 +759,12 @@ function receiptForTraceCall(
       };
     }
     case "git_grep": {
+      if (args.mode === "counts" || Array.isArray(result.payload.counts)) {
+        return {
+          id, kind: "discovery", capability: "discovery", acquired: result.ok, complete: result.ok && !result.truncated,
+          freshness: "head-bound", trust: "workspace", subject: {},
+        };
+      }
       const paths = new Set<string>();
       if (path !== "") paths.add(path);
       const matches = result.payload.matches;

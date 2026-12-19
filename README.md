@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🤖 pr-reviewer-action
+# 🤖 Kanmon
 
 **AI pull request reviews with any OpenAI- or Anthropic-compatible model — cloud or self-hosted.**
 
@@ -15,6 +15,8 @@
 </div>
 
 ---
+
+> **📢 The product is becoming Kanmon.** The quick start below installs the current v3 release from `misospace/pr-reviewer-action`. The v4.0.0 release continues to use the same path, and no path change is required for v4. A future move to `misospace/kanmon` will require you to update the `uses:` references in your workflows, including SHA pins. GitHub does not redirect Action calls to a renamed repository. No date or replacement SHA is announced. See the [v4 migration guide](docs/v4-migration.md) for the upgrade path.
 
 The action reviews each pull request at one verified head. One model reviewer examines the change through a bounded, read-only tool loop. Deterministic checks ground material findings, apply trusted requirements, and record one final disposition for publication as a native review or sticky comment.
 

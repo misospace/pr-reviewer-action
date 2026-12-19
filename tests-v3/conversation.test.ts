@@ -56,9 +56,13 @@ test("error results carry status=error and the Anthropic is_error flag", () => {
 
 test("tool results are truncated to the per-result byte cap", () => {
   const c = new Conversation();
-  c.addToolResult("t", { blob: "x".repeat(20000) });
+  c.addAssistantToolCalls([{ id: "t", name: "git_grep", arguments: "{}" }]);
+  c.addToolResult("t", { matches: ["x".repeat(20000)], truncated: false });
   const events = c.events as Array<{ kind: string; content: string }>;
-  assert.ok(Buffer.byteLength(events[0]!.content, "utf8") <= 8000);
+  assert.ok(Buffer.byteLength(events[1]!.content, "utf8") <= 8000);
+  for (const messages of [c.renderOpenAiMessages(), c.renderAnthropicMessages()]) {
+    assert.match(JSON.stringify(messages), /truncated=\\"true\\">/);
+  }
 });
 
 test("malformed arguments survive as opaque strings (round-trip property)", () => {
@@ -172,7 +176,7 @@ test("truncateText cuts on a safe newline boundary and never splits a multibyte 
   assert.equal(text, "x".repeat(9) + "\uFFFD");
 });
 
-test("openToolCallIds and approxTokens track the loop driver's contract", () => {
+test("openToolCallIds tracks the loop driver's contract", () => {
   const c = new Conversation();
   c.addAssistantToolCalls([
     { id: "a", name: "t", arguments: "{}" },
@@ -182,10 +186,6 @@ test("openToolCallIds and approxTokens track the loop driver's contract", () => 
   assert.deepEqual([...c.openToolCallIds()], ["b"]);
   c.addToolResult("b", "done");
   assert.equal(c.openToolCallIds().size, 0);
-  // ceil division: 1 byte → 1 token.
-  const tiny = new Conversation();
-  tiny.addUser("x");
-  assert.equal(tiny.approxTokens(), Math.ceil((16 + 1) / 4));
 });
 
 test("the strict verdict schema literal stays contractually identical", () => {

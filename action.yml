@@ -1,6 +1,6 @@
 # Generated from contracts/action-v3.yml by scripts/generate-action-yml.mjs.
 # Edit the contract, then regenerate.
-name: Miso PR Review
+name: Kanmon PR Review
 description: AI pull request reviews with any OpenAI- or Anthropic-compatible model, cloud or self-hosted, grounded in the code.
 author: misospace
 branding:
@@ -366,19 +366,15 @@ inputs:
     required: false
     default: "180"
   tool-corpus-max-bytes:
-    description: "Maximum corpus bytes passed into the native_loop conversation's first turn. Empty (the default) resolves to 50000. When primary-model-context-tokens / fallback-model-context-tokens / model-context-tokens declares a window, it derives from it instead: normally about 45% of the window in bytes (up to 600000 bytes), and lower for small windows, since it never exceeds ~60% of the loop's conversation budget after the per-turn completion, framing, and advertised tool-schema reserves are taken (#922). An explicit value is an operator override and is used as-is, even beyond that envelope; the operator is then responsible for fitting the model's window."
+    description: "Maximum corpus bytes passed into the native_loop conversation's first turn. Empty (the default) resolves to 50000. When primary-model-context-tokens / fallback-model-context-tokens / model-context-tokens declares a window, it derives from it instead: normally about 45% of the window in bytes (up to 600000 bytes), and lower for small windows, since it never exceeds ~60% of the input sizing allowance after the per-turn completion, framing, and advertised tool-schema reserves are taken (#922). An explicit value is an operator override and is used as-is, even beyond that envelope; the operator is then responsible for fitting the model's window."
     required: false
     default: ""
   tool-max-tokens-per-turn:
     description: Maximum completion tokens for an investigation turn, default 16384. The closing verdict uses ai-max-tokens.
     required: false
     default: "16384"
-  tool-max-conversation-tokens:
-    description: Approximate conversation size that triggers compaction of older tool results. The newest two results stay verbatim. Empty derives about 75% of the declared window, up to 250000 tokens, or 24000 tokens without a declared window. An explicit watermark must be positive and fit the declared window after reserves. This is not a request or cumulative spend ceiling.
-    required: false
-    default: ""
   tool-max-response-bytes:
-    description: "Maximum bytes captured from each tool execution result. Empty (the default) resolves to 12000. With a declared context window it derives from it instead: normally about 2% of the window (up to 64000 bytes), and lower for small windows, since it never exceeds ~8% of the loop's conversation budget (#922). An explicit value is an operator override and is used as-is, even beyond that envelope; the operator is then responsible for fitting the model's window."
+    description: "Maximum bytes captured from each tool execution result. Empty (the default) resolves to 12000. With a declared context window it derives from it instead: normally about 2% of the window (up to 64000 bytes), and lower for small windows, since it never exceeds ~8% of the input sizing allowance (#922). An explicit value is an operator override and is used as-is, even beyond that envelope; the operator is then responsible for fitting the model's window."
     required: false
     default: ""
   tool-allowed-gh-api-repos:
@@ -390,7 +386,7 @@ inputs:
     required: false
     default: "20"
   search-url:
-    description: Search-engine endpoint (e.g. a SearXNG instance's /search URL) that enables the read-only web_search tool in the native tool loop. When set, the model can search for a page (release notes, a support/compatibility matrix) and then web_fetch the best result — useful when it doesn't know the exact URL. Empty (default) leaves web_search un-advertised. The model supplies only the query; the host is fixed by this setting. Subject to the same fork gating as the rest of the tool harness.
+    description: Set the final search endpoint (for example, the /search URL of a SearXNG instance) to enable web_search. Kanmon sends the model's query to this endpoint and rejects all redirects, including redirects on the same host. An empty value (default) disables search. Fork reviews cannot use search.
     required: false
     default: ""
   tool-max-search-results:

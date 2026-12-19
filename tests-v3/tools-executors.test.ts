@@ -13,6 +13,7 @@ import { USER_AGENT } from "../src/platform/user-agent.js";
 import { GitHubAdapter } from "../src/platform/github.js";
 import { ForgejoAdapter } from "../src/platform/forgejo.js";
 import { REDACTED_SOURCE } from "../src/context/redact.js";
+import { pyDumpsSorted } from "../src/model/conversation.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 
 function fixture(fn: (root: string, outside: string) => Promise<void> | void): Promise<void> {
@@ -168,9 +169,121 @@ test("gh endpoint guard applies repo and denied-path policy on repo and root rou
   const bad = await ghApi("repos/o/r/actions/secrets", ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async () => { throw Error("must not call"); } } })); assert.match(bad.error, /Path segment denied/);
 });
 
+test("both forge tools compare full mappings against the pinned file even for a single-line read", async () => fixture(async (root) => {
+  const file = "routes.yaml";
+  const ref = "routes:\n  old: 1\n  keep: 2\n";
+  fs.writeFileSync(path.join(root, file), "routes:\n  keep: 3\n  new: 4\n");
+  const entry = { path: file, name: file, type: "file", sha: "b".repeat(40) };
+  const { ctx: context, argvs } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  context.deps.ghApi = async endpoint => endpoint === "/repos/o/r/contents?ref=v1"
+    ? { data: [entry] } : { data: { ...entry, encoding: "base64", content: Buffer.from(ref).toString("base64") } };
+  const page = { offset: 1, limit: 1 };
+  const endpoint = `repos/o/r/contents/${file}?ref=v1`;
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint, ...page }, context),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1", ...page }, context),
+  ]) {
+    assert.equal(read.result.content, "routes:\n");
+    assert.equal(read.provenance.representation, "untrusted_text");
+    assert.deepEqual(read.result.comparison, [{ group: "routes", refCount: 2, headCount: 2,
+      removed: { count: 1, examples: [{ key: "old", line: 2 }] }, added: { count: 1, examples: [{ key: "new", line: 3 }] } }]);
+  }
+  assert.deepEqual(argvs, Array(2).fill(["git", "show", `${context.sourceRevision}:${file}`]));
+  for (const url of [endpoint.replace("o/r", "other/r"), endpoint.split("?")[0], endpoint.replace(file, "different.yaml")]) {
+    const read = await executeToolRequest("gh_api", { endpoint: url }, context);
+    assert.equal(read.result.comparison, undefined);
+  }
+  assert.equal(argvs.length, 2);
+  const partial = await executeToolRequest("gh_api", { endpoint }, { ...context, deps: { ...context.deps,
+    runProcess: async options => ({ ...await context.deps.runProcess!(options), stdoutTruncated: true }),
+  } });
+  assert.equal(partial.result.content, ref);
+  assert.equal(partial.result.comparison, undefined);
+}));
+
+test("comparison enrichment stays on page 1 of the same repo/ref read and never overflows the cap", async () => fixture(async (root) => {
+  const file = "routes.yaml";
+  const note = `note: "${"A".repeat(400)}"\n`;
+  const ref = `routes:\n  old: 1\n${note}`;
+  fs.writeFileSync(path.join(root, file), `routes:\n  keep: 2\n  new: 3\n${note}`);
+  const entry = { path: file, name: file, type: "file", sha: "b".repeat(40) };
+  const { ctx: context, argvs } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  const fileData = (size = Buffer.byteLength(ref)) => ({ ...entry, encoding: "base64", content: Buffer.from(ref).toString("base64"), size });
+  context.deps.ghApi = async endpoint => /^\/repos\/(?:o|other)\/r\/contents(?:\?ref=v1)?$/.test(endpoint) ? { data: [entry] } : { data: fileData() };
+  const page1 = { offset: 1, limit: 1 };
+  const endpoint = `repos/o/r/contents/${file}?ref=v1`;
+  const later = await executeToolRequest("gh_api", { endpoint, ...page1, offset: 2 }, context);
+  assert.equal(later.result.comparison, undefined);
+  assert.equal(argvs.length, 0);
+  const paged = await executeToolRequest("gh_api", { endpoint, ...page1 }, context);
+  assert.ok(paged.result.comparison);
+  assert.equal(argvs.length, 1);
+  const clipped = { ...context, deps: { ...context.deps, ghApi: async (url: string) => ({
+    data: url.endsWith("/contents?ref=v1") ? [entry] : { ...fileData(), truncated: true },
+  }) } };
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint }, clipped),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1" }, clipped),
+  ]) {
+    assert.equal(read.result.truncated, true);
+    assert.equal(read.result.comparison, undefined);
+  }
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint: `${endpoint}&per_page=1`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: `${endpoint}?ref=v2`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: endpoint.replace("o/r", "other/r"), ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint: `repos/o/r/contents/${file}`, ...page1 }, context),
+    await executeToolRequest("gh_api", { endpoint }, { ...context, deps: { ...context.deps, ghApi: async () => ({ data: fileData(Buffer.byteLength(ref) + 1) }) } }),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file }, context),
+    await executeToolRequest("repo_contents", { repo: "other/r", path: file, ref: "v1" }, context),
+  ]) {
+    assert.equal(read.result.comparison, undefined);
+  }
+  assert.equal(argvs.length, 1);
+  // Enrichment must not push an otherwise-fitting result over the cap.
+  const envelope = (read: any) =>
+    Buffer.byteLength(pyDumpsSorted({ tool: read.tool, status: read.status, result: read.result, provenance: read.provenance }), "utf8");
+  const roomy = await executeToolRequest("gh_api", { endpoint }, { ...context, maxResponseBytes: 6000 });
+  assert.ok(roomy.result.comparison);
+  const used = envelope(roomy);
+  assert.ok(used <= 6000);
+  const tight = await executeToolRequest("gh_api", { endpoint }, { ...context, maxResponseBytes: used - 1 });
+  assert.equal(tight.result.comparison, undefined);
+  assert.equal(tight.result.content, ref);
+  assert.equal(tight.result.truncated, false);
+  assert.equal(tight.provenance.representation, "committed_source");
+  // A large tagged file still compares its full text even when the source window truncates.
+  const largeRef = `routes:\n  old: 1\n  keep: 2\nnote: "${"A".repeat(12000)}"\n`;
+  fs.writeFileSync(path.join(root, file), `routes:\n  keep: 2\n  new: 3\nnote: "${"A".repeat(12000)}"\n`);
+  const { ctx: largeContext } = trackingCtx(root, {
+    currentRepo: "o/r", allowedGhRepos: ["o/r", "other/r"], sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(file),
+  });
+  largeContext.deps.ghApi = async url => url === "/repos/o/r/contents?ref=v1"
+    ? { data: [entry] } : { data: { ...entry, encoding: "base64", content: Buffer.from(largeRef).toString("base64") } };
+  const largeCtx = { ...largeContext, maxResponseBytes: 12000 };
+  for (const read of [
+    await executeToolRequest("gh_api", { endpoint, offset: 1 }, largeCtx),
+    await executeToolRequest("repo_contents", { repo: "o/r", path: file, ref: "v1", offset: 1 }, largeCtx),
+  ]) {
+    assert.equal(read.result.truncated, true);
+    assert.ok(read.result.content.startsWith("routes:\n  old: 1\n  keep: 2\nnote: \"AAA"));
+    assert.ok(read.result.content.endsWith("\n[truncated]"));
+    assert.deepEqual(read.result.comparison, [{ group: "routes", refCount: 2, headCount: 2,
+      removed: { count: 1, examples: [{ key: "old", line: 2 }] }, added: { count: 1, examples: [{ key: "new", line: 3 }] } }]);
+    assert.equal(read.provenance.representation, "untrusted_text");
+    assert.equal(read.provenance.revision, null);
+    assert.deepEqual(read.result.range, { offset: 1, lines: 4, total_lines: 4 });
+    assert.ok(envelope(read) <= 12000);
+  }
+}));
+
 test("gh_api decodes Contents API file objects instead of slicing base64 (#913)", async () => {
-  const call = (payload: unknown) =>
-    executeToolRequest("gh_api", { endpoint: "repos/o/r/contents/action.yml" },
+  const call = (payload: unknown, window = {}) =>
+    executeToolRequest("gh_api", { endpoint: "repos/o/r/contents/action.yml", ...window },
       ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async () => ({ data: payload }) } }));
   const fileObj = (path: string, bytes: Buffer, shaSeed: string) => ({
     type: "file", encoding: "base64", path, sha: shaSeed.repeat(40), size: bytes.length,
@@ -189,6 +302,9 @@ test("gh_api decodes Contents API file objects instead of slicing base64 (#913)"
   assert.equal(decoded.result.truncated, true);
   assert.equal(decoded.result.content, fileText.slice(0, 12000) + "\n[truncated]");
   assert.equal(decoded.result.response, undefined);
+  const tail = await call(fileObj("action.yml", Buffer.from(fileText + "last\n"), "a"), { offset: 1203, limit: 1 });
+  assert.equal(tail.result.content, "last\n");
+  assert.deepEqual(tail.result.range, { offset: 1203, lines: 1, total_lines: 1203 });
 
   // A small file is complete and untruncated.
   const smallText = "name: Small\njobs: {}\n";
@@ -307,6 +423,21 @@ test("gh_api and repo_contents route validated endpoints through the forge capab
   // configured request bound reach the capability.
   assert.deepEqual(endpoints, ["/repos/o/r/pulls/1", "/repos/o/r/contents/src?ref=main", `/repos/o/r/git/blobs/${"f".repeat(40)}`]);
   assert.deepEqual(timeouts, [7000, 7000, 7000]);
+});
+
+test("repo_contents reads a bounded window past the first page of a tagged file", async () => {
+  const text = "header\r\n".repeat(2000) + "[truncated]\nlast\n";
+  const wired = ctx("/tmp", { allowedGhRepos: ["o/r"], deps: { ...deps(), ghApi: async (endpoint: string) => {
+    if (endpoint === "/repos/o/r/contents?ref=v1") return { data: [{ name: "a.txt", path: "a.txt", type: "file", sha: "a".repeat(40) }] };
+    if (endpoint === `/repos/o/r/git/blobs/${"a".repeat(40)}`) return { data: { encoding: "base64", content: Buffer.from(text).toString("base64") } };
+    throw new Error("unexpected read");
+  } } });
+  const args = { repo: "o/r", path: "a.txt", ref: "v1" };
+  assert.equal((await executeToolRequest("repo_contents", args, wired)).result.truncated, true);
+  const page = await executeToolRequest("repo_contents", { ...args, offset: 2000, limit: 5 }, wired);
+  assert.equal(page.result.content, "header\r\n[truncated]\nlast\n");
+  assert.deepEqual(page.result.range, { offset: 2000, lines: 3, total_lines: 2002 });
+  assert.equal(page.result.truncated, false);
 });
 
 test("forge-capability errors surface in-band from the executors (#1210)", async () => {
@@ -599,6 +730,17 @@ test("web fetch checks exact hosts and every redirect; search sanitizes result s
   const res = await webSearch("x&host=evil", search); assert.equal(new URL(called).hostname, "search.test"); assert.deepEqual(res.results.map((x: any) => x.url), ["", ""]);
 });
 
+test("web_search keeps queries on the configured endpoint", async () => {
+  const result = await webSearch("query", ctx("/tmp", {
+    searchUrl: "https://search.test/search",
+    deps: { ...deps(), fetch: async (_url, init) => {
+      assert.equal(init.redirect, "manual");
+      return { status: 302, headers: { location: "https://other.test/" }, body: "" };
+    } },
+  }));
+  assert.match(result.error, /HTTP Error 302/);
+});
+
 test("outbound tool fetches carry the non-default reviewer User-Agent (#221/#252)", async () => {
   // Cloudflare bot-fight fronting self-hosted forges blocks the default
   // fetch/curl agents: every outbound tool request must identify itself.
@@ -617,6 +759,78 @@ test("outbound tool fetches carry the non-default reviewer User-Agent (#221/#252
     assert.notEqual(headers?.["User-Agent"], "undici");
   }
 });
+
+test("read_file masks a credential across the internal character cap", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "src.ts"), "x".repeat(11980) + "\nghp_" + "A".repeat(36));
+  const read = await executeToolRequest("read_file", { path: "src.ts" }, ctx(root));
+  assert.equal(read.status, "ok");
+  assert.doesNotMatch(read.result.content, /ghp_/);
+  assert.equal(read.result.truncated, true);
+}));
+
+test("pinned read_file stays within the wire budget and can resume at the next line", async () => fixture(async (root) => {
+  const rows = Array.from({ length: 235 }, (_, i) => `${i + 1}: ${'"quoted text" '.repeat(7)}\n`);
+  rows.push("236: later evidence\n");
+  fs.writeFileSync(path.join(root, "source.txt"), rows.join(""));
+  const cap = 12000;
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"), maxResponseBytes: cap,
+  });
+  let offset = 1;
+  for (let page = 0; page < 4; page++) {
+    const response = await executeToolRequest("read_file", { path: "source.txt", offset }, context);
+    assert.equal(response.status, "ok");
+    assert.ok(Buffer.byteLength(pyDumpsSorted(response)) <= cap);
+    assert.equal(response.provenance.revision, context.sourceRevision);
+    const { content, range, next_offset: nextOffset } = response.result;
+    assert.ok(range.lines > 0);
+    assert.equal(content, rows.slice(offset - 1, offset - 1 + range.lines).join(""));
+    assert.equal(response.result.truncated, offset !== 1 || nextOffset !== undefined);
+    if (nextOffset === undefined) {
+      assert.equal(offset + range.lines, rows.length + 1);
+      return;
+    }
+    assert.equal(nextOffset, offset + range.lines);
+    offset = nextOffset;
+  }
+  assert.fail("the pinned read did not reach the last page");
+}));
+
+test("pinned read_file marks an oversized line and resumes on the following line", async () => fixture(async (root) => {
+  const first = '"quoted" '.repeat(300);
+  fs.writeFileSync(path.join(root, "source.txt"), `${first}\nlater evidence\n`);
+  const cap = 512;
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"), maxResponseBytes: cap,
+  });
+  const page = await executeToolRequest("read_file", { path: "source.txt", limit: 1 }, context);
+  assert.equal(page.status, "ok");
+  assert.ok(Buffer.byteLength(pyDumpsSorted(page)) <= cap);
+  assert.equal(page.result.partial_last_line, true);
+  assert.equal(page.result.truncated, true);
+  assert.ok(page.result.content.length > 0 && first.startsWith(page.result.content));
+  assert.equal(page.result.next_offset, 2);
+  const next = await executeToolRequest("read_file", { path: "source.txt", offset: page.result.next_offset }, context);
+  assert.equal(next.result.content, "later evidence\n");
+  assert.equal(next.result.next_offset, undefined);
+}));
+
+test("pinned read_file refuses a partial capture before masking", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "source.txt"), "capture-boundary-canary");
+  const { ctx: context } = trackingCtx(root, {
+    sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("source.txt\0"),
+  });
+  const response = await executeToolRequest("read_file", { path: "source.txt" }, {
+    ...context,
+    deps: {
+      ...context.deps,
+      runProcess: async options => ({ ...await context.deps.runProcess!(options), stdoutTruncated: true }),
+    },
+  });
+  assert.equal(response.status, "error");
+  assert.match(response.result.error, /exceeds the read capture limit/);
+  assert.doesNotMatch(pyDumpsSorted(response), /capture-boundary-canary/);
+}));
 
 test("tool wrapper applies byte truncation and redaction", async () => fixture(async (root) => {
   const p = path.join(root, "sample.txt"); fs.writeFileSync(p, "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 AKIA1234567890ABCDEF");
@@ -651,13 +865,14 @@ test("executor payloads carry clip state from every stage: wrapper cap, fetch sl
   assert.equal(sliceOnly.status, "ok");
   assert.equal(sliceOnly.result.truncated, true);
   assert.equal((sliceOnly.result.content as string).length, 12000);
-  // Explicit offset/limit window semantics are unchanged this round: a
-  // requested window that itself exceeds the codepoint cap stays a
-  // deliberate bounded read, unflagged.
+  // A bounded request can still lose part of the requested window.
   const ranged = await executeToolRequest("read_file", { path: "huge.txt", offset: 1, limit: 1 }, ctx(root));
   assert.equal(ranged.status, "ok");
   assert.equal((ranged.result.content as string).length, 12000);
-  assert.equal(ranged.result.truncated, false);
+  assert.equal(ranged.result.truncated, true);
+  const short = await executeToolRequest("read_file", { path: "big.txt", offset: 1, limit: 100 }, ctx(root));
+  assert.deepEqual(short.result.range, { offset: 1, lines: 1, total_lines: 1 });
+  assert.equal(short.result.truncated, false);
   // web_fetch: the fixed 10k-codepoint slice alone reports — an ASCII body
   // of 10000 kept chars never trips the default 12000-byte wrapper cap, so
   // a `truncated: false` here would hide fetched-and-discarded bytes behind
@@ -955,17 +1170,92 @@ function scriptedProcess(exitCodes: number[], stdout = "") {
   return { argvs, deps: { env: {}, runProcess } as any };
 }
 
+test("grep pages use one-based record offsets and keep sensitive file counts private", async () => fixture(async root => {
+  const file = "a\nb.ts";
+  fs.writeFileSync(path.join(root, file), "foo\nfoo\n");
+  fs.writeFileSync(path.join(root, ".env"), "foo\n");
+  const grep = (stdout: string, args: object) => executeToolRequest("git_grep", { pattern: "foo", ...args },
+    { workspaceRoot: root, deps: scriptedProcess([0], stdout).deps });
+  const raw = `.env\u00001\n${file}\u00002\n`;
+  const counts = await grep(raw, { mode: "counts" });
+  assert.equal(counts.provenance.representation, "untrusted_text");
+  assert.deepEqual(counts.result.counts, [{ redacted: true }, { path: file, count: 2 }]);
+  assert.deepEqual((await grep(raw, { mode: "counts", offset: 2 })).result,
+    { counts: [{ path: file, count: 2 }], truncated: true, total: 2 });
+  assert.deepEqual((await grep("a.ts\u00001\u0000foo\na.ts\u00002\u0000foo\n", { offset: 2 })).result,
+    { matches: ["a.ts:2:[redacted: sensitive path]"], truncated: true, total: 2 });
+  assert.equal((await grep(raw, { offset: 0 })).status, "error");
+  const rows = `${file}\u00002\n`.repeat(60);
+  const page = await executeToolRequest("git_grep", { pattern: "foo", mode: "counts", offset: 3 },
+    { workspaceRoot: root, maxResponseBytes: 512, deps: scriptedProcess([0], rows).deps });
+  assert.ok(page.result.counts.length > 0 && page.result.counts.length < 58);
+  assert.equal(page.result.next_offset, 3 + page.result.counts.length);
+  assert.ok(Buffer.byteLength(pyDumpsSorted(page)) <= 512);
+}));
+
+test("git_grep byte-capped pages advance across quoted and oversized matches", async () => fixture(async (root) => {
+  const records = [
+    ...Array.from({ length: 5 }, (_, i) => {
+      const file = `quoted-${i}.txt`;
+      fs.writeFileSync(path.join(root, file), `needle "${String(i).repeat(220)}"\n`);
+      return `${file}\0${i + 1}\0needle "${String(i).repeat(220)}"\n`;
+    }),
+    (() => {
+      fs.writeFileSync(path.join(root, "oversized.txt"), `needle "${"x".repeat(1800)}"\n`);
+      return `oversized.txt\0${7}\0needle "${"x".repeat(1800)}"\n`;
+    })(),
+    (() => {
+      fs.writeFileSync(path.join(root, "after.txt"), 'needle "after"\n');
+      return `after.txt\0${8}\0needle "after"\n`;
+    })(),
+  ];
+  const stdout = records.join("");
+  const cap = 900;
+  let offset = 1;
+  const returned: string[] = [];
+  for (let pageNo = 0; pageNo < records.length; pageNo += 1) {
+    const page = await executeToolRequest("git_grep", { pattern: "needle", offset }, {
+      workspaceRoot: root, maxResponseBytes: cap, deps: scriptedProcess([0], stdout).deps,
+    });
+    assert.equal(page.status, "ok");
+    assert.equal(page.result.truncated, true, "paged or byte-clipped results must remain marked incomplete");
+    assert.ok(Buffer.byteLength(pyDumpsSorted(page), "utf8") <= cap);
+    assert.ok(Array.isArray(page.result.matches));
+    returned.push(...page.result.matches);
+    if (page.result.next_offset === undefined) break;
+    assert.ok(page.result.next_offset > offset, "pagination cursor must advance, including after an oversized line");
+    offset = page.result.next_offset;
+  }
+  assert.equal(returned.length, records.length);
+  for (let i = 0; i < records.length; i += 1) {
+    const expectedPrefix = i === 5 ? "oversized.txt:7:needle" : i === 6 ? 'after.txt:8:needle "after"' : `quoted-${i}.txt:${i + 1}:needle`;
+    assert.ok(returned[i]?.startsWith(expectedPrefix), `record ${i} should appear once in order`);
+  }
+  assert.equal(returned.filter((line) => line.startsWith("oversized.txt:7:")).length, 1);
+  assert.equal(returned.filter((line) => line.startsWith("after.txt:8:")).length, 1);
+}));
+
+test("git grep distinguishes an empty result from a clipped match set", async () => fixture(async (root) => {
+  fs.writeFileSync(path.join(root, "a.py"), "foo\nfoo\n");
+  const grep = (stdout: string) => executeToolRequest("git_grep", { pattern: "foo", max_results: 1 },
+    { workspaceRoot: root, deps: scriptedProcess([stdout ? 0 : 1], stdout).deps });
+  const line = "a.py\0" + "1\0foo\n";
+  assert.deepEqual((await grep("")).result, { matches: [], truncated: false });
+  assert.deepEqual((await grep(line)).result, { matches: ["a.py:1:foo"], truncated: false });
+  assert.deepEqual((await grep(line + line)).result, { matches: ["a.py:1:foo"], truncated: true, total: 2, next_offset: 2 });
+}));
+
 test("git grep uses extended regex and retries an invalid pattern as a fixed string", async () => fixture(async (root) => {
   fs.mkdirSync(path.join(root, "sub"));
   fs.writeFileSync(path.join(root, "a.sh"), "apply() {\n"); fs.writeFileSync(path.join(root, "a.py"), "x = foo(1)\n");
   const ok = scriptedProcess([0], "a.sh\0" + "1\0" + "apply() {\n");
   const res = await gitGrep("A|B", { workspaceRoot: root, deps: ok.deps });
   assert.deepEqual(res, { matches: ["a.sh:1:apply() {"], truncated: false });
-  assert.deepEqual(ok.argvs, [["git", "grep", "-n", "-z", "-E", "--", "A|B", "."]]);
+  assert.deepEqual(ok.argvs, [["git", "grep", "-n", "-z", "-E", "-e", "A|B", "--", "."]]);
   const retry = scriptedProcess([128, 0], "a.py\0" + "1\0" + "x = foo(1)\n");
   const scoped = await gitGrep("foo(", { workspaceRoot: root, deps: retry.deps }, "sub");
   assert.equal(retry.argvs.length, 2);
-  assert.deepEqual(retry.argvs[0]!.slice(0, 7), ["git", "grep", "-n", "-z", "-E", "--", "foo("]);
+  assert.deepEqual(retry.argvs[0]!.slice(0, 7), ["git", "grep", "-n", "-z", "-E", "-e", "foo("]);
   assert.deepEqual(retry.argvs[1], retry.argvs[0]!.map((a) => (a === "-E" ? "-F" : a)));
   assert.equal(retry.argvs[1]![7], "--");
   assert.deepEqual(scoped, { matches: ["a.py:1:x = foo(1)"], truncated: false, note: "pattern is not a valid extended regex; searched as a fixed string" });
@@ -991,6 +1281,34 @@ test("workspace tools expose only the committed tree when a tracked index is pre
   const unfiltered = ctx(root);
   assert.deepEqual(findFiles("*.json", unfiltered).files, ["pr.json"]);
   assert.equal((await readFile("pr.json", unfiltered)).content, "{}\n");
+}));
+
+test("pinned file discovery uses the committed index without walking the checkout", async () => fixture((root) => {
+  fs.mkdirSync(path.join(root, "local-only"));
+  fs.writeFileSync(path.join(root, "local-only", "noise.ts"), "local");
+  const trackedIndex = buildTrackedIndex("committed/absent.ts\0nested/keep.json\0");
+  const pinned = ctx(root, { sourceRevision: "a".repeat(40), trackedIndex });
+  assert.deepEqual(findFiles("*", pinned).files, ["committed/absent.ts", "nested/keep.json"]);
+  assert.deepEqual(findFiles("*.json", pinned, "nested").files, ["nested/keep.json"]);
+  assert.equal(findFiles("*", ctx(root, { sourceRevision: "a".repeat(40) })).error, "Pinned repository index unavailable");
+  assert.equal(listTree(".", ctx(root, { sourceRevision: "a".repeat(40) })).error, "Pinned repository index unavailable");
+  assert.deepEqual(listTree(".", pinned).entries, [
+    { path: "committed", type: "dir" },
+    { path: "committed/absent.ts", type: "file" },
+    { path: "nested", type: "dir" },
+    { path: "nested/keep.json", type: "file" },
+  ]);
+  assert.equal(listTree("committed/absent.ts", pinned).entries[0].path, "committed/absent.ts");
+  assert.equal(findFiles("*", pinned, "../").error, UNTRACKED_PATH_ERROR);
+  assert.equal(listTree("../", pinned).error, UNTRACKED_PATH_ERROR);
+  const oid = "b".repeat(40);
+  const tree = [
+    ...[".env", "folder/secret.pem", "dispatches/file", ".git/config", "safe/readme"].map((name) => `100644 blob ${oid}\t${name}`),
+    `120000 blob ${oid}\tsafe/link`, `160000 commit ${oid}\tsafe/submodule`, "",
+  ].join("\0");
+  const guarded = ctx(root, { sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex(tree, true) });
+  assert.deepEqual(findFiles("*", guarded).files, ["safe/readme"]);
+  assert.deepEqual(listTree(".", guarded).entries, [{ path: "safe", type: "dir" }, { path: "safe/readme", type: "file" }]);
 }));
 
 test("source-derived tools attach evidence provenance (#1015)", async () => fixture(async (root) => {
@@ -1054,7 +1372,7 @@ test("gh_api Contents provenance records the blob sha as the revision (#1015)", 
 
 test("non-source tools carry no provenance (#1015)", async () => fixture(async (root) => {
   fs.writeFileSync(path.join(root, "a.txt"), "x");
-  const res = await executeToolRequest("find_files", { pattern: "*" }, ctx(root, { sourceRevision: "a".repeat(40) }));
+  const res = await executeToolRequest("find_files", { pattern: "*" }, ctx(root, { sourceRevision: "a".repeat(40), trackedIndex: buildTrackedIndex("a.txt\0") }));
   assert.equal(res.status, "ok");
   assert.equal(res.provenance, undefined);
 }));
@@ -1227,11 +1545,18 @@ test("source reads bind to the committed tree, never the working tree (#1015 reg
     const grepRes = await gitGrep("CANARY", ctx4);
     assert.ok(!grepRes.error);
     assert.deepEqual(grepRes.matches, ["grep-target.ts:1:const CANARY = 'committed-grep-literal';"]);
+    const counts = await executeToolRequest("git_grep", { pattern: "CANARY", path: "grep-target.ts", mode: "counts" }, ctx4);
+    assert.deepEqual(counts.result.counts, [{ path: "grep-target.ts", count: 1 }]);
+    const scoped = await gitGrep("CANARY", ctx4, "grep-target.ts");
+    assert.deepEqual(scoped.matches, grepRes.matches);
     const phantom = await gitGrep("PHANTOM", ctx4);
     assert.deepEqual(phantom.matches, [], "a literal that exists ONLY in the working tree must not surface from a bound grep");
 
+    fs.rmSync(path.join(root, "grep-target.ts"));
+    assert.match((await readFile("grep-target.ts", ctx4)).content, /committed-grep-literal/);
+    assert.deepEqual((await gitGrep("CANARY", ctx4, "grep-target.ts")).matches, grepRes.matches);
     // git_blame routes through `<rev>` when bound: blame against the
-    // committed revision shows lines from that tree, not the working tree.
+    // committed revision works even when the file is absent locally.
     const blameRes = await gitBlame("grep-target.ts", ctx4);
     assert.ok(!blameRes.error);
     assert.ok(blameRes.blame.includes("committed-grep-literal"), "blame must show committed bytes, not the working-tree mutation");
@@ -1369,6 +1694,30 @@ test("changed_file_diff serves one file's verified-range diff with head binding"
   assert.ok(!("incomplete" in result), "an unclipped diff carries no incompleteness marker");
   assert.ok(!String(result.diff).includes("del.txt") && !String(result.diff).includes("cred.txt"), "only the requested path rides along");
   assert.ok(res.provenance !== undefined, "the result carries provenance");
+}));
+
+test("changed_file_diff reads either side of an ordinary patch from the snapshot", async () => snapshotRepo(async (root, baseSha, headSha) => {
+  fs.writeFileSync(path.join(root, "a.txt"), "local only\n");
+  const context = ctx(root, { snapshotRange: { workspacePath: root, mergeBaseSha: baseSha, headSha, inventory: cfdInventory() } });
+  for (const [side, revision, content] of [["base", baseSha, "one\n"], ["head", headSha, "two\n"]]) {
+    const result = await executeToolRequest("changed_file_diff", { path: "a.txt", blob_side: side }, context);
+    assert.equal(result.status, "ok");
+    assert.equal(result.result.revision, revision);
+    assert.equal(result.result.content, content);
+    assert.equal(result.result.truncated, false);
+    assert.equal(result.provenance?.representation, "untrusted_text");
+  }
+  const masked = await executeToolRequest("changed_file_diff", { path: "cred.txt", blob_side: "base" }, context);
+  assert.equal(masked.status, "ok");
+  assert.match(masked.result.content, /redacted:credential/);
+  assert.doesNotMatch(masked.result.content, /ghp_/);
+  const offset = Buffer.byteLength("token = ⟦redacted:");
+  const suffix = await executeToolRequest("changed_file_diff", {
+    path: "cred.txt", blob_side: "base", start_byte: offset,
+  }, context);
+  assert.equal(suffix.status, "ok");
+  assert.equal(suffix.result.content, Buffer.from(masked.result.content).subarray(offset).toString("utf8"));
+  assert.equal(suffix.result.blob_bytes, Buffer.byteLength(masked.result.content));
 }));
 
 test("changed_file_diff deletion evidence: the base-side content is visible for a removed file", async () => snapshotRepo(async (root, baseSha, headSha) => {

@@ -6,7 +6,11 @@
  * outcome), and the cancellation/deadline semantics agreed with the local
  * executor's classification, and the #1496 model-selection mapping
  * (envelope coordinates → engine inputs, #735 projected credential →
- * optional `ai-api-key` input that never reaches the result file), and the
+ * optional `ai-api-key` input that never reaches the result file), the
+ * #1997 declared-context-window mapping (envelope
+ * `modelSelection.contextTokens` → the engine's `model-context-tokens`
+ * input, resolving to the same engine state the Action path's raw inputs
+ * produce), and the
  * snapshot-identity plumbing (envelope workspace commit triple →
  * `ReviewDependencies.snapshotIdentity`, refused when the workspace is not
  * provably this run's reviewed head). The
@@ -28,6 +32,13 @@ import { executionCredentialEnvName } from "../src/executor/types.js";
 import { workerMain } from "../src/executor/worker-main.js";
 import type { WorkerEngineOutcome } from "../src/executor/worker-main.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
+import { V3_CONTRACT } from "../.v3-generated/contract.generated.js";
+import { validateContract } from "../src/config/contract.js";
+import { loadConfig } from "../src/config/load-config.js";
+import { MAX_MODEL_CONTEXT_TOKENS } from "../src/config/instance-config.js";
+import { stageEnvFromConfig } from "../src/run/env.js";
+import { resolveTierBudgets } from "../src/corpus/budgets.js";
+import { declaredWindowTokens } from "../src/tools/loop-limits.js";
 
 const HEAD = "aa11bb22cc33dd44ee55ff667788990001122334";
 const BASE = "dd44ee55ff66aa77bb88cc9900112233445566ff";
@@ -337,6 +348,131 @@ test("the envelope's model selection reaches the engine inputs verbatim (#1496)"
     assert.equal(inputs["ai-base-url"], fixture.request.modelSelection.baseUrl);
     assert.equal(inputs["ai-model"], fixture.request.modelSelection.modelId);
     assert.equal(inputs["ai-api-format"], fixture.request.modelSelection.apiFormat);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("the envelope's declared model context window reaches the engine inputs (#1997)", async () => {
+  const fixture = makeRequest({
+    modelSelection: Object.freeze({
+      baseUrl: "https://model.example/v1",
+      modelId: "test-model-42",
+      apiFormat: "openai" as const,
+      contextTokens: 32768,
+    }),
+  });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal(run.requests[0]?.inputs["model-context-tokens"], "32768");
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("an envelope with no declared window carries no model-context-tokens input (#1997)", async () => {
+  const fixture = makeRequest();
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    assert.equal("model-context-tokens" in (run.requests[0]?.inputs ?? {}), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("a malformed declared context window refuses the envelope before any engine run (#1997)", async () => {
+  const malformed: readonly unknown[] = [
+    0,
+    -1,
+    1.5,
+    MAX_MODEL_CONTEXT_TOKENS + 1,
+    "32768",
+    true,
+    null,
+  ];
+  for (const contextTokens of malformed) {
+    const fixture = makeRequest();
+    try {
+      const raw = JSON.parse(readFileSync(fixture.request.requestPath, "utf8")) as Record<string, unknown>;
+      const selection = raw["modelSelection"] as Record<string, unknown>;
+      selection["contextTokens"] = contextTokens;
+      writeFileSync(fixture.request.requestPath, JSON.stringify(raw), "utf8");
+      const exit = await workerMain([fixture.request.requestPath], {});
+      assert.equal(exit === 0, false, `contextTokens ${String(contextTokens)} must refuse the envelope`);
+      assert.equal(existsSync(fixture.request.resultPath), false);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test("the declared window resolves to the same engine state on the Action and worker paths (#1997)", async () => {
+  // The Action path: the workflow-declared raw inputs the engine resolves.
+  const actionInputs: Record<string, string> = {
+    "ai-base-url": "https://model.example/v1",
+    "ai-model": "test-model-42",
+    "ai-api-format": "openai",
+    "model-context-tokens": "32768",
+  };
+  // The worker path: the envelope's declared window, mapped by worker-main.
+  const fixture = makeRequest({
+    modelSelection: Object.freeze({
+      baseUrl: "https://model.example/v1",
+      modelId: "test-model-42",
+      apiFormat: "openai" as const,
+      contextTokens: 32768,
+    }),
+  });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([fixture.request.requestPath], {}, deps), 0);
+    const workerInputs: Record<string, string | undefined> = { ...(run.requests[0]?.inputs ?? {}) };
+    assert.equal(workerInputs["model-context-tokens"], "32768");
+
+    const contract = validateContract(V3_CONTRACT);
+    const actionConfig = loadConfig(contract, actionInputs);
+    const workerConfig = loadConfig(contract, workerInputs);
+    assert.equal(actionConfig.modelContextTokens, 32768);
+    assert.equal(workerConfig.modelContextTokens, 32768);
+    // Per-lane inheritance matches on both paths.
+    assert.equal(workerConfig.primaryModelContextTokens, 32768);
+    assert.equal(workerConfig.fallbackModelContextTokens, 32768);
+
+    const actionEnv = stageEnvFromConfig(actionConfig);
+    const workerEnv = stageEnvFromConfig(workerConfig);
+    assert.equal(workerEnv.MODEL_CONTEXT_TOKENS, actionEnv.MODEL_CONTEXT_TOKENS);
+    assert.equal(workerEnv.PRIMARY_MODEL_CONTEXT_TOKENS, actionEnv.PRIMARY_MODEL_CONTEXT_TOKENS);
+    assert.equal(workerEnv.FALLBACK_MODEL_CONTEXT_TOKENS, actionEnv.FALLBACK_MODEL_CONTEXT_TOKENS);
+    assert.equal(declaredWindowTokens(workerEnv, "primary"), declaredWindowTokens(actionEnv, "primary"));
+
+    const budgets = (env: Record<string, string | undefined>) => resolveTierBudgets({
+      modelContextTokens: env.MODEL_CONTEXT_TOKENS,
+      primaryModelContextTokens: env.PRIMARY_MODEL_CONTEXT_TOKENS,
+      fallbackModelContextTokens: env.FALLBACK_MODEL_CONTEXT_TOKENS,
+      aiMaxTokens: env.AI_MAX_TOKENS,
+      contextLimitMode: env.CONTEXT_LIMIT_MODE,
+    });
+    assert.deepEqual(budgets(workerEnv), budgets(actionEnv));
+
+    // Proof of the mismatch this closes: an envelope WITHOUT the declared
+    // window (the pre-#1997 worker state) resolves the default window mode
+    // instead — no declared window, different budgets.
+    const unmappedConfig = loadConfig(contract, { ...actionInputs, "model-context-tokens": undefined });
+    assert.equal(unmappedConfig.modelContextTokens, "");
+    const unmappedEnv = stageEnvFromConfig(unmappedConfig);
+    assert.equal(declaredWindowTokens(unmappedEnv, "primary"), null);
+    assert.notDeepEqual(budgets(unmappedEnv), budgets(actionEnv));
   } finally {
     cleanup(fixture);
   }

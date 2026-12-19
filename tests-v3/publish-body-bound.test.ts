@@ -119,7 +119,7 @@ test("#1554: a fitting body is byte-identical to the unguarded build, with and w
     actionVersion: "test",
   };
   const expected = `${MARKER}\n<details>\n<summary>Review data for automation</summary>\n\n${HANDOFF}\n\n</details>\n\n# AI Automated Review\n\n_Full PR review._\n`
-    + "\nCOVERAGE\n\nSTATE\n\nTRIAGE\n\nREVIEW\n";
+    + "\n_Analysis engine: m (openai) · pr-reviewer-action test_\n\nCOVERAGE\n\nSTATE\n\nTRIAGE\n\nREVIEW\n";
   assert.equal(buildPublishedBody(options), expected);
   // Raw-concatenation tail: the tail block is appended to exactly the bytes
   // the unguarded build returned, so a caller's old `body += notice` is
@@ -142,7 +142,7 @@ test("#1554: ~200 KiB of multi-byte prose is trimmed under the ceiling with mach
   // The machine documents survive a multi-hundred-KiB prose untouched.
   assert.ok(body.startsWith(`${MARKER}\n`));
   assert.ok(body.includes(REVIEW_HANDOFF_ANCHOR));
-  assert.doesNotMatch(body, /Analysis engine/);
+  assert.ok(body.includes("_Analysis engine: m (openai) · pr-reviewer-action test_"));
   // The disclosure note is the final line of the body.
   const lines = body.split("\n");
   const lastLine = lines[lines.length - 2]!;

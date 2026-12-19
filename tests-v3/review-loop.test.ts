@@ -337,6 +337,27 @@ test("semantic validation shares the format repair and returns the accepted resu
   assert.match(turnNotes(result.conversation)[0]?.content ?? "", /terminal_validation_failed/);
 });
 
+test("closing refuses tools even alongside a valid verdict and explains the refusal once", async () => {
+  const mixed = modelResponse({
+    content: verdictContent("approve"),
+    calls: [{ id: "c1", name: "read_file", arguments: '{"path":"src/a.ts"}' }],
+  });
+  const { turn } = scriptedTurn([mixed, mixed]);
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 3, investigationTurns: 0, maxToolCalls: 8 },
+    modelTurn: turn,
+    dispatch: async () => assert.fail("closing cannot execute tools"),
+  }));
+  if (outcome.status !== "unavailable") assert.fail("a mixed reply cannot approve");
+  assert.equal(outcome.invalidKind, "tool_call_during_closing");
+  assert.equal(outcome.counters.toolCallsRefused, 2);
+  assert.equal(outcome.counters.toolCallsExecuted, 0);
+  const notes = turnNotes(outcome.conversation);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!.content, /Tools are unavailable during closing/);
+  assert.ok(notes[0]!.content.includes(TERMINAL_REVIEW_CONTRACT));
+});
+
 test("a second unusable terminal reply ends the review unavailable, never salvaged", async () => {
   const { turn } = scriptedTurn([
     modelResponse({ content: "I think it is fine" }),
@@ -696,6 +717,64 @@ test("an availability failure after completed turns reports the turns consumed",
 // ---------------------------------------------------------------------------
 // Run deadline
 // ---------------------------------------------------------------------------
+
+test("an investigation timeout enters closing on the same model without resetting the budget", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const investigationDeadlineAtMs = Date.now() + 1750;
+  const deadlineAtMs = investigationDeadlineAtMs + 5000;
+  const turns: Array<Pick<ReviewLoopTurnRequest, "turnIndex" | "terminalOnly" | "deadlineAtMs">> = [];
+  const telemetry: Array<Parameters<NonNullable<ReviewLoopInput["onTurn"]>>[0]> = [];
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 2, maxToolCalls: 8, investigationDeadlineAtMs, deadlineAtMs },
+    modelTurn: async ({ turnIndex, terminalOnly, deadlineAtMs: turnDeadline, conversation }) => {
+      turns.push({ turnIndex, terminalOnly: Boolean(terminalOnly), deadlineAtMs: turnDeadline! });
+      if (turnIndex === 0) {
+        t.mock.timers.setTime(investigationDeadlineAtMs);
+        throw new TransportFailure("request_timeout", "synthetic timeout");
+      }
+      assert.match(turnNotes(conversation).map((note) => note.content).join("\n"), /Investigation allowance ended/);
+      return modelResponse({ content: verdictContent("approve") });
+    },
+    recoverModelTurn: () => assert.fail("investigation exhaustion is not provider unavailability"),
+    onTurn: (row) => telemetry.push(row),
+  }));
+  assert.equal(outcome.status, "verdict");
+  assert.deepEqual(turns, [
+    { turnIndex: 0, terminalOnly: false, deadlineAtMs: investigationDeadlineAtMs },
+    { turnIndex: 1, terminalOnly: true, deadlineAtMs },
+  ]);
+  assert.deepEqual(telemetry.map(({ lane, phase, failure }) => [lane, phase, failure]), [
+    ["primary", "investigation", "investigation_deadline"],
+    ["primary", "closing", null],
+  ]);
+});
+
+test("the investigation deadline stops queued tools before the timer callback fires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const investigationDeadlineAtMs = Date.now() + 5000;
+  const outcome = await runReviewLoop(baseInput({
+    budget: { maxTurns: 2, maxToolCalls: 8, maxToolConcurrency: 8, investigationDeadlineAtMs, deadlineAtMs: investigationDeadlineAtMs + 5000 },
+    modelTurn: async ({ turnIndex, terminalOnly }) => {
+      if (turnIndex === 0) return modelResponse({
+        calls: ["a", "b"].map(id => ({ id, name: "read_file", arguments: JSON.stringify({ path: id }) })),
+      });
+      assert.equal(terminalOnly, true);
+      return modelResponse({ content: verdictContent("approve") });
+    },
+    dispatch: async () => {
+      t.mock.timers.setTime(investigationDeadlineAtMs);
+      return { ok: true, output: "retained evidence" };
+    },
+  }));
+  assert.equal(outcome.status, "verdict");
+  assert.equal(outcome.counters.toolCallsExecuted, 1);
+  assert.equal(outcome.counters.toolCallsRefused, 1);
+  const results = toolResults(outcome.conversation);
+  assert.equal(results[0]?.content, "retained evidence");
+  assert.match(results[1]!.content, /deadline/);
+  assert.equal(outcome.conversation.openToolCallIds().size, 0);
+  assert.match(turnNotes(outcome.conversation).map(note => note.content).join("\n"), /Investigation allowance ended/);
+});
 
 test("an elapsed deadline stops the run before any model turn", async () => {
   let called = 0;

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isContentBearingSseFrame, reassembleSse } from "../src/transport/sse.js";
+import { takeAnthropicReplay } from "../src/model/anthropic-replay.js";
 
 const data = (obj: unknown): string => `data: ${JSON.stringify(obj)}`;
 
@@ -145,6 +146,30 @@ test("anthropic tool_use blocks accumulate input_json_delta fragments", () => {
   assert.equal(response.finishReason, "tool_calls");
 });
 
+test("malformed Anthropic frames disable signed replay without dropping intact tool calls", () => {
+  const frames = [
+    data({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }),
+    data({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "first" } }),
+    data({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "fixture-signature" } }),
+    data({ type: "content_block_stop", index: 0 }),
+    data({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu", name: "read_file" } }),
+    data({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"path":"a.md"}' } }),
+    data({ type: "content_block_stop", index: 1 }),
+    data({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    data({ type: "message_stop" }),
+  ];
+  const intact = reassembleSse(frames.join("\n"), "anthropic", true);
+  assert.deepEqual(takeAnthropicReplay(intact), [
+    { type: "thinking", thinking: "first", signature: "fixture-signature" },
+    { type: "tool_use", id: "tu" },
+  ]);
+
+  frames.splice(2, 0, 'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta",');
+  const damaged = reassembleSse(frames.join("\n"), "anthropic", true);
+  assert.deepEqual(damaged, intact);
+  assert.equal(takeAnthropicReplay(damaged), undefined);
+});
+
 test("anthropic dict-shaped input_json payload is re-serialized (proxy quirk)", () => {
   const text = [
     data({ type: "content_block_start", content_block: { type: "tool_use", id: "tu", name: "f" } }),
@@ -221,6 +246,7 @@ test("#1466: the real MiniMax/LiteLLM Anthropic usage shape counts the counters 
   assert.equal(response.usage?.promptTokens, 447);
   assert.equal(response.usage?.cacheReadTokens, 189952);
   assert.equal(response.usage?.completionTokens, 1330);
+  assert.equal(response.usage?.reasoningTokens, 512);
   assert.equal(response.usage?.totalTokens, 1777);
   // No cache write was reported, so no cache-write field appears at all.
   assert.equal(response.usage?.cacheWriteTokens, undefined);

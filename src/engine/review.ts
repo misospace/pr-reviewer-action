@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
 import { npmReviewInventory } from "../context/npm-review-inventory.js";
-import { fenced } from "../context/fence.js";
+import { fenced, MAX_FENCE_BYTES } from "../context/fence.js";
 import { type BoundedIdList } from "../context/id-lists.js";
 import {
   redactDiffText,
@@ -29,7 +29,7 @@ import {
   renderSkillCatalog,
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
-import { envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
+import { declaredWindowTokens, envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
 import { endpointUrlCredentialOrEmpty, redactEndpointUrlCredential } from "../transport/http.js";
 import { callKnownSecrets, extraHeadersForEnv } from "../transport/headers.js";
 import { withCancellationSignal } from "../platform/http.js";
@@ -46,8 +46,6 @@ import {
   type StageEnv,
 } from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
-import { computeReReviewDelta, type ReReviewScopeDelta } from "../context/rereview-scope.js";
-import { buildReReviewEvidenceMd, computeReReviewEvidencePlan, renderReReviewEvidenceJson } from "../context/rereview-evidence.js";
 import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
 import {
   buildLinkedIssueContext,
@@ -62,8 +60,8 @@ import {
   type GateName,
   type GateOutcome,
 } from "../gates/gates.js";
-import { ciGateBranch } from "../gates/workloads.js";
 import { type TierProfile } from "../model/call.js";
+import { TOOL_SCHEMAS, WEB_SEARCH_SCHEMA } from "../model/conversation.js";
 import {
   DEFAULT_MAX_CONCURRENT_REQUESTS,
   MAX_CONFIGURABLE_CONCURRENCY,
@@ -103,6 +101,7 @@ import {
   type ReviewLoopCounters,
   type ReviewLoopOutcome,
   type ReviewLoopUsage,
+  type ReviewTurnTelemetry,
   type ReviewToolDispatcher,
   type TerminalReviewVerdict,
 } from "../tools/review-loop.js";
@@ -120,7 +119,7 @@ import {
 import { resolveToolMaxRequests } from "../tools/budget.js";
 import { parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
-import { gitEnv } from "../acquisition/git-env.js";
+import { gitInvocationEnv } from "../acquisition/git-env.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition, type FinalDispositionInput, type FinalDispositionSourceRefusal } from "../disposition/final.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
@@ -285,11 +284,6 @@ const NO_GATE_OUTCOME = (gate: GateName): GateOutcome => ({
 
 /** Scratch file the CI gate child writes its step outputs to. */
 const CI_GATE_OUTPUT_FILE = "ci-gate-outputs.txt";
-
-/** #1426: the commit-sha shape a prior reviewed head must prove before it
- * becomes a delta identity (the same rule the #975 carried pointer applies
- * to marker head_sha — untrusted comment content until shape-checked). */
-const SHA_SHAPE = /^[0-9a-f]{7,64}$/i;
 
 /** #978: the annotation is a workflow-command line, so untrusted provider
  * body text must not be able to break out of it — a newline would emit a
@@ -666,9 +660,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ? resolveCiTestJobsFromRef({ baseRef, headRef: headSha, workspace: dependencies.workspace })
     : { jobs: new Map<string, TrustedCiTestScope>(), refusedJobs: new Map<string, TrustedCiTestScope>(), warnings: [], sourcePath: null, identitiesRefused: false, workflowSurfaceTrusted: true };
   for (const warning of ciTestJobs.warnings) errorLog(`ci test jobs: ${warning}`);
-  // Applied-config visibility (#1820 review): the reason codes alone should
-  // not be the only trace of a trusted config that failed to match.
-  if (ciTestJobs.sourcePath !== null) errorLog(`ci test jobs: applied ${ciTestJobs.sourcePath} (${ciTestJobs.jobs.size} identities)`);
+  if (ciTestJobs.sourcePath !== null) log(`ci test jobs: applied ${ciTestJobs.sourcePath} (${ciTestJobs.jobs.size} identities)`);
   const config = loadConfig(contract, effectiveRaw);
   // Assigned unconditionally below, once the resolved fork flag is known —
   // skill discovery must wait for the fail-closed fork gate (#1043 review:
@@ -726,6 +718,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // #922: a declared window too small for the native loop fails up front,
   // like a too-small corpus window, rather than overflowing every turn.
   const contextLimits = loopContextLimits(env, "primary");
+  const primaryWindow = declaredWindowTokens(env, "primary");
   // #1598 (review): the fallback tier's native loop enforces the fallback
   // lane's own window, so a fallback window too small for the loop fails
   // up front too — before the failover would ever need it.
@@ -974,40 +967,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
   ws.write("pr-body.txt", String(pr.body ?? ""));
 
-  // Re-review delta probe (#1426): the previous-reviewed-head→current-head
-  // delta prioritizes inspection and seeds the evidence-reuse plan below.
-  // The delta probe is fail-soft: a shallow checkout that no longer
-  // holds the force-pushed-away prior head still gets the identities-only
-  // delta, never a guessed delta.
-  const priorReviewedHead = typeof pre.prior_head_sha === "string" ? pre.prior_head_sha : "";
-  // #1516: the evidence-reuse artifacts follow the unconditional-empty
-  // pattern — a reused run directory never carries a previous run's section.
+  // Clear obsolete evidence in reused run directories.
   ws.write("re-review-evidence.md", new Uint8Array(0));
   ws.write("re-review-evidence.json", new Uint8Array(0));
-  const priorHeadUsable = SHA_SHAPE.test(priorReviewedHead) && priorReviewedHead.toLowerCase() !== headSha.toLowerCase();
-  let delta: ReReviewScopeDelta | null = null;
-  if (priorHeadUsable) {
-    delta = await computeReReviewDelta(workspace, priorReviewedHead, headSha);
-  }
-
-  // ── Re-review evidence reuse (#1516) ─────────────────────────────────
-  // Advisory only: seed prior evidence candidates for paths proven
-  // byte-identical to the prior reviewed head, force fresh reads for
-  // everything changed/renamed/deleted/impact-affected. The verdict, merge
-  // gating, and every deterministic gate are untouched — the JSON artifact
-  // is written whenever a re-review plan was computed (including degraded
-  // plans, so the reason reuse was refused is recorded), while the corpus
-  // section is written only when there is something to say.
-  if (priorHeadUsable && delta !== null) {
-    const evidencePlan = await computeReReviewEvidencePlan(workspace, delta);
-    const evidenceSection = buildReReviewEvidenceMd(evidencePlan, { priorHeadSha: priorReviewedHead, headSha });
-    if (evidenceSection !== "") {
-      ws.write("re-review-evidence.md", evidenceSection);
-      log(`Re-review evidence reuse: ${evidencePlan.seeded.length} seeded, ${evidencePlan.impactInvalidated.length} invalidated, ${evidencePlan.changed.length}+${evidencePlan.renamed.length}+${evidencePlan.deleted.length} forced fresh`);
-    }
-    const evidenceJson = renderReReviewEvidenceJson(evidencePlan, { priorHeadSha: priorReviewedHead, headSha, baseSha: pre.base_sha });
-    if (evidenceJson !== "") ws.write("re-review-evidence.json", evidenceJson);
-  }
 
   // PR-metadata-derived context (context.sh): linked issues + Linear, review
   // threads and human reviews. Built exactly once
@@ -1095,28 +1057,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   }, ws);
   env.SYSTEM_PROMPT = `${promptState.systemPrompt}${env.REPOSITORY_SKILLS_CATALOG ?? ""}`;
 
-  // ── CI gate child (independent merge gate) — unchanged spawn ───────────
+  // Only an explicitly supplied host workload runs alongside the head-pinned observer.
   let ciFork: ForkedGate | null = null;
-  if ((env.CI_STATUS_CHECK ?? "false").toLowerCase() === "true" && dependencies.ciGate !== null) {
-    const entry = dependencies.ciGate ? "" : (dependencies.ciGateEntry ?? "");
-    if (dependencies.ciGate || entry !== "") {
-      // Never launch an owned gate run the caller already cancelled.
-      checkpoint();
-      // The gate child is marked so it never starts (or reviews) itself:
-      // recursion stops at depth one. Claimed before the await — a
-      // cancellation landing while the launch suspends is still awaited by
-      // finalize() (#1183). Owned landing join: cancellation finalizes even
-      // when the run dies in between.
-      ciFork = await cancellation.claimFork(forkGate("ci", dependencies.ciGate ?? ciGateBranch({ entry }), {
-        // GITHUB_OUTPUT is the ported v2 stage ABI the CI gate child writes.
-        ambientEnv: { ...request.ambient, [GATE_CHILD_ENV]: "1", GITHUB_OUTPUT: join(runDir, CI_GATE_OUTPUT_FILE) },
-        scope: cancellation.scope,
-      }));
-      log("CI status gating launched concurrently");
-      env.CI_GATE_ACTIVE = "true";
-    } else {
-      log("CI status gating skipped: no runtime bundle entry to launch it from");
-    }
+  if (dependencies.ciGate && (env.CI_STATUS_CHECK ?? "false").toLowerCase() === "true") {
+    checkpoint();
+    ciFork = await cancellation.claimFork(forkGate("ci", dependencies.ciGate, {
+      ambientEnv: { ...request.ambient, [GATE_CHILD_ENV]: "1", GITHUB_OUTPUT: join(runDir, CI_GATE_OUTPUT_FILE) },
+      scope: cancellation.scope,
+    }));
   }
 
   // ── Snapshot authority gate ────────────────────────────────────────────
@@ -1237,26 +1185,24 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const sourceRevision: string | null = toolsDisabled ? null : headSha;
   let pinnedListingFailed = false;
   if (authorityRefusal === "" && snapshot !== null && snapshot.files.available && !toolsDisabled) {
-    if (dependencies.pinnedListing !== undefined) {
-      // #F2 TEST SEAM: the host-provided listing result replaces the
-      // subprocess; production never sets it.
-      pinnedListingFailed = !dependencies.pinnedListing.ok;
+    if (dependencies.pinnedListing?.ok === false) {
+      pinnedListingFailed = true;
     } else {
       try {
         const listed = await runProcess({
           file: "git",
-          args: ["ls-tree", "-r", "-z", "--name-only", headSha],
+          args: ["ls-tree", "-r", "-z", "--full-tree", headSha],
           cwd: workspace,
-          // gitEnv, not the raw stage env: the stage carries model/forge
-          // credentials no tracked-index listing may inherit (#1260).
-          env: gitEnv(env as NodeJS.ProcessEnv),
+          env: gitInvocationEnv(env as NodeJS.ProcessEnv, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }),
+          // Modes and object names make this listing larger than a path-only listing.
+          maxOutputBytes: 4 * 1024 * 1024,
           timeoutMs: 15000,
           signal: cancellation.scope.signal,
         }).result;
         // A truncated listing cannot prove completeness: withhold the tools
         // rather than filter on a partial index.
         if (listed.status === "exited" && listed.exitCode === 0 && !listed.stdoutTruncated) {
-          trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"));
+          trackedIndex = buildTrackedIndex(listed.stdout.toString("utf8"), true);
         } else {
           pinnedListingFailed = true;
         }
@@ -1289,8 +1235,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // Unresolved prior material findings — the exact thread ids the decision
   // boundary re-settles — rendered back as bounded fenced untrusted data
   // (20 threads max, 400-byte excerpts, 8 KB total; overflow disclosed as a
-  // count). The pre-loop assembler call is the SAME pure projection the
-  // post-loop boundary feed runs, so rendered ids ARE the settled ids.
+  // count). Terminal validation uses this same projection.
   const priorProjection = assembleReviewEvidence({
     reviewedHead: headSha,
     trustedCiJobs: null,
@@ -1348,7 +1293,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   ].join("\n");
   const title = fenced("Pull request title (untrusted):", redactText(String(pr.title ?? "")));
   const descriptionLabel = "Pull request description (untrusted):";
-  const description = fenced(descriptionLabel, redactText(String(pr.body ?? "")));
+  const descriptionText = redactText(String(pr.body ?? ""));
   const patchLabel = snapshot?.diff.available ? diffLabel : partialDiffLabel;
   const patchNoticeBytes = patchLabel === diffLabel ? 0 : bytes(partialDiffNotice(files.length)) + 1;
   const corpusRoom = contextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
@@ -1359,10 +1304,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const manifest = renderSnapshotManifest(files, manifestBudget);
   const manifestSection = fenced(manifestLabel, [...manifest.lines, ...(manifest.omitted ? [manifestNotice(manifest.omitted)] : [])].join("\n"));
   const sourceRoom = corpusRoom - bytes(manifestSection) - fenceOverhead(patchLabel) - 8;
-  const metadata = [title, description].join("\n");
-  // v3 allocates up to 4,500 bytes to PR metadata before the diff.
-  const metadataSection = bytes(metadata) <= Math.min(4500, sourceRoom) ? metadata :
-    bytes(title) <= Math.min(4500, sourceRoom) ? title : "";
+  const metadataBudget = Math.min(4500, sourceRoom);
+  const descriptionBudget = metadataBudget - bytes(title) - 1;
+  const description = fenced(descriptionLabel, descriptionText);
+  let metadataSection = bytes(title) <= metadataBudget ? title : "";
+  if (bytes(description) <= descriptionBudget) {
+    metadataSection += `\n${description}`;
+  } else {
+    const marker = "[PR description truncated]";
+    // Allow for a longer adaptive delimiter when rendering the excerpt.
+    const bodyBudget = descriptionBudget - bytes(descriptionLabel) - 2 * MAX_FENCE_BYTES - 3;
+    if (bodyBudget > bytes(`\n${marker}\n`)) {
+      const excerpt = Buffer.from(truncateClean(Buffer.from(descriptionText), bodyBudget, marker)).toString("utf8");
+      metadataSection += `\n${fenced(descriptionLabel, excerpt)}`;
+    }
+  }
   const diffRenderBudget = Math.max(0, Math.min(budgets.primary.maxDiff, sourceRoom - bytes(metadataSection)));
   // #1994 large-snapshot recovery: when the full patch exceeds the snapshot
   // bound but the COMPLETE inventory is available, pull bounded substantive
@@ -1542,6 +1498,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let acceptedLaneSecrets: readonly (string | null | undefined)[] = [];
   let unavailableNotice: string | null = null;
   let unavailableCause: FinalDispositionInput["unavailableCause"] = sourceRefusal ? "source" : "no_usable_verdict";
+  const turnTelemetry: ReviewTurnTelemetry[] = [];
   let loopStats: {
     lane: "primary" | "fallback";
     counters: ReviewLoopCounters;
@@ -1595,22 +1552,26 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         partialDiffNotice(diffExcerptOmitted),
       ].join("\n");
     }
+    // Only use spare space after the snapshot and required rechecks have been rendered.
+    const issueLabel = "Linked issues (untrusted, advisory):";
+    const issueRoom = Math.min(4500, contextLimits.corpusMaxBytes - bytes(priorFindingsSection)
+      - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
+    const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
+      ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
+        "[linked issues truncated]")).toString("utf8")) : "";
     const userMessage = [
       `Review pull request #${prNumber} in ${repo}.`,
       `Reviewed head: ${headSha}`,
       `Trusted base: ${pre.base_sha}`,
       `Merge base: ${snapshot.mergeBaseSha}`,
       "",
-      [metadataSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
+      [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
+      noToolSurface ? "Use the evidence above to finish the review." : "Use the available tools when more evidence would help. When ready, finish with the review format below.",
       TERMINAL_REVIEW_CONTRACT,
     ].join("\n");
 
-    // Tool dispatch: the loop's read-only surface over the engine's built-in
-    // executors, with one recording closure for the run's toolCalls output.
-    // No MCP surface, no shell: the executors are the fixed read-only
-    // catalog, and the built-in tool schemas are advertised by omission.
     const allowedGhRepos = parseAllowedRepos(env.TOOL_ALLOWED_GH_API_REPOS ?? "");
     let allowedSkills: readonly string[] = [];
     try {
@@ -1660,6 +1621,13 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         ...(dependencies.toolIo !== undefined ? dependencies.toolIo : {}),
       },
     };
+    const toolSchemas = TOOL_SCHEMAS.filter(({ name }) => {
+      if (name === "read_skill") return Boolean(toolCtx.skillRef) && allowedSkills.length > 0;
+      if (name === "web_fetch") return (toolCtx.allowedHosts?.length ?? 0) > 0;
+      if (name === "changed_file_diff") return toolCtx.snapshotRange !== undefined;
+      return true;
+    });
+    if (toolCtx.searchUrl) toolSchemas.push(WEB_SEARCH_SCHEMA);
     let laneLabel = "primary";
     let resultCap = contextLimits.maxResponseBytes;
     const dispatch: ReviewToolDispatcher = async ({ call, signal }) => {
@@ -1727,13 +1695,12 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           unknowns: verdict.unknowns,
           priorFindingChecks: verdict.priorFindingChecks,
         },
-        // This slice has no mandatory-requirements policy source, no
-        // prior-finding feed, and no trusted resolutions: the boundary
-        // settles only what the review itself proves (reported gap).
-        mandatoryRequirements: [],
+        // CI job declarations identify evidence, not mandatory requirements.
+        // The CI conclusion goes to final disposition after the loop.
+        mandatoryRequirements: priorProjection.mandatoryRequirements,
         mandatoryObservations: [],
-        priorFindings: [],
-        trustedResolutions: [],
+        priorFindings: priorProjection.priorFindings,
+        trustedResolutions: priorProjection.trustedResolutions,
         snapshot: snapshotValidation,
       });
       if (boundaryDecision.result === "unavailable") return { ok: false };
@@ -1768,7 +1735,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         system: env.SYSTEM_PROMPT ?? "",
         user: userMessage,
         budget,
-        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", { ...contextLimits, investigationTokens, turnTimeoutSec }),
+        modelTurn: reviewModelTurn(env, primaryProfile, "authoritative", { investigationTokens, turnTimeoutSec }),
         // ≥8-char floor: a short configured key can legitimately collide
         // with a tool-call id or name, and splicing the mask into it would
         // corrupt a call the loop must replay verbatim. Long keys still
@@ -1780,8 +1747,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           resultCap = fallbackContextLimits?.maxResponseBytes ?? contextLimits.maxResponseBytes;
           fallbackRelaunched = true;
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
-          return reviewModelTurn(env, fallbackProfile, "recovery", { ...(fallbackContextLimits ?? contextLimits), investigationTokens, turnTimeoutSec });
+          return reviewModelTurn(env, fallbackProfile, "recovery", { investigationTokens, turnTimeoutSec });
         },
+        onTurn: (row) => turnTelemetry.push(row),
         validateTerminal,
         // The fork lane advertises no tools and executes none: the trusted
         // base checkout is never the fork head's evidence surface, so there
@@ -1790,7 +1758,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         // #F2: a failed or truncated pinned listing withholds the source
         // tools the same way — no honest pinned surface, so no tool is
         // advertised or dispatched.
-        ...(toolsDisabled || pinnedListingFailed ? { toolSchemas: [] } : { dispatch }),
+        ...(noToolSurface ? { toolSchemas: [] } : { toolSchemas, dispatch }),
         signal: cancellation.scope.signal,
       });
     } catch (cause: unknown) {
@@ -1843,6 +1811,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         unavailableNotice = `the review loop could not produce a usable verdict (${loopOutcome.reason}${loopOutcome.invalidKind !== undefined ? `, ${loopOutcome.invalidKind}` : ""})`;
       }
     } else if (availabilityFailure !== null) {
+      loopStats = { lane: fallbackRelaunched ? "fallback" : "primary", counters: availabilityFailure.counters, usage: availabilityFailure.usage, budget, stopReason: "provider_failure" };
       const providerFailed = providerUnavailable(availabilityFailure.cause);
       if (providerFailed) unavailableCause = "availability";
       unavailableNotice = !providerFailed ? "the model turn failed without a usable verdict" : fallbackRelaunched
@@ -1915,12 +1884,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       ciObservation.stop();
     }
 
-    // ── Review evidence: ONE assembler folds the trusted producers ───────
-    // The in-loop boundary gate settled shape and grounding with EMPTY
-    // mandatory feeds (pending CI never forces incomplete); this is the
-    // authoritative settle with the full feed: trusted CI config, the
-    // head-pinned CI observation, the forge thread read with its listing
-    // completeness. Gaps ride the disclosure vocabulary, never silence.
+    // The terminal boundary has settled the review. Fold CI evidence for gap disclosure.
     const settledObservation: ReviewCiObservation | null =
       ciSettlement !== null && ciSettlement.outcome === "settled"
         ? { headSha: ciSettlement.headSha, checks: ciSettlement.checks }
@@ -1938,34 +1902,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     });
     reviewEvidenceGaps = reviewEvidence.gaps;
     for (const code of new Set(reviewEvidenceGaps.map((gap) => gap.code))) log(`Review evidence: ${code}`);
-    if (accepted !== null && loopVerdict !== null) {
-      const materialClaims = loopVerdict.findings
-        .filter((finding) => finding.severity === "blocker" || finding.severity === "major")
-        .map((finding) => ({ citation: finding.citation, explanation: finding.explanation }));
-      const authoritative = decideReviewBoundary({
-        reviewedHead: headSha,
-        review: {
-          decision: loopVerdict.decision,
-          summary: loopVerdict.summary,
-          findings: materialClaims,
-          unknowns: loopVerdict.unknowns,
-          priorFindingChecks: loopVerdict.priorFindingChecks,
-        },
-        mandatoryRequirements: reviewEvidence.mandatoryRequirements,
-        mandatoryObservations: reviewEvidence.mandatoryObservations,
-        priorFindings: reviewEvidence.priorFindings,
-        trustedResolutions: reviewEvidence.trustedResolutions,
-        snapshot: snapshotValidation,
-      });
-      if (authoritative.result === "unavailable") {
-        // The full feed is monotonically stricter than the empty in-loop
-        // feed, so this cannot happen; keep the in-loop decision and
-        // disclose the anomaly rather than lose an accepted review.
-        errorLog("authoritative re-run returned unavailable with the full feed; keeping the in-loop boundary decision");
-      } else {
-        accepted = authoritative;
-      }
-    }
   }
 
   // ── Review record + analysis engine ────────────────────────────────────
@@ -2110,7 +2046,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     version: 1,
     tool_loop_ran: loopStats !== null,
     enforcement_harness: null,
-    route: "primary",
+    route: loopStats?.lane ?? "primary",
     partial_coverage: null,
     required_checks: "none",
     required_check_fold_status: "none",
@@ -2128,6 +2064,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       tool_calls_refused: loopStats.counters.toolCallsRefused,
       tool_result_bytes: loopStats.counters.toolResultBytes,
       usage: loopStats.usage,
+      turn_telemetry: turnTelemetry,
       budget: { max_turns: loopStats.budget.maxTurns, max_tool_calls: loopStats.budget.maxToolCalls },
     })}\n`, "utf8"));
   }
@@ -2200,7 +2137,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRounds: loopStats.counters.turns,
       maxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
+      ...(primaryWindow !== null ? { contextBudget: primaryWindow } : {}),
       toolStopReason: loopStats.stopReason,
     } : {}),
     actionVersion: ACTION_VERSION,
@@ -2233,7 +2170,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       toolCallsRefused: loopStats.counters.toolCallsRefused,
       toolRoundsUsed: loopStats.counters.turns,
       toolMaxRounds: loopStats.budget.maxTurns,
-      contextBudget: loopContextLimits(env, "primary").maxConversationTokens,
+      ...(primaryWindow !== null ? { contextBudget: primaryWindow } : {}),
       toolStopReason: loopStats.stopReason,
     } : {}),
     // #726: the admission decision this run was admitted on. The verdict

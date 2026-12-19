@@ -1,3 +1,4 @@
+import { attachAnthropicReplay, readThinkingBlock } from "../model/anthropic-replay.js";
 import type { NormalizedModelResponse, NormalizedToolCall, NormalizedUsage } from "../model/types.js";
 
 /**
@@ -105,6 +106,7 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
   let promptTokens = 0;
   let cacheReadTokens = 0;
   let completionTokens = 0;
+  let reasoningTokens: number | undefined;
   let error: unknown;
   // #1047: counts only — reasoning segments (DeepSeek-style
   // reasoning_content / reasoning deltas, which proxy-translated thinking
@@ -183,6 +185,8 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
       const completion = chunk.usage.completion_tokens;
       if (typeof prompt === "number") promptTokens += prompt;
       if (typeof completion === "number") completionTokens += completion;
+      const completionDetails = chunk.usage.completion_tokens_details;
+      if (isRecord(completionDetails) && typeof completionDetails.reasoning_tokens === "number") reasoningTokens = completionDetails.reasoning_tokens;
       const details = isRecord(chunk.usage.prompt_tokens_details) ? chunk.usage.prompt_tokens_details : {};
       if (typeof details.cached_tokens === "number") cacheReadTokens += details.cached_tokens;
     }
@@ -193,6 +197,7 @@ function reassembleOpenai(text: string): NormalizedModelResponse {
   // carried none) — the parser's empty-completion detection reads
   // usage.completion_tokens == 0, so an absent usage must not read as null.
   const usage = withCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, 0);
+  if (reasoningTokens !== undefined) usage.reasoningTokens = reasoningTokens;
   return withBlockCounts(
     { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason || "stop", usage, error), ...(toolUsePresent ? { toolUsePresent: true } : {}) },
     reasoningSegments,
@@ -240,6 +245,7 @@ interface AnthropicUsageState {
   outputTokens: AnthropicUsageField;
   cacheReadTokens: AnthropicUsageField;
   cacheWriteTokens: AnthropicUsageField;
+  reasoningTokens: AnthropicUsageField;
 }
 
 /** #1466: a usage field the provider has not reported yet. */
@@ -271,11 +277,13 @@ function resolvedUsageField(field: AnthropicUsageField): number | null {
 function readAnthropicUsage(usage: Record<string, unknown>, state: AnthropicUsageState): void {
   readUsageField(state.inputTokens, usage.input_tokens);
   readUsageField(state.outputTokens, usage.output_tokens);
+  const details = usage.output_tokens_details;
+  if (isRecord(details)) readUsageField(state.reasoningTokens, details.thinking_tokens);
   readUsageField(state.cacheReadTokens, usage.cache_read_input_tokens);
   readUsageField(state.cacheWriteTokens, usage.cache_creation_input_tokens);
 }
 
-function reassembleAnthropic(text: string): NormalizedModelResponse {
+function reassembleAnthropic(text: string, retainReplay: boolean): NormalizedModelResponse {
   const contentParts: string[] = [];
   const toolCalls: NormalizedToolCall[] = [];
   let id = "";
@@ -286,14 +294,17 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
   const usageState: AnthropicUsageState = {
     inputTokens: unreportedUsageField(),
     outputTokens: unreportedUsageField(),
+    reasoningTokens: unreportedUsageField(),
     cacheReadTokens: unreportedUsageField(),
     cacheWriteTokens: unreportedUsageField(),
   };
   let stopReason = "";
   let error: unknown;
   let openBlock: AnthropicToolBlock | null = null;
-  // #1047: counts only — thinking blocks (including redacted thinking), text
-  // deltas, and tool-use blocks; never their content.
+  const replayBlocks = new Map<number, Record<string, unknown>>();
+  const stoppedBlocks = new Set<number>();
+  let replayFramingValid = true;
+  // The neutral response exposes counts, not thinking content.
   let textDeltas = 0;
   let thinkingBlocks = 0;
   let toolBlocks = 0;
@@ -313,6 +324,7 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
     try {
       event = JSON.parse(payload);
     } catch {
+      replayFramingValid = false;
       continue;
     }
     if (!isRecord(event)) continue;
@@ -330,6 +342,10 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
     }
     if (event.type === "content_block_start") {
       const block = isRecord(event.content_block) ? event.content_block : {};
+      if (retainReplay) {
+        if (typeof event.index !== "number" || replayBlocks.has(event.index)) replayFramingValid = false;
+        else replayBlocks.set(event.index, { ...block });
+      }
       if (block.type === "tool_use") {
         // A still-open previous tool block is flushed first: a proxy that
         // omits `index` must not strand the open block.
@@ -348,6 +364,17 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
     }
     if (event.type === "content_block_delta") {
       const delta = isRecord(event.delta) ? event.delta : {};
+      const block = typeof event.index === "number" && !stoppedBlocks.has(event.index)
+        ? replayBlocks.get(event.index) : undefined;
+      if (block !== undefined) {
+        if (block.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          block.thinking = (asString(block.thinking) ?? "") + delta.thinking;
+        } else if (block.type === "thinking" && delta.type === "signature_delta" && typeof delta.signature === "string") {
+          block.signature = (asString(block.signature) ?? "") + delta.signature;
+        } else if (block.type === "text" && (delta.type === "text_delta" || delta.type === "text") && typeof delta.text === "string") {
+          block.text = (asString(block.text) ?? "") + delta.text;
+        }
+      }
       if (delta.type === "text_delta" || delta.type === "text") {
         const piece = asString(delta.text);
         if (piece !== null) {
@@ -362,6 +389,7 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
       continue;
     }
     if (event.type === "content_block_stop") {
+      if (retainReplay && typeof event.index === "number") stoppedBlocks.add(event.index);
       if (openBlock && (openBlock.index === null || event.index === openBlock.index)) flushOpen();
       continue;
     }
@@ -392,12 +420,21 @@ function reassembleAnthropic(text: string): NormalizedModelResponse {
   const cacheReadTokens = resolvedUsageField(usageState.cacheReadTokens);
   const cacheWriteTokens = resolvedUsageField(usageState.cacheWriteTokens);
   const usage = withReportedCache({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }, cacheReadTokens, cacheWriteTokens);
-  return withBlockCounts(
+  const thinkingTokens = resolvedUsageField(usageState.reasoningTokens);
+  if (thinkingTokens !== null) usage.reasoningTokens = thinkingTokens;
+  const response = withBlockCounts(
     { ...baseResponse(id, model, contentParts.join(""), toolCalls, finishReason, usage, error), ...(toolBlocks > 0 ? { toolUsePresent: true } : {}) },
     thinkingBlocks,
     textDeltas,
     toolBlocks,
   );
+  const signedCount = [...replayBlocks].filter(([index, block]) => stoppedBlocks.has(index) && readThinkingBlock(block) !== undefined).length;
+  if (signedCount > 0) response.signedBlocksReceived = signedCount;
+  if (retainReplay && replayFramingValid && response.finishReason === "tool_calls" && replayBlocks.size === stoppedBlocks.size
+      && [...replayBlocks.keys()].every((index) => stoppedBlocks.has(index))) {
+    attachAnthropicReplay(response, [...replayBlocks].sort(([a], [b]) => a - b).map(([, block]) => block));
+  }
+  return response;
 }
 
 /**
@@ -419,9 +456,9 @@ function adoptPlainErrorBody(text: string, response: NormalizedModelResponse): N
   return response;
 }
 
-export function reassembleSse(text: string, apiFormat: string): NormalizedModelResponse {
+export function reassembleSse(text: string, apiFormat: string, retainReplay = false): NormalizedModelResponse {
   const response = apiFormat === "anthropic"
-    ? reassembleAnthropic(text)
+    ? reassembleAnthropic(text, retainReplay)
     : reassembleOpenai(text);
   return adoptPlainErrorBody(text, response);
 }

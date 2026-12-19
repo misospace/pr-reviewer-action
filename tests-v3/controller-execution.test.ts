@@ -321,6 +321,25 @@ test("an unresolvable model selection refuses at composition, never a model-less
   );
 });
 
+test("build carries the resolver's declared context window into the envelope (#1997)", async () => {
+  const h = setup({
+    resolveModelSelection: async () =>
+      Object.freeze({
+        baseUrl: "https://model.example/v1",
+        modelId: "wire-local-fast",
+        apiFormat: "openai" as const,
+        contextTokens: 32768,
+      }),
+  });
+  const request = await h.builder.build(makeRecord("job-window"));
+  assert.deepEqual(request.modelSelection, {
+    baseUrl: "https://model.example/v1",
+    modelId: "wire-local-fast",
+    apiFormat: "openai",
+    contextTokens: 32768,
+  });
+});
+
 // ── executor selector ───────────────────────────────────────────────────
 
 function instanceWith(profiles: InstanceConfig["executorProfiles"]): InstanceConfig {

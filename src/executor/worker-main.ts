@@ -467,6 +467,14 @@ export async function workerMain(
     "ai-model": request.modelSelection.modelId,
     "ai-api-format": request.modelSelection.apiFormat,
   };
+  // #1997: the profile's declared context window (the instance config's
+  // `context-tokens`) reaches the engine as the same `model-context-tokens`
+  // input the Action path reads from the workflow. Absent means the
+  // operator declared no window: the engine applies its default window
+  // mode, byte-identical to pre-#1997 runs.
+  if (request.modelSelection.contextTokens !== undefined) {
+    engineInputs["model-context-tokens"] = String(request.modelSelection.contextTokens);
+  }
   // The credential input is optional: a self-hosted endpoint may be
   // unauthenticated, in which case nothing is projected and the key is
   // absent entirely (never an empty string).

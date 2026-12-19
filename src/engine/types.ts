@@ -85,9 +85,6 @@ export interface ReviewDependencies {
   quiet?: boolean;
   /** CI-gate override for tests; explicit null disables the gate. */
   ciGate?: ReturnType<typeof ciGateBranch> | null;
-  /** Explicit bundle entry the CI subprocess re-enters (adapter computes it
-   * from its environment; engine callers without a bundle omit it). */
-  ciGateEntry?: string;
   /** #726: invoked after a PASSING engine admission, before any review
    * stage, so the host can run between-stage side effects (the Action
    * adapter supplies the #914 ack-reaction behavior here). Awaited when it

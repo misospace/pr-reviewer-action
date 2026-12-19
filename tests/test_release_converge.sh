@@ -158,6 +158,7 @@ check "major tag reported stale" '[ "$(state major_ok)" = false ]'
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
 check "floating tag moved to the version tag's commit" '[ "$(git ls-remote origin refs/tags/v3 | cut -f1)" = "$BUILD" ]'
 check "Release created" 'writes | grep -qE "^POST /repos/o/r/releases .*\"tag_name\": ?\"v3.0.0\""'
+check "release without an introduction uses only its changelog section" 'writes | grep -F "\\n* the notes\\n" | grep -qvF "* old"'
 check "release PR marked tagged" 'writes | grep -q "^POST /repos/o/r/issues/42/labels .*\"autorelease: tagged\""'
 check "now complete" '[ "$(state complete)" = true ]'
 
@@ -166,7 +167,11 @@ reset_state
 git push -q origin "$BUILD:refs/tags/v3.0.0" "$BUILD:refs/tags/v3"
 write_state "{\"commit_pulls\": {\"$BASE\": 42}, \"labels\": {\"42\": [\"autorelease: tagged\"]}}"
 check "incomplete while the Release is missing" '[ "$(state complete)" = false ]'
+mkdir -p docs/releases
+printf '## Advance notice\n' > docs/releases/v3.0.0.md
 bash "$SCRIPT" finish v3.0.0 "$BASE" >/dev/null 2>&1
+rm docs/releases/v3.0.0.md
+check "the introduction precedes the generated changelog" 'writes | grep -qF "## Advance notice\\n\\n\\n* the notes\\n"'
 check "creates only the Release" '[ "$(writes | wc -l)" = 1 ] && writes | grep -q "^POST /repos/o/r/releases "'
 check "complete afterwards" '[ "$(state complete)" = true ]'
 

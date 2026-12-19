@@ -194,20 +194,20 @@ const DASHBOARD_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>pr-reviewer · controller console</title>
+  <title>Kanmon · controller console</title>
   <style>${DASHBOARD_CSS}</style>
 </head>
 <body>
   <section id="screen-restoring" class="screen" aria-label="Session status">
     <div class="card login-card">
-      <h1>pr-reviewer</h1>
+      <h1>Kanmon</h1>
       <p class="caption">controller console</p>
       <div class="loading" role="status">Restoring session…</div>
     </div>
   </section>
   <section id="screen-login" class="screen hidden">
     <div class="card login-card">
-      <h1>pr-reviewer</h1>
+      <h1>Kanmon</h1>
       <p class="caption">controller console</p>
       <p class="muted">Sign in to reach the controller operations console.</p>
       <div id="login-form" class="stack"></div>
@@ -216,7 +216,7 @@ const DASHBOARD_HTML = `<!doctype html>
   </section>
   <div id="shell" class="hidden">
   <header class="topbar">
-    <div class="brand">pr-reviewer<small>controller console</small></div>
+    <div class="brand">Kanmon<small>controller console</small></div>
     <nav aria-label="Main navigation">
       <button id="nav-overview" class="active">Overview</button>
       <button id="nav-runs">Runs</button>

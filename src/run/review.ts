@@ -8,7 +8,7 @@ import type { RunReviewResult } from "../engine/review.js";
 import type { PrecheckEvent, PrecheckOutput } from "../precheck/decide.js";
 import type { FetchLike } from "../platform/http.js";
 import type { PlatformReadAdapter } from "../platform/types.js";
-import { ciGateBranch } from "../gates/workloads.js";
+import type { ciGateBranch } from "../gates/workloads.js";
 
 export { RunReviewError, GATE_CHILD_ENV, ciGateOutputs, configuredKnownSecrets } from "../engine/review.js";
 export type { RunReviewResult } from "../engine/review.js";
@@ -30,7 +30,6 @@ export interface RunReviewOptions {
   error?: (line: string) => void;
   annotate?: (line: string) => void;
   ciGate?: ReturnType<typeof ciGateBranch> | null;
-  ciGateEntry?: string;
   quiet?: boolean;
   /** #726: the received event summary the engine-owned admission decides
    * on, plus its head SHA (EVENT_HEAD_SHA). Omitted for manual runs —
@@ -47,13 +46,6 @@ export interface RunReviewOptions {
   /** #1748 TEST SEAM ONLY: the native loop's tool fetch/resolver DI pair
    * (see ReviewDependencies.toolIo). Production paths never set it. */
   toolIo?: ReviewDependencies["toolIo"];
-}
-
-export function runtimeBundleEntry(env: NodeJS.ProcessEnv): string | null {
-  const explicit = env.PR_REVIEWER_ENTRY ?? "";
-  if (explicit !== "") return explicit;
-  const own = process.argv[1] ?? "";
-  return /(?:^|[\\/])dist[\\/]index\.js$/.test(own) ? own : null;
 }
 
 export function rawInputsFromEnv(
@@ -112,7 +104,6 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     annotate: options.annotate ?? ((line: string): void => { process.stdout.write(`${line}\n`); }),
     ...(options.quiet !== undefined ? { quiet: options.quiet } : {}),
     ...(options.ciGate !== undefined ? { ciGate: options.ciGate } : {}),
-    ciGateEntry: (options.ciGate ? "" : (options.ciGateEntry ?? runtimeBundleEntry(env))) ?? "",
     ...(options.onAdmission !== undefined ? { onAdmission: options.onAdmission } : {}),
     ...(options.executingActionVersion !== undefined ? { executingActionVersion: options.executingActionVersion } : {}),
     ...(options.toolIo !== undefined ? { toolIo: options.toolIo } : {}),
