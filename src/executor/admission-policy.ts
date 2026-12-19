@@ -11,7 +11,9 @@
  *
  * Trust model: this is an OPERATOR-APPLIED cluster resource (like the
  * namespace NetworkPolicy of #734), never something the Action runtime
- * or repository config touches. Helm chart delivery is deferred to #738.
+ * or repository config touches. The self-hosted chart (#738) provisions
+ * the worker namespace objects but not these policies; operators apply
+ * them with kubectl (docs/architecture/executor-admission-guardrails.md).
  *
  * Scope — WHO is matched. A guardrail gated only on the identity label
  * disables itself the moment a buggy controller forgets the label (and

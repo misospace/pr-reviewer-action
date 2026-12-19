@@ -86,31 +86,52 @@ invariants only, so a controller upgrade never deadlocks against it.
 
 ## Deployment
 
-Helm does not ship these manifests (#738 is open). A cluster admin applies
-them with kubectl, once per cluster, on Kubernetes v1.30 or later (the
-scope match conditions read `params`, which that release made available
-to match conditions):
+These are cluster-scoped manifests an operator applies with kubectl, once
+per cluster, on Kubernetes v1.30 or later (the scope match conditions read
+`params`, which that release made available to match conditions). The
+self-hosted chart provisions the worker executor's namespace objects
+(ServiceAccount, RBAC) but does not ship these policies.
 
-1. Label the worker namespace (the instance-config `kubernetes.namespace`)
-   with `pr-reviewer.io/admission=enforce`. The bindings select namespaces
-   on that label, so without it the policies never fire.
-2. Copy `deploy/admission/worker-admission-params.example.yaml` and edit
-   it to match the instance-config `kubernetes` executor spec:
+Settle the worker namespace FIRST — the namespace the controller's
+`kubernetes` executor profile creates worker Jobs in — because one
+namespace has to be consistent in three places before anything is labeled:
+
+- the instance-config `kubernetes` executor profile's `namespace`;
+- `paramRef.namespace` in both binding manifests;
+- the parameter ConfigMap's `metadata.namespace`.
+
+With the self-hosted chart that namespace is the release namespace: the
+standard topology requires `workerExecutor.namespace` to equal it (#1767),
+and the value defaults to it — so an operator who never set it explicitly
+still runs workers in the release namespace, not in any namespace the
+example manifests happen to name.
+
+1. Label the worker namespace with `pr-reviewer.io/admission=enforce`.
+   The bindings select namespaces on that label, so without it the
+   policies never fire.
+2. Copy `deploy/admission/worker-admission-params.example.yaml`, set its
+   `metadata.namespace` to the worker namespace, and edit the data values
+   to match the instance-config `kubernetes` executor spec:
    `workerServiceAccount` is the `service-account`, and
    `allowedImageRepository` is the worker image repository. Keep the name
-   `pr-reviewer-worker-admission-params` and apply it into the worker
-   namespace named by `paramRef.namespace` in the bindings.
-3. Set `controllerUsernames` to the controller's identities
+   `pr-reviewer-worker-admission-params`.
+3. Edit `paramRef.namespace` in BOTH bindings
+   (`worker-job-policy.yaml`, `worker-secret-policy.yaml`) to the same
+   worker namespace. The manifests ship `review-workers` as an example;
+   a mismatch with the namespace workers actually run in makes
+   `parameterNotFoundAction: Deny` reject every worker write.
+4. Set `controllerUsernames` to the controller's identities
    (comma-separated `request.userInfo.username` values, for example
    `system:serviceaccount/pr-reviewer:pr-reviewer-controller`). If you
    leave it empty, the guardrails rely on the two object-level hooks only.
-4. Apply `deploy/admission/worker-job-policy.yaml` and
-   `deploy/admission/worker-secret-policy.yaml`.
+5. Apply the edited parameter ConfigMap in the worker namespace.
+6. Apply the edited `worker-job-policy.yaml` and `worker-secret-policy.yaml`
+   manifests. Both bindings must point to the ConfigMap from step 5.
 
 Everything fails closed. The policies use `failurePolicy: Fail`, and the
 bindings use `parameterNotFoundAction: Deny`, so a half-applied
-installation rejects worker writes instead of waving them through. Helm
-chart integration and its documentation are deferred to issue #738.
+installation — including a namespace mismatch — rejects worker writes
+instead of waving them through.
 
 ## Drift control
 
