@@ -3,6 +3,9 @@
   "license": "AGPL-3.0-only",
   "version": "0.1.0",
   "type": "module",
+  "overrides": {
+    "css-what": "^8.1.0"
+  },
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
