@@ -64,6 +64,10 @@ const allowlist = new Map<string, string>([
   // `review-triage-reason` action output ids.
   ["review_triage_decision", "the ai-output.json artifact field, not the action output"],
   ["review_triage_reason", "the ai-output.json artifact field, not the action output"],
+  // The normalized re-review event kind (src/events/types.ts,
+  // src/events/normalize.ts) — literally `rereview_label` in the code,
+  // colliding with the `rereview-label` input's v2 id.
+  ["rereview_label", "the normalized re-review event kind, not the rereview-label input"],
 ]);
 
 const excludedDocs = new Set(["docs/v3-migration.md", "docs/v3-teardown-audit.md"]);

@@ -12,9 +12,11 @@ An authorized operator asks for a fresh review of a pull request whose
 head has not changed since the last review. Every trigger path is
 authorized and reaches the controller:
 
-- the `ai-review` label (`rereview-label`) on the pull request,
-- the `/ai-review` comment command (`rereview-command`) through the
-  follow-up lane,
+- the `ai-review` label on the pull request, which normalizes to the
+  `rereview_label` event kind (`src/events/normalize.ts`),
+- the `/ai-review` comment command through the follow-up lane, which
+  the follow-up host projects onto the same `rereview_label` event
+  kind (`src/ingress/followup-host.ts`),
 - the controller admin API `POST /admin/rereview` (the forced
   rereview, #1772/#1781).
 
