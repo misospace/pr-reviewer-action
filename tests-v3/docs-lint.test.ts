@@ -65,8 +65,10 @@ const allowlist = new Map<string, string>([
   ["review_triage_decision", "the ai-output.json artifact field, not the action output"],
   ["review_triage_reason", "the ai-output.json artifact field, not the action output"],
   // The normalized re-review event kind (src/events/types.ts,
-  // src/events/normalize.ts) — literally `rereview_label` in the code,
-  // colliding with the `rereview-label` input's v2 id.
+  // src/events/normalize.ts) is literally `rereview_label`, the same
+  // string as the `rereview-label` input's v2 id (contracts/action-v3.yml
+  // maps `rereview-label` <- v2 `rereview_label`), so the word-boundary
+  // match cannot tell the event kind from the v2 contract id.
   ["rereview_label", "the normalized re-review event kind, not the rereview-label input"],
 ]);
 

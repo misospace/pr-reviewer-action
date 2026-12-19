@@ -83,10 +83,12 @@ controller scheduled the generation deliberately.
 - **Forge I/O stays on the configured capability seam.** Every forge
   read and write goes through the `src/platform/` adapters and the
   controller's composition (`src/controller/forge-capability.ts`); no
-  forge-specific CLI anywhere. The existing guards enforce this: the
-  controller composition, the follow-up host, and the operator router
-  all refuse to shell out to a forge CLI, and the workflow-structure
-  gate rejects forge-CLI and raw forge HTTP use in operational
+  forge-specific CLI anywhere. The controller composition, the follow-up
+  host, and the operator router are forge-agnostic by construction — all
+  forge I/O arrives through the injected capability adapter, with no
+  shell path to a forge CLI. The structural enforcement is the
+  workflow-structure gate (`tests-v3/workflow-structure.test.ts`), which
+  rejects forge-CLI invocations and raw forge HTTP use in operational
   tooling.
 - **Authorization stays fail closed.** The admin path keeps bearer
   auth and the adoption gate; the comment path keeps the triage-or-
