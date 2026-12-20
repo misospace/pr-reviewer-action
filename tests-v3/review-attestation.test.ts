@@ -695,6 +695,8 @@ function actionEnv(paths: {
     "INPUT_TOOL-MODE": paths.toolMode ?? "off",
     "INPUT_DEEP-REVIEW": "false",
     "INPUT_CI-STATUS-CHECK": "false",
+    // Keep the #1930 CI-gate one-interval wait short; gate timing lives in ci-observation/ci-wait tests.
+    CI_INTERVAL_SEC: "1",
     "INPUT_REREVIEW-COMMAND": "/ai-review",
     "INPUT_PUBLISH-MODE": paths.publishMode,
     ...(paths.fallback === true ? {

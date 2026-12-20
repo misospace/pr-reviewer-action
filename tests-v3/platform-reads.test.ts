@@ -1176,7 +1176,14 @@ test("forgejo ghApi honors the per-call timeout override (#1210)", async () => {
     token: "t",
     timeoutMs: 90_000,
     fetchImpl: ((_input: string | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      // Mirror the event-loop hold a real fetch socket provides: the transport's
+      // AbortSignal.timeout timer is unref'd, so without a ref'd handle the
+      // Node 22 runner drains the loop and cancels the test before the override fires.
+      const keepAlive = setTimeout(() => reject(new Error("keep-alive expired")), 30_000);
+      init?.signal?.addEventListener("abort", () => {
+        clearTimeout(keepAlive);
+        reject(new Error("aborted"));
+      });
     })) as FetchLike,
   });
   const startedAt = Date.now();

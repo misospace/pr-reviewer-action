@@ -30,6 +30,7 @@ jobs:
       - validate-static
       - validate-bash
       - validate-runtime-floor
+      - validate-node22-floor
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -45,7 +46,8 @@ jobs:
             "validate-typescript ${{ needs.validate-typescript.result }}" \
             "validate-static ${{ needs.validate-static.result }}" \
             "validate-bash ${{ needs.validate-bash.result }}" \
-            "validate-runtime-floor ${{ needs.validate-runtime-floor.result }}"; do
+            "validate-runtime-floor ${{ needs.validate-runtime-floor.result }}" \
+            "validate-node22-floor ${{ needs.validate-node22-floor.result }}"; do
             job="${job_result%% *}"
             result="${job_result#* }"
             echo "$job: $result"
@@ -255,6 +257,34 @@ jobs:
           cache-dependency-path: package-lock.json
 
       - name: Run full suite on the declared action runtime
+        run: |
+          npm ci
+          npm test
+
+  # package.json engines and the README document Node 22 as the supported
+  # floor (Forgejo job images ship Node 22+), but required CI only ran the
+  # suite on Node 26 and 24: a change using an API unavailable on Node 22
+  # could pass the merge gate and fail on a supported install. This job keeps
+  # the documented floor honest — the lockfile-installed suite must pass on
+  # Node 22 (#2016). When the documented floor moves, move this job's
+  # node-version with it.
+  validate-node22-floor:
+    runs-on: ubuntu-latest
+    # Same suite and shape as validate-runtime-floor (Node 24, no Postgres),
+    # measured there uncontended at 128 s.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Run full suite on the documented Node 22 floor
         run: |
           npm ci
           npm test
