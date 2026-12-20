@@ -16,6 +16,10 @@
  *   `GIT_CONFIG_KEY_n=http.<host-url>.extraheader` /
  *   `GIT_CONFIG_VALUE_n=Authorization: Basic ...`, which git applies as
  *   transient config for that single command — nothing is written to disk.
+ *
+ * `PATH` is the one allowlisted key with a fallback (#2030): it is not a
+ * secret, and a child env without it resolves binaries only on glibc's default
+ * search path, which breaks git on images that install it elsewhere.
  */
 
 import { buildChildEnv, extendAllowlist } from "../runtime/env.js";
@@ -36,9 +40,30 @@ const GIT_FORCED_ENV: NodeJS.ProcessEnv = {
   GIT_TERMINAL_PROMPT: "0",
 };
 
-/** Minimal allowlisted git environment with global/system config neutralized. */
-export function gitEnv(ambient: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...buildChildEnv(GIT_ENV_ALLOWLIST, ambient), ...GIT_FORCED_ENV };
+/**
+ * Non-secret search path used only when neither the source environment nor the
+ * controller process carries `PATH` (#2030). glibc's own fallback when a child
+ * env has no `PATH` is `/bin:/usr/bin`, which misses images that install git
+ * under `/usr/local/bin`.
+ */
+const DEFAULT_GIT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/** Minimal allowlisted git environment with global/system config neutralized.
+ *
+ * `fallback` (#2030) supplies `PATH` when the source environment omits it — the
+ * review stage env never carries `PATH`, so engine and tool git children would
+ * otherwise resolve only on glibc's default search path. Only `PATH` is taken
+ * from it; every other key stays strict-allowlist. The forced git config still
+ * wins over both. */
+export function gitEnv(
+  ambient: NodeJS.ProcessEnv = process.env,
+  fallback: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const base = buildChildEnv(GIT_ENV_ALLOWLIST, ambient);
+  // Empty means unset here too, matching the stage-env convention: a PATH-less
+  // child is the failure being fixed, whichever way the source lost it.
+  if (!base.PATH) base.PATH = fallback.PATH || DEFAULT_GIT_PATH;
+  return { ...base, ...GIT_FORCED_ENV };
 }
 
 /** Validate a clone URL for git use: http(s), a hostname, and no embedded

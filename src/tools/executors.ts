@@ -292,7 +292,8 @@ const processOutput = async (ctx: ToolContext, argv: readonly string[], timeout:
     // Every executor git child (show/grep/log/blame and the run_command
     // catalog) shares this seam, so the allowlist here covers all of them:
     // the child gets `gitEnv` built from the stage env (PATH/HOME plus the
-    // forced neutral git config), never the stage env's credentials (#1260).
+    // forced neutral git config; the stage env carries no PATH, so #2030's
+    // fallback supplies it), never the stage env's credentials (#1260).
     env: exactSourceRevision(ctx) && ctx.trackedIndex
       ? gitInvocationEnv(ctx.deps.env, { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" })
       : gitEnv(ctx.deps.env),
