@@ -64,7 +64,6 @@ export type NpmFetchAdvisories = (versionsByPackage: Record<string, string[]>) =
  * identity check below is the real authority, so a wrong host can never bind
  * an identity even if it answered. */
 export const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
-export const NPM_ADVISORIES_URL = `${NPM_REGISTRY_ORIGIN}/-/npm/v1/security/advisories/bulk`;
 export const MAX_NPM_ADVISORIES_PER_PACKAGE = 50;
 /** Bounds past which an advisory field is off-contract, so it is never rendered clipped. */
 const MAX_NPM_ADVISORY_RANGE_CHARS = 1000;

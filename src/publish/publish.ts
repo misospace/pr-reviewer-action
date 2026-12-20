@@ -334,17 +334,6 @@ export function markerReviewResult(input: {
   return coverageGap && result !== "issues" ? "partial" : result;
 }
 
-/** (#873 / #1447) True when the review's own coverage signals say it did
- * not finish: `review_result` (the marker state computed by
- * `markerReviewResult`, above) is `partial`. A partial review is an
- * abstention, not a trusted approval: comment mode renders an incomplete
- * recommendation and review_verdict withholds the native APPROVE event as a
- * non-blocking COMMENT. Concrete blocker/major findings still own
- * REQUEST_CHANGES; incomplete coverage never manufactures one. */
-export function reviewCoverageIncomplete(reviewResult: string): boolean {
-  return reviewResult === "partial";
-}
-
 export function resolveIncompleteReason(input: {
   requiredChecks: string;
   incompleteReason?: string | undefined;

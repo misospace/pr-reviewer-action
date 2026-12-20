@@ -11,7 +11,6 @@ import { fenceDelimiterFor } from "./fence.js";
 import { redactPrTextLines } from "./redact.js";
 import { usableReviewId } from "../platform/normalize.js";
 
-export const SCHEMA_VERSION = 1;
 export const MAX_COMMENTS_DEFAULT = 50;
 export const PER_COMMENT_MAX_BYTES = 4000;
 export const MAX_BYTES_DEFAULT = 8000;

@@ -19,7 +19,6 @@ import type { ReviewArtifact, ArtifactFinding } from "./artifact.js";
 import {
   CI_ONLY_RELAXATION_NOTE,
   GATED_FINDINGS_RELAXATION_NOTE,
-  REFUTED_GROUNDING_RELAXATION_NOTE,
   VERIFICATION_ONLY_RELAXATION_NOTE,
 } from "./artifact.js";
 import type { DeclaredMaterialUnknown, VerdictValue } from "../model/types.js";
@@ -243,78 +242,6 @@ export function relaxCiOnlyVerdict(
   return true;
 }
 
-/**
- * #1016: a finding whose grounding_status is "refuted" or "unsupported"
- * carries positive evidence the claim is wrong (source contradicted it, or
- * there was no specific violation to verify). A "grounded" finding keeps
- * its severity; an "unverified" finding could not be checked at all.
- *
- * The relaxation below only accepts refuted/unsupported demotions — never
- * unverified ones. Unknown evidence cannot certify a clean review: the
- * verifier did not disprove the claim, it just could not read the source.
- * The review and the publish guard keep `request_changes` for those
- * (strict mapping sees the unverified list via the `forced` signal at its
- * call site; this relaxer refuses to flip a verdict whose only blockers
- * could not be checked).
- */
-function isRefutedOrUnsupportedGrounding(finding: ArtifactFinding): boolean {
-  const status = (finding as { grounding_status?: unknown }).grounding_status;
-  return status === "refuted" || status === "unsupported";
-}
-
-function isUnverifiedGrounding(finding: ArtifactFinding): boolean {
-  return (finding as { grounding_status?: unknown }).grounding_status === "unverified";
-}
-
-/**
- * #1016/#1656: a blocker-level finding the deterministic boundary demoted
- * to minor because its source claim could not be checked — unknown
- * evidence, not a refutation. A demotion's `capped_from` and
- * `grounding_status` are set together only by `applyBlockerVerification`
- * (its recorded "grounded" decision sets the status alone and keeps the
- * severity, so it cannot collide here); the other capping paths set
- * `capped_from` alone and never record a grounding status, so this cannot
- * collide with another capping path's `capped_from: "blocker"`.
- *
- * #1656: this predicate no longer FORCES `request_changes` anywhere — an
- * unverified blocker/major claim is a MATERIAL UNKNOWN (the claim remains
- * current-head relevant but could not be grounded or refuted), published as
- * an abstention (`incomplete`) by the authoritative disposition, never as a
- * fabricated code blocker. The engine builds the disposition's
- * `unverified_blocking_claim` evidence from this exact predicate. #1973
- * round 4 narrowed one case: under the reviewer's OWN completed `approve`
- * the discarded claim is the ADVISORY disclosure instead, because the
- * reviewer already weighed it and finished the review; everywhere else the
- * #1016 fail-closed guarantee holds through the disposition's withheld
- * certification.
- */
-export function isUnverifiedBlockingGrounding(finding: ArtifactFinding): boolean {
-  const status = (finding as { grounding_status?: unknown }).grounding_status;
-  if (status !== "unverified") return false;
-  const original = finding.capped_from;
-  if (original === "blocker" || original === "major") return true;
-  return original === undefined && (finding.severity === "blocker" || finding.severity === "major");
-}
-
-/**
- * #1835: a blocker/major finding the deterministic verification boundary
- * never decided. Since #1835 the boundary records EVERY classified claim's
- * decision on the finding (`grounding_status` includes "grounded"), so a
- * missing status on an open blocker/major finding means no claim kind was
- * classified: the finding's establishment rests on the reviewer's
- * unqualified assertion alone. A deterministic capping path's decision
- * (`capped_from`/`ci_capped`) counts as attested, so this is exactly the
- * complement of the boundary's reach. Never true for non-blocking
- * severities or always-non-blocking categories — those cannot carry a
- * verdict, and the authority question is moot for them.
- */
-export function isUnattestedBlockingFinding(finding: ArtifactFinding): boolean {
-  if (finding.severity !== "blocker" && finding.severity !== "major") return false;
-  if (isAlwaysNonBlockingCategory(finding.category)) return false;
-  if (finding.capped_from !== undefined || finding.ci_capped === true) return false;
-  return finding.grounding_status === undefined;
-}
-
 /** The open blocker/major finding predicate behind `hasBlockingOpenFinding`
  * (#811): blocker/major severity, in a category that can carry a verdict. */
 export function isBlockingOpenFinding(finding: ArtifactFinding): boolean {
@@ -401,41 +328,6 @@ export function hasUnunderminedBlockingFinding(
  * `capped_from` alone and never record a grounding status — so this cannot
  * collide with another capping path's `capped_from: "blocker"`.
  */
-
-/**
- * #1016: relax a model-authored request_changes whose every still-open finding
- * is non-blocking because the deterministic blocker-verification boundary
- * positively refuted it (grounding_status refuted/unsupported) — alongside
- * #977 verification and #976 CI-only findings. Same forced/unresolved-check
- * safeguards as #977; never fires for zero findings, a mixed finding set, any
- * independent deterministic gate, or when any demoted grounding is
- * "unverified" (unknown evidence, not a refutation).
- */
-export function relaxUnverifiedBlockerVerdict(
-  artifact: ReviewArtifact,
-  options: { forced: boolean; unmetReviewObligations?: readonly string[] },
-): boolean {
-  if (artifact.verdict !== "request_changes") return false;
-  if (!canRelaxForCiOnly(artifact, options.forced, options.unmetReviewObligations)) return false;
-  const findings = artifact.findings;
-  if (!Array.isArray(findings) || findings.length === 0) return false;
-  // Unknown evidence must never certify a clean review: refuse the relaxer
-  // outright when any open finding has grounding_status="unverified". The
-  // authoritative disposition answers unknown evidence with the
-  // `unverified_blocking_claim` material unknown (#1656), so an approve
-  // reached here can never silently certify it either.
-  if (findings.some(isUnverifiedGrounding)) return false;
-  const allRelaxable = findings.every((finding) =>
-    isAlwaysNonBlockingCategory(finding.category)
-    || isRefutedOrUnsupportedGrounding(finding)
-    || (finding.ci_capped === true && finding.severity === "info"));
-  if (!allRelaxable) return false;
-  if (!findings.some(isRefutedOrUnsupportedGrounding)) return false;
-  artifact.review_markdown = (artifact.review_markdown || "") + "\n\n" + REFUTED_GROUNDING_RELAXATION_NOTE;
-  artifact.verdict = "approve";
-  artifact.verdict_source = "findings";
-  return true;
-}
 
 export interface VerdictPolicyResult {
   /** "model" | "findings" | "enforcement" — the applied verdict source:
@@ -619,8 +511,8 @@ function strictRequestChangesDetail(input: {
  * with no certified approval), preserving #1016's guarantee that an approve
  * can never silently certify a claim the verifier never confirmed — without
  * manufacturing a code blocker the reviewer did not prove. The engine
- * builds that evidence from `isUnverifiedBlockingGrounding` over the same
- * final findings set this mapping reads. #1973 round 4: the provenance this
+ * builds that evidence deterministically from the boundary's unresolved
+ * prior-finding ids. #1973 round 4: the provenance this
  * mapping records is what decides the claim's materiality there — a
  * reviewer-owned `approve` discloses it as advisory, and an `approve` this
  * mapping derived from a `request_changes` keeps it material, so a

@@ -41,16 +41,3 @@ export function isBlankModelValue(raw: string | undefined | null): boolean {
   const text = raw ?? "";
   return text !== "" && text.trim() === "";
 }
-
-/**
- * A configured model name as it may be echoed in an operator-facing notice.
- *
- * The name comes from operator configuration, so the notice has to show it
- * for the operator to know which name to fix. The name is free text, so
- * control characters (a newline can forge a log line) are removed and the
- * length is bounded. The value the action sends is never changed by this.
- */
-export function modelNameForNotice(raw: string, maxChars = 120): string {
-  const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  return flat.length <= maxChars ? flat : flat.slice(0, maxChars);
-}

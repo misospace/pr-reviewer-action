@@ -45,6 +45,3 @@ export function normalizeRequirementText(raw: string): { text: string; truncated
 export function requirementIdOfText(text: string): string {
   return "req-" + createHash("sha256").update(Buffer.from(text.toLowerCase(), "utf8")).digest("hex").slice(0, 12);
 }
-
-/** Shape of a well-formed requirement id (the metadata-line grammar). */
-export const REQUIREMENT_ID_PATTERN = /^req-[0-9a-f]{12}$/;

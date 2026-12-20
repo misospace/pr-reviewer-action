@@ -39,7 +39,6 @@ import { usableReviewId } from "../platform/normalize.js";
 import { pyCodepointSlice } from "../platform/py.js";
 import { stripFindingIdentityMarkers } from "../outcomes/identity.js";
 
-export const SCHEMA_VERSION = 1;
 export const MAX_THREADS_DEFAULT = 20;
 export const PER_COMMENT_MAX_BYTES = 2000;
 export const MAX_BYTES_DEFAULT = 8000;

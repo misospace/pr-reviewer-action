@@ -1,9 +1,7 @@
-import { PlatformRequestError, type FetchLike } from "../platform/http.js";
+import { PlatformRequestError } from "../platform/http.js";
 import type { GhApiResult, ManagedComment, ManagedReview, PlatformAdapter } from "../platform/types.js";
 import { canonicalUserId, type IdentityResolution } from "../platform/owner-identity.js";
-import { type LinkedIssue } from "../context/types.js";
 import { type PrecheckEventComment, type PrecheckEventLabel } from "./decide.js";
-import { extractIssueIdentifiers, LINEAR_PRIORITY_LABELS, type CollectResult } from "./linear.js";
 
 /** Fixture-driven precheck (#674): a PlatformAdapter whose responses come
  * from the fixture JSON, plus the CLI entry tests-v3 use. The fixture adapter
@@ -145,42 +143,3 @@ export class FixtureAdapter implements PlatformAdapter {
     return { error: `no fixture response for endpoint: ${endpoint}` };
   }
 }
-
-/** Build a fixture-driven Linear collector mirroring the v2 runner's
- * `sitecustomize` stub: configured identifiers resolve to the fixture's
- * issue state, `linear_fail` identifiers raise the same error category. */
-export function fixtureLinearCollector(spec: PrecheckFixture["platform"]): (title: string, prefixes: string[], apiKey: string, options?: { timeout?: number | undefined; fetchImpl?: FetchLike | undefined } | undefined) => Promise<CollectResult> {
-  const linearMap = spec.linear ?? {};
-  const linearFail = new Set(spec.linear_fail ?? []);
-  return async (_title, prefixes) => {
-    const issues: LinkedIssue[] = [];
-    const errors: [string, string][] = [];
-    for (const identifier of extractIssueIdentifiers(_title, prefixes)) {
-      if (linearFail.has(identifier)) {
-        errors.push([identifier, `Linear issue ${identifier} fetch failed (fixture)`]);
-        continue;
-      }
-      const issue = linearMap[identifier];
-      if (!issue) {
-        errors.push([identifier, `Linear issue ${identifier} was not found`]);
-        continue;
-      }
-      const priority = typeof issue.priority === "number" && issue.priority in LINEAR_PRIORITY_LABELS ? issue.priority : null;
-      issues.push({
-        source: "linear",
-        ref: identifier,
-        repo: "",
-        number: 0,
-        title: String(issue.title ?? ""),
-        body: String(issue.body ?? ""),
-        url: String(issue.url ?? ""),
-        state: String(issue.state ?? ""),
-        priority,
-        priorityLabel: priority !== null ? LINEAR_PRIORITY_LABELS[priority] ?? "" : "",
-        labels: (issue.labels ?? []).map((name) => ({ name: String(name) })),
-      });
-    }
-    return { issues, errors };
-  };
-}
-

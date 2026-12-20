@@ -13,7 +13,6 @@
 
 import { DEFAULT_MANAGED_MARKER, cleanBody, compareKeys, fence, headerField, parseTimestamp, truncateBody } from "./pr-thread.js";
 
-export const SCHEMA_VERSION = 1;
 export const MAX_REQUESTS_DEFAULT = 20;
 export const PER_BODY_MAX_BYTES = 2000;
 export const MAX_BYTES_DEFAULT = 8000;

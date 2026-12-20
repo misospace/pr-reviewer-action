@@ -533,12 +533,6 @@ export function pyDumpsSorted(value: unknown): string {
   return pyJsonEncode(value, true, false);
 }
 
-/** `json.dumps(value, ensure_ascii=True, sort_keys=True)` — used by the
- * verdict transcript note (Python's ensure_ascii default). */
-export function pyDumpsSortedAscii(value: unknown): string {
-  return pyJsonEncode(value, true, true);
-}
-
 /** `json.dumps(value, ensure_ascii=False)` — insertion order, used by the
  * untrusted-result envelope's provenance/call_id labels. */
 export function pyDumps(value: unknown): string {
@@ -549,12 +543,6 @@ export function pyDumps(value: unknown): string {
  * separators (used by the harness markdown's `json.dumps(args)`). */
 export function pyDumpsAscii(value: unknown): string {
   return pyJsonEncode(value, false, true);
-}
-
-/** `json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))`
- * — the loop's dedup request key serialization. */
-export function pyDumpsCompactSortedAscii(value: unknown): string {
-  return pyJsonCompact(value, true, true);
 }
 
 /** `json.dumps(value, ensure_ascii=True, separators=(",", ":"))` — insertion
