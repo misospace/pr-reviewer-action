@@ -82,25 +82,11 @@ export function escapeCodeSpan(text: string, maxChars: number): string {
   return stripped.length > maxChars ? stripped.slice(0, maxChars) + "…" : stripped;
 }
 
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
 const BACKTICK_RUN_RE = /`+/g;
 
 /** The fence-cap constant shared by every `safeFence` caller: a fence
  * delimiter is never allowed to grow past this many backticks. */
 export const MAX_FENCE_BYTES = 12;
-
-/** Escape control characters in untrusted text as visible escapes (`\n`,
- * `\t`, `\r`, or `\uXXXX`) so they cannot forge line structure in a markdown
- * surface that renders the text. */
-export function escapeControlChars(text: string): string {
-  return text.replace(CONTROL_CHARS_RE, (ch) => {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code === 0x0a) return "\\n";
-    if (code === 0x09) return "\\t";
-    if (code === 0x0d) return "\\r";
-    return `\\u${code.toString(16).padStart(4, "0")}`;
-  });
-}
 
 /** Return `[neutralizedContent, fence]` where `fence` is backticks strictly
  * longer than any backtick run in `content`. Hostile runs of `MAX_FENCE_BYTES`

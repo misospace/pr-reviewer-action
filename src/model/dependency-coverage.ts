@@ -20,8 +20,6 @@ export const DEPENDENCY_COVERAGE_ASPECTS = Object.freeze([
   "relevance",
 ] as const);
 
-export type DependencyCoverageAspect = (typeof DEPENDENCY_COVERAGE_ASPECTS)[number];
-
 /** Closed status vocabulary: `checked_no_match` = investigated, nothing
  * relevant found; `finding_present` = investigated, relevant finding;
  * `unavailable` = investigation attempted, evidence unavailable;

@@ -1,7 +1,6 @@
 import { V3_CONTRACT } from "../../.v3-generated/contract.generated.js";
 
 export type ApiFormat = "openai" | "anthropic";
-export type BoolText = "true" | "false";
 export type SecretValue = Readonly<{ present: boolean; reveal(): string; toJSON(): string }>;
 
 type CamelCase<S extends string> = S extends `${infer Head}-${infer Tail}`

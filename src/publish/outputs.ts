@@ -330,8 +330,6 @@ export const REVIEW_STEP_OUTPUT_IDS = [
   "cache-hit-ratio",
 ] as const;
 
-export type ReviewStepOutputId = (typeof REVIEW_STEP_OUTPUT_IDS)[number];
-
 export type IncompleteReason = "none" | "execution" | "requirement_trace" | "both";
 export const INCOMPLETE_REASON_VALUES: readonly IncompleteReason[] = ["none", "execution", "requirement_trace", "both"];
 export function isIncompleteReason(value: unknown): value is IncompleteReason {

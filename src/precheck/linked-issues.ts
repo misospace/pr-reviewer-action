@@ -164,27 +164,6 @@ export function parseDecompositionLine(line: string): { requirementId: string; c
   return { requirementId: match[1] ?? "", childRefs };
 }
 
-/** Re-bound a `childRefs` list crossing the deserialization boundary (the
- * persisted ledger artifact is untrusted data). Non-string or non-canonical
- * entries are dropped; an over-count list drops WHOLLY — truncating to the
- * first N would silently lose real owners, and a lost owner can only make the
- * scope predicate miss a PR reference to the owning child (the unsafe
- * direction). `undefined` when nothing trustworthy survives, so the field
- * stays absent rather than empty. */
-export function boundedChildRefs(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const refs: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    if (typeof item !== "string" || !CANONICAL_CHILD_REF_PATTERN.test(item)) continue;
-    if (seen.has(item)) continue;
-    seen.add(item);
-    refs.push(item);
-  }
-  if (refs.length === 0 || refs.length > MAX_DECOMPOSITION_REFS_PER_CRITERION) return undefined;
-  return refs;
-}
-
 /** Hard safety bound on the CANDIDATE LIST intake may fetch (#872
  * follow-up): the accepted-issue cap (`MAX_LINKED_ISSUES`) is enforced
  * downstream, over issues that actually get fetched and accepted (see

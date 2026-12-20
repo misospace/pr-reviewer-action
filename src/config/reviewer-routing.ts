@@ -55,10 +55,6 @@ export interface ReviewerRoutingTarget {
   readonly teams: readonly string[];
 }
 
-export interface ReviewerRoutingConfig {
-  readonly targets: ReadonlyMap<string, ReviewerRoutingTarget>;
-}
-
 export interface ReviewerRoutingFile {
   readonly path: string;
   readonly text: string;

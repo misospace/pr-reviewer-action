@@ -204,42 +204,6 @@ export function laneAnthropicEffortSupported(
   return key === "" ? anthropicEffortSupported(env) : (env[key] ?? "").trim().toLowerCase() === "true";
 }
 
-/** #998: the input name that carries the effort opt-in for one lane. */
-export function anthropicEffortSupportInput(lane: "primary" | "fallback"): string {
-  if (lane === "fallback") return "ai-fallback-anthropic-effort-support";
-  // The base assertion scopes the base and primary lanes.
-  return "ai-anthropic-effort-support";
-}
-
-/** #998: the effective effort a request actually carries on the wire. An
- * Anthropic request without its opt-in sends no effort at all, so logs and
- * any other "what did we ask for" surface must report "" here rather than the
- * configured value — the operator is told what was SENT, never what the
- * config happened to name. */
-export function effectiveWireEffort(
-  apiFormat: string,
-  effort: string,
-  anthropicEffortSupported: boolean,
-): string {
-  if (effort === "") return "";
-  if (apiFormat === "anthropic" && !anthropicEffortSupported) return "";
-  return effort;
-}
-
-/** #998: the operator-facing notice for a configured Anthropic effort that
- * will NOT be sent because the lane's endpoint opt-in is off. Names the lane,
- * the bounded (validated) effort value, and the exact input that turns it on;
- * it never mentions a secret. Silent omission alone is what made a configured
- * effort indistinguishable from an ignored one (#1049 review). */
-export function anthropicEffortInactiveWarning(
-  lane: "primary" | "fallback",
-  effort: string,
-  boundary = "",
-): string {
-  const supportInput = anthropicEffortSupportInput(lane);
-  return `${lane} lane${boundary}: the Anthropic endpoint is not asserted to accept output_config.effort, so the configured reasoning effort "${effort}" is NOT sent; set ${supportInput}: true only if the endpoint is known to accept it`;
-}
-
 // ── #1047: Anthropic-native structured output ───────────────────────────
 // The Messages API's structured-output contract is
 // `output_config.format = {type: "json_schema", schema}` — a sibling of
@@ -248,12 +212,6 @@ export function anthropicEffortInactiveWarning(
 // the effort opt-in: asserted endpoints only, never inherited across lanes,
 // never translated from `json_object` (that mode has no Anthropic-native
 // equivalent at all).
-
-/** #1047: the input name that carries the structured-output opt-in for one lane. */
-export function anthropicStructuredOutputSupportInput(lane: "primary" | "fallback"): string {
-  if (lane === "fallback") return "ai-fallback-anthropic-structured-output-support";
-  return "ai-anthropic-structured-output-support";
-}
 
 /** #1047: the per-lane Anthropic structured-output assertion. True only on
  * the exact word "true"; anything else (including a malformed value) is off,
@@ -267,55 +225,6 @@ export function laneAnthropicStructuredOutputSupported(
   return key === ""
     ? (env.AI_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT ?? "").trim().toLowerCase() === "true"
     : (env[key] ?? "").trim().toLowerCase() === "true";
-}
-
-/** #1047: the effective structured-output mode a request actually enforces
- * on the wire. An Anthropic lane enforces `json_schema` only under its
- * opt-in; everything else on that wire family is prompt-only and reports as
- * "off" — logs and diagnostics state what was SENT, never what the config
- * happened to name. */
-export function effectiveWireResponseFormat(
-  apiFormat: string,
-  responseFormat: string,
-  anthropicStructuredOutputSupported: boolean,
-): "off" | "json_object" | "json_schema" {
-  if (responseFormat !== "json_object" && responseFormat !== "json_schema") return "off";
-  if (apiFormat === "anthropic") {
-    return responseFormat === "json_schema" && anthropicStructuredOutputSupported ? "json_schema" : "off";
-  }
-  return responseFormat;
-}
-
-/** #1047: the operator-facing notice for a resolved `json_schema` that will
- * NOT be enforced because the lane's Anthropic endpoint opt-in is off. Names
- * the lane, the effective prompt-only mode, and the exact input that turns
- * enforcement on; never mentions a secret. This is the truth-telling the
- * issue exists for: a silently omitted parameter is indistinguishable from
- * an enforced one. */
-export function anthropicStructuredOutputInactiveWarning(
-  lane: "primary" | "fallback",
-  boundary = "",
-): string {
-  const supportInput = anthropicStructuredOutputSupportInput(lane);
-  return `${lane} lane${boundary}: ai-response-format resolved to json_schema, but the Anthropic endpoint is not asserted to accept output_config.format, so NO structured-output parameter is sent and the JSON contract is prompt-only; set ${supportInput}: true only if the endpoint is known to accept it`;
-}
-
-/** #1047: the operator-facing notice for `json_object` resolved onto an
- * Anthropic-format lane. There is no Anthropic-native `json_object` — no
- * opt-in exists that could enable it, and the action never translates the
- * mode into some other wire parameter — so the request asks for JSON in the
- * prompt only. The actionable alternative is named: `json_schema` plus the
- * lane's structured-output opt-in. */
-export function anthropicJsonObjectsPromptOnlyWarning(
-  lane: "primary" | "fallback",
-  responseFormat: "json_object" | "json_schema" = "json_object",
-  boundary = "",
-): string {
-  const supportInput = anthropicStructuredOutputSupportInput(lane);
-  if (responseFormat === "json_schema") {
-    return anthropicStructuredOutputInactiveWarning(lane, boundary);
-  }
-  return `${lane} lane${boundary}: ai-response-format resolved to json_object, which has no Anthropic-native equivalent — the request is prompt-only for JSON and nothing is schema-enforced; use json_schema with ${supportInput}: true on an endpoint known to accept it`;
 }
 
 /** #965: the primary-first policy. In `auto` mode the initial review always
