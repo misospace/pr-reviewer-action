@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { credentialDiagnosticSecrets, gitCredentialEnv, gitEnv, gitInvocationEnv, safeCloneUrl, toFetchCredentials } from "../src/acquisition/git-env.js";
 import { pullRequestHeadRef, pullHeadRefspec, type AcquisitionPlatform } from "../src/platform/head-ref.js";
 
@@ -57,6 +58,44 @@ test("gitEnv: neutralizes global/system config and prompting; allowlist only", (
   assert.equal(env.PATH, "/usr/bin:/bin");
   assert.equal(env.HOME, "/home/operator");
   assert.equal(env.ACQUIRER_SECRET_CANARY, undefined);
+});
+
+// #2030: the review stage env carries no PATH, so a PATH-less git child fell
+// back to glibc's default search path and could not resolve git off-image.
+test("gitEnv: PATH falls back when the source env omits it; only PATH is taken", () => {
+  const env = gitEnv(
+    { HOME: "/workspace" },
+    { PATH: "/custom/git/bin", GH_TOKEN: "secret-canary" },
+  );
+  assert.equal(env.PATH, "/custom/git/bin");
+  assert.equal(env.GH_TOKEN, undefined);
+  // A source PATH always wins over the fallback.
+  assert.equal(gitEnv({ PATH: "/usr/bin" }, { PATH: "/custom/git/bin" }).PATH, "/usr/bin");
+  // An empty PATH is unset here too.
+  assert.equal(gitEnv({ PATH: "" }, { PATH: "/custom/git/bin" }).PATH, "/custom/git/bin");
+  // An empty fallback PATH is unset too, so the default applies instead of an
+  // empty PATH, which would resolve binaries relative to the child cwd.
+  const emptyFallback = gitEnv({ HOME: "/tmp" }, { PATH: "" });
+  assert.notEqual(emptyFallback.PATH, "");
+  assert.ok(emptyFallback.PATH?.split(":").includes("/usr/bin"));
+  // Forced git-config neutralization is unchanged by the fallback.
+  assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
+});
+
+test("gitEnv: a PATH-less child env still resolves git off glibc's default search path", () => {
+  const gitPath = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const spawns = (env: NodeJS.ProcessEnv) =>
+    execFileSync("git", ["--version"], { env, encoding: "utf8" });
+
+  // The engine/tool posture: stage env without PATH, fallback carrying the
+  // directory git actually lives in.
+  assert.match(spawns(gitEnv({ HOME: "/tmp" }, { PATH: gitPath.slice(0, gitPath.lastIndexOf("/")) })), /git version/);
+
+  // Neither source nor fallback carries PATH: the non-secret default must
+  // cover the image paths git is installed under, not only glibc's own.
+  const defaulted = gitEnv({}, {});
+  assert.ok(defaulted.PATH !== undefined && defaulted.PATH.split(":").includes("/usr/local/bin"));
+  assert.match(spawns(defaulted), /git version/);
 });
 
 test("gitCredentialEnv: credential only in per-invocation config env, host-scoped", () => {
