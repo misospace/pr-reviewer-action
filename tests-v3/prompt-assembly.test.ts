@@ -84,6 +84,15 @@ test("assembly leaves no placeholder on any gate combination and appends the tra
   }
 });
 
+test("the assembled default prompt keeps actionable leads in scope after a blocker", () => {
+  withWorkspace({}, (dir) => {
+    const ws = workspaceAt(dir);
+    const { systemPrompt } = applySystemPromptFragments(resolveSystemPrompt({}, ws), {}, ws);
+    assert.match(systemPrompt, /If `request_changes` is justified, pursue promising leads .*even when the verdict will not change/);
+    assert.doesNotMatch(systemPrompt, /whose answer could not change the verdict|without further investigation that cannot change it/);
+  });
+});
+
 test("replace mode keeps the operator prompt verbatim; append mode composes it after assembly", () => {
   withWorkspace({ "p.md": "File rules.\n\n" }, (dir) => {
     const ws = workspaceAt(dir);
