@@ -1,5 +1,27 @@
 # Changelog
 
+## [4.0.1](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.0...source-v4.0.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **#1988:** settle the worker admission namespace before labeling and drop stale [#738](https://github.com/misospace/pr-reviewer-action/issues/738) claims ([#1992](https://github.com/misospace/pr-reviewer-action/issues/1992)) ([25da794](https://github.com/misospace/pr-reviewer-action/commit/25da794dc5761d0cdd2d3a15932b2d2c00e93f31))
+* **acquisition:** give git children a non-secret PATH fallback ([#2035](https://github.com/misospace/pr-reviewer-action/issues/2035)) ([3de466d](https://github.com/misospace/pr-reviewer-action/commit/3de466d8070b2d8485c8f465d778581db5283a87))
+* **deps:** remove advisory-affected css-what from the docs site ([#2017](https://github.com/misospace/pr-reviewer-action/issues/2017)) ([#2033](https://github.com/misospace/pr-reviewer-action/issues/2033)) ([3817941](https://github.com/misospace/pr-reviewer-action/commit/381794110817e92ac8a6a1bbea1c3ea613c77241))
+* **deps:** update dependency astro (7.5.2 → 7.5.3) ([#2043](https://github.com/misospace/pr-reviewer-action/issues/2043)) ([b495c12](https://github.com/misospace/pr-reviewer-action/commit/b495c1217eceddb211c7d5582ecbc063f0ca4580))
+* **executor:** carry the model profile's context window to the worker ([#1997](https://github.com/misospace/pr-reviewer-action/issues/1997)) ([#2029](https://github.com/misospace/pr-reviewer-action/issues/2029)) ([62b4dae](https://github.com/misospace/pr-reviewer-action/commit/62b4dae6eeaa4b64108c7c97c693f9ab703fbb40))
+* **prompt:** collect findings after a blocker ([#2042](https://github.com/misospace/pr-reviewer-action/issues/2042)) ([89bea25](https://github.com/misospace/pr-reviewer-action/commit/89bea2586fa2ec0d3c59a063ac0c29d3b1e1adc3))
+
+
+### Chores
+
+* **deps:** lock file maintenance ([#2039](https://github.com/misospace/pr-reviewer-action/issues/2039)) ([48d06f6](https://github.com/misospace/pr-reviewer-action/commit/48d06f64ed9bbe2817ca8449ca6497fb60a854b2))
+
+
+### Refactors
+
+* remove dead exports left behind by the v4 cutover ([#2038](https://github.com/misospace/pr-reviewer-action/issues/2038)) ([f5c4ceb](https://github.com/misospace/pr-reviewer-action/commit/f5c4cebb47dd3215abb7cd6ea302c73871ebf0f5))
+
 ## [4.0.0](https://github.com/misospace/pr-reviewer-action/compare/source-v3.11.2...source-v4.0.0) (2026-12-19)
 
 
