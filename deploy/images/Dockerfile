@@ -30,7 +30,7 @@
 # repository and the build stage output changes between runs — the
 # run-summary digest of a published image is the only exact reference to
 # it. A mutable tag must never be published from.
-FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 WORKDIR /build
 
 # Dependency lock first for layer caching.
@@ -56,7 +56,7 @@ RUN npm run build
 # only the git subprocess path fails. Assert the binaries AND the trust
 # store file exist while building the shared runtime layer.
 # Recommendations are dropped; the base image digest stays pinned.
-FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runtime
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git procps ca-certificates \
     && command -v git && command -v pgrep && command -v pkill \
