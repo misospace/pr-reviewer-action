@@ -1,6 +1,6 @@
 import { requestJson, type FetchLike } from "./http.js";
 import { parseTangledAtUri, type TangledPullIdentity } from "./tangled-bobbin.js";
-import type { TangledContext } from "./tangled.js";
+import { asRecord, str, type TangledContext } from "./tangled.js";
 
 /**
  * Trusted current-head read for Tangled pulls (#1165).
@@ -41,16 +41,6 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
  * migrated Go-knot repositories) or SHA-256 (64 hex, new repositories).
  * "Don't assume a fixed hash length in tools" — tangled.org docs. */
 export const TANGLED_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
 
 /** A Tangled context that can never produce a trusted current head for
  * publication (#1692). Distinct from a failed read of a configured knot: the

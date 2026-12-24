@@ -1,7 +1,7 @@
 import type { FetchLike } from "./http.js";
 import { readTangledPatchDiff, type TangledGitDiff } from "./tangled-git.js";
 import { resolveTangledReviewIdentity, writeReviewedTangledIdentity, type ResolveTangledReviewIdentityOptions, type TangledReviewIdentity } from "./tangled-ticket.js";
-import { tangledCapabilityError, type TangledContext } from "./tangled.js";
+import { str, tangledCapabilityError, type TangledContext } from "./tangled.js";
 import type {
   ExternalCheck,
   ExternalChecksOptions,
@@ -301,7 +301,7 @@ export function projectTangledReviewIdentity(identity: TangledReviewIdentity, re
     // report a merged pull as `closed`, and the #1298 state doctrine
     // accepts only open/closed as authoritative.
     state: identity.state === "completed" ? "closed" : identity.state ?? "",
-    user: { login: strField(ticket["x-tngl-editor"]) ?? "" },
+    user: { login: str(ticket["x-tngl-editor"]) ?? "" },
     head: {
       sha: identity.headOid,
       ref: identity.sourceBranch ?? "",
@@ -313,7 +313,7 @@ export function projectTangledReviewIdentity(identity: TangledReviewIdentity, re
       repo: { full_name: repoDid ?? "" },
     },
     merged_at: null,
-    created_at: strField(ticket.createdAt) ?? null,
+    created_at: str(ticket.createdAt) ?? null,
     // The canonical AT-URI is the stable reference; the knot web route is
     // unknown and must not be invented.
     url: identity.ticketUri,
@@ -336,11 +336,7 @@ export function projectTangledReviewIdentity(identity: TangledReviewIdentity, re
  * text, never guess beyond it. */
 function markdownText(value: unknown): string {
   if (typeof value === "string") return value;
-  return strField((value as Record<string, unknown> | undefined)?.text) ?? "";
-}
-
-function strField(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+  return str((value as Record<string, unknown> | undefined)?.text) ?? "";
 }
 
 /** `tangledLabels` are `org.tangled.label.defs#labelToken` unions; project
@@ -351,7 +347,7 @@ function labelNames(ticket: Record<string, unknown>): string[] {
   if (!Array.isArray(labels)) return [];
   const names: string[] = [];
   for (const label of labels) {
-    const name = strField((label as Record<string, unknown> | undefined)?.name);
+    const name = str((label as Record<string, unknown> | undefined)?.name);
     if (name !== undefined) names.push(name);
   }
   return names;

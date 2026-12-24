@@ -1,4 +1,5 @@
 import { PlatformRequestError, requestJson, requestText, type FetchLike } from "./http.js";
+import { asRecord, str } from "./tangled.js";
 
 /**
  * Generic AT-Proto session + record client (#837), the primitive the later
@@ -86,16 +87,6 @@ interface AtprotoSession {
   did: string;
   accessJwt: string;
   refreshJwt: string;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }
 
 /**
