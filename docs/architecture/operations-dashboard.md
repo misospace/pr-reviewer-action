@@ -9,14 +9,17 @@ truth and the single enforcement point.
 
 ## What gets served
 
-`src/admin/dashboard.ts` holds the shell's style block, an HTML shell,
-and a small vanilla-JS script as module constants. The pure function
-`serveDashboard(pathname)` answers exactly three GET routes (#1768).
-`GET /` — the shell's native address — and `GET /dashboard` — the
-compatibility spelling — both serve the shell (`200`,
-`text/html; charset=utf-8`, byte-identical, never a redirect), and
-`GET /dashboard/app.js` serves the script (`200`,
-`text/javascript; charset=utf-8`). The root match is EXACT: `/` swallows
+`src/admin/dashboard.ts` holds the shell's style block, an HTML shell, and
+small vanilla-JS scripts as module constants. The pure function
+`serveDashboard(pathname)` answers exactly four GET routes (#1768, #1977
+theme asset). `GET /` — the shell's native address — and `GET /dashboard`
+— the compatibility spelling — both serve the shell (`200`,
+`text/html; charset=utf-8`, byte-identical, never a redirect),
+`GET /dashboard/app.js` serves the dashboard script (`200`,
+`text/javascript; charset=utf-8`), and `GET /dashboard/theme.js` serves
+the vendored Misospace UI theme controller (#1977; `200`,
+`text/javascript; charset=utf-8`). All four carry the same fixed security
+headers, CSP included. The root match is EXACT: `/` swallows
 nothing, so `/metrics`, `/healthz`, `/admin/*`, and every other path keep
 their own treatment. Any other method or path under `/dashboard`,
 including subpaths like `/dashboard/extra`, returns `null`, and the host
@@ -140,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-4Brxc2ifc6C3EXO7KMXKzYrkjZBj/kwDpp9TUk1ierU='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-PxJyJXrvEp9HPG/uOqM6qN017G5RZO+cpD6YPACLej8='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and
@@ -163,13 +166,57 @@ of any framing host (clickjacking). The responses also carry
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
 `Cache-Control: no-store`.
 
+## Misospace UI design system (#1977)
+
+The dashboard adopts the shared Misospace UI design system (misospace/ui,
+pinned at v0.1.0, AGPL-3.0-only — the same license as this repository).
+Three upstream files are vendored as module constants in
+`src/admin/dashboard.ts`:
+
+- `design/tokens.css` → `MISOSPACE_UI_TOKENS_CSS`: the `--ms-*`
+  custom-property surface (colors, typography, spacing, radii, control
+  metrics, status and priority colors). Light palette in `:root`, dark
+  overrides through the `ms-dark` class. No element selectors.
+- `design/primitives.css` → `MISOSPACE_UI_PRIMITIVES_CSS`: the `ms-`
+  prefixed component classes (button, badge, card, input, table). No
+  element selectors.
+- `design/theme.js` → `MISOSPACE_UI_THEME_JS`: the shared light/dark/
+  system theme controller (`window.msTheme`). It is served at
+  `/dashboard/theme.js` and loaded in `<head>` before the style block, so
+  the resolved theme applies before first paint.
+
+The served stylesheet is the concatenation of tokens, primitives, and the
+dashboard's own rules. The dashboard rules keep the class vocabulary the
+script emits (`card`, `chip`, `topbar`, and so on — the script's fixed
+class whitelists are unchanged) and consume only `--ms-*` tokens. Status
+chips map onto the token status/priority families: done states to
+`--ms-status-done`, active states to `--ms-status-in-progress`, failed and
+cancelled states to `--ms-status-blocked`, degraded and warning states to
+`--ms-priority-p1`. The vendored files live inside the hash-pinned style
+block, so changing any of them changes the `style-src` hash; the test and
+this page both pin the value.
+
+The only browser persistence is the theme preference, stored by theme.js
+in `localStorage` under `misospace-ui-theme`. That value is a display
+preference, not a credential or identity material; the bearer token, CSRF
+value, and session data stay in memory only. Re-vendoring means replacing
+the three constants with the upstream files at a new tag and recomputing
+both digests — the `style-src` hash covers the stylesheet, and a separate
+`THEME_JS_HASH` pin covers the separately-served theme controller; a drift
+fails the dashboard test suite.
+
 ## Operator console
 
 The header carries product identity, overview/runs/diagnostics navigation,
 connection state, a system/dark/light theme cycle, and the signed-in identity
 with a Sign out control. The header exists only inside the authenticated
-shell; before authentication the operator sees the login card alone.
-Theme preference is held only in memory. The overview composes readiness,
+shell; before authentication the operator sees the login card alone. Theme
+preference is owned by the shared Misospace UI theme controller
+(`window.msTheme`, #1977): the button cycles the preference and the
+controller applies the `ms-dark` class and persists the choice under its
+`misospace-ui-theme` storage key. That stored value is a theme preference,
+not a credential; the bearer token still stays in memory only. The overview
+composes readiness,
 queue counters, workers, adoption, recent runs, actionable failures, and a
 rereview action. Runs use a horizontally scrollable table with status chips,
 relative ages, short head SHAs, and cursor pagination backed by an in-memory
@@ -241,12 +288,17 @@ document path and prove the document-derived base keeps every boot, data,
 mutation, and OIDC sign-in request inside the deployment prefix, that the
 served script reference resolves inside it, and that no client path literal
 escapes the base. Redaction coverage confirms sensitive diagnostics remain
-filtered by the API.
+filtered by the API. The #1977 pins verify the vendored misospace/ui
+v0.1.0 assets carry the expected token, class, and API surface, that the
+served stylesheet is built from them, that `/dashboard/theme.js` is served
+with the fixed headers, and that the theme controller's storage use stays
+limited to the theme preference.
 
 ## Out of scope
 
-The UI holds no control-plane logic, no websocket live state, no
-persistence, and no roles or authorization beyond the bearer token. An
+The UI holds no control-plane logic, no websocket live state, and no
+persistence beyond the theme preference (#1977), and no roles or
+authorization beyond the bearer token. An
 optional read-only role would be a follow-up. The dashboard is a
 product-quality operator console over the admin API, not a product with its
 own backend.

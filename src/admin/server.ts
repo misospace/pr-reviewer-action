@@ -37,13 +37,14 @@ export interface AdminHostOptions extends AdminMetricsOptions {
   readonly requestId?: () => string;
   readonly mcp?: AdminMcpOptions;
   /** Optional #742 static dashboard shell on the SAME listener. When
-   * present, `GET /`, `GET /dashboard`, and `GET /dashboard/app.js` are
-   * served from compile-time constants (#1768: the bare root is the
-   * shell's native address, exact-match only); when absent those paths
-   * answer the fixed 404 like any unknown path — the surface is not part
-   * of that deployment, never open. The paths stay OUTSIDE the `/admin/`
-   * namespace, so the every-admin-route-is-authenticated rule is untouched,
-   * and the shell itself carries zero dynamic data: every data route stays
+   * present, `GET /`, `GET /dashboard`, `GET /dashboard/app.js`, and
+   * `GET /dashboard/theme.js` are served from compile-time constants
+   * (#1768: the bare root is the shell's native address, exact-match
+   * only); when absent those paths answer the fixed 404 like any unknown
+   * path — the surface is not part of that deployment, never open. The
+   * paths stay OUTSIDE the `/admin/` namespace, so the
+   * every-admin-route-is-authenticated rule is untouched, and the shell
+   * itself carries zero dynamic data: every data route stays
    * bearer-protected. */
   readonly dashboard?: AdminDashboardOptions;
   readonly oidcFetch?: typeof fetch;

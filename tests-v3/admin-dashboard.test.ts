@@ -11,14 +11,14 @@ import type { AddressInfo } from "node:net";
 import vm from "node:vm";
 import { createAdminHost } from "../src/admin/server.js";
 import { ADMIN_ROUTE_TABLE } from "../src/admin/routes.js";
-import { DASHBOARD_HTML, DASHBOARD_JS, serveDashboard } from "../src/admin/dashboard.js";
+import { DASHBOARD_HTML, DASHBOARD_JS, MISOSPACE_UI_TOKENS_CSS, MISOSPACE_UI_PRIMITIVES_CSS, MISOSPACE_UI_THEME_JS, STYLE_HASH, THEME_JS_HASH, serveDashboard } from "../src/admin/dashboard.js";
 import type { ControllerAdminDeps } from "../src/admin/types.js";
 
 /**
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-4Brxc2ifc6C3EXO7KMXKzYrkjZBj/kwDpp9TUk1ierU='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-PxJyJXrvEp9HPG/uOqM6qN017G5RZO+cpD6YPACLej8='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -41,7 +41,7 @@ async function listening(dashboard: boolean, token?: string, overrides?: Partial
 test("dashboard is optional and off by default", async (t) => {
   const f = await listening(false);
   t.after(() => f.server.close());
-  for (const path of ["/", "/dashboard", "/dashboard/app.js"]) {
+  for (const path of ["/", "/dashboard", "/dashboard/app.js", "/dashboard/theme.js"]) {
     const r = await fetch(f.base + path);
     assert.equal(r.status, 404, path);
     assert.match(await r.text(), /not found/);
@@ -67,7 +67,7 @@ test("service without the dashboard keeps every route unchanged", async (t) => {
 test("enabled dashboard serves shell and script with fixed security headers", async (t) => {
   const f = await listening(true);
   t.after(() => f.server.close());
-  for (const [path, type, body] of [["/dashboard", "text/html; charset=utf-8", DASHBOARD_HTML], ["/dashboard/app.js", "text/javascript; charset=utf-8", DASHBOARD_JS]]) {
+  for (const [path, type, body] of [["/dashboard", "text/html; charset=utf-8", DASHBOARD_HTML], ["/dashboard/app.js", "text/javascript; charset=utf-8", DASHBOARD_JS], ["/dashboard/theme.js", "text/javascript; charset=utf-8", MISOSPACE_UI_THEME_JS]]) {
     const r = await fetch(f.base + path);
     assert.equal(r.status, 200);
     assert.equal(r.headers.get("content-type"), type);
@@ -134,12 +134,53 @@ test("style-src pins exact served CSS and denies every other inline style", () =
   assert.doesNotMatch(DASHBOARD_JS, /\.style\b/);
   assert.equal(serveDashboard("/dashboard")?.headers["Content-Security-Policy"], CSP);
   assert.equal(serveDashboard("/dashboard/app.js")?.headers["Content-Security-Policy"], CSP);
+  assert.equal(serveDashboard("/dashboard/theme.js")?.headers["Content-Security-Policy"], CSP);
 });
 test("dashboard doc pins the served CSP", () => {
   const doc = readFileSync("docs/architecture/operations-dashboard.md", "utf8");
   const line = doc.split("\n").find((x) => x.startsWith("Content-Security-Policy:"));
   assert.ok(line);
   assert.equal(line.slice("Content-Security-Policy:".length).trim(), CSP);
+});
+test("#1977: the vendored Misospace UI assets are the pinned v0.1.0 design system", () => {
+  // tokens.css: the --ms-* custom-property surface, light in :root, dark
+  // through the ms-dark class, and no element selectors of its own.
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-background/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-foreground/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-card/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-primary/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-status-done/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-status-blocked/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-priority-p0/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /^:root \{/m);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /^\.ms-dark \{/m);
+  // primitives.css: ms- prefixed component classes only.
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-btn \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-badge \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-card \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-input \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-table \{/);
+  // theme.js: the shared preference controller the shell loads before paint.
+  assert.match(MISOSPACE_UI_THEME_JS, /window\.msTheme/);
+  assert.match(MISOSPACE_UI_THEME_JS, /misospace-ui-theme/);
+  assert.match(MISOSPACE_UI_THEME_JS, /ms-dark/);
+  // The served stylesheet is tokens + primitives + the dashboard's own
+  // token-consuming rules, and the shell loads the theme controller in head.
+  const style = servedStyleBlock();
+  assert.ok(style.includes("--ms-background"), "the served CSS carries the token surface");
+  assert.ok(style.includes(".ms-btn"), "the served CSS carries the primitives");
+  assert.ok(style.includes("var(--ms-background)"), "the dashboard rules consume the tokens");
+  assert.match(DASHBOARD_HTML, /<script src="dashboard\/theme\.js"><\/script>\s*<style>/);
+});
+test("#1977: the vendored assets are digest-pinned against silent drift", () => {
+  // The style block is hash-pinned through the CSP; theme.js is served
+  // outside it, so it carries its own digest. A re-vendor that changes
+  // either file without updating the pin fails here.
+  const styleDigest = createHash("sha256").update(servedStyleBlock(), "utf8").digest("base64");
+  assert.equal(STYLE_HASH, `sha256-${styleDigest}`);
+  const themeDigest = createHash("sha256").update(MISOSPACE_UI_THEME_JS, "utf8").digest("base64");
+  assert.equal(THEME_JS_HASH, `sha256-${themeDigest}`);
+  assert.match(THEME_JS_HASH, /^sha256-[A-Za-z0-9+/=]+$/);
 });
 test("method and path discipline: the shell is GET-only and exact-match", async (t) => {
   const f = await listening(true);
@@ -222,6 +263,11 @@ test("no direct db, cluster, or forge access from dashboard", () => {
   assert.match(CSP, /frame-ancestors 'none'/);
   assert.equal([...DASHBOARD_JS.matchAll(/fetch\(/g)].length, 1);
   for (const source of [DASHBOARD_HTML, DASHBOARD_JS]) assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/i);
+  // #1977: theme.js is the shared Misospace UI preference controller. It may
+  // use localStorage for the theme preference ONLY — never a credential — and
+  // it never touches session storage or indexed databases.
+  assert.doesNotMatch(MISOSPACE_UI_THEME_JS, /sessionStorage|indexedDB/i);
+  assert.match(MISOSPACE_UI_THEME_JS, /misospace-ui-theme/);
   for (const m of DASHBOARD_JS.matchAll(/[\"'](\/[^\"']*)[\"']/g)) {
     assert.ok(!m[1]!.startsWith("//"));
     assert.ok(!m[1]!.includes("://"));
@@ -268,6 +314,11 @@ test("#1892: the served script reference stays inside a deployment prefix", () =
   // the current URL and keeps it under whatever prefix a path-stripping
   // ingress hides from the listener. Both served spellings work.
   assert.match(DASHBOARD_HTML, /<script src="dashboard\/app\.js"><\/script>/);
+  // #1977: the theme controller rides the same document-relative prefix.
+  assert.match(DASHBOARD_HTML, /<script src="dashboard\/theme\.js"><\/script>/);
+  for (const doc of ["http://host/pr-reviewer/", "http://host/pr-reviewer/dashboard"]) {
+    assert.equal(new URL("dashboard/theme.js", doc).pathname, "/pr-reviewer/dashboard/theme.js");
+  }
   for (const doc of ["http://host/pr-reviewer/", "http://host/pr-reviewer/dashboard"]) {
     assert.equal(new URL("dashboard/app.js", doc).pathname, "/pr-reviewer/dashboard/app.js");
   }
@@ -375,6 +426,21 @@ interface HarnessOptions {
    *  every request path root-absolute, exactly as a bare-origin deployment. */
   pathname?: string;
 }
+/** The vendored misospace/ui theme controller (design/theme.js) is a separate
+ *  asset; the harness stands in for the `window.msTheme` it defines. The mock
+ *  tracks the preference the dashboard script writes through `set()`. */
+function msThemeMock(initial = "system") {
+  let preference = initial;
+  return {
+    getPreference: () => preference,
+    resolve: () => (preference === "system" ? "light" : preference),
+    set: (pref: string) => { preference = pref; },
+    toggle: () => { preference = preference === "dark" ? "light" : "dark"; return preference; },
+    STORAGE_KEY: "misospace-ui-theme",
+    DARK_CLASS: "ms-dark",
+    PREFERENCES: ["light", "dark", "system"],
+  };
+}
 function harness(options: HarnessOptions = {}) {
   const textData: string[] = [];
   const attributeCalls: Array<{ element: string; name: string; value: unknown }> = [];
@@ -446,7 +512,8 @@ function harness(options: HarnessOptions = {}) {
     const status = forced?.status ?? 200;
     return { ok: status >= 200 && status < 300, status, text: async () => body };
   } });
-  sandbox.window = { location: { href: "", search: "", pathname: options.pathname ?? "/" } };
+  const msTheme = msThemeMock();
+  sandbox.window = { location: { href: "", search: "", pathname: options.pathname ?? "/" }, msTheme };
   sandbox.URLSearchParams = URLSearchParams;
   vm.runInContext(DASHBOARD_JS, sandbox);
   if (elements.has("token")) elements.get("token")!.raw.value = "token-user-input";
@@ -467,7 +534,7 @@ function harness(options: HarnessOptions = {}) {
     walk(elements.get(id)?.raw);
     return out;
   }
-  return { textData, attributeCalls, propertyWrites, listeners, paths, requestBodies, elements, created, containerText, documentElement: document.documentElement, sandbox, responses: options.responses ?? {}, untilSettled, handlerForLabel };
+  return { textData, attributeCalls, propertyWrites, listeners, paths, requestBodies, elements, created, containerText, documentElement: document.documentElement, sandbox, msTheme, responses: options.responses ?? {}, untilSettled, handlerForLabel };
 }
 function uiStateOf(h: { sandbox: vm.Context }): string {
   return vm.runInContext("uiState", h.sandbox) as string;
@@ -601,9 +668,17 @@ test("ui states: empty, auth, offline, pagination, and mutation feedback", async
   assert.ok(!cancelRefused.propertyWrites.some((write) => String(write.value).includes("cancel-refusal-sentinel")));
   assert.ok(cancelRefused.textData.includes("Cancellation was refused."));
   assert.ok(cancelRefused.textData.some((x) => x.includes("cancel-refusal-sentinel")));
+  // #1977: the theme button cycles the shared msTheme controller's
+  // preference (system -> dark -> light -> system) and mirrors it in the
+  // button label; the controller itself owns the DOM class and storage.
   const theme = h.listeners["#theme:click"]![0]!;
   await theme({ currentTarget: h.elements.get("theme")!.proxy });
-  assert.equal(h.documentElement?.dataset.theme, "dark");
+  assert.equal(h.msTheme.getPreference(), "dark", "the first click pins dark through the shared controller");
+  assert.ok(h.containerText("theme").includes("Theme: dark"), "the theme button mirrors the preference");
+  await theme({ currentTarget: h.elements.get("theme")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "light");
+  await theme({ currentTarget: h.elements.get("theme")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "system", "the cycle returns to system");
   await h.handlerForLabel("Back to runs")!();
   assert.equal(h.elements.get("view-runs")!.raw.className, "view view-active", "back must re-activate the runs view");
   assert.equal(h.elements.get("view-run")!.raw.className, "view", "back must deactivate the run view");

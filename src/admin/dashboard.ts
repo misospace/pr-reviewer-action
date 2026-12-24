@@ -19,84 +19,720 @@
  * document URL (`BASE`), so every navigation and request resolves under that
  * prefix behind a path-stripping ingress. The served bytes stay compile-time
  * constants, so the zero-dynamic-data and CSP properties are untouched.
+ * #1977: the visual layer is the vendored Misospace UI design system
+ * (misospace/ui v0.1.0): tokens and primitives inline in the style block,
+ * and the shared theme controller served at `/dashboard/theme.js`. The
+ * stored theme preference is not a credential; the bearer token stays in
+ * memory only.
  */
 import { createHash } from "node:crypto";
 
-/** One source of truth for served style bytes and the CSP style hash. */
-const DASHBOARD_CSS = `
+/** #1977: the dashboard adopts the shared Misospace UI design system
+ * (misospace/ui v0.1.0, AGPL-3.0-only — the same license as this
+ * repository). The three constants below are the vendored upstream
+ * files: design/tokens.css, design/primitives.css, and design/theme.js,
+ * pinned at v0.1.0. Re-vendor by replacing them with the upstream files
+ * at a new tag and recomputing the style hash and the theme.js hash below. */
+
+/** Vendored verbatim from misospace/ui v0.1.0 design/tokens.css (AGPL-3.0-only). The runtime value is byte-identical
+ * to the upstream file; only template-literal escaping differs at the source level. */
+const MISOSPACE_UI_TOKENS_CSS = `/*
+ * Misospace UI — design tokens
+ *
+ * The shared visual language for Misospace applications, extracted from
+ * Dispatch's production palette (misospace/dispatch src/app/globals.css) and
+ * its status/priority label colors (misospace/dispatch src/types/index.ts,
+ * LABEL_COLORS). Values are deliberately identical to Dispatch so adopting
+ * apps keep their existing appearance.
+ *
+ * Contract:
+ *   - Every custom property is prefixed \`--ms-\`. No element selectors live in
+ *     this file, so loading it cannot restyle a consumer's page on its own.
+ *   - Color tokens are full \`hsl(...)\` values — usable directly
+ *     (\`background: var(--ms-primary)\`) — and composable for alpha variants
+ *     via \`color-mix(in srgb, var(--ms-primary) 90%, transparent)\`.
+ *   - The dark palette applies through the \`ms-dark\` class (on <html> or any
+ *     wrapper element) and overrides the light values below inside its scope.
+ *   - Status and priority colors render as saturated text on a low-alpha
+ *     tint of themselves, like Dispatch. The tinted treatment is
+ *     theme-invariant; the text values are tuned per theme so every token
+ *     meets WCAG AA contrast on its tint (tests/contrast.test.js enforces
+ *     this). Always pair them with a text label; never use color alone.
+ *
+ * Part of misospace/ui — AGPL-3.0-only. See LICENSE and docs/integration.md.
+ */
+
 :root {
- color-scheme: dark;
- --bg:#101719;
- --surface:#182326;
- --surface-2:#202e31;
- --text:#edf3ef;
- --muted:#9badaa;
- --border:#344548;
- --accent:#b7e3ca;
- --accent-ink:#10251c;
- --danger:#ffb6a9;
- --danger-bg:#48241f;
- --ok:#a8e6bc;
- --warn:#f1d28b;
- --bad:#ffaaa0;
- --radius:14px;
- --space:16px;
- font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
- background:var(--bg);
- color:var(--text);
+  color-scheme: light;
+
+  /* ------------------------------------------------------------------ */
+  /* Color — light palette (HSL, identical to Dispatch :root)           */
+  /* ------------------------------------------------------------------ */
+  --ms-background: hsl(0 0% 100%);
+  --ms-foreground: hsl(222.2 84% 4.9%);
+
+  --ms-card: hsl(0 0% 100%);
+  --ms-card-foreground: hsl(222.2 84% 4.9%);
+
+  --ms-popover: hsl(0 0% 100%);
+  --ms-popover-foreground: hsl(222.2 84% 4.9%);
+
+  --ms-primary: hsl(222.2 47.4% 11.2%);
+  --ms-primary-foreground: hsl(210 40% 98%);
+
+  --ms-secondary: hsl(210 40% 96.1%);
+  --ms-secondary-foreground: hsl(222.2 47.4% 11.2%);
+
+  --ms-muted: hsl(210 40% 96.1%);
+  --ms-muted-foreground: hsl(215.4 16.3% 46.9%);
+
+  --ms-accent: hsl(210 40% 96.1%);
+  --ms-accent-foreground: hsl(222.2 47.4% 11.2%);
+
+  --ms-destructive: hsl(0 84.2% 60.2%);
+  --ms-destructive-foreground: hsl(210 40% 98%);
+
+  --ms-border: hsl(214.3 31.8% 91.4%);
+  --ms-input: hsl(214.3 31.8% 91.4%);
+  --ms-ring: hsl(222.2 84% 4.9%);
+
+  /* ------------------------------------------------------------------ */
+  /* Typography                                                          */
+  /* ------------------------------------------------------------------ */
+  /* Inter is Dispatch's typeface. It is NOT bundled here: consumers that
+     want it self-host the Inter files and keep this stack as the fallback
+     order. Never load fonts from a network CDN. */
+  --ms-font-sans: "Inter", ui-sans-serif, system-ui, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+
+  --ms-text-xs: 0.75rem;
+  --ms-leading-xs: 1rem;
+  --ms-text-sm: 0.875rem;
+  --ms-leading-sm: 1.25rem;
+  --ms-text-base: 1rem;
+  --ms-leading-base: 1.5rem;
+  --ms-text-lg: 1.125rem;
+  --ms-leading-lg: 1.75rem;
+  --ms-text-2xl: 1.5rem;
+  --ms-leading-2xl: 2rem;
+
+  --ms-font-medium: 500;
+  --ms-font-semibold: 600;
+  --ms-font-bold: 700;
+  --ms-tracking-tight: -0.025em;
+
+  /* ------------------------------------------------------------------ */
+  /* Spacing — 4px grid, half steps named for the values Dispatch uses  */
+  /* ------------------------------------------------------------------ */
+  --ms-space-0_5: 0.125rem; /*  2px */
+  --ms-space-1: 0.25rem;    /*  4px — base grid unit */
+  --ms-space-1_5: 0.375rem; /*  6px */
+  --ms-space-2: 0.5rem;     /*  8px */
+  --ms-space-2_5: 0.625rem; /* 10px */
+  --ms-space-3: 0.75rem;    /* 12px */
+  --ms-space-4: 1rem;       /* 16px */
+  --ms-space-6: 1.5rem;     /* 24px */
+  --ms-space-8: 2rem;       /* 32px */
+
+  /* ------------------------------------------------------------------ */
+  /* Radii — Dispatch base radius is 0.5rem                             */
+  /* ------------------------------------------------------------------ */
+  --ms-radius: 0.5rem;
+  --ms-radius-sm: calc(var(--ms-radius) - 4px);
+  --ms-radius-md: calc(var(--ms-radius) - 2px);
+  --ms-radius-lg: var(--ms-radius);
+
+  /* ------------------------------------------------------------------ */
+  /* Control metrics                                                     */
+  /* ------------------------------------------------------------------ */
+  --ms-control-height: 2.5rem;       /* default buttons and inputs */
+  --ms-control-height-sm: 2.25rem;   /* small buttons */
+  --ms-control-height-lg: 2.75rem;   /* large buttons */
+  --ms-table-header-height: 3rem;    /* table header cells */
+
+  /* ------------------------------------------------------------------ */
+  /* Elevation                                                           */
+  /* ------------------------------------------------------------------ */
+  --ms-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+
+  /* ------------------------------------------------------------------ */
+  /* Semantic status colors — light theme                               */
+  /* Hue families and the tinted treatment come from Dispatch           */
+  /* LABEL_COLORS (src/types/index.ts). Rendered as saturated text on a */
+  /* ~12% tint of the same color, e.g.                                  */
+  /*   background: color-mix(in srgb, var(--ms-status-ready) 12%,       */
+  /*                       transparent);                                */
+  /*   color: var(--ms-status-ready);                                   */
+  /* These intentionally differ from the GitHub label colors in         */
+  /* .github/labels.yaml, which style GitHub's own UI.                  */
+  /*                                                                    */
+  /* WCAG AA audit (tests/contrast.test.js enforces the result): the    */
+  /* original Dispatch values fail 4.5:1 as badge text on the 12% tint  */
+  /* in the light theme (e.g. ready 1.96:1, p2 1.77:1). Each failing    */
+  /* hue keeps its exact hue and saturation and shifts only lightness   */
+  /* until the text reaches 4.5:1 on its tinted background. The audit   */
+  /* table and derivation are recorded in the PR that introduced them.  */
+  /* ------------------------------------------------------------------ */
+  --ms-status-backlog: #656c79;
+  --ms-status-ready: #956006;
+  --ms-status-in-progress: #0b60eb;
+  --ms-status-in-review: #9129f5;
+  --ms-status-done: #157b3b;
+  --ms-status-blocked: #cc2121;
+
+  --ms-priority-p0: #d01212;
+  --ms-priority-p1: #b24c05;
+  --ms-priority-p2: #866705;
+  --ms-priority-p3: #157b3b;
 }
-:root[data-theme="light"] {
- color-scheme:light;
- --bg:#f2f5f0;
- --surface:#fff;
- --surface-2:#e8eee8;
- --text:#1a2925;
- --muted:#63716c;
- --border:#cbd6ce;
- --accent:#205d43;
- --accent-ink:#fff;
- --danger:#8b2f22;
- --danger-bg:#ffe7e1;
- --ok:#17673b;
- --warn:#77540a;
- --bad:#a22d22;
+
+/*
+ * Dark palette — identical to Dispatch's \`.dark\` block. Apply by adding the
+ * \`ms-dark\` class to <html> (whole document) or to any wrapper element
+ * (scoped subtree). design/theme.js manages this for you.
+ */
+.ms-dark {
+  color-scheme: dark;
+
+  --ms-background: hsl(222.2 84% 4.9%);
+  --ms-foreground: hsl(210 40% 98%);
+
+  --ms-card: hsl(222.2 84% 4.9%);
+  --ms-card-foreground: hsl(210 40% 98%);
+
+  --ms-popover: hsl(222.2 84% 4.9%);
+  --ms-popover-foreground: hsl(210 40% 98%);
+
+  --ms-primary: hsl(210 40% 98%);
+  --ms-primary-foreground: hsl(210 47.4% 11.2%);
+
+  --ms-secondary: hsl(217.2 32.6% 17.5%);
+  --ms-secondary-foreground: hsl(210 40% 98%);
+
+  --ms-muted: hsl(217.2 32.6% 17.5%);
+  --ms-muted-foreground: hsl(215 20.2% 65.1%);
+
+  --ms-accent: hsl(217.2 32.6% 17.5%);
+  --ms-accent-foreground: hsl(210 40% 98%);
+
+  --ms-destructive: hsl(0 62.8% 30.6%);
+  --ms-destructive-foreground: hsl(210 40% 98%);
+
+  --ms-border: hsl(217.2 32.6% 17.5%);
+  --ms-input: hsl(217.2 32.6% 17.5%);
+  --ms-ring: hsl(212.7 26.8% 83.9%);
+
+  /* The dark tinted background is much darker than the light one, so the
+     light-theme values above do not transfer: most drop below 4.5:1 here.
+     The dark theme therefore keeps Dispatch's original LABEL_COLORS values,
+     which already pass AA on the dark tint. Only backlog and blocked need
+     lightness shifts (hue and saturation preserved) to reach 4.5:1.
+     See tests/contrast.test.js. */
+  --ms-status-backlog: #79808f;
+  --ms-status-ready: #f59e0b;
+  --ms-status-in-progress: #3b82f6;
+  --ms-status-in-review: #a855f7;
+  --ms-status-done: #22c55e;
+  --ms-status-blocked: #e14545;
+
+  --ms-priority-p0: #ef4444;
+  --ms-priority-p1: #f97316;
+  --ms-priority-p2: #eab308;
+  --ms-priority-p3: #22c55e;
 }
-@media (prefers-color-scheme: light) {
- :root:not([data-theme="dark"]) {
-  color-scheme:light;
-  --bg:#f2f5f0;
-  --surface:#fff;
-  --surface-2:#e8eee8;
-  --text:#1a2925;
-  --muted:#63716c;
-  --border:#cbd6ce;
-  --accent:#205d43;
-  --accent-ink:#fff;
-  --danger:#8b2f22;
-  --danger-bg:#ffe7e1;
-  --ok:#17673b;
-  --warn:#77540a;
-  --bad:#a22d22;
- }
- :root:not([data-theme="dark"]) body { background: radial-gradient(ellipse at 12% 0%,#d8e9dd 0,transparent 40%),var(--bg); }
+`;
+
+/** Vendored verbatim from misospace/ui v0.1.0 design/primitives.css (AGPL-3.0-only). The runtime value is byte-identical
+ * to the upstream file; only template-literal escaping differs at the source level. */
+const MISOSPACE_UI_PRIMITIVES_CSS = `/*
+ * Misospace UI — primitives
+ *
+ * Plain-CSS implementations of Dispatch's core UI components (button, badge,
+ * card, input, table), rendered with the tokens from design/tokens.css.
+ * Load tokens.css first.
+ *
+ * Contract:
+ *   - Every selector is an \`ms-\` prefixed class. No element selectors, no
+ *     global resets — these rules only apply where you put the classes.
+ *   - Variants and sizes are additional classes on the same element
+ *     (e.g. \`class="ms-btn ms-btn-outline ms-btn-sm"\`), mirroring how
+ *     Dispatch composes its component props.
+ *   - Focus styling uses the --ms-ring token with a --ms-background offset,
+ *     matching Dispatch's focus-visible rings.
+ *   - Hover states that soften a color (Dispatch's \`/90\`, \`/80\`, \`/50\`
+ *     modifiers) are expressed with color-mix.
+ *
+ * Part of misospace/ui — AGPL-3.0-only. See LICENSE and docs/integration.md.
+ */
+
+/* -------------------------------------------------------------------- */
+/* Button                                                                */
+/* -------------------------------------------------------------------- */
+
+.ms-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ms-space-2);
+  height: var(--ms-control-height);
+  padding: 0 var(--ms-space-4);
+  border: 1px solid transparent;
+  border-radius: var(--ms-radius-md);
+  background-color: var(--ms-primary);
+  color: var(--ms-primary-foreground);
+  font-family: inherit;
+  font-size: var(--ms-text-sm);
+  line-height: var(--ms-leading-sm);
+  font-weight: var(--ms-font-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease;
 }
+
+.ms-btn:hover {
+  background-color: color-mix(in srgb, var(--ms-primary) 90%, transparent);
+}
+
+.ms-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--ms-background),
+    0 0 0 4px var(--ms-ring);
+}
+
+.ms-btn:disabled {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+.ms-btn-secondary {
+  background-color: var(--ms-secondary);
+  color: var(--ms-secondary-foreground);
+}
+
+.ms-btn-secondary:hover {
+  background-color: color-mix(in srgb, var(--ms-secondary) 80%, transparent);
+}
+
+.ms-btn-destructive {
+  background-color: var(--ms-destructive);
+  color: var(--ms-destructive-foreground);
+}
+
+.ms-btn-destructive:hover {
+  background-color: color-mix(in srgb, var(--ms-destructive) 90%, transparent);
+}
+
+.ms-btn-outline {
+  background-color: var(--ms-background);
+  border-color: var(--ms-input);
+  color: inherit;
+}
+
+.ms-btn-outline:hover {
+  background-color: var(--ms-accent);
+  color: var(--ms-accent-foreground);
+}
+
+.ms-btn-ghost {
+  background-color: transparent;
+  color: inherit;
+}
+
+.ms-btn-ghost:hover {
+  background-color: var(--ms-accent);
+  color: var(--ms-accent-foreground);
+}
+
+.ms-btn-link {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ms-primary);
+  text-underline-offset: 4px;
+}
+
+.ms-btn-link:hover {
+  background-color: transparent;
+  text-decoration: underline;
+}
+
+/* Sizes */
+
+.ms-btn-sm {
+  height: var(--ms-control-height-sm);
+  padding: 0 var(--ms-space-3);
+}
+
+.ms-btn-lg {
+  height: var(--ms-control-height-lg);
+  padding: 0 var(--ms-space-8);
+}
+
+.ms-btn-icon {
+  width: var(--ms-control-height);
+  padding: 0;
+}
+
+/* -------------------------------------------------------------------- */
+/* Badge                                                                 */
+/* -------------------------------------------------------------------- */
+
+.ms-badge {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  padding: var(--ms-space-0_5) var(--ms-space-2_5);
+  background-color: var(--ms-primary);
+  color: var(--ms-primary-foreground);
+  font-size: var(--ms-text-xs);
+  line-height: var(--ms-leading-xs);
+  font-weight: var(--ms-font-semibold);
+  white-space: nowrap;
+}
+
+.ms-badge-secondary {
+  background-color: var(--ms-secondary);
+  color: var(--ms-secondary-foreground);
+}
+
+.ms-badge-destructive {
+  background-color: var(--ms-destructive);
+  color: var(--ms-destructive-foreground);
+}
+
+.ms-badge-outline {
+  background-color: transparent;
+  border-color: var(--ms-border);
+  color: var(--ms-foreground);
+}
+
+/* -------------------------------------------------------------------- */
+/* Card                                                                  */
+/* -------------------------------------------------------------------- */
+
+.ms-card {
+  box-sizing: border-box;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-lg);
+  background-color: var(--ms-card);
+  color: var(--ms-card-foreground);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ms-space-1_5);
+  padding: var(--ms-space-4);
+}
+
+.ms-card-title {
+  margin: 0;
+  font-size: var(--ms-text-2xl);
+  line-height: var(--ms-leading-2xl);
+  font-weight: var(--ms-font-semibold);
+  letter-spacing: var(--ms-tracking-tight);
+}
+
+.ms-card-content {
+  padding: var(--ms-space-4);
+  padding-top: 0;
+}
+
+/* -------------------------------------------------------------------- */
+/* Input                                                                 */
+/* -------------------------------------------------------------------- */
+
+.ms-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: var(--ms-control-height);
+  border: 1px solid var(--ms-input);
+  border-radius: var(--ms-radius-md);
+  background-color: var(--ms-background);
+  padding: var(--ms-space-2) var(--ms-space-3);
+  color: var(--ms-foreground);
+  font-family: inherit;
+  font-size: var(--ms-text-sm);
+  line-height: var(--ms-leading-sm);
+}
+
+.ms-input::placeholder {
+  color: var(--ms-muted-foreground);
+}
+
+.ms-input:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--ms-background),
+    0 0 0 4px var(--ms-ring);
+}
+
+.ms-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* -------------------------------------------------------------------- */
+/* Table                                                                 */
+/* -------------------------------------------------------------------- */
+
+/* Scroll container for wide tables; pair with <table class="ms-table">. */
+.ms-table-scroll {
+  position: relative;
+  width: 100%;
+  overflow: auto;
+}
+
+.ms-table {
+  width: 100%;
+  caption-side: bottom;
+  border-collapse: collapse;
+  font-size: var(--ms-text-sm);
+  line-height: var(--ms-leading-sm);
+}
+
+.ms-table thead tr {
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-table th {
+  height: var(--ms-table-header-height);
+  padding: 0 var(--ms-space-4);
+  text-align: left;
+  vertical-align: middle;
+  font-weight: var(--ms-font-medium);
+  color: var(--ms-muted-foreground);
+}
+
+.ms-table td {
+  padding: var(--ms-space-4);
+  vertical-align: middle;
+}
+
+.ms-table tbody tr {
+  border-bottom: 1px solid var(--ms-border);
+  transition: background-color 150ms ease;
+}
+
+.ms-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.ms-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--ms-muted) 50%, transparent);
+}
+
+/* -------------------------------------------------------------------- */
+/* Motion preference                                                     */
+/* -------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-btn,
+  .ms-badge,
+  .ms-input,
+  .ms-table tbody tr {
+    transition: none;
+  }
+}
+`;
+
+/** Vendored verbatim from misospace/ui v0.1.0 design/theme.js (AGPL-3.0-only). The runtime value is byte-identical
+ * to the upstream file; only template-literal escaping differs at the source level. */
+const MISOSPACE_UI_THEME_JS = `/*
+ * Misospace UI — theme
+ *
+ * Dependency-free light/dark/system theme handling for the shared design
+ * system. Mirrors the conventions Dispatch uses (class on <html>, persisted
+ * user choice, prefers-color-scheme fallback) under namespaced identifiers:
+ *
+ *   - dark palette class: \`ms-dark\` (from design/tokens.css)
+ *   - storage key:        \`misospace-ui-theme\`
+ *   - stored values:      "light" | "dark" | "system" (canonical)
+ *
+ * Preference vs resolution:
+ *   - The *preference* is what the user chose: "light", "dark", or "system".
+ *     "system" is the canonical representation of "no override": it follows
+ *     the OS, including changes made while the page is open.
+ *   - The *resolution* is the effective light/dark: the preference when it is
+ *     explicit, otherwise the OS setting. Explicit preferences ignore OS
+ *     changes.
+ *
+ * Load this script synchronously in <head>, before first paint, so the dark
+ * class is applied before the page renders and there is no flash of the wrong
+ * theme. It runs immediately when loaded from <head> (document.documentElement
+ * already exists); if loaded deferred it initializes on DOMContentLoaded.
+ *
+ * Storage rules:
+ *   - A stored value outside the three canonical ones is treated as absent
+ *     (system), so corrupt storage never breaks theming.
+ *   - localStorage access is wrapped: private-browsing modes that throw are
+ *     treated as "no stored preference" for reads and as "apply for this page
+ *     view only" for writes.
+ *   - The media-query change listener is registered at most once per page.
+ *
+ * API (window.msTheme):
+ *   init()               apply the resolved theme to <html>
+ *   getPreference()      "light" | "dark" | "system" — the selected preference
+ *   resolve()            "light" | "dark" — the effective theme
+ *   set(pref)            persist and apply a preference ("light"|"dark"|"system")
+ *   toggle()             flip the resolved theme, persist it as an explicit
+ *                        preference, apply; returns the new resolved theme
+ *   STORAGE_KEY, DARK_CLASS, PREFERENCES
+ *
+ * Part of misospace/ui — AGPL-3.0-only. See LICENSE and docs/integration.md.
+ */
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "misospace-ui-theme";
+  var DARK_CLASS = "ms-dark";
+  var PREFERENCES = ["light", "dark", "system"];
+
+  var preference = null; // in-memory selected preference, hydrated from storage
+  var mediaQuery = null; // shared matchMedia object for OS changes
+  var listening = false; // guards against duplicate media-query listeners
+
+  function readStored() {
+    try {
+      var value = window.localStorage.getItem(STORAGE_KEY);
+      return PREFERENCES.indexOf(value) !== -1 ? value : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function writeStored(value) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, value);
+    } catch (err) {
+      /* storage unavailable: apply for this page view only */
+    }
+  }
+
+  function systemPrefersDark() {
+    return Boolean(mediaQuery && mediaQuery.matches);
+  }
+
+  function applyResolved() {
+    document.documentElement.classList.toggle(DARK_CLASS, resolve() === "dark");
+  }
+
+  function onSystemChange() {
+    // Explicit preferences are unaffected by OS changes; resolve() already
+    // ignores the OS for them, so re-applying is a no-op in that case.
+    applyResolved();
+  }
+
+  function ensureListener() {
+    if (listening || !mediaQuery) {
+      return;
+    }
+    listening = true;
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", onSystemChange);
+    } else if (typeof mediaQuery.addListener === "function") {
+      /* deprecated fallback for older engines */
+      mediaQuery.addListener(onSystemChange);
+    }
+  }
+
+  function getPreference() {
+    if (preference) {
+      return preference;
+    }
+    var stored = readStored();
+    if (stored) {
+      preference = stored;
+      return stored;
+    }
+    return "system";
+  }
+
+  function resolve() {
+    var pref = getPreference();
+    if (pref === "light") {
+      return "light";
+    }
+    if (pref === "dark") {
+      return "dark";
+    }
+    return systemPrefersDark() ? "dark" : "light";
+  }
+
+  function init() {
+    mediaQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    getPreference();
+    ensureListener();
+    applyResolved();
+  }
+
+  function set(pref) {
+    if (PREFERENCES.indexOf(pref) === -1) {
+      throw new Error("msTheme.set: preference must be 'light', 'dark', or 'system'");
+    }
+    preference = pref;
+    writeStored(pref);
+    ensureListener();
+    applyResolved();
+  }
+
+  function toggle() {
+    var next = resolve() === "dark" ? "light" : "dark";
+    set(next);
+    return next;
+  }
+
+  window.msTheme = {
+    init: init,
+    getPreference: getPreference,
+    resolve: resolve,
+    set: set,
+    toggle: toggle,
+    STORAGE_KEY: STORAGE_KEY,
+    DARK_CLASS: DARK_CLASS,
+    PREFERENCES: PREFERENCES,
+  };
+
+  if (document.documentElement) {
+    init();
+  } else {
+    document.addEventListener("DOMContentLoaded", init);
+  }
+})();
+`;
+
+/** The served stylesheet: the vendored Misospace UI token and primitive
+ * layers, then the dashboard's own rules. The dashboard rules keep the
+ * class vocabulary the script emits and consume only --ms-* tokens, so
+ * the vendored layers own color, radius, and spacing. */
+const DASHBOARD_CSS = MISOSPACE_UI_TOKENS_CSS + "\n" + MISOSPACE_UI_PRIMITIVES_CSS + "\n" + `
 * { box-sizing:border-box; }
-body { margin:0; min-width:320px; background:radial-gradient(ellipse at 12% 0%, #243a35 0, transparent 38%),var(--bg); color:var(--text); }
-:root[data-theme="light"] body { background:radial-gradient(ellipse at 12% 0%,#d8e9dd 0,transparent 40%),var(--bg); }
+body { margin:0; min-width:320px; background:var(--ms-background); color:var(--ms-foreground); font:var(--ms-text-base)/var(--ms-leading-base) var(--ms-font-sans); }
 button,input { font:inherit; }
-button { border:1px solid var(--border); border-radius:9px; padding:8px 12px; background:var(--surface-2); color:var(--text); cursor:pointer; transition:background .16s,border-color .16s,transform .16s; }
-button:hover { border-color:var(--accent); transform:translateY(-1px); }
-button:focus-visible,input:focus-visible,summary:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-button.primary { color:var(--accent-ink); background:var(--accent); border-color:var(--accent); font-weight:700; }
-button.danger { color:var(--danger); border-color:var(--danger); background:var(--danger-bg); }
+button { border:1px solid var(--ms-border); border-radius:var(--ms-radius-md); padding:8px 12px; background:var(--ms-secondary); color:var(--ms-secondary-foreground); cursor:pointer; transition:background .16s,border-color .16s,transform .16s; }
+button:hover { border-color:var(--ms-primary); transform:translateY(-1px); }
+button:focus-visible,input:focus-visible,summary:focus-visible { outline:3px solid var(--ms-ring); outline-offset:2px; }
+button.primary { color:var(--ms-primary-foreground); background:var(--ms-primary); border-color:var(--ms-primary); font-weight:var(--ms-font-bold); }
+button.danger { color:var(--ms-status-blocked); border-color:var(--ms-status-blocked); background:color-mix(in srgb,var(--ms-status-blocked) 12%,transparent); }
 button.disabled { opacity:.45; cursor:not-allowed; transform:none; }
-input { min-width:0; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:8px 10px; }
-.topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px clamp(16px,4vw,48px); border-bottom:1px solid var(--border); background:color-mix(in srgb,var(--surface) 88%,transparent); }
-.brand { min-width:180px; font-weight:800; letter-spacing:.02em; }
-.brand small { display:block; color:var(--muted); font-size:12px; font-weight:500; letter-spacing:.04em; }
+input { min-width:0; color:var(--ms-foreground); background:var(--ms-background); border:1px solid var(--ms-input); border-radius:var(--ms-radius-md); padding:8px 10px; }
+.topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px clamp(16px,4vw,48px); border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
+.brand { min-width:180px; font-weight:var(--ms-font-bold); letter-spacing:.02em; }
+.brand small { display:block; color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); font-weight:var(--ms-font-medium); letter-spacing:.04em; }
 nav { display:flex; gap:4px; }
 nav button { background:transparent; border-color:transparent; }
-nav button.active { background:var(--surface-2); border-color:var(--border); }
+nav button.active { background:var(--ms-secondary); border-color:var(--ms-border); }
 .grow { flex:1; }
 .auth { display:flex; align-items:center; gap:7px; }
 .auth input { width:180px; }
@@ -109,51 +745,51 @@ main { max-width:1440px; margin:auto; padding:28px clamp(16px,4vw,48px) 60px; }
 .login-card { width:min(440px,100%); display:grid; gap:12px; }
 @keyframes appear { from { opacity:0; transform:translateY(5px); }
 to { opacity:1; transform:none; }
-} .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space); }
-.card { padding:20px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); min-width:0; box-shadow:0 10px 30px #0002; }
+} .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--ms-space-4); }
+.card { padding:20px; border:1px solid var(--ms-border); border-radius:var(--ms-radius-lg); background:var(--ms-card); color:var(--ms-card-foreground); min-width:0; box-shadow:var(--ms-shadow-sm); }
 .card-wide { grid-column:1/-1; }
 h1,h2,h3,p { margin-top:0; }
 h1 { font-size:clamp(24px,3vw,34px); line-height:1.15; letter-spacing:-.035em; }
 h2 { font-size:18px; letter-spacing:-.02em; }
 h3 { margin-bottom:9px; font-size:14px; }
-.muted,.caption { color:var(--muted); }
-.caption { font-size:12px; overflow-wrap:anywhere; }
-.chip { display:inline-flex; align-items:center; border:1px solid var(--border); border-radius:99px; padding:2px 9px; font-size:12px; font-weight:700; white-space:nowrap; }
-.chip-ok,.chip-completed,.chip-published { color:var(--ok); }
-.chip-running,.chip-starting,.chip-publishing { color:var(--accent); }
-.chip-queued,.chip-pending,.chip-none,.chip-info { color:var(--muted); }
-.chip-degraded,.chip-warn { color:var(--warn); }
-.chip-failed,.chip-cancelled,.chip-superseded,.chip-error { color:var(--bad); }
-.readiness { padding:15px 18px; margin-bottom:16px; border:1px solid var(--border); border-left:4px solid var(--warn); background:var(--surface-2); border-radius:10px; }
-.readiness.ready { border-left-color:var(--ok); }
+.muted,.caption { color:var(--ms-muted-foreground); }
+.caption { font-size:var(--ms-text-xs); overflow-wrap:anywhere; }
+.chip { display:inline-flex; align-items:center; border:1px solid var(--ms-border); border-radius:99px; padding:2px 9px; font-size:var(--ms-text-xs); font-weight:var(--ms-font-bold); white-space:nowrap; }
+.chip-ok,.chip-completed,.chip-published { color:var(--ms-status-done); }
+.chip-running,.chip-starting,.chip-publishing { color:var(--ms-status-in-progress); }
+.chip-queued,.chip-pending,.chip-none,.chip-info { color:var(--ms-muted-foreground); }
+.chip-degraded,.chip-warn { color:var(--ms-priority-p1); }
+.chip-failed,.chip-cancelled,.chip-superseded,.chip-error { color:var(--ms-status-blocked); }
+.readiness { padding:15px 18px; margin-bottom:16px; border:1px solid var(--ms-border); border-left:4px solid var(--ms-priority-p1); background:var(--ms-secondary); border-radius:10px; }
+.readiness.ready { border-left-color:var(--ms-status-done); }
 .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
-.stat { padding:13px; border-radius:10px; background:var(--surface-2); }
+.stat { padding:13px; border-radius:10px; background:var(--ms-secondary); }
 .stat strong { display:block; font-size:25px; line-height:1.2; font-variant-numeric:tabular-nums; }
-.stat span { color:var(--muted); font-size:12px; }
+.stat span { color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
 .stack { display:grid; gap:10px; }
-.list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--border); padding:9px 0; }
+.list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--ms-border); padding:9px 0; }
 .list-row:last-child { border-bottom:0; }
 .table-scroll { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; min-width:980px; text-align:left; }
-th,td { padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
-th { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
-td { font-size:13px; }
+th,td { padding:10px 12px; border-bottom:1px solid var(--ms-border); vertical-align:top; }
+th { color:var(--ms-muted-foreground); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
+td { font-size:var(--ms-text-sm); }
 .truncate { display:block; max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.empty,.loading,.error-state { padding:18px; border:1px dashed var(--border); border-radius:10px; background:var(--surface-2); }
-.error-state { border-style:solid; border-left:4px solid var(--bad); }
+.empty,.loading,.error-state { padding:18px; border:1px dashed var(--ms-border); border-radius:10px; background:var(--ms-secondary); }
+.error-state { border-style:solid; border-left:4px solid var(--ms-status-blocked); }
 .error-state strong { display:block; margin-bottom:3px; }
 .definition { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 22px; }
-.definition div { padding:9px 0; border-bottom:1px solid var(--border); min-width:0; }
-.definition dt { color:var(--muted); font-size:12px; }
+.definition div { padding:9px 0; border-bottom:1px solid var(--ms-border); min-width:0; }
+.definition dt { color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
 .definition dd { margin:3px 0 0; overflow-wrap:anywhere; }
 .steps { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.steps span { padding:5px 10px; border:1px solid var(--border); border-radius:99px; color:var(--muted); font-size:12px; }
-.steps .current { border-color:var(--accent); color:var(--accent); font-weight:700; }
+.steps span { padding:5px 10px; border:1px solid var(--ms-border); border-radius:99px; color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
+.steps .current { border-color:var(--ms-status-in-progress); color:var(--ms-status-in-progress); font-weight:var(--ms-font-bold); }
 .toolbar { display:flex; align-items:center; gap:9px; flex-wrap:wrap; margin-bottom:12px; }
 .feedback { margin-top:10px; }
-details summary { cursor:pointer; color:var(--muted); }
-.danger-zone { border-color:color-mix(in srgb,var(--bad) 55%,var(--border)); background:color-mix(in srgb,var(--danger-bg) 35%,var(--surface)); }
-.failure { color:var(--bad); overflow-wrap:anywhere; }
+details summary { cursor:pointer; color:var(--ms-muted-foreground); }
+.danger-zone { border-color:color-mix(in srgb,var(--ms-status-blocked) 55%,var(--ms-border)); background:color-mix(in srgb,var(--ms-status-blocked) 8%,var(--ms-card)); }
+.failure { color:var(--ms-status-blocked); overflow-wrap:anywhere; }
 .rereview-form { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; }
 @media (max-width:720px) { .topbar { gap:10px; }
 .brand { min-width:0; }
@@ -171,6 +807,9 @@ main { padding-top:20px; }
 `;
 /** The browser hashes the exact text between the served style tags. */
 const STYLE_HASH = `sha256-${createHash("sha256").update(DASHBOARD_CSS, "utf8").digest("base64")}`;
+/** #1977: theme.js is served outside the hashed style block, so its drift
+ * is pinned by its own digest instead of the CSP. */
+const THEME_JS_HASH = `sha256-${createHash("sha256").update(MISOSPACE_UI_THEME_JS, "utf8").digest("base64")}`;
 /** Self-only API connections and no framing preserve the shell boundary. */
 const CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; style-src '${STYLE_HASH}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 /** X-Frame-Options complements frame-ancestors for older browsers. */
@@ -195,6 +834,7 @@ const DASHBOARD_HTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Kanmon · controller console</title>
+  <script src="dashboard/theme.js"><\/script>
   <style>${DASHBOARD_CSS}</style>
 </head>
 <body>
@@ -1109,16 +1749,25 @@ const DASHBOARD_JS = `"use strict";
       }
     }
   });
-  document.getElementById("theme").addEventListener("click", (event) => {
-    // The theme preference is deliberately in-memory only: no storage, cookie, or URL.
-    const root = document.documentElement;
-    const current = root.dataset.theme || "system";
-    if (current === "system") root.dataset.theme = "dark";
-    else if (current === "dark") root.dataset.theme = "light";
-    else delete root.dataset.theme;
-    event.currentTarget.replaceChildren();
-    text(event.currentTarget, "Theme: " + (root.dataset.theme || "system"));
+  // #1977: theming is the shared Misospace UI controller (design/theme.js,
+  // served at /dashboard/theme.js and loaded before first paint): it owns
+  // the ms-dark class and the stored preference. The button cycles the
+  // preference system -> dark -> light -> system and mirrors it in its
+  // label. Only the theme preference is stored — never a credential.
+  const THEME_CYCLE = ["system", "dark", "light"];
+  function renderThemeButton() {
+    if (!window.msTheme) return;
+    const button = document.getElementById("theme");
+    button.replaceChildren();
+    text(button, "Theme: " + window.msTheme.getPreference());
+  }
+  document.getElementById("theme").addEventListener("click", () => {
+    if (!window.msTheme) return;
+    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(window.msTheme.getPreference()) + 1) % THEME_CYCLE.length];
+    window.msTheme.set(next);
+    renderThemeButton();
   });
+  renderThemeButton();
   document.getElementById("rereview").addEventListener("click", async () => {
     const message = document.getElementById("rereview-msg");
     const prKey = (document.getElementById("rereview-key").value || "").trim();
@@ -1155,10 +1804,17 @@ function serveDashboard(pathname: string): DashboardResponse | null {
   // compatibility spelling (and the shell's own asset prefix).
   if (pathname === "/" || pathname === "/dashboard") return { status: 200, body: DASHBOARD_HTML, contentType: "text/html; charset=utf-8", headers: DASHBOARD_HEADERS };
   if (pathname === "/dashboard/app.js") return { status: 200, body: DASHBOARD_JS, contentType: "text/javascript; charset=utf-8", headers: DASHBOARD_HEADERS };
+  // #1977: the shared Misospace UI theme controller, vendored at v0.1.0.
+  if (pathname === "/dashboard/theme.js") return { status: 200, body: MISOSPACE_UI_THEME_JS, contentType: "text/javascript; charset=utf-8", headers: DASHBOARD_HEADERS };
   return null;
 }
 export {
   DASHBOARD_HTML,
   DASHBOARD_JS,
+  MISOSPACE_UI_TOKENS_CSS,
+  MISOSPACE_UI_PRIMITIVES_CSS,
+  MISOSPACE_UI_THEME_JS,
+  STYLE_HASH,
+  THEME_JS_HASH,
   serveDashboard
 };
