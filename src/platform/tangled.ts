@@ -161,3 +161,24 @@ export function tangledContextFromEnv(env: Record<string, string | undefined>): 
     bobbinUrl,
   };
 }
+
+// ── knot record value guards ────────────────────────────────────────────
+
+/** The Tangled client family's JSON record-value guard, shared by every
+ * knot record reader (bobbin, head, ticket, patch, blob, atproto, the
+ * adapter projection). Deliberately DISTINCT from `isPlainObject` in
+ * `./object.js`: the record readers project any non-array object the knot
+ * returned, while the durable-contract validators reject exotic
+ * prototypes — one canonical definition per semantic, so the two families
+ * cannot drift. */
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** The family's optional-string-field reader: a JSON string value or
+ * `undefined`. */
+export function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
