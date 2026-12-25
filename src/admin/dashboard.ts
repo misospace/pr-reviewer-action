@@ -727,7 +727,7 @@ button.primary { color:var(--ms-primary-foreground); background:var(--ms-primary
 button.danger { color:var(--ms-status-blocked); border-color:var(--ms-status-blocked); background:color-mix(in srgb,var(--ms-status-blocked) 12%,transparent); }
 button.disabled { opacity:.45; cursor:not-allowed; transform:none; }
 input { min-width:0; color:var(--ms-foreground); background:var(--ms-background); border:1px solid var(--ms-input); border-radius:var(--ms-radius-md); padding:8px 10px; }
-.topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px clamp(16px,4vw,48px); border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
+.topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px 16px; border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
 .brand { min-width:180px; font-weight:var(--ms-font-bold); letter-spacing:.02em; }
 .brand small { display:block; color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); font-weight:var(--ms-font-medium); letter-spacing:.04em; }
 nav { display:flex; gap:4px; }
@@ -736,7 +736,7 @@ nav button.active { background:var(--ms-secondary); border-color:var(--ms-border
 .grow { flex:1; }
 .auth { display:flex; align-items:center; gap:7px; }
 .auth input { width:180px; }
-main { max-width:1440px; margin:auto; padding:28px clamp(16px,4vw,48px) 60px; }
+main { padding:28px 16px 60px; }
 .view { display:none; animation:appear .22s ease-out; }
 .view-active { display:block; }
 .hidden { display:none; }
@@ -791,6 +791,8 @@ details summary { cursor:pointer; color:var(--ms-muted-foreground); }
 .danger-zone { border-color:color-mix(in srgb,var(--ms-status-blocked) 55%,var(--ms-border)); background:color-mix(in srgb,var(--ms-status-blocked) 8%,var(--ms-card)); }
 .failure { color:var(--ms-status-blocked); overflow-wrap:anywhere; }
 .rereview-form { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; }
+@media (min-width:640px) { .topbar, main { padding-left:24px; padding-right:24px; } }
+@media (min-width:1024px) { .topbar, main { padding-left:32px; padding-right:32px; } }
 @media (max-width:720px) { .topbar { gap:10px; }
 .brand { min-width:0; }
 nav { order:3; width:100%; }
@@ -893,6 +895,7 @@ const DASHBOARD_HTML = `<!doctype html>
       <p class="muted">Sign in to reach the controller operations console.</p>
       <div id="login-form" class="stack"></div>
       <span id="login-msg" role="status"></span>
+      <button id="theme-login">Theme: system</button>
     </div>
   </section>
   <div id="shell" class="hidden">
@@ -904,7 +907,7 @@ const DASHBOARD_HTML = `<!doctype html>
       <button id="nav-diagnostics">Diagnostics</button>
     </nav>
     <span id="conn" class="chip chip-none" role="status">disconnected</span>
-    <button id="theme" aria-label="Change color theme">Theme: system</button>
+    <button id="theme">Theme: system</button>
     <span class="grow"></span>
     <div class="auth" id="auth"></div>
   </header>
@@ -1285,11 +1288,12 @@ const DASHBOARD_JS = `"use strict";
     for (const nav of ["overview", "runs", "diagnostics"]) {
       const button = document.getElementById("nav-" + nav);
       button.className = nav === name ? "active" : "";
-      button.ariaCurrent = nav === name ? "true" : null;
+      button.ariaCurrent = nav === name ? "page" : null;
     }
   }
   function table(parent, headings) {
     const wrap = el("div", "table-scroll", parent);
+    wrap.tabIndex = 0;
     const tbl = el("table", "", wrap);
     const head = el("tr", "", el("thead", "", tbl));
     for (const label of headings) {
@@ -1792,23 +1796,28 @@ const DASHBOARD_JS = `"use strict";
   });
   // #1977: theming is the shared Misospace UI controller (design/theme.js,
   // served at /dashboard/theme.js and loaded before first paint): it owns
-  // the ms-dark class and the stored preference. The button cycles the
-  // preference system -> dark -> light -> system and mirrors it in its
-  // label. Only the theme preference is stored — never a credential.
+  // the ms-dark class and the stored preference. The buttons cycle the
+  // preference system -> dark -> light -> system and mirror it in their
+  // text. Only the theme preference is stored — never a credential.
   const THEME_CYCLE = ["system", "dark", "light"];
-  function renderThemeButton() {
+  const THEME_BUTTON_IDS = ["theme", "theme-login"];
+  function renderThemeButtons() {
     if (!window.msTheme) return;
-    const button = document.getElementById("theme");
-    button.replaceChildren();
-    text(button, "Theme: " + window.msTheme.getPreference());
+    for (const id of THEME_BUTTON_IDS) {
+      const button = document.getElementById(id);
+      button.replaceChildren();
+      text(button, "Theme: " + window.msTheme.getPreference());
+    }
   }
-  document.getElementById("theme").addEventListener("click", () => {
-    if (!window.msTheme) return;
-    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(window.msTheme.getPreference()) + 1) % THEME_CYCLE.length];
-    window.msTheme.set(next);
-    renderThemeButton();
-  });
-  renderThemeButton();
+  for (const id of THEME_BUTTON_IDS) {
+    document.getElementById(id).addEventListener("click", () => {
+      if (!window.msTheme) return;
+      const next = THEME_CYCLE[(THEME_CYCLE.indexOf(window.msTheme.getPreference()) + 1) % THEME_CYCLE.length];
+      window.msTheme.set(next);
+      renderThemeButtons();
+    });
+  }
+  renderThemeButtons();
   document.getElementById("rereview").addEventListener("click", async () => {
     const message = document.getElementById("rereview-msg");
     const prKey = (document.getElementById("rereview-key").value || "").trim();

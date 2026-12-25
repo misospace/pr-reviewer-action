@@ -143,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-PxJyJXrvEp9HPG/uOqM6qN017G5RZO+cpD6YPACLej8='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-LOa6h3cEj2HyNnOeWm2b2ucC5pkS6ZtDQzY3ge4AV0Y='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and
@@ -210,9 +210,10 @@ fails the dashboard test suite.
 The header carries product identity, overview/runs/diagnostics navigation,
 connection state, a system/dark/light theme cycle, and the signed-in identity
 with a Sign out control. The header exists only inside the authenticated
-shell; before authentication the operator sees the login card alone. Theme
+shell; before authentication the operator sees the login card, which also
+carries a theme control. Theme
 preference is owned by the shared Misospace UI theme controller
-(`window.msTheme`, #1977): the button cycles the preference and the
+(`window.msTheme`, #1977): the buttons cycle the preference and the
 controller applies the `ms-dark` class and persists the choice under its
 `misospace-ui-theme` storage key. That stored value is a theme preference,
 not a credential; the bearer token still stays in memory only. The overview

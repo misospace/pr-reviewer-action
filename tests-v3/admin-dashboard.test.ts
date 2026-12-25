@@ -18,7 +18,7 @@ import type { ControllerAdminDeps } from "../src/admin/types.js";
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-PxJyJXrvEp9HPG/uOqM6qN017G5RZO+cpD6YPACLej8='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-LOa6h3cEj2HyNnOeWm2b2ucC5pkS6ZtDQzY3ge4AV0Y='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -226,6 +226,41 @@ test("#1977: the manifest pins the validated misospace/ui v0.1.0 release", () =>
     "design/primitives.css": "sha256-wcjbbQIB5y6d0MnUlcUomAt6lpcKE4wmRY0Mnca6Bg0=",
     "design/theme.js": "sha256-Bn61KJ2HO20FwijODSUj5U52v6pKY2zrAg8dub+2YVE="
   });
+});
+test("#1977: the layout is fluid with responsive gutters, no maximum-width cap", () => {
+  // The shell and dashboard must be fluid through 5120px: no max-width cap
+  // on main. Readable limits stay only on forms, dialogs, and prose.
+  assert.doesNotMatch(DASHBOARD_HTML, /main\s*\{[^}]*max-width/);
+  // Base gutter is 16px; the media queries widen it at 640px and 1024px,
+  // and the 640px rule must precede the 1024px rule for the cascade to hold.
+  assert.match(DASHBOARD_HTML, /main \{ padding:28px 16px 60px; \}/);
+  const g640 = DASHBOARD_HTML.indexOf("@media (min-width:640px)");
+  const g1024 = DASHBOARD_HTML.indexOf("@media (min-width:1024px)");
+  assert.ok(g640 > 0 && g1024 > g640, "the 640px gutter rule must precede the 1024px rule");
+  assert.match(DASHBOARD_HTML, /@media \(min-width:640px\)[^}]*padding-left:24px/);
+  assert.match(DASHBOARD_HTML, /@media \(min-width:1024px\)[^}]*padding-left:32px/);
+  // Form/dialog/prose limits are kept.
+  assert.match(DASHBOARD_HTML, /\.login-card\s*\{[^}]*width:min\(440px,100%\)/);
+  assert.match(DASHBOARD_HTML, /\.truncate\s*\{[^}]*max-width:170px/);
+});
+test("#1977: the active nav route uses aria-current=\"page\"", () => {
+  // The nav must expose the active route as aria-current="page", not "true".
+  assert.match(DASHBOARD_JS, /ariaCurrent = nav === name \? "page" : null/);
+  assert.doesNotMatch(DASHBOARD_JS, /ariaCurrent = nav === name \? "true"/);
+});
+test("#1977: horizontal table overflow stays inside keyboard-accessible containers", () => {
+  // The table-scroll wrapper is focusable so keyboard users can scroll it.
+  assert.match(DASHBOARD_JS, /wrap\.tabIndex = 0/);
+  assert.match(DASHBOARD_HTML, /\.table-scroll\s*\{[^}]*overflow-x:auto/);
+});
+test("#1977: the theme control is available on the login screen and the shell", () => {
+  // Both the login screen and the authenticated shell carry a theme button.
+  // The button has no fixed aria-label: its visible text mirrors the
+  // preference (Theme: system/dark/light) and serves as the accessible name.
+  assert.match(DASHBOARD_HTML, /<button id="theme-login">Theme: system<\/button>/);
+  assert.match(DASHBOARD_HTML, /<button id="theme">Theme: system<\/button>/);
+  assert.doesNotMatch(DASHBOARD_HTML, /aria-label="Change color theme"/);
+  assert.match(DASHBOARD_JS, /THEME_BUTTON_IDS = \["theme", "theme-login"\]/);
 });
 test("method and path discipline: the shell is GET-only and exact-match", async (t) => {
   const f = await listening(true);
@@ -737,6 +772,19 @@ test("ui states: empty, auth, offline, pagination, and mutation feedback", async
   await denied.listeners["#rereview:click"]![0]!();
   assert.ok(!denied.paths.some((path) => path.endsWith("/cancel") || path === "/admin/rereview"));
   assert.ok(!denied.textData.some((text) => ["Cancellation accepted.", "Rereview accepted.", "was not accepted", "was refused"].some((value) => text.includes(value))));
+});
+test("#1977: the login screen theme button cycles through the shared controller", async () => {
+  const h = harness();
+  await bootSettled(h);
+  const loginTheme = h.listeners["#theme-login:click"]![0]!;
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "dark", "the login theme button pins dark");
+  assert.ok(h.containerText("theme-login").includes("Theme: dark"), "the login button mirrors the preference");
+  assert.ok(h.containerText("theme").includes("Theme: dark"), "the shell button mirrors the same preference");
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "light");
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "system", "the cycle returns to system");
 });
 test("the controller's refusal reason reaches the operator (409)", async () => {
   const h = harness({
