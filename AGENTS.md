@@ -107,7 +107,7 @@ Name only paths you are confident about. An issue that names files the diff does
 ## Documentation index
 
 - [`docs/review-pipeline.md`](docs/review-pipeline.md) — The v4 review pipeline: the current review boundary and disposition rule, what was removed, migration notes, operator notes
-- [`docs/operator-rereview-gap.md`](docs/operator-rereview-gap.md) — #1927 record: the authorized same-head operator re-review the v4 controller does not handle — trigger, expected exact head, current behavior, and what any fix must preserve
+- [`docs/operator-rereview-gap.md`](docs/operator-rereview-gap.md) — #1927/#2028: the authorized same-head operator re-review — trigger, expected exact head, the implemented fresh-generation + force-intent path, and what it preserves
 - [`docs/architecture/code-map.md`](docs/architecture/code-map.md) — per-module map, pipeline architecture, review-corpus sections, behavioral contracts
 - [`docs/architecture/v3-typescript-runtime.md`](docs/architecture/v3-typescript-runtime.md) — composite/Node runtime decision and platform boundary
 - [`docs/architecture/deep-review-execution-shape.md`](docs/architecture/deep-review-execution-shape.md) — specialist execution-shape ADR (historical; specialists removed by the v4 cutover, see `docs/review-pipeline.md`)

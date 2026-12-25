@@ -394,7 +394,7 @@ test("a rereview event that already carries a head is not re-resolved", async ()
   assert.equal(enqueued[0]!.headSha, RESOLVED_HEAD);
 });
 
-test("a second rereview of the same head under a different comment dedupes without re-enqueueing", async () => {
+test("a second rereview of the same head under a different comment mints a fresh generation", async () => {
   const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
   const ledger = new MemoryGenerationLedger();
   const enqueued: ReviewJob[] = [];
@@ -408,8 +408,31 @@ test("a second rereview of the same head under a different comment dedupes witho
   const first = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
   const second = await consumer.handleEvent(commentEvent("/ai-review", "alice", 556), "/ai-review");
   assert.deepEqual(first, { status: "rereview", disposition: "enqueued" });
+  assert.deepEqual(second, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued.length, 2, "each authorized command mints its own generation");
+  assert.notEqual(
+    enqueued[0]!.jobId,
+    enqueued[1]!.jobId,
+    "a distinct comment is a distinct generation of the unchanged head",
+  );
+});
+
+test("a redelivery of the same rereview comment dedupes without re-enqueueing", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const first = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  const second = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(first, { status: "rereview", disposition: "enqueued" });
   assert.deepEqual(second, { status: "rereview", disposition: "duplicate" });
-  assert.equal(enqueued.length, 1, "one head+config review generation is enqueued once");
+  assert.equal(enqueued.length, 1, "the redelivered command does not mint a second generation");
   assert.equal(await ledger.has(enqueued[0]!.jobId), true);
 });
 
@@ -568,7 +591,7 @@ test("a post that throws settles as answered with posted: false (the consumer is
   assert.equal(calls.postComment.length, 1);
 });
 
-test("a hydrated PR identity dedupes a rereview command against a label generation of the same head", async () => {
+test("a hydrated PR identity still mints a fresh generation for an authorized comment re-review", async () => {
   const baseSha = "b".repeat(40);
   const { adapter, calls } = makeAdapter({
     resolveHeadSha: RESOLVED_HEAD,
@@ -596,16 +619,21 @@ test("a hydrated PR identity dedupes a rereview command against a label generati
   assert.ok(labelEvent !== null && labelEvent.kind === "rereview_label");
   const label = await dispatchCanonicalEvent(labelEvent, { ledger });
   assert.equal(label.status, "scheduled");
-  // The comment-command rereview on the same head now hydrates to the SAME
-  // identity (prId + baseSha from the adapter) and dedupes instead of
-  // minting a second full review.
+  // The comment-command rereview of the same head is an AUTHORIZED request
+  // for a fresh review: it mints its OWN generation (the comment is the
+  // request) instead of deduping against the label generation.
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
-  assert.deepEqual(outcome, { status: "rereview", disposition: "duplicate" });
-  assert.equal(enqueued.length, 0, "no second generation is minted for the same identity");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued.length, 1, "the authorized request mints its own generation");
+  assert.notEqual(
+    enqueued[0]!.jobId,
+    label.status === "scheduled" ? label.job.jobId : "",
+    "the re-review generation is not the label generation",
+  );
   assert.equal(calls.resolvePrIdentity, 1);
 });
 
-test("a failed PR-identity read only loses cross-trigger dedupe — the rereview still mints one generation", async () => {
+test("a failed PR-identity read only loses the hydrated identity — the rereview still mints one generation", async () => {
   const { adapter, calls } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD, resolvePrIdentityThrows: true });
   const enqueued: ReviewJob[] = [];
   const consumer = makeConsumer(adapter, {

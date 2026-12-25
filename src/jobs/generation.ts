@@ -109,6 +109,39 @@ export function deriveGenerationId(identity: GenerationIdentity): string {
   return createHash("sha256").update(canonicalIdentity(identity), "utf8").digest("hex");
 }
 
+/** The nonce an authorized re-review generation carries (#2028).
+ *
+ * A re-review of an UNCHANGED head must mint a FRESH generation, so the
+ * re-review paths key the generation by the REQUEST that asked for it:
+ *
+ * - a comment-command re-review keys on the canonical comment id (the
+ *   comment IS the request): the same comment redelivered dedupes, a
+ *   different comment mints a fresh generation;
+ * - a label re-review keys on the labeled event's material (platform,
+ *   source, repository, PR, head/base, label, actor): the same delivery
+ *   redelivered dedupes, and it never collides with the no-nonce
+ *   generation a push or poll of the same head mints.
+ *
+ * The result always matches the nonce grammar (`[A-Za-z0-9._-]{1,64}`),
+ * is stable for an identical event, and never carries a newline. */
+export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
+  if (COMMENT_ID_PATTERN.test(event.eventReference)) {
+    return `rereview-comment-${event.eventReference}`;
+  }
+  const material = [
+    event.platform,
+    event.source,
+    event.repoFullName,
+    String(event.prNumber),
+    String(event.prId),
+    event.headSha,
+    event.baseSha,
+    event.labelName,
+    event.actor,
+  ].join("\n");
+  return `rereview-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
+}
+
 /** Kinds that never produce a job. Scheduling policy lives in
  * `schedule.ts`; this refusal is defense in depth — a job for a terminal
  * or unreviewable kind would be unreviewable by construction, so
