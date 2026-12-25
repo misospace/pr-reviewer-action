@@ -143,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-TdOyQ9NxAiqI0zuf7TBjfFTdDLUWTnL3Iba76aREUZI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-iV1agNuJVRc0iNQNK52qtS91shw+yA72Id4hgOdISxI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and

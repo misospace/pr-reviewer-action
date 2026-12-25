@@ -20,7 +20,7 @@ import type { ControllerAdminDeps } from "../src/admin/types.js";
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-TdOyQ9NxAiqI0zuf7TBjfFTdDLUWTnL3Iba76aREUZI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-iV1agNuJVRc0iNQNK52qtS91shw+yA72Id4hgOdISxI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -495,6 +495,19 @@ test("#1977: status chip text meets WCAG AA on every surface it renders on", () 
       const ratio = contrastRatio(tokenColor(tokens, fg), tokenColor(tokens, bg));
       assert.ok(ratio >= 4.5, `${theme} ${fg} on ${bg}: ${ratio.toFixed(2)}:1 < 4.5:1`);
     }
+  }
+});
+test("#1977: stat-tile text meets WCAG AA on the secondary tile", () => {
+  // The stat tile's label and caption are 12px text on a --ms-secondary
+  // surface, so both must clear WCAG AA 4.5:1 in each theme. The tile uses
+  // the secondary-foreground pairing buttons use; muted-foreground falls
+  // below 4.5:1 on the light secondary surface.
+  assert.match(DASHBOARD_HTML, /\.stat span \{ color:var\(--ms-secondary-foreground\)/);
+  assert.match(DASHBOARD_HTML, /\.stat \.caption \{ color:var\(--ms-secondary-foreground\)/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-secondary-foreground"), tokenColor(tokens, "--ms-secondary"));
+    assert.ok(ratio >= 4.5, `${theme} stat tile: ${ratio.toFixed(2)}:1 < 4.5:1`);
   }
 });
 test("#1977: the focus ring clears non-text contrast in both themes", () => {

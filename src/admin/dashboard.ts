@@ -767,7 +767,9 @@ h3 { margin-bottom:9px; font-size:14px; }
 .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .stat { padding:13px; border-radius:10px; background:var(--ms-secondary); }
 .stat strong { display:block; font-size:25px; line-height:1.2; font-variant-numeric:tabular-nums; }
-.stat span { color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
+/* 12px tile text must clear WCAG AA 4.5:1 on the secondary surface; the muted-foreground pairing does not. */
+.stat span { color:var(--ms-secondary-foreground); font-size:var(--ms-text-xs); }
+.stat .caption { color:var(--ms-secondary-foreground); }
 .stack { display:grid; gap:10px; }
 .list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--ms-border); padding:9px 0; overflow-wrap:anywhere; }
 .list-row:last-child { border-bottom:0; }
