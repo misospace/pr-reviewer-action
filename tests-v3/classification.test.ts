@@ -6279,7 +6279,14 @@ test("#2036: a verified external HelmRelease chart bump is eligible, whoever aut
     classifyPr({
       prFiles: [digestFile("kubernetes/apps/observability/kube-prometheus-stack/helmrelease.yaml", 1, 1)],
       authoritativeChangedFiles: 1,
-      diffText: "-   version: 62.7.0\n+   version: 62.8.0\n",
+      diffText:
+        " spec:\n" +
+        "   chart:\n" +
+        "     spec:\n" +
+        "       chart: kube-prometheus-stack\n" +
+        "-      version: 62.7.0\n" +
+        "+      version: 62.8.0\n" +
+        "       sourceRef:\n",
       ...meta,
     });
   const human = helmReleaseBump();
@@ -6288,6 +6295,14 @@ test("#2036: a verified external HelmRelease chart bump is eligible, whoever aut
   const renovate = helmReleaseBump({ prAuthor: "renovate[bot]" });
   assert.equal(renovate.prKind, "renovate_chart_update");
   assert.equal(renovate.lowerCostReviewerEligible, true);
+  // The legacy v1 path `spec.chart.version` is the same dependency field.
+  const v1 = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: " spec:\n   chart:\n-    version: 62.7.0\n+    version: 62.8.0\n",
+  });
+  assert.equal(v1.prKind, "chart_update");
+  assert.equal(v1.lowerCostReviewerEligible, true);
   // A HelmRelease-attributed file by marker alone (no chart-shaped name).
   const marker = classifyPr({
     prFiles: [digestFile("apps/app/helm.yaml", 1, 1)],
@@ -6295,11 +6310,156 @@ test("#2036: a verified external HelmRelease chart bump is eligible, whoever aut
     diffText:
       " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
       " kind: HelmRelease\n" +
-      "-   version: 62.7.0\n" +
-      "+   version: 62.8.0\n",
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
   });
   assert.equal(marker.prKind, "chart_update");
   assert.equal(marker.lowerCostReviewerEligible, true);
+});
+
+test("#2036: a version transition not attributable to the chart dependency fails closed", () => {
+  // A second YAML document in a helmrelease-named file: the filename blesses
+  // the file, but the second document's `version:` has no chart ancestry —
+  // the `---` separator resets path attribution, so ownership is ambiguous
+  // and the ordinary primary stands.
+  const multiDoc = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "       version: 62.7.0\n" +
+      " ---\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " data:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(multiDoc.prKind, "chart_update");
+  assert.equal(multiDoc.lowerCostReviewerEligible, false);
+  // The same second-document change in a separate hunk: the hunk header
+  // resets path attribution just the same.
+  const multiDocHunk = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/apps/app/helmrelease.yaml b/apps/app/helmrelease.yaml\n" +
+      "--- a/apps/app/helmrelease.yaml\n" +
+      "+++ b/apps/app/helmrelease.yaml\n" +
+      "@@ -20,4 +20,4 @@\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " data:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(multiDocHunk.prKind, "chart_update");
+  assert.equal(multiDocHunk.lowerCostReviewerEligible, false);
+  // A document separator with a trailing comment still resets attribution.
+  const multiDocComment = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     version: 62.7.0\n" +
+      " --- # second document\n" +
+      "-    version: 1.2.3\n" +
+      "+    version: 1.2.4\n",
+  });
+  assert.equal(multiDocComment.prKind, "chart_update");
+  assert.equal(multiDocComment.lowerCostReviewerEligible, false);
+  // An unrelated nested `version` under HelmRelease `values`: the `values`
+  // key is on the tracked path, so the transition is not the chart
+  // dependency's version.
+  const valuesNested = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "   values:\n" +
+      "     image:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(valuesNested.prKind, "chart_update");
+  assert.equal(valuesNested.lowerCostReviewerEligible, false);
+  // `appVersion` is never a chart-dependency field in a HelmRelease.
+  const appVersion = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      appVersion: 1.2.3\n" +
+      "+      appVersion: 1.2.4\n",
+  });
+  assert.equal(appVersion.prKind, "chart_update");
+  assert.equal(appVersion.lowerCostReviewerEligible, false);
+  // A bare `version:` with no visible `chart` ancestor proves nothing about
+  // ownership — fail closed even though the filename says helmrelease.
+  const bare = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "-   version: 62.7.0\n+   version: 62.8.0\n",
+  });
+  assert.equal(bare.prKind, "chart_update");
+  assert.equal(bare.lowerCostReviewerEligible, false);
+  // A `version:` under a NON-dependency `chart:` key — an annotation mapping,
+  // not `spec.chart` — does not match the chart-dependency ancestor paths.
+  const annotationChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " metadata:\n" +
+      "   annotations:\n" +
+      "     chart:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(annotationChart.prKind, "chart_update");
+  assert.equal(annotationChart.lowerCostReviewerEligible, false);
+  // A `version:` nested inside a list element under `spec.chart`: the list
+  // entry disrupts the mapping path, so ownership is not provable.
+  const listNested = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     - name: podinfo\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(listNested.prKind, "chart_update");
+  assert.equal(listNested.lowerCostReviewerEligible, false);
+  // A legitimate v2 bump whose hunk context does not reach the outermost
+  // `spec:`: the tracked path cannot be anchored, so the decision fails
+  // closed rather than guessing at ownership (the ordinary primary stands).
+  const unanchored = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(unanchored.prKind, "chart_update");
+  assert.equal(unanchored.lowerCostReviewerEligible, false);
 });
 
 test("#2036: the chart's own manifest version is its own release metadata, never an external dependency", () => {
@@ -6354,7 +6514,13 @@ test("#2036: chart major, backward, prerelease, and unstable bumps keep the ordi
     classifyPr({
       prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
       authoritativeChangedFiles: 1,
-      diffText: `-   version: ${oldVersion}\n+   version: ${newVersion}\n`,
+      diffText:
+        " spec:\n" +
+        "   chart:\n" +
+        "     spec:\n" +
+        "       chart: podinfo\n" +
+        `-      version: ${oldVersion}\n` +
+        `+      version: ${newVersion}\n`,
     });
   for (const [oldVersion, newVersion] of [["62.7.0", "63.0.0"], ["62.8.0", "62.7.0"], ["1.0.0", "1.1.0-rc1"], ["0.9.0", "0.10.0"]] as const) {
     const result = helmBump(oldVersion, newVersion);

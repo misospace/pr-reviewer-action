@@ -4308,37 +4308,163 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
   return transitions;
 }
 
-/** #2036: the version transitions of a strict chart-version walk — every
- * validated pair whose value differs, as [oldValue, newValue]. Mirrors
- * `evaluateChartVersionBlock`'s invariants exactly (equal run lengths, same
- * key, byte-identical normalized form, and a changed `chart:` value
- * invalidates the block — the walk's own rejection is what proves the
- * dependency's identity/source unchanged). Returns null when the strict walk
- * does not hold at all (fail closed). */
+/** #2036: a YAML line observed while tracking the ancestor path of a changed
+ * chart-version line through its diff hunk. `key: "<list>"` marks a sequence
+ * entry: a `version:` nested inside a list element is not a mapping field and
+ * can never match a chart-dependency path. */
+interface YamlPathEntry {
+  indent: number;
+  key: string;
+}
+
+/** #2036: the exact ancestor key paths of the external chart dependency's
+ * `version:` field in a HelmRelease — the legacy `spec.chart.version` (v1)
+ * and the current `spec.chart.spec.version` (v2). Matching is exact and
+ * anchored at the outermost `spec`: a `version:` under any other `chart:`
+ * key (an annotation, a values structure, a second document) does not match,
+ * and a hunk whose context does not reach the outermost `spec:` fails closed
+ * rather than guessing at ownership. */
+const CHART_DEPENDENCY_ANCESTOR_PATHS: ReadonlyArray<readonly string[]> = [
+  ["spec", "chart"],
+  ["spec", "chart", "spec"],
+];
+
+/** #2036: the version transitions of a strict, path-attributed chart-version
+ * walk — every validated pair whose value differs, as [oldValue, newValue].
+ * Mirrors `evaluateChartVersionBlock`'s invariants exactly (equal run
+ * lengths, same key, byte-identical normalized form, and a changed `chart:`
+ * value invalidates the block — the walk's own rejection is what proves the
+ * dependency's identity/source unchanged), and additionally attributes each
+ * changed `version:` line to the external chart dependency by tracking its
+ * YAML key path through the hunk. The path stack resets at file headers,
+ * hunk headers, and YAML document separators (`---` as diff content), so a
+ * `version:` in a second document starts with no visible ancestors. Only
+ * context lines extend the stack; a removal and its addition sit at the same
+ * file position and are checked against the same ancestors. A transition
+ * counts only when the tracked ancestor path exactly equals one of
+ * `CHART_DEPENDENCY_ANCESTOR_PATHS`. `appVersion` is never a chart-dependency
+ * field in a HelmRelease. A bare `version:` with no visible chart-dependency
+ * path, a `values` or list ancestry, or any changed line the walk cannot
+ * place fails closed (returns null). */
 function collectChartVersionTransitions(fullDiffText: string): Array<[string, string]> | null {
   const transitions: Array<[string, string]> = [];
-  const walk = walkImageRefBlocks(
-    fullDiffText,
-    parseChartVersionLine,
-    (removed, added) => {
-      if (removed.length === 0 || removed.length !== added.length) return null;
-      let valueChanged = false;
-      for (let index = 0; index < removed.length; index += 1) {
-        const before = removed[index]!;
-        const after = added[index]!;
-        if (before.key !== after.key) return null;
-        if (before.normalized !== after.normalized) return null;
-        if (before.key === "chart" && before.value !== after.value) return null;
-        if (before.value !== after.value) {
-          transitions.push([before.value, after.value]);
-          valueChanged = true;
-        }
+  let removed: ChartVersionLine[] = [];
+  let added: ChartVersionLine[] = [];
+  let sawBlock = false;
+  let anyTrue = false;
+  const pathStack: YamlPathEntry[] = [];
+
+  const flush = (): boolean => {
+    if (removed.length === 0 && added.length === 0) return true;
+    if (removed.length === 0 || removed.length !== added.length) return false;
+    let valueChanged = false;
+    for (let index = 0; index < removed.length; index += 1) {
+      const before = removed[index]!;
+      const after = added[index]!;
+      if (before.key !== after.key) return false;
+      if (before.normalized !== after.normalized) return false;
+      if (before.key === "chart" && before.value !== after.value) return false;
+      if (before.value !== after.value) {
+        transitions.push([before.value, after.value]);
+        valueChanged = true;
       }
-      return valueChanged;
-    },
-    { lenient: false },
-  );
-  if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return null;
+    }
+    sawBlock = true;
+    anyTrue = anyTrue || valueChanged;
+    removed = [];
+    added = [];
+    return true;
+  };
+
+  for (const line of fullDiffText.split("\n")) {
+    // File/hunk headers and YAML document separators reset path attribution:
+    // a version line after one of these starts with no visible ancestors, so
+    // a second document's `version:` can never inherit the first document's
+    // `chart` ancestry. The separator forms are `---` / `...` at column zero
+    // of the YAML content (after the diff prefix), optionally followed by
+    // whitespace or a comment; indented lookalikes are scalar content and do
+    // not match.
+    if (
+      line.startsWith("diff --git ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("@@") ||
+      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
+    ) {
+      if (!flush()) return null;
+      pathStack.length = 0;
+      continue;
+    }
+    if (
+      DIFF_TRUNCATION_MARKER_RE.test(line) ||
+      BINARY_DIFF_LINE_RE.test(line) ||
+      STRUCTURAL_DIFF_LINE_RE.test(line)
+    ) {
+      return null;
+    }
+    const isRemoved = line.startsWith("-") && !line.startsWith("---");
+    const isAdded = line.startsWith("+") && !line.startsWith("+++");
+    const isContext = !isRemoved && !isAdded;
+    const content = line.slice(1);
+    // A sequence entry disrupts the mapping path: everything nested under it
+    // is a list element, not a mapping field. A changed sequence entry can
+    // never be a chart-version line.
+    const listMatch = /^(\s*)-(?:\s|$)/.exec(content);
+    if (listMatch !== null) {
+      if (!isContext) return null;
+      const indent = listMatch[1]!.length;
+      while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) {
+        pathStack.pop();
+      }
+      pathStack.push({ indent, key: "<list>" });
+      if (!flush()) return null;
+      continue;
+    }
+    // Path tracking: a `key:` line pops deeper-or-equal entries and, for a
+    // context line, pushes itself as a new ancestor. Changed lines are
+    // checked against the ancestors built from the context above them but
+    // never pushed — a removal and its addition share one file position.
+    const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
+    if (keyMatch !== null) {
+      const indent = keyMatch[1]!.length;
+      const key = keyMatch[2]!;
+      while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) {
+        pathStack.pop();
+      }
+      if (isContext) {
+        pathStack.push({ indent, key });
+      } else if (key === "appVersion") {
+        return null;
+      } else if (key === "version") {
+        const ancestors = pathStack.map((entry) => entry.key);
+        const attributed = CHART_DEPENDENCY_ANCESTOR_PATHS.some(
+          (path) => path.length === ancestors.length && path.every((segment, index) => segment === ancestors[index]),
+        );
+        if (!attributed) return null;
+      }
+    } else if (!isContext) {
+      // A changed line that is not a `key:` line cannot be a chart-version
+      // line; the strict walk below would reject it as well.
+      return null;
+    }
+    if (isContext) {
+      // A context line completes the current change block.
+      if (!flush()) return null;
+      continue;
+    }
+    const parsed = parseChartVersionLine(content);
+    if (parsed === null) return null;
+    if (isRemoved) {
+      // Git emits a block's removals before its additions; a removal after an
+      // addition means the block boundary was mis-detected — fail closed.
+      if (added.length > 0) return null;
+      removed.push(parsed);
+    } else {
+      added.push(parsed);
+    }
+  }
+  if (!flush()) return null;
+  if (!sawBlock || !anyTrue) return null;
   return transitions;
 }
 
