@@ -310,7 +310,13 @@ served stylesheet is built from them, that `/dashboard/theme.js` is served
 with the fixed headers, that the theme controller's storage use stays
 limited to the theme preference, and that the pinned release archive
 verifies end to end — archive digest before extraction, per-file upstream
-manifest validation, and wrong-digest or vendored-drift refusal.
+manifest validation, and wrong-digest or vendored-drift refusal. The #1977
+visual acceptance criteria are established by computation against the served
+CSS and the vendored tokens rather than a committed browser harness (the
+issue forbids frontend tooling): status-chip text meets WCAG AA on every
+surface it renders on, the focus ring clears non-text contrast in both
+themes, and the shared header/main/footer gutter resolves to the aligned
+16/24/32px ladder at the issue's seven widths.
 
 ## Out of scope
 

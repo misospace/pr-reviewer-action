@@ -394,6 +394,136 @@ test("#1977: horizontal table overflow stays inside keyboard-accessible containe
   assert.match(DASHBOARD_JS, /wrap\.tabIndex = 0/);
   assert.match(DASHBOARD_HTML, /\.table-scroll\s*\{[^}]*overflow-x:auto/);
 });
+// #1977 visual acceptance, established by computation. The issue compares the
+// views in both themes at seven widths and requires status contrast on real
+// surfaces, a visible focus ring, and fluid resizing. The repo carries no
+// browser and the issue forbids frontend tooling, so the rendered pass is a
+// reported live step (PR thread); these checks durably establish the same
+// properties from the served CSS and the vendored tokens, so a regression
+// fails the suite instead of depending on a screenshot.
+function cssBlock(css: string, selector: string): string {
+  const from = css.indexOf(selector);
+  assert.ok(from >= 0, selector);
+  const open = css.indexOf("{", from);
+  assert.ok(open > from, selector);
+  let depth = 0;
+  for (let i = open; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced CSS block: " + selector);
+}
+function cssCustomProps(css: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(--ms-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    out.set(m[1]!, m[2]!.trim());
+  }
+  return out;
+}
+function themeTokens(theme: "light" | "dark"): Map<string, string> {
+  return cssCustomProps(cssBlock(MISOSPACE_UI_TOKENS_CSS, theme === "light" ? ":root" : ".ms-dark"));
+}
+function parseCssColor(raw: string): [number, number, number] {
+  const color = raw.trim();
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(color);
+  if (hex) {
+    const n = parseInt(hex[1]!, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const hsl = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/.exec(color);
+  if (hsl) {
+    const h = Number(hsl[1]);
+    const s = Number(hsl[2]) / 100;
+    const l = Number(hsl[3]) / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+  throw new Error("unsupported CSS color: " + raw);
+}
+function tokenColor(tokens: Map<string, string>, name: string): [number, number, number] {
+  const raw = tokens.get(name);
+  assert.ok(raw !== undefined, "missing token " + name);
+  return parseCssColor(raw);
+}
+function relativeLuminance(rgb: [number, number, number]): number {
+  const channel = (v: number): number => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
+  const hi = Math.max(relativeLuminance(a), relativeLuminance(b));
+  const lo = Math.min(relativeLuminance(a), relativeLuminance(b));
+  return (hi + 0.05) / (lo + 0.05);
+}
+test("#1977: status chip text meets WCAG AA on every surface it renders on", () => {
+  // Chips carry no tint of their own: status-colored text sits directly on the
+  // surface behind it. The runs table, run-detail metadata/publication,
+  // diagnostics, adoption, and topbar status chips render on --ms-card; the
+  // readiness ok/degraded chips render on --ms-secondary. The run-detail
+  // heading chip renders on --ms-background, byte-identical to --ms-card in
+  // both themes, so the card rows cover it. Every pair must clear 4.5:1
+  // (WCAG AA for normal text) in both themes.
+  const rendered = [
+    ["--ms-status-done", "--ms-card"],
+    ["--ms-status-in-progress", "--ms-card"],
+    ["--ms-status-blocked", "--ms-card"],
+    ["--ms-muted-foreground", "--ms-card"],
+    ["--ms-priority-p1", "--ms-card"],
+    ["--ms-status-done", "--ms-secondary"],
+    ["--ms-priority-p1", "--ms-secondary"],
+  ] as const;
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    for (const [fg, bg] of rendered) {
+      const ratio = contrastRatio(tokenColor(tokens, fg), tokenColor(tokens, bg));
+      assert.ok(ratio >= 4.5, `${theme} ${fg} on ${bg}: ${ratio.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+});
+test("#1977: the focus ring clears non-text contrast in both themes", () => {
+  // The focus indicator is a 3px --ms-ring outline on --ms-background; WCAG
+  // 1.4.11 requires 3:1 for focus indicators.
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-ring"), tokenColor(tokens, "--ms-background"));
+    assert.ok(ratio >= 3, `${theme} focus ring: ${ratio.toFixed(2)}:1 < 3:1`);
+  }
+});
+test("#1977: the shell resolves the issue's seven widths with aligned, fluid edges", () => {
+  // The issue compares the views at 390/768/1440/1920/2560/3440/5120 CSS px.
+  // The served media rules widen the shared header/main/footer gutter at 640
+  // and 1024px; resolve the gutter each issue width receives and confirm it
+  // follows the ladder, that all three edges share one rule (aligned), and
+  // that the layout stays fluid (no max-width cap on main).
+  const widths = [390, 768, 1440, 1920, 2560, 3440, 5120] as const;
+  const steps = [...DASHBOARD_HTML.matchAll(/@media \(min-width:(\d+)px\) \{ \.topbar, main, \.foot \{ padding-left:(\d+)px/g)]
+    .map((m) => ({ min: Number(m[1]), gutter: Number(m[2]) }));
+  assert.deepEqual(steps, [{ min: 640, gutter: 24 }, { min: 1024, gutter: 32 }]);
+  const expected: Readonly<Record<number, number>> = { 390: 16, 768: 24, 1440: 32, 1920: 32, 2560: 32, 3440: 32, 5120: 32 };
+  for (const width of widths) {
+    let gutter = 16; // base gutter, pinned by the fluid-layout test above
+    for (const step of steps) if (width >= step.min) gutter = step.gutter;
+    assert.equal(gutter, expected[width], `gutter at ${width}px`);
+  }
+  assert.doesNotMatch(DASHBOARD_HTML, /main\s*\{[^}]*max-width/);
+});
 test("#1977: the theme control is available on the login screen and the shell", () => {
   // Both the login screen and the authenticated shell carry a theme button.
   // The button has no fixed aria-label: its visible text mirrors the
