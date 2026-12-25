@@ -314,9 +314,16 @@ manifest validation, and wrong-digest or vendored-drift refusal. The #1977
 visual acceptance criteria are established by computation against the served
 CSS and the vendored tokens rather than a committed browser harness (the
 issue forbids frontend tooling): status-chip text meets WCAG AA on every
-surface it renders on, the focus ring clears non-text contrast in both
-themes, and the shared header/main/footer gutter resolves to the aligned
-16/24/32px ladder at the issue's seven widths.
+surface it renders on, the login card text meets WCAG AA in both themes,
+the focus ring clears non-text contrast in both themes, the shared
+header/main/footer gutter resolves to the aligned 16/24/32px ladder at the
+issue's seven widths, the login view resolves fluidly at those same seven
+widths (a `min(440px,100%)` card centered on `clamp(16px,6vw,64px)` screen
+padding, so it cannot overflow), and every fixed pixel width in the
+dashboard's own rules is contained — a scrollable wrapper, a media-query
+release, or a document floor below the 390px issue minimum — so continuous
+resizing cannot widen the document. A new uncontained fixed width fails the
+suite.
 
 ## Out of scope
 

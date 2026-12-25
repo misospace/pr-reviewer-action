@@ -519,6 +519,16 @@ test("#1977: the focus ring clears non-text contrast in both themes", () => {
     assert.ok(ratio >= 3, `${theme} focus ring: ${ratio.toFixed(2)}:1 < 3:1`);
   }
 });
+test("#1977: the login card text meets WCAG AA in both themes", () => {
+  // The login card renders its heading and body in --ms-card-foreground on
+  // --ms-card; the pair must clear 4.5:1 in each theme so the login view is
+  // readable in both, matching the status-chip surface rule.
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-card-foreground"), tokenColor(tokens, "--ms-card"));
+    assert.ok(ratio >= 4.5, `${theme} login card: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
 test("#1977: the shell resolves the issue's seven widths with aligned, fluid edges", () => {
   // The issue compares the views at 390/768/1440/1920/2560/3440/5120 CSS px.
   // The served media rules widen the shared header/main/footer gutter at 640
@@ -536,6 +546,53 @@ test("#1977: the shell resolves the issue's seven widths with aligned, fluid edg
     assert.equal(gutter, expected[width], `gutter at ${width}px`);
   }
   assert.doesNotMatch(DASHBOARD_HTML, /main\s*\{[^}]*max-width/);
+});
+test("#1977: the login view resolves fluidly at every issue width", () => {
+  // The issue compares the login view with the authenticated view at the
+  // seven widths. The login screen centers one card on a full-viewport
+  // screen: the screen padding is clamp(16px,6vw,64px) and the card is
+  // min(440px,100%) of what remains. Resolve the card width the browser
+  // derives it at each issue width and confirm it stays positive and inside
+  // the viewport, so the view cannot overflow horizontally at any of them.
+  const widths = [390, 768, 1440, 1920, 2560, 3440, 5120] as const;
+  assert.match(DASHBOARD_HTML, /\.screen \{[^}]*align-items:center; justify-content:center; padding:clamp\(16px,6vw,64px\)/);
+  assert.match(DASHBOARD_HTML, /\.login-card \{ width:min\(440px,100%\)/);
+  assert.match(DASHBOARD_HTML, /\.card \{[^}]*min-width:0/);
+  for (const width of widths) {
+    const padding = Math.min(64, Math.max(16, width * 0.06));
+    const card = Math.min(440, width - 2 * padding);
+    assert.ok(card > 0, `login card width at ${width}px`);
+    assert.ok(card <= width - 2 * padding, `login card fits at ${width}px`);
+  }
+  // The sign-in controls are fluid: the global input rule carries
+  // min-width:0 and no login control carries a fixed width.
+  assert.match(DASHBOARD_HTML, /input \{ min-width:0;/);
+});
+test("#1977: every fixed-width surface is contained, so continuous resizing cannot widen the document", () => {
+  // The rendered comparison swept continuous resizing for overflow. The
+  // durable invariant is that every fixed pixel width in the dashboard's own
+  // rules is contained: a scrollable wrapper, a media-query release, or a
+  // document floor below the issue's 390px minimum. A new uncontained fixed
+  // width fails this allowlist.
+  const own = servedStyleBlock().slice(MISOSPACE_UI_TOKENS_CSS.length + MISOSPACE_UI_PRIMITIVES_CSS.length + 2);
+  const fixed: string[] = [];
+  for (const rule of own.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = rule[1]!.trim();
+    for (const decl of rule[2]!.split(";")) {
+      const d = decl.trim();
+      if (/(?:^|\s)(?:min-)?width:\d+(?:\.\d+)?px$/.test(d)) fixed.push(`${selector} { ${d} }`);
+    }
+  }
+  assert.deepEqual(fixed, [
+    "body { min-width:320px }", // document floor, below the 390px issue minimum
+    ".brand { min-width:180px }", // topbar wraps; released to 0 by the ≤720px query
+    ".auth input { width:180px }", // flex:1 by the ≤720px query inside a 100%-wide row
+    "table { min-width:980px }", // inside .table-scroll { overflow-x:auto }
+  ]);
+  // The containment and release mechanisms the allowlist relies on.
+  assert.match(DASHBOARD_HTML, /\.table-scroll \{ overflow-x:auto; \}/);
+  assert.match(DASHBOARD_HTML, /@media \(max-width:720px\) \{ \.topbar \{ gap:10px; \}\s*\.brand \{ min-width:0; \}/);
+  assert.match(DASHBOARD_HTML, /\.auth \{ width:100%; \}\s*\.auth input \{ flex:1; \}/);
 });
 test("#1977: the theme control is available on the login screen and the shell", () => {
   // Both the login screen and the authenticated shell carry a theme button.
