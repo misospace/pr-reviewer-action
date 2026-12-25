@@ -1,10 +1,9 @@
-# Operator re-review gap: the authorized same-head re-review (#1927)
+# The authorized same-head operator re-review (#1927, #2028)
 
-This page records the one confirmed operator re-review scenario the
-v4 controller does not handle, as #1927 asks. It is a record, not an
-implementation: #1927 holds that no implementation enters the queue
-without a confirmed case, and this record is that confirmed case. The
-implementation is queued as separate work under the #725 umbrella.
+This page records the authorized same-head re-review scenario of the
+self-hosted controller: an operator asks for a fresh review of a pull
+request whose head has not changed since the last review. #1927 recorded
+the scenario and the gap; #2028 implemented it.
 
 ## The scenario
 
@@ -26,59 +25,38 @@ daemon's `readPrIdentity` for the admin path, the follow-up adapter's
 `resolveHeadSha` for the comment path, the webhook payload for the
 label path — and pins it into the generation identity. The exact-head
 guarantee itself is intact: the publication gate re-reads the current
-head and refuses a result that does not match. The failure is not in
-head resolution.
+head and refuses a result that does not match. The recorded gap was never
+in head resolution.
 
-## Current behavior
+## The implemented behavior
 
-The authorized request produces no fresh review. Two suppressions
-stand in the way, one per class of trigger:
+An authorized request mints a FRESH generation of the unchanged head and
+carries the re-review intent to the engine:
 
-1. **Generation-claim dedupe (label and comment paths).** The
-   generation identity deliberately excludes the producing event kind
-   (`src/jobs/generation.ts`), so a label or comment projection of an
-   unchanged head mints the SAME generation id as the head's existing
-   review. The durable generation claim (seven-day default TTL,
-   released only on a failed handoff) then suppresses the projection as
-   a `duplicate` (`src/ingress/dispatch.ts`). The comment path stops
-   there: the follow-up host returns on the duplicate and nothing is
-   scheduled (`src/ingress/followup-host.ts`). The label path runs
-   through the daemon intake, whose duplicate branch re-enqueues the
-   generation when the queue no longer knows the claimed jobId — the
-   reservation was taken, but the job never reached the queue (the
-   daemon died between the claim and the enqueue)
-   (`src/controller/daemon.ts`). In that state a generation IS
-   scheduled, and it then fails at the engine's diff-unchanged skip
-   (mechanism 2 below) instead of being silently deduped.
-2. **Engine diff-unchanged skip (admin path).** The forced rereview
-   carries a fresh nonce, so a NEW generation is scheduled and a worker
-   runs. But the execution envelope has no re-review-intent field
-   (`REQUEST_KEYS` in `src/executor/types.ts` rejects unknown fields),
-   and the worker maps the request with `forceRereview: false`
-   hard-coded (`src/executor/worker-main.ts`). The engine's admission
-   precheck therefore runs without the `FORCE_REVIEW` gate and without
-   an event: the label and comment force gates are inert, and the diff
-   fingerprint matches the fingerprint stored in the last managed
-   review, so the run skips `diff-unchanged` (`src/precheck/decide.ts`).
-   The skip writes no publication artifact, so the worker reports a
-   `worker_error` failure, and the queue's bounded retries re-dispatch
-   the same generation and fail the same way.
+- **The generation key is the request.** `authorizedRereviewNonce`
+  (`src/jobs/generation.ts`) derives the nonce a re-review generation
+  carries: a comment-command re-review keys on the canonical comment id
+  (the comment IS the request), a label re-review keys on the labeled
+  event's material (platform, source, repository, PR, head/base, label,
+  actor). The same delivery redelivered therefore dedupes, while a
+  distinct request mints its own generation. The label path applies the
+  nonce in the daemon's intake (`src/controller/daemon.ts`), the comment
+  path in the follow-up host (`src/ingress/followup-host.ts`); the admin
+  path keeps its fresh random nonce.
+- **The intent rides the envelope.** The execution request carries an
+  optional `forceRereview` flag (`src/executor/types.ts`), the controller
+  stamps it onto a re-review generation (`src/controller/execution.ts`),
+  and the worker maps it onto the engine's request
+  (`src/executor/worker-main.ts`). The engine's admission projects it to
+  precheck's `FORCE_REVIEW` gate, which overrides ONLY the
+  diff-unchanged skip.
+- **The comment command reaches the queue.** The daemon supplies the
+  follow-up consumer's queue handoff (`src/controller/daemon.ts`), so a
+  minted re-review generation is queued by the daemon itself — without
+  it the ledger reservation was the only handoff and the generation
+  never ran.
 
-In both classes the operator-visible outcome is the same: the
-authorized request produces no new review and no refreshed verdict on
-the pull request.
-
-## Why this is not the dedupe working as designed
-
-Ordinary duplicate deliveries and reconciliation polls must keep
-deduping — that is what the event-kind-free generation identity is
-for. The gap is that an authorized same-head re-review request has no
-channel to say "review again": neither the generation ledger nor the
-engine admission can tell a deliberate re-review from a duplicate
-delivery, and the worker cannot express force intent even when the
-controller scheduled the generation deliberately.
-
-## What any fix must preserve
+## What the fix preserves
 
 - **Forge I/O stays on the configured capability seam.** Every forge
   read and write goes through the `src/platform/` adapters and the
@@ -95,17 +73,17 @@ controller scheduled the generation deliberately.
   higher permission read; the label path keeps its shipped semantics.
 - **Exact head stays pinned and re-verified.** The generation identity
   keeps the head SHA, and the publication gate keeps refusing a result
-  that does not match the current head. A fix must not let a forced
-  review bypass the superseded-head guard: a forced review of a head
-  the build did not check out still skips fail closed.
+  that does not match the current head. A forced review does not bypass
+  the superseded-head guard: a forced review of a head the build did not
+  check out still skips fail closed.
 - **Ordinary dedupe keeps working.** Duplicate webhook deliveries and
-  reconciliation polls of one head still converge on one generation,
-  and the daemon intake's duplicate re-enqueue branch keeps recovering
-  generations the queue never received (`src/controller/daemon.ts`);
-  only an authorized request may mint a fresh review of an unchanged
-  head.
+  reconciliation polls of one head still converge on one generation —
+  neither carries a re-review nonce — and the daemon intake's duplicate
+  re-enqueue branch keeps recovering generations the queue never
+  received (`src/controller/daemon.ts`); only an authorized request may
+  mint a fresh review of an unchanged head.
 - **The force gate overrides only the diff-unchanged skip.** That is
   the engine's existing contract (`src/engine/admission.ts` projects
   the request's re-review intent onto `FORCE_REVIEW`, which sits
-  outside the fingerprint config sweep); a fix must not widen it into
+  outside the fingerprint config sweep); the fix does not widen it into
   a bypass of the other admission guards.

@@ -59,6 +59,7 @@ import type { RateLimitStore } from "../followup/rate-limit.js";
 import type { AuthorityReading } from "../precheck/comment-authority.js";
 import type { PrStateReading } from "../platform/pr.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
+import { authorizedRereviewNonce } from "../jobs/generation.js";
 import { dispatchCanonicalEvent, type GenerationLedger } from "./dispatch.js";
 
 /** The forge capability surface one follow-up event needs. Every member is a
@@ -277,14 +278,11 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // deliberately excludes the producing event kind (reason is
           // routing metadata, `src/jobs/generation.ts`) and a `review` job's
           // identity forces `eventReference` "" (a review's identity never
-          // depends on a comment id, even if a stray event carries one):
-          // two rereview commands on an unchanged head therefore mint the
-          // SAME generation — and, once the PR identity is hydrated above,
-          // so does a rereview command and a `ai-review`-label (or push)
-          // generation of the same head+config. When the identity cannot be
-          // hydrated the cross-trigger id may differ (an extra full review
-          // of an unchanged head is waste, not corruption), and the queue's
-          // at-most-one-active-generation-per-PR rule stays the bound.
+          // depends on a comment id, even if a stray event carries one).
+          // The re-review nonce (#2028) is what separates an authorized
+          // same-head re-review from the head's previous generation: the
+          // comment IS the request, so the SAME comment redelivered
+          // dedupes while a DIFFERENT comment mints a fresh generation.
           const projected: CanonicalForgeEvent = {
             ...rereviewEvent,
             kind: "rereview_label",
@@ -294,7 +292,10 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           };
           const outcome = await dispatchCanonicalEvent(projected, {
             ledger: options.ledger,
-            buildOptions: options.buildOptions,
+            buildOptions: {
+              ...options.buildOptions,
+              nonce: authorizedRereviewNonce(projected),
+            },
           });
           if (outcome.status === "ignored") return "refused";
           if (outcome.status === "duplicate") return "duplicate";

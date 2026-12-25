@@ -274,6 +274,12 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         return credential;
       });
       const checkpoint = await deps.checkpointContext?.(record);
+      // Re-review intent (#2028): an authorized same-head re-review mints
+      // a FRESH generation (a nonce, or the re-review kind itself), so the
+      // envelope tells the worker's admission to apply precheck's
+      // FORCE_REVIEW gate. An ordinary sync/poll generation carries no
+      // intent and no envelope field.
+      const forceRereview = job.nonce !== "" || job.reason === "rereview_label";
       const request: ExecutionRequest = Object.freeze({
         jobId: job.jobId,
         runId,
@@ -298,6 +304,7 @@ export function createControllerRequestBuilder(deps: RequestBuilderDeps): Contro
         requestPath,
         resultPath,
         ...(deps.reviewDeliveryMode === undefined ? {} : { reviewDeliveryMode: deps.reviewDeliveryMode }),
+        ...(forceRereview ? { forceRereview: true } : {}),
         ...(checkpoint === undefined ? {} : { checkpoint }),
       });
       // Fail closed at the boundary: a malformed composition is a builder

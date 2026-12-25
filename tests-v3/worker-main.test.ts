@@ -1043,6 +1043,33 @@ test("#1926: a review_verdict request stamps the publish-mode engine input; stic
   }
 });
 
+// ── #2028 re-review intent ───────────────────────────────────────────────
+
+test("#2028: the envelope's re-review intent reaches the engine request", async () => {
+  const forced = makeRequest({ forceRereview: true });
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([forced.request.requestPath], {}, deps), 0);
+    assert.equal(run.requests[0]?.forceRereview, true, "the intent rides the engine request");
+  } finally {
+    cleanup(forced);
+  }
+  const plain = makeRequest();
+  try {
+    const { run, deps } = fakeRunner(async (_request, dependencies) => {
+      writeFileSync(path.join(dependencies.runDir, "ai-output.json"), "{}", "utf8");
+      return { reviewedHeadSha: HEAD };
+    });
+    assert.equal(await workerMain([plain.request.requestPath], {}, deps), 0);
+    assert.equal(run.requests[0]?.forceRereview, false, "an envelope without the intent maps to false");
+  } finally {
+    cleanup(plain);
+  }
+});
+
 // ── #1855 checkpoint hooks ───────────────────────────────────────────────
 
 import {

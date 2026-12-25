@@ -336,6 +336,13 @@ export interface ExecutionRequest {
    * exactly like the Action's missing `IS_FORK_PR`); the same fact decides
    * `approvalScopeAllowed` there. */
   readonly forkPr?: boolean;
+  /** Explicit re-review intent (#2028): an authorized same-head re-review
+   * (the `ai-review` label, the `/ai-review` command, the admin forced
+   * rereview) stamps it so the worker's admission applies precheck's
+   * FORCE_REVIEW gate — the force overrides ONLY the diff-unchanged
+   * skip. Absent means "no intent": pre-feature envelopes validate and
+   * behave unchanged. */
+  readonly forceRereview?: boolean;
   /** Head the review is about; "" when the job kind carries none. */
   readonly headSha: string;
   /** Effective base/merge-base input; "" when not required. */
@@ -1032,9 +1039,9 @@ function validateCredentialRef(value: unknown, path: string): ExecutionCredentia
 
 const REQUEST_KEYS = [
   "jobId", "runId", "attempt", "kind", "platform", "forgeApiUrl", "repoFullName",
-  "prNumber", "forkPr", "headSha", "baseSha", "deadlineAtMs", "workspace", "profiles",
-  "modelSelection", "credentials", "runDir", "requestPath", "resultPath",
-  "sharedGroupId", "reviewDeliveryMode", "checkpoint",
+  "prNumber", "forkPr", "forceRereview", "headSha", "baseSha", "deadlineAtMs",
+  "workspace", "profiles", "modelSelection", "credentials", "runDir", "requestPath",
+  "resultPath", "sharedGroupId", "reviewDeliveryMode", "checkpoint",
 ] as const;
 
 /** How a completed review is delivered to the forge (#1926).
@@ -1119,6 +1126,13 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
     throw new ExecutionRequestError("execution request.forkPr must be a boolean when present");
   }
   const forkPr = forkPrRaw as boolean | undefined;
+  // Optional re-review intent (#2028): absent stays absent (no intent);
+  // a present value must be exactly boolean, never a truthy string.
+  const forceRereviewRaw = value["forceRereview"];
+  if (forceRereviewRaw !== undefined && typeof forceRereviewRaw !== "boolean") {
+    throw new ExecutionRequestError("execution request.forceRereview must be a boolean when present");
+  }
+  const forceRereview = forceRereviewRaw as boolean | undefined;
 
   const request: ExecutionRequest = Object.freeze({
     jobId,
@@ -1130,6 +1144,7 @@ if (platform !== "github" && platform !== "forgejo" && platform !== "gitlab") {
     repoFullName: requireString(value, "repoFullName", "execution request", { nonEmpty: true }),
     prNumber: requireInteger(value, "prNumber", "execution request", 1),
     ...(forkPr === undefined ? {} : { forkPr }),
+    ...(forceRereview === undefined ? {} : { forceRereview }),
     headSha: requireString(value, "headSha", "execution request"),
     baseSha: requireString(value, "baseSha", "execution request"),
     deadlineAtMs: requireFiniteMs(value, "deadlineAtMs", "execution request"),
