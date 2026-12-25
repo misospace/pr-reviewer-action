@@ -143,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-LOa6h3cEj2HyNnOeWm2b2ucC5pkS6ZtDQzY3ge4AV0Y='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-TdOyQ9NxAiqI0zuf7TBjfFTdDLUWTnL3Iba76aREUZI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and
@@ -195,6 +195,14 @@ cancelled states to `--ms-status-blocked`, degraded and warning states to
 `--ms-priority-p1`. The vendored files live inside the hash-pinned style
 block, so changing any of them changes the `style-src` hash; the test and
 this page both pin the value.
+
+The shell layout is fluid. The header, the main area, and the footer are
+full width, and their edges stay aligned at every width. The horizontal
+gutters are 16px below 640px, 24px from 640px, and 32px from 1024px, and
+the footer rides the same gutter rules as the header and the main area.
+Readable width limits apply only to forms, dialogs, and prose. The footer
+closes the authenticated shell (`#shell`) and carries static caption text
+only; it holds no data and no controls.
 
 The only browser persistence is the theme preference, stored by theme.js
 in `localStorage` under `misospace-ui-theme`. That value is a display

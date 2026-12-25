@@ -20,7 +20,7 @@ import type { ControllerAdminDeps } from "../src/admin/types.js";
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-LOa6h3cEj2HyNnOeWm2b2ucC5pkS6ZtDQzY3ge4AV0Y='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-TdOyQ9NxAiqI0zuf7TBjfFTdDLUWTnL3Iba76aREUZI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -354,6 +354,35 @@ test("#1977: the layout is fluid with responsive gutters, no maximum-width cap",
   // Form/dialog/prose limits are kept.
   assert.match(DASHBOARD_HTML, /\.login-card\s*\{[^}]*width:min\(440px,100%\)/);
   assert.match(DASHBOARD_HTML, /\.truncate\s*\{[^}]*max-width:170px/);
+});
+test("#1977: the authenticated shell carries a full-width footer aligned with the header and main", () => {
+  // The footer closes the shell: full width, no max-width cap, and its
+  // edges align with the header and main because it rides the same gutter
+  // rules (16px base, 24px from 640px, 32px from 1024px).
+  assert.match(DASHBOARD_HTML, /<\/main>\s*<footer class="foot">/);
+  assert.match(DASHBOARD_HTML, /<\/footer>\s*<\/div>\s*<script src="dashboard\/app\.js">/);
+  assert.match(DASHBOARD_HTML, /\.foot\s*\{[^}]*padding:14px 16px[^}]*border-top:1px solid var\(--ms-border\)/);
+  assert.doesNotMatch(DASHBOARD_HTML, /\.foot\s*\{[^}]*max-width/);
+  // The footer selector joins the header/main gutter rules at both
+  // breakpoints, so all three edges stay aligned at every width.
+  assert.match(DASHBOARD_HTML, /@media \(min-width:640px\)\s*\{[^}]*\.topbar, main, \.foot[^}]*padding-left:24px/);
+  assert.match(DASHBOARD_HTML, /@media \(min-width:1024px\)\s*\{[^}]*\.topbar, main, \.foot[^}]*padding-left:32px/);
+});
+test("#1977: long labels wrap on every surface that renders server-supplied text", () => {
+  // Executor identities, repository names, refusal reasons, and offer URLs
+  // can be long unbroken tokens. The surfaces that render them wrap or
+  // truncate instead of pushing the document wider than the viewport.
+  assert.match(DASHBOARD_HTML, /\.list-row\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.muted,\.caption\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /(^|\n)a \{ overflow-wrap:anywhere; \}/);
+  assert.match(DASHBOARD_HTML, /\.failure\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.definition dd\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.truncate\s*\{[^}]*max-width:170px[^}]*overflow:hidden/);
+});
+test("#1977: keyboard focus shows the design ring on every focusable surface", () => {
+  // Buttons, inputs, summaries, links, and the keyboard-scrollable table
+  // wrapper all carry the same visible focus ring.
+  assert.match(DASHBOARD_HTML, /button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible,\.table-scroll:focus-visible\s*\{[^}]*outline:3px solid var\(--ms-ring\)/);
 });
 test("#1977: the active nav route uses aria-current=\"page\"", () => {
   // The nav must expose the active route as aria-current="page", not "true".

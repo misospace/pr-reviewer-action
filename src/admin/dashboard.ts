@@ -722,7 +722,8 @@ body { margin:0; min-width:320px; background:var(--ms-background); color:var(--m
 button,input { font:inherit; }
 button { border:1px solid var(--ms-border); border-radius:var(--ms-radius-md); padding:8px 12px; background:var(--ms-secondary); color:var(--ms-secondary-foreground); cursor:pointer; transition:background .16s,border-color .16s,transform .16s; }
 button:hover { border-color:var(--ms-primary); transform:translateY(-1px); }
-button:focus-visible,input:focus-visible,summary:focus-visible { outline:3px solid var(--ms-ring); outline-offset:2px; }
+button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible,.table-scroll:focus-visible { outline:3px solid var(--ms-ring); outline-offset:2px; }
+a { overflow-wrap:anywhere; }
 button.primary { color:var(--ms-primary-foreground); background:var(--ms-primary); border-color:var(--ms-primary); font-weight:var(--ms-font-bold); }
 button.danger { color:var(--ms-status-blocked); border-color:var(--ms-status-blocked); background:color-mix(in srgb,var(--ms-status-blocked) 12%,transparent); }
 button.disabled { opacity:.45; cursor:not-allowed; transform:none; }
@@ -737,6 +738,7 @@ nav button.active { background:var(--ms-secondary); border-color:var(--ms-border
 .auth { display:flex; align-items:center; gap:7px; }
 .auth input { width:180px; }
 main { padding:28px 16px 60px; }
+.foot { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:14px 16px; border-top:1px solid var(--ms-border); background:var(--ms-card); color:var(--ms-muted-foreground); }
 .view { display:none; animation:appear .22s ease-out; }
 .view-active { display:block; }
 .hidden { display:none; }
@@ -752,8 +754,8 @@ h1,h2,h3,p { margin-top:0; }
 h1 { font-size:clamp(24px,3vw,34px); line-height:1.15; letter-spacing:-.035em; }
 h2 { font-size:18px; letter-spacing:-.02em; }
 h3 { margin-bottom:9px; font-size:14px; }
-.muted,.caption { color:var(--ms-muted-foreground); }
-.caption { font-size:var(--ms-text-xs); overflow-wrap:anywhere; }
+.muted,.caption { color:var(--ms-muted-foreground); overflow-wrap:anywhere; }
+.caption { font-size:var(--ms-text-xs); }
 .chip { display:inline-flex; align-items:center; border:1px solid var(--ms-border); border-radius:99px; padding:2px 9px; font-size:var(--ms-text-xs); font-weight:var(--ms-font-bold); white-space:nowrap; }
 .chip-ok,.chip-completed,.chip-published { color:var(--ms-status-done); }
 .chip-running,.chip-starting,.chip-publishing { color:var(--ms-status-in-progress); }
@@ -767,7 +769,7 @@ h3 { margin-bottom:9px; font-size:14px; }
 .stat strong { display:block; font-size:25px; line-height:1.2; font-variant-numeric:tabular-nums; }
 .stat span { color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
 .stack { display:grid; gap:10px; }
-.list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--ms-border); padding:9px 0; }
+.list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--ms-border); padding:9px 0; overflow-wrap:anywhere; }
 .list-row:last-child { border-bottom:0; }
 .table-scroll { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; min-width:980px; text-align:left; }
@@ -791,8 +793,8 @@ details summary { cursor:pointer; color:var(--ms-muted-foreground); }
 .danger-zone { border-color:color-mix(in srgb,var(--ms-status-blocked) 55%,var(--ms-border)); background:color-mix(in srgb,var(--ms-status-blocked) 8%,var(--ms-card)); }
 .failure { color:var(--ms-status-blocked); overflow-wrap:anywhere; }
 .rereview-form { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; }
-@media (min-width:640px) { .topbar, main { padding-left:24px; padding-right:24px; } }
-@media (min-width:1024px) { .topbar, main { padding-left:32px; padding-right:32px; } }
+@media (min-width:640px) { .topbar, main, .foot { padding-left:24px; padding-right:24px; } }
+@media (min-width:1024px) { .topbar, main, .foot { padding-left:32px; padding-right:32px; } }
 @media (max-width:720px) { .topbar { gap:10px; }
 .brand { min-width:0; }
 nav { order:3; width:100%; }
@@ -898,6 +900,11 @@ const DASHBOARD_HTML = `<!doctype html>
       <div id="diagnostics" class="card"></div>
     </section>
   </main>
+  <footer class="foot">
+    <span class="caption">Kanmon · controller console</span>
+    <span class="grow"></span>
+    <span class="caption">design system: misospace/ui v0.1.0</span>
+  </footer>
   </div>
   <script src="dashboard/app.js"><\/script>
 </body>
