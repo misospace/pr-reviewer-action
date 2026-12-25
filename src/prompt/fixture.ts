@@ -5,7 +5,7 @@
  *
  * Fixture shape: `env` (the raw v2 environment: SYSTEM_PROMPT,
  * SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_MODE, REVIEW_VERBOSITY,
- * PR_THREAD_CONTEXT), `files` (workspace-relative path
+ * PR_THREAD_CONTEXT, UPGRADE_SUGGESTIONS), `files` (workspace-relative path
  * → UTF-8 text or `{"b64": ...}` bytes: presence files, classification.json,
  * a custom prompt file), `failures`
  * (`[{reason, on_model_failure?}]`) and `engines`
@@ -60,6 +60,7 @@ export function runPromptAssemblyFixture(fixturePath: string): PromptAssemblyFix
       {
         prThreadContext: env.PR_THREAD_CONTEXT ?? "",
         reviewVerbosity: env.REVIEW_VERBOSITY ?? "",
+        upgradeSuggestions: env.UPGRADE_SUGGESTIONS ?? "",
       },
       workspace,
     );

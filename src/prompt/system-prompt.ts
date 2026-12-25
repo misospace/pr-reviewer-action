@@ -86,6 +86,9 @@ export interface FragmentDials {
   readonly prThreadContext?: string;
   /** `review-verbosity`; `concise` substitutes the brevity fragment. */
   readonly reviewVerbosity?: string;
+  /** `upgrade-suggestions`; `true` adds the summary-suggestions fragment to
+   * dependency-update kinds (#2049). Off by default. */
+  readonly upgradeSuggestions?: string;
 }
 
 /** `"$(<fragment) "` — the guidance plus the separating space. */
@@ -151,14 +154,22 @@ export function applySystemPromptFragments(
     sub("IMAGE_DIGEST_GUIDANCE", digest ? guidance(assets, "image_digest") : "");
     sub("RELEASE_NOTES_GUIDANCE", (infra || digest) && !lockfileScoped ? guidance(assets, "release_notes") : "");
     sub("DEPENDENCY_EVIDENCE_GUIDANCE", depEvidence ? guidance(assets, lockfileScoped ? "dependency_evidence_lockfile_scoped" : "dependency_evidence") : "");
+    // #2049: the opt-in summary-suggestions fragment rides the SAME
+    // dependency classification (no second classifier): only when the
+    // operator enabled it, the kind carries the dependency-evidence family,
+    // and the lockfile-only scoped triage did not mark the refresh pure
+    // churn — a rebuild-only PR gets no suggestions.
+    const upgradeSuggestions = bashLowerCapture(dials.upgradeSuggestions ?? "") === "true";
+    sub("UPGRADE_SUGGESTIONS_GUIDANCE", upgradeSuggestions && depEvidence && !lockfileScoped ? guidance(assets, "upgrade_suggestions") : "");
   } else {
     // Also runs on a replace-mode operator prompt: v2 strips these five
     // placeholders (first occurrence) from any prompt text (#1379 added
-    // DEPENDENCY_EVIDENCE_GUIDANCE).
+    // DEPENDENCY_EVIDENCE_GUIDANCE; #2049 added UPGRADE_SUGGESTIONS_GUIDANCE).
     sub("VERSION_BUMP_GUIDANCE", "");
     sub("IMAGE_DIGEST_GUIDANCE", "");
     sub("RELEASE_NOTES_GUIDANCE", "");
     sub("DEPENDENCY_EVIDENCE_GUIDANCE", "");
+    sub("UPGRADE_SUGGESTIONS_GUIDANCE", "");
   }
   if (state.addendum !== "") prompt = `${prompt}\n\n${state.addendum}`;
   return { ...state, systemPrompt: prompt };

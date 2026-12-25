@@ -30,6 +30,7 @@ import { buildReviewBundle, parseReviewBundle } from "../src/publish/bundle.js";
 import { publishEnvFromReview, publishInputFromEnv, publishWithOutcome, reviewDerivedPublishFields } from "../src/run/entrypoints.js";
 import { GitHubPublishApi, type NativeReviewRequest } from "../src/platform/publish-api.js";
 import { parseMetadata } from "../src/metadata/markers.js";
+import { BUNDLED_PROMPT_ASSETS } from "../src/prompt/index.js";
 
 // ---------------------------------------------------------------------------
 // Git fixture: a real repo with a base commit and a head commit. The engine's
@@ -463,6 +464,135 @@ test("the review engine: a clean v4 review publishes APPROVE without a coverage 
     assert.equal(handoff?.review_result, "clean");
     assert.equal(handoff?.required_checks, "none");
     assert.deepEqual(handoff?.unresolved_requirement_ids, []);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
+// #2049 fixture: an opted-in dependency-update review. The head commit is a
+// pure chart version bump, so the deterministic classification recognizes the
+// dependency-update kind and the opt-in fragment rides the wire prompt. The
+// mock model returns the review shape the fragment steers toward: an approval
+// whose summary carries "Optional improvements" and no findings — the
+// remediation handoff therefore stays empty, because suggestions are never
+// findings.
+// ---------------------------------------------------------------------------
+
+const CHART_PATH = "charts/api/chart.yaml";
+const CHART_V142 = "apiVersion: v2\nname: api\nversion: 1.4.2\n";
+const CHART_V150 = "apiVersion: v2\nname: api\nversion: 1.5.0\n";
+const CHART_DIFF =
+  `diff --git a/${CHART_PATH} b/${CHART_PATH}\n` +
+  `--- a/${CHART_PATH}\n` +
+  `+++ b/${CHART_PATH}\n` +
+  `@@ -1,3 +1,3 @@\n` +
+  ` apiVersion: v2\n` +
+  ` name: api\n` +
+  `-version: 1.4.2\n` +
+  `+version: 1.5.0\n`;
+
+const UPGRADE_APPROVE_VERDICT = {
+  decision: "approve",
+  summary:
+    "The chart bump is a version-only change, and the upstream release notes list no breaking change for the range.\n\n" +
+    "Optional improvements\n" +
+    "- The updated chart exposes a podDisruptionBudget value this release did not have; wiring one into " +
+    "charts/api/values.yaml would remove the manual budget patch in deploy/patches/ (upstream chart v1.5.0).",
+  findings: [],
+  unknowns: [],
+  priorFindingChecks: [],
+};
+
+function chartUpdateAdapter(headSha: string, baseSha: string): PlatformReadAdapter {
+  return {
+    platform: "github",
+    getPr: async () => ({
+      number: 7, title: "Bump the api chart version", body: "Routine version bump.", state: "open", draft: false,
+      head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: baseSha, ref: "main", repo: { full_name: "o/r" } },
+      user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 1,
+      html_url: "https://github.com/o/r/pull/7",
+    }),
+    getPrDiff: async () => CHART_DIFF,
+    listPrFiles: async () => ({ ok: true, data: [{ filename: CHART_PATH, status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
+    getIssue: async () => ({ ok: false, error: "not served" }),
+    listPrConversationComments: async () => ({ ok: true, data: [] }),
+    listReviewThreads: async () => ({ ok: true, data: [] }),
+    listPrReviewsPaginated: async () => ({ ok: true, data: [] }),
+    listIssueComments: async () => [],
+    listPrReviews: async () => [],
+    repoPermission: async () => null,
+    authenticatedIdentity: async () => null,
+    ghApi: async () => ({ error: "not served" }),
+    externalChecks: async () => [{ name: "ci", state: "success" }],
+  } as unknown as PlatformReadAdapter;
+}
+
+test("#2049 fixture: an opted-in chart upgrade publishes an approval whose summary carries optional improvements and an empty remediation handoff", async () => {
+  const wirePrompts: string[] = [];
+  const server = await responderServer((_model, _index, body) => {
+    const wire = JSON.parse(body) as { messages?: { role: string; content: unknown }[] };
+    const system = (wire.messages ?? []).find((message) => message.role === "system");
+    if (typeof system?.content === "string") wirePrompts.push(system.content);
+    return { body: terminalVerdictBody(UPGRADE_APPROVE_VERDICT) };
+  });
+  const f = gitFixture({ [CHART_PATH]: CHART_V142 }, (root) => {
+    // Keep the head commit a pure chart bump: restore the fixture's default
+    // handler edit and stage only the version change.
+    writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+    writeFileSync(join(root, CHART_PATH), CHART_V150);
+  });
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: { "upgrade-suggestions": "true" },
+      adapter: chartUpdateAdapter(f.headSha, f.baseSha),
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+
+    // The opt-in rode the wire: every model call's assembled system prompt
+    // carried the summary-suggestions fragment for the chart-update kind.
+    assert.ok(wirePrompts.length > 0, "a model call was made");
+    const fragment = BUNDLED_PROMPT_ASSETS.fragments.upgrade_suggestions!;
+    for (const prompt of wirePrompts) assert.equal(prompt.includes(fragment.trimEnd()), true);
+
+    // Publish through the native verdict path and read the published body.
+    const runDir = join(f.root, "run");
+    const env = publishEnvFromReview({
+      PR_REVIEWER_RUN_DIR: runDir, PUBLISH_MODE: "review_verdict", PR_NUMBER: "7",
+      COMMENT_MARKER: "<!-- ai-pr-reviewer -->",
+    }, result, f.headSha);
+    const input = {
+      ...publishInputFromEnv(env, "github"),
+      ...reviewDerivedPublishFields(result),
+      reviewId: "0123456789abcdef",
+    };
+    const submissions: NativeReviewRequest[] = [];
+    const api = new GitHubPublishApi({ repo: "o/r", prNumber: "7", fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repos/o/r/pulls/7" && init?.method === "GET") {
+        return new Response(JSON.stringify({ head: { sha: f.headSha } }));
+      }
+      if (path === "/repos/o/r/pulls/7/reviews" && init?.method === "POST") {
+        submissions.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: 1 }), { status: 201 });
+      }
+      return new Response("[]");
+    } });
+    const outcome = await publishWithOutcome(input, { api, platform: "github", diffProvider: async () => "" }, runDir);
+    assert.equal(outcome.status, "published");
+    assert.equal(submissions.length, 1);
+    const review = submissions[0]!;
+    assert.equal(review.event, "APPROVE");
+
+    // The approval's summary carries the suggestion; the remediation
+    // handoff stays empty — suggestions are not findings.
+    assert.match(review.body, /## Review summary/);
+    assert.match(review.body, /Optional improvements/);
+    assert.match(review.body, /podDisruptionBudget/);
+    const handoff = parseReviewHandoffBlock(review.body);
+    assert.equal(handoff?.verdict, "approve");
+    assert.deepEqual(handoff?.items, []);
+    assert.equal(handoff?.items_total, 0);
   } finally { await server.close(); f.cleanup(); }
 });
 
