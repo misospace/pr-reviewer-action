@@ -725,9 +725,12 @@ button:hover { border-color:var(--ms-primary); transform:translateY(-1px); }
 button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible,.table-scroll:focus-visible { outline:3px solid var(--ms-ring); outline-offset:2px; }
 a { overflow-wrap:anywhere; }
 button.primary { color:var(--ms-primary-foreground); background:var(--ms-primary); border-color:var(--ms-primary); font-weight:var(--ms-font-bold); }
-button.danger { color:var(--ms-status-blocked); border-color:var(--ms-status-blocked); background:color-mix(in srgb,var(--ms-status-blocked) 12%,transparent); }
+/* Opaque card-mix tint: a transparent one stacks over the danger-zone tint and drops below WCAG AA 4.5:1. */
+button.danger { color:var(--ms-status-blocked); border-color:var(--ms-status-blocked); background:color-mix(in srgb,var(--ms-status-blocked) 12%,var(--ms-card)); }
 button.disabled { opacity:.45; cursor:not-allowed; transform:none; }
 input { min-width:0; color:var(--ms-foreground); background:var(--ms-background); border:1px solid var(--ms-input); border-radius:var(--ms-radius-md); padding:8px 10px; }
+/* The UA placeholder gray lands 4.34:1 on the dark input surface; muted-foreground clears AA 4.5:1 in both themes. */
+input::placeholder { color:var(--ms-muted-foreground); }
 .topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px 16px; border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
 .brand { min-width:180px; font-weight:var(--ms-font-bold); letter-spacing:.02em; }
 .brand small { display:block; color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); font-weight:var(--ms-font-medium); letter-spacing:.04em; }
@@ -764,6 +767,8 @@ h3 { margin-bottom:9px; font-size:14px; }
 .chip-failed,.chip-cancelled,.chip-superseded,.chip-error { color:var(--ms-status-blocked); }
 .readiness { padding:15px 18px; margin-bottom:16px; border:1px solid var(--ms-border); border-left:4px solid var(--ms-priority-p1); background:var(--ms-secondary); border-radius:10px; }
 .readiness.ready { border-left-color:var(--ms-status-done); }
+/* Readiness and error-state detail text render on secondary surfaces, where muted-foreground misses WCAG AA 4.5:1 in the light theme. */
+.readiness .muted,.error-state .muted { color:var(--ms-secondary-foreground); }
 .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .stat { padding:13px; border-radius:10px; background:var(--ms-secondary); }
 .stat strong { display:block; font-size:25px; line-height:1.2; font-variant-numeric:tabular-nums; }
@@ -793,6 +798,8 @@ td { font-size:var(--ms-text-sm); }
 .feedback { margin-top:10px; }
 details summary { cursor:pointer; color:var(--ms-muted-foreground); }
 .danger-zone { border-color:color-mix(in srgb,var(--ms-status-blocked) 55%,var(--ms-border)); background:color-mix(in srgb,var(--ms-status-blocked) 8%,var(--ms-card)); }
+/* The danger-zone tint drops muted feedback text below WCAG AA 4.5:1 in the light theme; the card foreground clears it. */
+.danger-zone .feedback,.danger-zone .feedback .muted { color:var(--ms-card-foreground); }
 .failure { color:var(--ms-status-blocked); overflow-wrap:anywhere; }
 .rereview-form { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; }
 @media (min-width:640px) { .topbar, main, .foot { padding-left:24px; padding-right:24px; } }

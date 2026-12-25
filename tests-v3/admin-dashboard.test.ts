@@ -20,7 +20,7 @@ import type { ControllerAdminDeps } from "../src/admin/types.js";
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-iV1agNuJVRc0iNQNK52qtS91shw+yA72Id4hgOdISxI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-JqmjWftQ2YrMShkI8Z9qXZ42KkeMcEA3nDuFO2dvF8g='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -510,6 +510,50 @@ test("#1977: stat-tile text meets WCAG AA on the secondary tile", () => {
     assert.ok(ratio >= 4.5, `${theme} stat tile: ${ratio.toFixed(2)}:1 < 4.5:1`);
   }
 });
+test("#1977: readiness and error-state detail text meets WCAG AA on the secondary surfaces", () => {
+  // The readiness panel and the error/empty/loading boxes are tinted with
+  // --ms-secondary, so the detail text that renders inside them sits on the
+  // secondary surface, where muted-foreground computes 4.34:1 in the light
+  // theme — below AA 4.5:1. The detail takes the same secondary-foreground
+  // pairing the stat tile uses.
+  assert.match(DASHBOARD_HTML, /\.readiness \{[^}]*background:var\(--ms-secondary\)/);
+  assert.match(DASHBOARD_HTML, /\.empty,\.loading,\.error-state \{[^}]*background:var\(--ms-secondary\)/);
+  assert.match(DASHBOARD_HTML, /\.readiness \.muted,\.error-state \.muted \{ color:var\(--ms-secondary-foreground\); \}/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-secondary-foreground"), tokenColor(tokens, "--ms-secondary"));
+    assert.ok(ratio >= 4.5, `${theme} secondary-surface detail: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: the danger zone keeps every rendered pairing at WCAG AA in both themes", () => {
+  // The danger zone tints its surface with 8% status-blocked over the card,
+  // and the cancel button tints itself with 12% status-blocked. The button
+  // tint must stay card-based (opaque) so it cannot stack over the zone tint,
+  // and the mutation feedback must not use muted text on the zone tint — both
+  // would drop below AA 4.5:1 (the stacked button measured ~4.0:1 light and
+  // the muted feedback 4.18:1 light).
+  assert.match(DASHBOARD_HTML, /\.danger-zone \{[^}]*background:color-mix\(in srgb,var\(--ms-status-blocked\) 8%,var\(--ms-card\)\)/);
+  assert.match(DASHBOARD_HTML, /button\.danger \{[^}]*background:color-mix\(in srgb,var\(--ms-status-blocked\) 12%,var\(--ms-card\)\)/);
+  assert.match(DASHBOARD_HTML, /\.danger-zone \.feedback,\.danger-zone \.feedback \.muted \{ color:var\(--ms-card-foreground\); \}/);
+  const mixRgb = (a: [number, number, number], b: [number, number, number], p: number): [number, number, number] => [p * a[0] + (1 - p) * b[0], p * a[1] + (1 - p) * b[1], p * a[2] + (1 - p) * b[2]];
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const blocked = tokenColor(tokens, "--ms-status-blocked");
+    const card = tokenColor(tokens, "--ms-card");
+    const cardForeground = tokenColor(tokens, "--ms-card-foreground");
+    const buttonTint = mixRgb(blocked, card, 0.12);
+    const zoneTint = mixRgb(blocked, card, 0.08);
+    const buttonRatio = contrastRatio(blocked, buttonTint);
+    assert.ok(buttonRatio >= 4.5, `${theme} danger button on its card-based tint: ${buttonRatio.toFixed(2)}:1 < 4.5:1`);
+    const feedbackRatio = contrastRatio(cardForeground, zoneTint);
+    assert.ok(feedbackRatio >= 4.5, `${theme} danger-zone feedback on the zone tint: ${feedbackRatio.toFixed(2)}:1 < 4.5:1`);
+    // The refusal path renders an error-state box inside the feedback; its
+    // muted detail is caught by the more specific danger-zone feedback rule,
+    // so it renders the card foreground on the error box's own secondary surface.
+    const nestedRatio = contrastRatio(cardForeground, tokenColor(tokens, "--ms-secondary"));
+    assert.ok(nestedRatio >= 4.5, `${theme} nested refusal error-state detail: ${nestedRatio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
 test("#1977: the focus ring clears non-text contrast in both themes", () => {
   // The focus indicator is a 3px --ms-ring outline on --ms-background; WCAG
   // 1.4.11 requires 3:1 for focus indicators.
@@ -527,6 +571,19 @@ test("#1977: the login card text meets WCAG AA in both themes", () => {
     const tokens = themeTokens(theme);
     const ratio = contrastRatio(tokenColor(tokens, "--ms-card-foreground"), tokenColor(tokens, "--ms-card"));
     assert.ok(ratio >= 4.5, `${theme} login card: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: input placeholder text meets WCAG AA in both themes", () => {
+  // The UA placeholder gray (rgb(117,117,117)) lands 4.34:1 on the dark
+  // --ms-background input surface, below AA 4.5:1. The shell pins the
+  // placeholder to the muted-foreground pairing, which clears AA on the
+  // input surface in both themes.
+  assert.match(DASHBOARD_HTML, /input \{[^}]*background:var\(--ms-background\)/);
+  assert.match(DASHBOARD_HTML, /input::placeholder \{ color:var\(--ms-muted-foreground\); \}/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-muted-foreground"), tokenColor(tokens, "--ms-background"));
+    assert.ok(ratio >= 4.5, `${theme} placeholder: ${ratio.toFixed(2)}:1 < 4.5:1`);
   }
 });
 test("#1977: the shell resolves the issue's seven widths with aligned, fluid edges", () => {

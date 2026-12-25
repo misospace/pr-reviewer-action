@@ -143,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-iV1agNuJVRc0iNQNK52qtS91shw+yA72Id4hgOdISxI='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-JqmjWftQ2YrMShkI8Z9qXZ42KkeMcEA3nDuFO2dvF8g='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and
@@ -314,8 +314,12 @@ manifest validation, and wrong-digest or vendored-drift refusal. The #1977
 visual acceptance criteria are established by computation against the served
 CSS and the vendored tokens rather than a committed browser harness (the
 issue forbids frontend tooling): status-chip text meets WCAG AA on every
-surface it renders on, the login card text meets WCAG AA in both themes,
-the focus ring clears non-text contrast in both themes, the shared
+surface it renders on, stat-tile labels, readiness and error-state detail
+text meet WCAG AA on the secondary surfaces they render on, danger-zone
+feedback and the danger button's card-based tint meet WCAG AA in both
+themes, input placeholder text meets WCAG AA on the input surface in both
+themes, the login card text meets WCAG AA in both themes, the focus ring
+clears non-text contrast in both themes, the shared
 header/main/footer gutter resolves to the aligned 16/24/32px ladder at the
 issue's seven widths, the login view resolves fluidly at those same seven
 widths (a `min(440px,100%)` card centered on `clamp(16px,6vw,64px)` screen
