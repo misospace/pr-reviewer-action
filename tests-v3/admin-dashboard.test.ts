@@ -6,12 +6,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import vm from "node:vm";
 import { createAdminHost } from "../src/admin/server.js";
 import { ADMIN_ROUTE_TABLE } from "../src/admin/routes.js";
 import { DASHBOARD_HTML, DASHBOARD_JS, MISOSPACE_UI_TOKENS_CSS, MISOSPACE_UI_PRIMITIVES_CSS, MISOSPACE_UI_THEME_JS, MISOSPACE_UI_MANIFEST, STYLE_HASH, THEME_JS_HASH, serveDashboard, verifyVendoredMisospaceUi } from "../src/admin/dashboard.js";
+import { verifyMisospaceUiArchiveDigest, extractMisospaceUiArchive, verifyMisospaceUiUpstreamManifest, verifyMisospaceUiRelease } from "../src/admin/misospace-ui-integrity.js";
 import type { ControllerAdminDeps } from "../src/admin/types.js";
 
 /**
@@ -226,6 +228,116 @@ test("#1977: the manifest pins the validated misospace/ui v0.1.0 release", () =>
     "design/primitives.css": "sha256-wcjbbQIB5y6d0MnUlcUomAt6lpcKE4wmRY0Mnca6Bg0=",
     "design/theme.js": "sha256-Bn61KJ2HO20FwijODSUj5U52v6pKY2zrAg8dub+2YVE="
   });
+});
+test("#1977: the pinned release archive digest is verified before extraction", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  assert.doesNotThrow(() => verifyMisospaceUiArchiveDigest(fixture));
+  assert.equal(
+    createHash("sha256").update(fixture).digest("hex"),
+    "60750a10f8c28a197ac0a038c412ddee7c5aeafb0379a8cce577baa092c75347"
+  );
+});
+test("#1977: the release archive verifies end to end against the vendored constants", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const manifest = verifyMisospaceUiRelease(fixture, {
+    tokens: MISOSPACE_UI_TOKENS_CSS,
+    primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+    theme: MISOSPACE_UI_THEME_JS
+  });
+  assert.equal(manifest, MISOSPACE_UI_MANIFEST);
+  const extracted = extractMisospaceUiArchive(fixture);
+  assert.equal(Buffer.from(extracted.get("design/tokens.css") as Uint8Array).toString("utf8"), MISOSPACE_UI_TOKENS_CSS);
+  assert.equal(Buffer.from(extracted.get("design/primitives.css") as Uint8Array).toString("utf8"), MISOSPACE_UI_PRIMITIVES_CSS);
+  assert.equal(Buffer.from(extracted.get("design/theme.js") as Uint8Array).toString("utf8"), MISOSPACE_UI_THEME_JS);
+  const upstream = JSON.parse(Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8")) as {
+    readonly files: Readonly<Record<string, { readonly sri: string }>>;
+  };
+  for (const [path, sri] of Object.entries(MISOSPACE_UI_MANIFEST.files)) {
+    assert.equal(upstream.files[path]?.sri, sri);
+  }
+});
+test("#1977: a wrong archive digest is refused before extraction", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const tampered = Uint8Array.from(fixture);
+  tampered[100] = (tampered[100] ?? 0) ^ 0xff;
+  assert.throws(() => verifyMisospaceUiArchiveDigest(tampered), /archive digest/i);
+  assert.throws(
+    () => verifyMisospaceUiRelease(tampered, {
+      tokens: MISOSPACE_UI_TOKENS_CSS,
+      primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+      theme: MISOSPACE_UI_THEME_JS
+    }),
+    /archive digest/i
+  );
+});
+test("#1977: upstream manifest tampering is refused", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const extracted = extractMisospaceUiArchive(fixture);
+  const manifestJson = Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8");
+  const parsed = JSON.parse(manifestJson) as {
+    readonly files: Record<string, { sha256: string; sri: string; size: number }>;
+  };
+  const themeEntry = parsed.files["design/theme.js"]!;
+  themeEntry.sha256 = (themeEntry.sha256.startsWith("0") ? "1" : "0") + themeEntry.sha256.slice(1);
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(JSON.stringify(parsed), extracted), /design\/theme\.js/);
+  const tamperedFiles = new Map(extracted);
+  const themeBytes = Uint8Array.from(extracted.get("design/theme.js") as Uint8Array);
+  themeBytes[0] = (themeBytes[0] ?? 0) ^ 0xff;
+  tamperedFiles.set("design/theme.js", themeBytes);
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(manifestJson, tamperedFiles), /design\/theme\.js/);
+});
+test("#1977: vendored drift against the archive is refused", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  assert.throws(
+    () => verifyMisospaceUiRelease(fixture, {
+      tokens: MISOSPACE_UI_TOKENS_CSS,
+      primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+      theme: MISOSPACE_UI_THEME_JS + "\n"
+    }),
+    /design\/theme\.js/
+  );
+});
+test("#1977: malformed archives and manifests are refused by the reader", () => {
+  const tarHeader = (name: string, sizeField: string): Uint8Array => {
+    const header = new Uint8Array(512);
+    header.set(Buffer.from(name, "utf8"), 0);
+    header.set(Buffer.from(sizeField, "ascii"), 124);
+    header[156] = 0x30;
+    return header;
+  };
+  const gz = (tar: Uint8Array): Uint8Array => gzipSync(tar);
+  // Incomplete header.
+  assert.throws(() => extractMisospaceUiArchive(gz(new Uint8Array(100))), /truncated/);
+  // Non-octal size field.
+  const badSize = new Uint8Array(1024);
+  badSize.set(tarHeader("a.txt", "not-octal"), 0);
+  assert.throws(() => extractMisospaceUiArchive(gz(badSize)), /malformed/);
+  // Entry data beyond the tar length.
+  const shortData = new Uint8Array(512);
+  shortData.set(tarHeader("a.txt", "00000001000"), 0);
+  assert.throws(() => extractMisospaceUiArchive(gz(shortData)), /truncated/);
+  // Empty entry name (non-zero header, NUL name).
+  const emptyName = new Uint8Array(1024);
+  emptyName[156] = 0x30;
+  assert.throws(() => extractMisospaceUiArchive(gz(emptyName)), /malformed/);
+  // Duplicate entry names.
+  const duplicate = new Uint8Array(2048);
+  duplicate.set(tarHeader("a.txt", "00000000001"), 0);
+  duplicate[512] = 0x61;
+  duplicate.set(tarHeader("a.txt", "00000000001"), 1024);
+  duplicate[1536] = 0x62;
+  assert.throws(() => extractMisospaceUiArchive(gz(duplicate)), /duplicate/);
+  // Manifest-level refusals: invalid JSON, malformed entry, unnamed extra file.
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const extracted = extractMisospaceUiArchive(fixture);
+  const manifestJson = Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8");
+  assert.throws(() => verifyMisospaceUiUpstreamManifest("not json", extracted), /malformed: invalid JSON/);
+  const parsed = JSON.parse(manifestJson) as { files: Record<string, unknown> };
+  parsed.files["design/tokens.css"] = null;
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(JSON.stringify(parsed), extracted), /design\/tokens\.css/);
+  const extraFiles = new Map(extracted);
+  extraFiles.set("design/extra.css", new Uint8Array([0x61]));
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(manifestJson, extraFiles), /design\/extra\.css/);
 });
 test("#1977: the layout is fluid with responsive gutters, no maximum-width cap", () => {
   // The shell and dashboard must be fluid through 5120px: no max-width cap

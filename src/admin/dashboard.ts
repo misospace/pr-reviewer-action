@@ -812,47 +812,6 @@ const STYLE_HASH = `sha256-${createHash("sha256").update(DASHBOARD_CSS, "utf8").
 /** #1977: theme.js is served outside the hashed style block, so its drift
  * is pinned by its own digest instead of the CSP. */
 const THEME_JS_HASH = `sha256-${createHash("sha256").update(MISOSPACE_UI_THEME_JS, "utf8").digest("base64")}`;
-/** #1977: independent integrity manifest for the three vendored Misospace UI
- * assets above. The file digests are the published misospace/ui v0.1.0
- * digests (SRI `sha256-<base64>`), recorded as literals rather than
- * recomputed from the constants, so editing a vendored file moves its
- * computed hash away from this manifest and fails the pin. `archiveDigest`
- * is the validated v0.1.0 release tarball digest; re-vendoring updates the
- * version, digests, and constants together. */
-const MISOSPACE_UI_VENDORED_DIGESTS: Readonly<Record<string, string>> = Object.freeze({
-  "design/tokens.css": "sha256-2kAdxA1CnRGYQ7W/daFmR8xXkxnR7+K6F+NgXdMDIlw=",
-  "design/primitives.css": "sha256-wcjbbQIB5y6d0MnUlcUomAt6lpcKE4wmRY0Mnca6Bg0=",
-  "design/theme.js": "sha256-Bn61KJ2HO20FwijODSUj5U52v6pKY2zrAg8dub+2YVE="
-});
-const MISOSPACE_UI_MANIFEST = Object.freeze({
-  source: "misospace/ui",
-  version: "v0.1.0",
-  license: "AGPL-3.0-only",
-  archiveDigest: "sha256-60750a10f8c28a197ac0a038c412ddee7c5aeafb0379a8cce577baa092c75347",
-  files: MISOSPACE_UI_VENDORED_DIGESTS
-});
-/** #1977: verify the vendored Misospace UI assets against the integrity
- * manifest. Returns the manifest when every file digest matches; otherwise
- * throws listing each mismatch. The caller supplies the bytes, so the test
- * suite runs this against the real vendored set and against tampered input:
- * a drifted or wrong-digest asset fails the build instead of shipping. */
-function verifyVendoredMisospaceUi(assets: {
-  readonly tokens: string;
-  readonly primitives: string;
-  readonly theme: string;
-}): typeof MISOSPACE_UI_MANIFEST {
-  const computed: Record<string, string> = {
-    "design/tokens.css": `sha256-${createHash("sha256").update(assets.tokens, "utf8").digest("base64")}`,
-    "design/primitives.css": `sha256-${createHash("sha256").update(assets.primitives, "utf8").digest("base64")}`,
-    "design/theme.js": `sha256-${createHash("sha256").update(assets.theme, "utf8").digest("base64")}`
-  };
-  const mismatches: string[] = [];
-  for (const [file, expected] of Object.entries(MISOSPACE_UI_MANIFEST.files)) {
-    if (computed[file] !== expected) mismatches.push(`${file}: manifest expects ${expected}, assets compute ${computed[file]}`);
-  }
-  if (mismatches.length > 0) throw new Error(`vendored Misospace UI assets failed integrity verification: ${mismatches.join("; ")}`);
-  return MISOSPACE_UI_MANIFEST;
-}
 /** Self-only API connections and no framing preserve the shell boundary. */
 const CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; style-src '${STYLE_HASH}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 /** X-Frame-Options complements frame-ancestors for older browsers. */
@@ -1864,9 +1823,8 @@ export {
   MISOSPACE_UI_TOKENS_CSS,
   MISOSPACE_UI_PRIMITIVES_CSS,
   MISOSPACE_UI_THEME_JS,
-  MISOSPACE_UI_MANIFEST,
   STYLE_HASH,
   THEME_JS_HASH,
-  serveDashboard,
-  verifyVendoredMisospaceUi
+  serveDashboard
 };
+export { MISOSPACE_UI_MANIFEST, verifyVendoredMisospaceUi } from "./misospace-ui-integrity.js";

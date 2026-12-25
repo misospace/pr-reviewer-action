@@ -202,8 +202,15 @@ preference, not a credential or identity material; the bearer token, CSRF
 value, and session data stay in memory only. Re-vendoring means replacing
 the three constants with the upstream files at a new tag and recomputing
 both digests — the `style-src` hash covers the stylesheet, and a separate
-`THEME_JS_HASH` pin covers the separately-served theme controller; a drift
-fails the dashboard test suite.
+`THEME_JS_HASH` pin covers the separately-served theme controller. The
+#1977 archive-verification workflow covers the rest: the pinned archive
+digest (`MISOSPACE_UI_MANIFEST.archiveDigest`) is verified before
+extraction, the upstream `manifest.json` is validated per file, and the
+extracted bytes must equal the vendored constants. Enforcement lives in
+`src/admin/misospace-ui-integrity.ts`, with the release archive fixture at
+`tests/fixtures/misospace-ui/v0.1.0/` and the maintainer script
+`scripts/verify-misospace-ui-vendored.mjs`; a wrong digest or drift fails
+the dashboard test suite.
 
 ## Operator console
 
@@ -292,8 +299,10 @@ escapes the base. Redaction coverage confirms sensitive diagnostics remain
 filtered by the API. The #1977 pins verify the vendored misospace/ui
 v0.1.0 assets carry the expected token, class, and API surface, that the
 served stylesheet is built from them, that `/dashboard/theme.js` is served
-with the fixed headers, and that the theme controller's storage use stays
-limited to the theme preference.
+with the fixed headers, that the theme controller's storage use stays
+limited to the theme preference, and that the pinned release archive
+verifies end to end — archive digest before extraction, per-file upstream
+manifest validation, and wrong-digest or vendored-drift refusal.
 
 ## Out of scope
 
