@@ -2537,6 +2537,21 @@ export interface PRClassification {
    * specialist role selection behind a `SUBSTANTIAL_CODE_CHANGE` env var —
    * are retired; nothing reads the signal today.) */
   substantialCodeChange: boolean;
+  /** #2036: the single derived decision for the opt-in lower-cost reviewer
+   * (#2037 consumes it): true only when the PR's kind is one of the verified
+   * dependency-update shapes, the kind's own strict proof holds (complete
+   * file listing reconciled against the authoritative count, complete
+   * untruncated diff, every changed line a reference/version line), every
+   * version transition is a forward stable-semver patch or minor bump within
+   * a non-zero major (the #1595 materiality rule vouches for both sides),
+   * and no risk flag or unresolved selection-relevant linked metadata vetoes.
+   * Author, title, label, branch, and bot identity never grant eligibility —
+   * the decision rides on the pure-diff proof alone. It selects the reviewer
+   * only: severity, evidence requirements, and merge rules are untouched.
+   * Deliberately NOT part of `classificationToArtifact`'s persisted shape
+   * (the artifact stays byte-identical to v2), same discipline as
+   * `substantialCodeChange`. */
+  lowerCostReviewerEligible: boolean;
 }
 
 /** #871: threshold (in changed lines — additions + deletions) above which a
@@ -4206,6 +4221,189 @@ export function evaluateLockfileOnlyRefresh(fullDiffText: string): LockfileOnlyR
  * proved an all-low-risk, parseable lockfile-only refresh. */
 function isLowRiskLockfileOnlyRefresh(triage: LockfileOnlyRefresh | null): boolean {
   return triage !== null && triage.parseable && triage.material === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Lower-cost reviewer eligibility (#2036)
+// ---------------------------------------------------------------------------
+
+/** #2036: the pr_kinds whose OWN proof is a verified dependency-update shape
+ * the lower-cost decision may start from. `image_digest_only` is the starting
+ * family (same image repository, tag, and location; only the digest changes —
+ * the kind's strict walk proves all of it). The image/chart update kinds add
+ * their tag/version transitions to the proof below. Deliberately excluded:
+ * `renovate_digest_only` and `dependency_upgrade` (a lockfile/manifest
+ * filename shape, not a reference-identity proof), `platform_version_update`
+ * (a runtime upgrade), and `action_update` (no family proof yet) — those keep
+ * the ordinary primary. */
+const LOWER_COST_ELIGIBLE_KINDS: ReadonlySet<string> = new Set([
+  "image_digest_only",
+  "image_update",
+  "renovate_image_update",
+  "chart_update",
+  "renovate_chart_update",
+]);
+
+/** #2036: the chart rule's combined chart-bearing name set, split by
+ * dependency ownership. A `helmrelease`-named file IS a HelmRelease manifest,
+ * so its `version:` is an external chart dependency's version. A
+ * `chart.yaml`-named file is the chart's OWN manifest — its `version:`/
+ * `appVersion:` are the project's own release metadata, never an external
+ * dependency update. */
+const HELMRELEASE_FILE_RE = /helmrelease\.ya?ml$/i;
+const CHART_OWN_MANIFEST_FILE_RE = /chart\.ya?ml$/i;
+
+/** #2036: the version-transition shape the eligibility decision requires:
+ * the existing #1595 materiality rule must vouch for both sides (strictly
+ * pinned semver, same major, no prerelease, non-zero major — anything else
+ * is material/ambiguous), and the pair must be a FORWARD patch or minor bump
+ * within that major. A backward or equal pair, a major jump, a prerelease,
+ * an unstable `0.` major, or any value the existing rule cannot parse (a tag
+ * like `latest`, a `v`-prefixed pin, a two-component version) is not routine
+ * and keeps the ordinary primary. */
+function isForwardStablePatchOrMinor(oldVersion: string, newVersion: string): boolean {
+  if (isMaterialVersionPair(oldVersion, newVersion)) return false;
+  const oldCore = PINNED_SEMVER_RE.exec(oldVersion);
+  const newCore = PINNED_SEMVER_RE.exec(newVersion);
+  if (oldCore === null || newCore === null) return false;
+  const oldMinor = Number(oldCore[2]);
+  const oldPatch = Number(oldCore[3]);
+  const newMinor = Number(newCore[2]);
+  const newPatch = Number(newCore[3]);
+  if (newMinor > oldMinor) return true;
+  return newMinor === oldMinor && newPatch > oldPatch;
+}
+
+/** #2036: the tag transitions of a strict image-reference walk — every
+ * validated pair whose tag differs, as [oldTag, newTag] with null for an
+ * absent side (an added/removed tag pin is not a version transition the
+ * decision can vouch for). Mirrors `evaluateImageRefBlock`'s invariants
+ * exactly — equal run lengths, byte-identical normalized form (the repository
+ * and everything around the reference stay fixed), repository/tag/digest
+ * comparison for the change claim — so the walk holds exactly when the kind's
+ * own proof held. Returns null when the strict walk does not hold at all
+ * (fail closed: the decision never reasons over an impure diff). */
+function collectImageTagTransitions(fullDiffText: string): Array<[string | null, string | null]> | null {
+  const transitions: Array<[string | null, string | null]> = [];
+  const walk = walkImageRefBlocks(
+    fullDiffText,
+    parseImageRefLine,
+    (removed, added) => {
+      if (removed.length === 0 || removed.length !== added.length) return null;
+      let refChanged = false;
+      for (let index = 0; index < removed.length; index += 1) {
+        const before = removed[index]!;
+        const after = added[index]!;
+        if (before.normalized !== after.normalized) return null;
+        if (before.tag !== after.tag) transitions.push([before.tag, after.tag]);
+        if (before.repo !== after.repo || before.tag !== after.tag || before.digest !== after.digest) {
+          refChanged = true;
+        }
+      }
+      return refChanged;
+    },
+    { lenient: false },
+  );
+  if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return null;
+  return transitions;
+}
+
+/** #2036: the version transitions of a strict chart-version walk — every
+ * validated pair whose value differs, as [oldValue, newValue]. Mirrors
+ * `evaluateChartVersionBlock`'s invariants exactly (equal run lengths, same
+ * key, byte-identical normalized form, and a changed `chart:` value
+ * invalidates the block — the walk's own rejection is what proves the
+ * dependency's identity/source unchanged). Returns null when the strict walk
+ * does not hold at all (fail closed). */
+function collectChartVersionTransitions(fullDiffText: string): Array<[string, string]> | null {
+  const transitions: Array<[string, string]> = [];
+  const walk = walkImageRefBlocks(
+    fullDiffText,
+    parseChartVersionLine,
+    (removed, added) => {
+      if (removed.length === 0 || removed.length !== added.length) return null;
+      let valueChanged = false;
+      for (let index = 0; index < removed.length; index += 1) {
+        const before = removed[index]!;
+        const after = added[index]!;
+        if (before.key !== after.key) return null;
+        if (before.normalized !== after.normalized) return null;
+        if (before.key === "chart" && before.value !== after.value) return null;
+        if (before.value !== after.value) {
+          transitions.push([before.value, after.value]);
+          valueChanged = true;
+        }
+      }
+      return valueChanged;
+    },
+    { lenient: false },
+  );
+  if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return null;
+  return transitions;
+}
+
+/** #2036: every changed file must be attributed to a HelmRelease manifest —
+ * by its `helmrelease` name, or by the HelmRelease marker (`kind:
+ * HelmRelease` / `apiVersion: helm.toolkit.fluxcd.io`) in its OWN diff region
+ * (the chart rule's own per-file attribution discipline). The chart's own
+ * manifest is never attributed as an external dependency, marker or not:
+ * with several documents in one file the version line's owner is ambiguous,
+ * and ambiguity keeps the ordinary primary. */
+function chartUpdateIsExternalDependency(files: readonly ChangedFile[], fullDiffText: string): boolean {
+  if (files.length === 0) return false;
+  const regions = diffFileRegions(fullDiffText, files);
+  return files.every((file) => {
+    if (CHART_OWN_MANIFEST_FILE_RE.test(file.filename)) return false;
+    if (HELMRELEASE_FILE_RE.test(file.filename)) return true;
+    const region = regions.get(file.filename) ?? "";
+    return CHART_PR_MARKER_RE.test(region);
+  });
+}
+
+/** #2036: the single derived eligibility decision the lower-cost reviewer
+ * (#2037) consumes. A PR qualifies only when its kind is one of the verified
+ * dependency-update shapes, the kind's own strict proof (complete file listing
+ * reconciled against the authoritative count, complete untruncated diff, every
+ * changed line a reference/version line) holds, every version transition is a
+ * forward stable-semver patch or minor bump within a non-zero major, and no
+ * risk flag or unresolved selection-relevant linked metadata (#633) vetoes.
+ * Author, title, label, branch, and bot identity never grant eligibility —
+ * the decision rides on the pure-diff proof alone, so the same update from
+ * Renovate, Dependabot, a shared automation account, or a human gets the same
+ * decision. It selects the reviewer only: severity, evidence requirements,
+ * and merge rules are untouched. */
+function deriveLowerCostReviewerEligibility(
+  prKind: string,
+  files: readonly ChangedFile[],
+  fullDiffText: string,
+  riskFlags: readonly string[],
+  linkedMetadataUncertain: boolean,
+): boolean {
+  if (!LOWER_COST_ELIGIBLE_KINDS.has(prKind)) return false;
+  // Vetoes: any risk flag (risk signals may only make routing more
+  // conservative), or a selection-relevant metadata source that was expected
+  // but could not be determined — missing signals are not absent signals.
+  if (riskFlags.length > 0) return false;
+  if (linkedMetadataUncertain) return false;
+  // The starting family: the kind's proof already established that repository,
+  // tag, and location are byte-identical and only the digest changed — no
+  // version transition to vet.
+  if (prKind === "image_digest_only") return true;
+  if (prKind === "image_update" || prKind === "renovate_image_update") {
+    const transitions = collectImageTagTransitions(fullDiffText);
+    if (transitions === null) return false;
+    return transitions.every(
+      ([oldTag, newTag]) => oldTag !== null && newTag !== null && isForwardStablePatchOrMinor(oldTag, newTag),
+    );
+  }
+  // Chart kinds: the version must belong to an EXTERNAL chart dependency —
+  // the chart's own manifest carries the project's own release metadata and
+  // never qualifies, and a file with no HelmRelease attribution proves
+  // neither ownership nor source.
+  if (!chartUpdateIsExternalDependency(files, fullDiffText)) return false;
+  const transitions = collectChartVersionTransitions(fullDiffText);
+  if (transitions === null) return false;
+  return transitions.every(([oldValue, newValue]) => isForwardStablePatchOrMinor(oldValue, newValue));
 }
 
 // ---------------------------------------------------------------------------
@@ -5923,6 +6121,15 @@ export function classifyPr(input: ClassifyInput): PRClassification {
       ? evaluateLockfileOnlyRefresh(fullDiffText ?? diffText)
       : null;
   const { flags, flagsWithFiles } = detectRiskFlags(prFiles, diffText, fullDiffText ?? diffText, linkedIssues, prKind, metadata);
+  // #2036: the single derived lower-cost reviewer eligibility decision, over
+  // the same complete-diff surface the kind rules and risk scan use.
+  const lowerCostReviewerEligible = deriveLowerCostReviewerEligibility(
+    prKind,
+    prFiles,
+    fullDiffText ?? diffText,
+    flags,
+    uncertainty.uncertain,
+  );
   const mustCheck = buildMustCheck(prKind, flags, flagsWithFiles, input.npmPrimaryUpdate ? null : lockfileOnlyRefresh);
   if (input.npmPrimaryUpdate) {
     for (const check of DEPENDENCY_EVIDENCE_CHECKS) if (!mustCheck.includes(check)) mustCheck.push(check);
@@ -5964,5 +6171,6 @@ export function classifyPr(input: ClassifyInput): PRClassification {
     lockfileOnlyRefresh,
     firstPartyMetadataEdits,
     substantialCodeChange,
+    lowerCostReviewerEligible,
   };
 }
