@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  authorizedRereviewNonce,
   buildReviewJob,
   deriveGenerationId,
   isExpired,
@@ -265,6 +266,33 @@ test("a manual forced rereview with a nonce differs from the webhook job for ide
   assert.notEqual(webhook, null);
   assert.notEqual(manual, null);
   assert.notEqual(manual!.jobId, webhook!.jobId);
+});
+
+test("the authorized re-review nonce is stable, bounded, and separates the requests", () => {
+  const comment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const sameComment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const otherComment = makeEvent({ kind: "follow_up", eventReference: "556" });
+  const label = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "maintainer" });
+  const sameLabel = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "maintainer" });
+  const otherActor = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "someone-else" });
+  const push = makeEvent({ kind: "synchronize" });
+
+  const commentNonce = authorizedRereviewNonce(comment);
+  const labelNonce = authorizedRereviewNonce(label);
+  assert.equal(authorizedRereviewNonce(sameComment), commentNonce, "the same request is stable");
+  assert.notEqual(authorizedRereviewNonce(otherComment), commentNonce, "a distinct comment is a distinct request");
+  assert.equal(authorizedRereviewNonce(sameLabel), labelNonce, "the same label delivery is stable");
+  assert.notEqual(authorizedRereviewNonce(otherActor), labelNonce, "a distinct request is a distinct generation");
+  // The nonce is a VALID nonce (the builder's grammar) and it separates the
+  // re-review generation from the plain one of the same head.
+  const plain = buildReviewJob(push);
+  const forced = buildReviewJob(push, { nonce: labelNonce });
+  assert.notEqual(plain, null);
+  assert.notEqual(forced, null);
+  assert.notEqual(forced!.jobId, plain!.jobId);
+  for (const nonce of [commentNonce, labelNonce]) {
+    assert.match(nonce, /^[A-Za-z0-9._-]{1,64}$/);
+  }
 });
 
 test("an empty nonce is ABSENT: it builds the plain job; non-empty nonces are validated", () => {

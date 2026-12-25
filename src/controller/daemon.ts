@@ -103,7 +103,7 @@ import {
 } from "../queue/index.js";
 import type { JobRecord } from "../queue/types.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
-import { FORGE_INTEGRATION_PATTERN } from "../jobs/generation.js";
+import { FORGE_INTEGRATION_PATTERN, authorizedRereviewNonce } from "../jobs/generation.js";
 import { dispatchCanonicalEvent, type GenerationLedger } from "../ingress/dispatch.js";
 import { reconcileRepositories, type ReconcileReport } from "../ingress/reconcile.js";
 import type { ReadResult } from "../ingress/api-client.js";
@@ -2395,6 +2395,24 @@ export async function startControllerDaemon(
       followUp: {
         ...options.webhook.followUp,
         ledger,
+        // The production handoff of a minted re-review generation (#2028):
+        // the daemon's OWN queue. Without it the follow-up host's ledger
+        // reservation is the only handoff and the generation never runs.
+        // An operator-supplied handoff wins.
+        ...(options.webhook.followUp.enqueueRereviewJob === undefined
+          ? {
+              enqueueRereviewJob: async (job: ReviewJob): Promise<boolean> => {
+                const bound = daemonRef;
+                if (bound === null) return false;
+                try {
+                  await bound.enqueue(job);
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+            }
+          : {}),
         // The bound integration identity is stamped on EVERY job this
         // daemon's intake mints — the follow-up consumer included: a
         // rereview command on a bound daemon must reach the same
@@ -2446,9 +2464,18 @@ export async function startControllerDaemon(
       // so the two converge on every identity field.
       const buildOptions = await resolveIntakeBuildOptions(event);
       if (buildOptions === null) return "ignored";
+      // An authorized same-head re-review (#2028) mints a FRESH generation:
+      // the re-review request keys the generation by the request itself, so
+      // the head's previous generation never suppresses it. Every other
+      // delivery keeps its no-nonce identity — the poll converges with the
+      // intake on it, and a duplicate delivery still dedupes.
+      const dispatchOptions = event.kind === "rereview_label"
+        && (buildOptions.nonce === undefined || buildOptions.nonce === "")
+        ? { ...buildOptions, nonce: authorizedRereviewNonce(event) }
+        : buildOptions;
       const dispatched = await dispatchCanonicalEvent(event, {
         ledger,
-        buildOptions,
+        buildOptions: dispatchOptions,
       });
       if (dispatched.status === "ignored") return "ignored";
       if (dispatched.status === "duplicate") {
