@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import vm from "node:vm";
 import { createAdminHost } from "../src/admin/server.js";
 import { ADMIN_ROUTE_TABLE } from "../src/admin/routes.js";
-import { DASHBOARD_HTML, DASHBOARD_JS, MISOSPACE_UI_TOKENS_CSS, MISOSPACE_UI_PRIMITIVES_CSS, MISOSPACE_UI_THEME_JS, STYLE_HASH, THEME_JS_HASH, serveDashboard } from "../src/admin/dashboard.js";
+import { DASHBOARD_HTML, DASHBOARD_JS, MISOSPACE_UI_TOKENS_CSS, MISOSPACE_UI_PRIMITIVES_CSS, MISOSPACE_UI_THEME_JS, MISOSPACE_UI_MANIFEST, STYLE_HASH, THEME_JS_HASH, serveDashboard, verifyVendoredMisospaceUi } from "../src/admin/dashboard.js";
 import type { ControllerAdminDeps } from "../src/admin/types.js";
 
 /**
@@ -178,9 +178,54 @@ test("#1977: the vendored assets are digest-pinned against silent drift", () => 
   // either file without updating the pin fails here.
   const styleDigest = createHash("sha256").update(servedStyleBlock(), "utf8").digest("base64");
   assert.equal(STYLE_HASH, `sha256-${styleDigest}`);
-  const themeDigest = createHash("sha256").update(MISOSPACE_UI_THEME_JS, "utf8").digest("base64");
-  assert.equal(THEME_JS_HASH, `sha256-${themeDigest}`);
+  // The theme pin is an independent manifest digest, not a recompute of the
+  // served bytes: THEME_JS_HASH and the manifest entry are fixed against
+  // each other, so editing the vendored script without re-pinning fails —
+  // the expected value cannot move with the bytes it guards.
+  assert.equal(THEME_JS_HASH, MISOSPACE_UI_MANIFEST.files["design/theme.js"]);
   assert.match(THEME_JS_HASH, /^sha256-[A-Za-z0-9+/=]+$/);
+});
+test("#1977: the vendored assets verify against the integrity manifest", () => {
+  // The real vendored set matches the manifest: every file digest agrees,
+  // so the published misospace/ui v0.1.0 assets ship unmodified.
+  const manifest = verifyVendoredMisospaceUi({
+    tokens: MISOSPACE_UI_TOKENS_CSS,
+    primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+    theme: MISOSPACE_UI_THEME_JS
+  });
+  assert.equal(manifest, MISOSPACE_UI_MANIFEST);
+  assert.equal(manifest.source, "misospace/ui");
+  assert.equal(manifest.version, "v0.1.0");
+});
+test("#1977: integrity verification refuses a drifted or wrong-digest asset", () => {
+  // A one-byte drift in any vendored file is refused, not served. This is
+  // the property the recompute-from-self pin could not prove: the computed
+  // digest no longer matches the manifest, so verification throws.
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS, primitives: MISOSPACE_UI_PRIMITIVES_CSS, theme: MISOSPACE_UI_THEME_JS + "\n" }),
+    /design\/theme\.js/
+  );
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS + "\n", primitives: MISOSPACE_UI_PRIMITIVES_CSS, theme: MISOSPACE_UI_THEME_JS }),
+    /design\/tokens\.css/
+  );
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS, primitives: MISOSPACE_UI_PRIMITIVES_CSS + "\n", theme: MISOSPACE_UI_THEME_JS }),
+    /design\/primitives\.css/
+  );
+});
+test("#1977: the manifest pins the validated misospace/ui v0.1.0 release", () => {
+  // Archive provenance: the manifest records the pinned v0.1.0 release
+  // archive digest, license, and the exact per-file digests, tying the
+  // vendored files to a verified release. These are independent literals;
+  // editing the manifest or any file digest fails here.
+  assert.equal(MISOSPACE_UI_MANIFEST.archiveDigest, "sha256-60750a10f8c28a197ac0a038c412ddee7c5aeafb0379a8cce577baa092c75347");
+  assert.equal(MISOSPACE_UI_MANIFEST.license, "AGPL-3.0-only");
+  assert.deepEqual(MISOSPACE_UI_MANIFEST.files, {
+    "design/tokens.css": "sha256-2kAdxA1CnRGYQ7W/daFmR8xXkxnR7+K6F+NgXdMDIlw=",
+    "design/primitives.css": "sha256-wcjbbQIB5y6d0MnUlcUomAt6lpcKE4wmRY0Mnca6Bg0=",
+    "design/theme.js": "sha256-Bn61KJ2HO20FwijODSUj5U52v6pKY2zrAg8dub+2YVE="
+  });
 });
 test("method and path discipline: the shell is GET-only and exact-match", async (t) => {
   const f = await listening(true);
