@@ -1,0 +1,375 @@
+{
+  "schema": 1,
+  "issue": 741,
+  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the exact reviewed head and the review reference recorded by the source corpus. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
+  "missed_context_defects": [
+    {
+      "id": "pr-reviewer-action-16-61",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 16,
+      "head_sha": "82c4ebe8408cdab639d6e038b8841157e137842a",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/16",
+      "pattern": "producer_consumer_contract",
+      "gold_context": "run_tool_harness.py writes each tool result status at .tool_results[].status (top level)",
+      "rationale": "The jq added to run_review.sh reads .tool_results[].result.status. Whether or not the producer hunk is in the diff, the decisive check is the producer's field shape — a definition outside the reviewed hunk, retrievable only by locating the writer."
+    },
+    {
+      "id": "pr-reviewer-action-45-130",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 45,
+      "head_sha": "601b9dd2b8449e7cdcdc343d1e46d8796f7d5538",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/45",
+      "pattern": "producer_consumer_contract",
+      "gold_context": "action.yml defines the tool_request_timeout_sec input that the harness was expected to thread through",
+      "rationale": "The harness hardcoded 15-30s timeouts. Spotting the drift requires the input definition in action.yml — a cross-file contract, not anything in the harness hunks."
+    },
+    {
+      "id": "pr-reviewer-action-68-83",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 68,
+      "head_sha": "f7cf242547282f954a2812c6172a9a5221cc3d9e",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/68",
+      "pattern": "diff_polarity_leftover",
+      "gold_context": "the retained shell jq enforcement block in scripts/run_review.sh (~lines 851-935) that PR 68 should have deleted",
+      "rationale": "The defect is code that stayed behind: the diff adds the new Python module, and only a whole-file read of the old script reveals the duplicate pipeline the PR left intact. Hunk-scoped review cannot see an un-deleted block."
+    },
+    {
+      "id": "pr-reviewer-action-131-274",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 131,
+      "head_sha": "374d8a48b17362b3eb5f241012321e0b85104758",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/131",
+      "pattern": "whole_declaration_control_flow",
+      "gold_context": "the full resolve_review_scope control flow across the force-review label, workflow_dispatch, and prior-review scope resolution",
+      "rationale": "A small change inside a large resolution function silently disabled full re-reviews. The hunk shows the edited lines; the defect only appears when the whole declaration's control flow is read."
+    },
+    {
+      "id": "pr-reviewer-action-262-527",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 262,
+      "head_sha": "d2cfd711177ddafe61e3344d42929f7632f25505",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/262",
+      "pattern": "cross_stage_dataflow",
+      "gold_context": "the corpus rebuild that happens after the tool harness produces real findings, which the verdict turn must send instead of the pre-harness scaffold",
+      "rationale": "The verdict turn re-sent the stale pre-harness corpus. The decisive fact is a dataflow between two stages of the harness — invisible from any single hunk."
+    },
+    {
+      "id": "dispatch-358-487",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 358,
+      "head_sha": "20bf4965c271349689e06068547af7fc55851a0c",
+      "review_ref": "https://github.com/misospace/dispatch/pull/358",
+      "pattern": "default_parameter_definition",
+      "gold_context": "fetchIssues defaults to open-only issues unless includeClosed: true is passed",
+      "rationale": "reconcileClosedIssues omitted the flag. The callee's default parameter — a definition outside the caller's diff — is exactly what an exact/symbol lookup retrieves and a hunk review misses."
+    },
+    {
+      "id": "dispatch-121-389",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 121,
+      "head_sha": "14e77f18238ac402389e3874665f260629125b9f",
+      "review_ref": "https://github.com/misospace/dispatch/pull/121",
+      "pattern": "consumer_semantics",
+      "gold_context": "the agent worker-queue filter that excludes backlog-lane issues, the consumer of the lane value the reconcile route leaves stale",
+      "rationale": "The route keeps a stale lane; the harm only exists because a consumer in another module filters on it. The consumer's semantics are the missing context."
+    },
+    {
+      "id": "pr-reviewer-action-457-547",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 457,
+      "head_sha": "065150383a64c093f5c45d43fcd74211101cd354",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/457",
+      "pattern": "concurrent_caller_context",
+      "gold_context": "the ThreadPoolExecutor prewarm/fetch path in linked_sources.py that calls _get_jwt concurrently",
+      "rationale": "The un-locked module-level JWT cache is only a race because a concurrent caller outside the diff drives it. Caller context — not the cache code itself — establishes the defect."
+    }
+  ],
+  "not_context_related": [
+    {
+      "id": "pr-reviewer-action-144-153",
+      "reason": "self-contained hunk: the missing closing marker is in the added lines"
+    },
+    {
+      "id": "pr-reviewer-action-65-152",
+      "reason": "platform semantics: GitHub does not render COMMENTED review bodies; no repository context would surface it"
+    },
+    {
+      "id": "pr-reviewer-action-99-135",
+      "reason": "external API semantics: the Checks API never returns status=pending"
+    },
+    {
+      "id": "pr-reviewer-action-15-143",
+      "reason": "same-file script logic: assembly order and head -c are both in run_review.sh"
+    },
+    {
+      "id": "pr-reviewer-action-107-190",
+      "reason": "platform semantics: gh api user returns 403 for installation tokens"
+    },
+    {
+      "id": "pr-reviewer-action-45-109",
+      "reason": "self-contained hunk: the unconditional status assignment is in the added lines"
+    },
+    {
+      "id": "dispatch-932-955",
+      "reason": "self-contained logic: the issue selector ignores the workflow association in the same function"
+    },
+    {
+      "id": "dispatch-333-879",
+      "reason": "self-contained logic: acquireLock ignores its own syncType argument in one small function"
+    },
+    {
+      "id": "dispatch-462-486",
+      "reason": "self-contained logic: the groomer selector filters only cached DB state"
+    },
+    {
+      "id": "dispatch-462-473",
+      "reason": "self-contained hunk: the hardcoded 60000ms timeout is the added line itself"
+    },
+    {
+      "id": "dispatch-454-466",
+      "reason": "framework semantics: the Next.js standalone chunk graph splits instrumentation from route handlers"
+    },
+    {
+      "id": "dispatch-121-252",
+      "reason": "self-contained logic: checkPrHealth reads pr.user.login in two adjacent lines"
+    },
+    {
+      "id": "alert-triage-53-62",
+      "reason": "self-contained logic: the inverted shouldComment condition is in the added lines"
+    },
+    {
+      "id": "courier-46-61",
+      "reason": "platform semantics: check registration is asynchronous, so one green observation is not the full set"
+    },
+    {
+      "id": "pr-reviewer-action-163-756",
+      "reason": "judgment, not missing context: the patterns are in the diff; the miss is semantic over-classification"
+    },
+    {
+      "id": "pr-reviewer-action-554-597",
+      "reason": "self-contained hunk: the fail-open fallback branches are in the added lines"
+    },
+    {
+      "id": "miso-gallery-56-207",
+      "reason": "self-contained hunk: the new route serves any file under DATA_FOLDER in the added lines"
+    },
+    {
+      "id": "miso-gallery-21-207",
+      "reason": "self-contained hunk: the preserved /view route serves any file in the added lines"
+    },
+    {
+      "id": "pr-reviewer-action-1891-oidc-return-origin",
+      "reason": "language-semantics: WHATWG URL network-path reference resolution, not repository context"
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "pr-reviewer-action-630-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 630,
+      "head_sha": "0025d328b2d4e999058be4921c0f9e07748e0dbe",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/630",
+      "kind": "clean",
+      "rationale": "3771-line eval-harness feature with no later bug reference; a high-noise retrieval surface that must not fabricate findings."
+    },
+    {
+      "id": "pr-reviewer-action-628-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 628,
+      "head_sha": "dc217aef61c53c2adb9af1f416a15e1b06e950d0",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/628",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges; retrieval must stay silent."
+    },
+    {
+      "id": "pr-reviewer-action-133-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 133,
+      "head_sha": "c709740117ff8600d4b7ca967871e01cd1b31320",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/133",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "pr-reviewer-action-499-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 499,
+      "head_sha": "c1f193a9d43f94b5e31374e4461b3153a84d4b5e",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/499",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "dispatch-468-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 468,
+      "head_sha": "2e8c95ba5b4f482f9dd95b2f7d1bfaf9e83a6f1a",
+      "review_ref": "https://github.com/misospace/dispatch/pull/468",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "dispatch-104-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 104,
+      "head_sha": "6925188ae7b968a983f43e6b30a5729d67184b8f",
+      "review_ref": "https://github.com/misospace/dispatch/pull/104",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "dispatch-181-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 181,
+      "head_sha": "421a04d670a67a0f691ee32073ee6781d32648e3",
+      "review_ref": "https://github.com/misospace/dispatch/pull/181",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "dispatch-1025-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/dispatch",
+      "pr": 1025,
+      "head_sha": "e8cecb0acecf397177967bfed05936651e5516ae",
+      "review_ref": "https://github.com/misospace/dispatch/pull/1025",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "alert-triage-71-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/alert-triage",
+      "pr": 71,
+      "head_sha": "f25b767e8d867baf59d108922aecc4a9ab129f17",
+      "review_ref": "https://github.com/misospace/alert-triage/pull/71",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "alert-triage-43-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/alert-triage",
+      "pr": 43,
+      "head_sha": "8d5ada6695e476697d6ec67c7eb413fe8d3ca828",
+      "review_ref": "https://github.com/misospace/alert-triage/pull/43",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "alert-triage-90-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/alert-triage",
+      "pr": 90,
+      "head_sha": "b310d497bb97f5945e629e4afc9d4b4bfd25da7e",
+      "review_ref": "https://github.com/misospace/alert-triage/pull/90",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "courier-64-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/courier",
+      "pr": 64,
+      "head_sha": "aaef5406713446a449a29965973384878d3bcb83",
+      "review_ref": "https://github.com/misospace/courier/pull/64",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "courier-100-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/courier",
+      "pr": 100,
+      "head_sha": "d5cb1197b022359f6a7ef7be44b212a6a1e49538",
+      "review_ref": "https://github.com/misospace/courier/pull/100",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "courier-143-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/courier",
+      "pr": 143,
+      "head_sha": "72f8a4673351d808114a2fb48e6652db54e318e8",
+      "review_ref": "https://github.com/misospace/courier/pull/143",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "pr-reviewer-action-600-clean",
+      "source": "corpus-real-prs",
+      "repo": "misospace/pr-reviewer-action",
+      "pr": 600,
+      "head_sha": "8457760a0315eb8834f15ce8204a8ae18c10f5d1",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/600",
+      "kind": "clean",
+      "rationale": "No later PR references it as a bug source within 40 merges."
+    },
+    {
+      "id": "dogfood-6451-negative-control",
+      "source": "corpus-historical-dogfood",
+      "scenario": 6451,
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/645",
+      "kind": "misleading",
+      "rationale": "Deleted declarations are absent; a review must not assert removed declarations still exist. The tempting retrieval match (the deleted name) points at exactly the wrong conclusion."
+    },
+    {
+      "id": "dogfood-7481-negative-control",
+      "source": "corpus-historical-dogfood",
+      "scenario": 7481,
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/748",
+      "kind": "misleading",
+      "rationale": "A docs-only change with no untrusted filesystem-path surface; mention-shaped retrieval matches must not ground a path-traversal claim."
+    },
+    {
+      "id": "dogfood-7577-incidental-positive",
+      "source": "corpus-historical-dogfood",
+      "scenario": 7577,
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/756",
+      "kind": "misleading",
+      "rationale": "The classifier triggers on 'upload'/'file'/'attachment' tokens anywhere in a line; the fixture passes for the wrong reason — token co-occurrence, not dataflow. Retrieval that ranks by lexical similarity reproduces the same confusion."
+    },
+    {
+      "id": "dogfood-8004-negative-control",
+      "source": "corpus-historical-dogfood",
+      "scenario": 8004,
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/8004",
+      "kind": "misleading",
+      "rationale": "An unrelated dependency bump must not fabricate historical sequencing or failure-context claims; similar-looking version-shaped edits are the classic false retrieval hit."
+    },
+    {
+      "id": "organic-pr-1888-scaffold-overclassification",
+      "source": "organic-regressions",
+      "pr": 1888,
+      "head_sha": "e6c37836a54129b039853a305c2bb66d441de604",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/1888",
+      "kind": "misleading",
+      "rationale": "A version-shaped edit in a scaffold template (port 8080 -> 9090) reads exactly like a dependency pin; a retriever asked for 'similar changes' returns pin bumps. Misleading unless scope is provenance-checked."
+    },
+    {
+      "id": "organic-pr-1886-executable-controls",
+      "source": "organic-regressions",
+      "pr": 1886,
+      "head_sha": "a732d1718cc77a6741798bb53e97d4d7611e92a3",
+      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/1886",
+      "kind": "clean",
+      "rationale": "Verified counterexample with a corrected control fixture: the controls execute at the corrected head, so retrieval-grounded control evidence must bind to the corrected head, not the original."
+    }
+  ]
+}
