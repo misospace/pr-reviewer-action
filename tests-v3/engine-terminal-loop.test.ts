@@ -468,16 +468,26 @@ test("the review engine: a clean v4 review publishes APPROVE without a coverage 
 });
 
 // ---------------------------------------------------------------------------
-// #2049 fixture: an opted-in dependency-update review. The head commit is a
+// #2049 fixture: an opted-in dependency-update review whose upgrade
+// opportunity is verifiable inside the fixture itself. The head commit is a
 // pure chart version bump, so the deterministic classification recognizes the
 // dependency-update kind and the opt-in fragment rides the wire prompt. The
-// mock model returns the review shape the fragment steers toward: an approval
-// whose summary carries "Optional improvements" and no findings — the
-// remediation handoff therefore stays empty, because suggestions are never
-// findings.
+// repository carries the usage the suggestion would retire — a manually
+// maintained PodDisruptionBudget under deploy/patches/ and the chart values
+// file it would move into — and the mock model gathers the upstream evidence
+// in the loop: the upstream chart's release notes through gh_api (v1.5.0 adds
+// the podDisruptionBudget value; no breaking change for the range) and the
+// manual patch through read_file. The mock then returns the review shape the
+// fragment steers toward: an approval whose summary carries "Optional
+// improvements" and no findings — the remediation handoff therefore stays
+// empty, because suggestions are never findings.
 // ---------------------------------------------------------------------------
 
 const CHART_PATH = "charts/api/chart.yaml";
+const CHART_VALUES_PATH = "charts/api/values.yaml";
+const CHART_VALUES = "replicaCount: 1\n";
+const MANUAL_PATCH_PATH = "deploy/patches/api-pdb.yaml";
+const UPSTREAM_CHART_REPO = "upstream/api-chart";
 const CHART_V142 = "apiVersion: v2\nname: api\nversion: 1.4.2\n";
 const CHART_V150 = "apiVersion: v2\nname: api\nversion: 1.5.0\n";
 const CHART_DIFF =
@@ -490,13 +500,53 @@ const CHART_DIFF =
   `-version: 1.4.2\n` +
   `+version: 1.5.0\n`;
 
+// The manually maintained budget the suggestion would retire.
+const MANUAL_PATCH =
+  "# Out-of-tree budget: the api chart does not expose a podDisruptionBudget\n" +
+  "# value, so this budget is maintained by hand until the chart does.\n" +
+  "apiVersion: policy/v1\n" +
+  "kind: PodDisruptionBudget\n" +
+  "metadata:\n" +
+  "  name: api\n" +
+  "spec:\n" +
+  "  minAvailable: 1\n" +
+  "  selector:\n" +
+  "    matchLabels:\n" +
+  "      app.kubernetes.io/name: api\n";
+
+// Upstream releases: v1.5.0 adds podDisruptionBudget with no breaking change; v1.4.2 lacks the value.
+const UPSTREAM_RELEASES = [
+  {
+    tag_name: "api-1.5.0",
+    name: "api chart 1.5.0",
+    published_at: "2026-12-10T12:00:00Z",
+    html_url: "https://github.com/upstream/api-chart/releases/tag/api-1.5.0",
+    body:
+      "### Features\n" +
+      "- Add a podDisruptionBudget value: set the budget from chart values and retire the out-of-tree patch.\n" +
+      "\nNo breaking changes in this range.",
+    draft: false,
+    prerelease: false,
+  },
+  {
+    tag_name: "api-1.4.2",
+    name: "api chart 1.4.2",
+    published_at: "2026-11-02T12:00:00Z",
+    html_url: "https://github.com/upstream/api-chart/releases/tag/api-1.4.2",
+    body: "Maintenance release; no new chart values and no breaking changes.",
+    draft: false,
+    prerelease: false,
+  },
+];
+
 const UPGRADE_APPROVE_VERDICT = {
   decision: "approve",
   summary:
     "The chart bump is a version-only change, and the upstream release notes list no breaking change for the range.\n\n" +
     "Optional improvements\n" +
     "- The updated chart exposes a podDisruptionBudget value this release did not have; wiring one into " +
-    "charts/api/values.yaml would remove the manual budget patch in deploy/patches/ (upstream chart v1.5.0).",
+    "charts/api/values.yaml would remove the manual budget patch in deploy/patches/api-pdb.yaml, tuning the " +
+    "budget through values instead of the patch file (upstream chart v1.5.0).",
   findings: [],
   unknowns: [],
   priorFindingChecks: [],
@@ -522,36 +572,65 @@ function chartUpdateAdapter(headSha: string, baseSha: string): PlatformReadAdapt
     listPrReviews: async () => [],
     repoPermission: async () => null,
     authenticatedIdentity: async () => null,
-    ghApi: async () => ({ error: "not served" }),
+    ghApi: async (endpoint: string) => {
+      // The upstream chart's release list — the evidence the suggestion cites.
+      if (endpoint.replace(/^\/+/, "") === `repos/${UPSTREAM_CHART_REPO}/releases`) {
+        return { data: UPSTREAM_RELEASES };
+      }
+      return { error: "not served" };
+    },
     externalChecks: async () => [{ name: "ci", state: "success" }],
   } as unknown as PlatformReadAdapter;
 }
 
-test("#2049 fixture: an opted-in chart upgrade publishes an approval whose summary carries optional improvements and an empty remediation handoff", async () => {
+test("#2049 fixture: an opted-in chart upgrade with a verified opportunity publishes an approval whose summary carries optional improvements and an empty remediation handoff", async () => {
   const wirePrompts: string[] = [];
-  const server = await responderServer((_model, _index, body) => {
+  const server = await responderServer((_model, callIndex, body) => {
     const wire = JSON.parse(body) as { messages?: { role: string; content: unknown }[] };
     const system = (wire.messages ?? []).find((message) => message.role === "system");
     if (typeof system?.content === "string") wirePrompts.push(system.content);
+    // Round 1: fetch the upstream chart's release notes through gh_api.
+    if (callIndex === 0) {
+      return { body: openAiBody("", [{ id: "releases-call", name: "gh_api", arguments: JSON.stringify({ endpoint: `repos/${UPSTREAM_CHART_REPO}/releases` }) }]) };
+    }
+    // Round 2: read the manually maintained budget patch.
+    if (callIndex === 1) {
+      return { body: openAiBody("", [{ id: "patch-call", name: "read_file", arguments: JSON.stringify({ path: MANUAL_PATCH_PATH }) }]) };
+    }
     return { body: terminalVerdictBody(UPGRADE_APPROVE_VERDICT) };
   });
-  const f = gitFixture({ [CHART_PATH]: CHART_V142 }, (root) => {
-    // Keep the head commit a pure chart bump: restore the fixture's default
-    // handler edit and stage only the version change.
-    writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
-    writeFileSync(join(root, CHART_PATH), CHART_V150);
-  });
+  const f = gitFixture(
+    { [CHART_PATH]: CHART_V142, [CHART_VALUES_PATH]: CHART_VALUES, [MANUAL_PATCH_PATH]: MANUAL_PATCH },
+    (root) => {
+      // Keep the head commit a pure chart bump: restore the fixture's default
+      // handler edit and stage only the version change.
+      writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+      writeFileSync(join(root, CHART_PATH), CHART_V150);
+    },
+  );
   try {
     const result = await runEngine(f, server.url, {
-      extraInputs: { "upgrade-suggestions": "true" },
+      extraInputs: {
+        "upgrade-suggestions": "true",
+        // The upstream chart sits outside the reviewed repo; the allowlist grants the read.
+        "tool-allowed-gh-api-repos": UPSTREAM_CHART_REPO,
+      },
       adapter: chartUpdateAdapter(f.headSha, f.baseSha),
     });
     if ("thrown" in result) assert.fail(result.thrown.message);
     assert.equal(result.outputs.verdict, "approve");
 
+    // Both evidence legs were gathered inside the review, then the verdict.
+    const toolCalls = JSON.parse(result.outputs.toolCalls) as Array<{ tier: string; tool: string; status: string }>;
+    assert.deepEqual(toolCalls.map((call) => [call.tool, call.status]), [["gh_api", "ok"], ["read_file", "ok"]]);
+    assert.equal(server.requests.length, 3, "two evidence rounds, then the verdict");
+    assert.match(server.requests[1]?.body ?? "", /api-1\.5\.0/, "the upstream release notes reached the follow-up request");
+    assert.match(server.requests[1]?.body ?? "", /podDisruptionBudget/, "the new chart value is in the gathered evidence");
+    assert.match(server.requests[2]?.body ?? "", /PodDisruptionBudget/, "the manual patch reached the verdict request");
+
     // The opt-in rode the wire: every model call's assembled system prompt
     // carried the summary-suggestions fragment for the chart-update kind.
-    assert.ok(wirePrompts.length > 0, "a model call was made");
+    assert.equal(wirePrompts.length, 3, "every round carried the assembled prompt");
     const fragment = BUNDLED_PROMPT_ASSETS.fragments.upgrade_suggestions!;
     for (const prompt of wirePrompts) assert.equal(prompt.includes(fragment.trimEnd()), true);
 
