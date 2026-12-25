@@ -135,7 +135,7 @@ queue:
   max-concurrent-reviews: 2
 `;
 
-const SERVED_STYLE_PIN = "sha256-JqmjWftQ2YrMShkI8Z9qXZ42KkeMcEA3nDuFO2dvF8g=";
+const SERVED_STYLE_PIN = "sha256-Hvb17l2MdSoB3hdL1AJf85N24DZCm5J4CEBvi+DYMzk=";
 const SERVED_CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; style-src '${SERVED_STYLE_PIN}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
 pgTest("#1977: the built controller serves the verified dashboard assets", async (t) => {

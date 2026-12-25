@@ -143,7 +143,7 @@ instead of staying same-origin under the prefix.
 Every dashboard response carries:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-JqmjWftQ2YrMShkI8Z9qXZ42KkeMcEA3nDuFO2dvF8g='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-Hvb17l2MdSoB3hdL1AJf85N24DZCm5J4CEBvi+DYMzk='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
 ```
 
 `style-src` names the SHA-256 hash of the style block in the shell, and
@@ -222,9 +222,14 @@ the dashboard test suite.
 
 ## Operator console
 
-The header carries product identity, overview/runs/diagnostics navigation,
-connection state, a system/dark/light theme cycle, and the signed-in identity
-with a Sign out control. The header exists only inside the authenticated
+The header implements the shared Misospace shell contract (misospace/ui#42):
+the product mark and name form one root link, followed by the
+overview/runs/diagnostics navigation, the stamped build version (unstamped
+builds collapse it away), and the connection state. The right side carries
+the signed-in identity with a Sign out control, then the system/dark/light
+theme cycle; the contract's GitHub repository action is unavailable in this
+repository-agnostic console and stays omitted. The
+header exists only inside the authenticated
 shell; before authentication the operator sees the login card, which also
 carries a theme control. Theme
 preference is owned by the shared Misospace UI theme controller

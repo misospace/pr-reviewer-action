@@ -23,9 +23,12 @@
  * (misospace/ui v0.1.0): tokens and primitives inline in the style block,
  * and the shared theme controller served at `/dashboard/theme.js`. The
  * stored theme preference is not a credential; the bearer token stays in
- * memory only.
+ * memory only. The authenticated header implements the shared Misospace
+ * shell contract (misospace/ui#42): brand root link, version after the
+ * navigation, right-side actions ending with the theme control.
  */
 import { createHash } from "node:crypto";
+import { ACTION_VERSION } from "../version.js";
 
 /** #1977: the dashboard adopts the shared Misospace UI design system
  * (misospace/ui v0.1.0, AGPL-3.0-only — the same license as this
@@ -731,9 +734,14 @@ button.disabled { opacity:.45; cursor:not-allowed; transform:none; }
 input { min-width:0; color:var(--ms-foreground); background:var(--ms-background); border:1px solid var(--ms-input); border-radius:var(--ms-radius-md); padding:8px 10px; }
 /* The UA placeholder gray lands 4.34:1 on the dark input surface; muted-foreground clears AA 4.5:1 in both themes. */
 input::placeholder { color:var(--ms-muted-foreground); }
-.topbar { display:flex; align-items:center; gap:20px; flex-wrap:wrap; padding:14px 16px; border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
-.brand { min-width:180px; font-weight:var(--ms-font-bold); letter-spacing:.02em; }
+.topbar { display:flex; align-items:center; gap:24px; flex-wrap:wrap; padding:14px 16px; border-bottom:1px solid var(--ms-border); background:var(--ms-card); }
+.brand { display:flex; align-items:center; gap:12px; min-width:180px; color:var(--ms-foreground); font-weight:var(--ms-font-bold); letter-spacing:.02em; text-decoration:none; }
+.brand-mark { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:28px; height:28px; border-radius:var(--ms-radius-md); background:var(--ms-primary); color:var(--ms-primary-foreground); font-size:var(--ms-text-sm); font-weight:var(--ms-font-bold); }
+.brand-name { font-size:var(--ms-text-lg); line-height:var(--ms-leading-lg); }
 .brand small { display:block; color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); font-weight:var(--ms-font-medium); letter-spacing:.04em; }
+.version { color:var(--ms-muted-foreground); font-size:var(--ms-text-xs); }
+/* Unstamped builds carry ""; the empty version span collapses out of the topbar. */
+.version:empty { display:none; }
 nav { display:flex; gap:4px; }
 nav button { background:transparent; border-color:transparent; }
 nav button.active { background:var(--ms-secondary); border-color:var(--ms-border); }
@@ -870,16 +878,20 @@ const DASHBOARD_HTML = `<!doctype html>
   </section>
   <div id="shell" class="hidden">
   <header class="topbar">
-    <div class="brand">Kanmon<small>controller console</small></div>
+    <a class="brand" href="./">
+      <span class="brand-mark" aria-hidden="true">K</span>
+      <span class="brand-name">Kanmon<small>controller console</small></span>
+    </a>
     <nav aria-label="Main navigation">
       <button id="nav-overview" class="active">Overview</button>
       <button id="nav-runs">Runs</button>
       <button id="nav-diagnostics">Diagnostics</button>
     </nav>
+    <span class="version">${ACTION_VERSION}</span>
     <span id="conn" class="chip chip-none" role="status">disconnected</span>
-    <button id="theme">Theme: system</button>
     <span class="grow"></span>
     <div class="auth" id="auth"></div>
+    <button id="theme">Theme: system</button>
   </header>
   <main>
     <section id="view-overview" class="view view-active">

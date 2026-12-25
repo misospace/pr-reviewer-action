@@ -20,7 +20,7 @@ import type { ControllerAdminDeps } from "../src/admin/types.js";
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-JqmjWftQ2YrMShkI8Z9qXZ42KkeMcEA3nDuFO2dvF8g='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-Hvb17l2MdSoB3hdL1AJf85N24DZCm5J4CEBvi+DYMzk='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -643,6 +643,7 @@ test("#1977: every fixed-width surface is contained, so continuous resizing cann
   assert.deepEqual(fixed, [
     "body { min-width:320px }", // document floor, below the 390px issue minimum
     ".brand { min-width:180px }", // topbar wraps; released to 0 by the ≤720px query
+    ".brand-mark { width:28px }", // fixed contract brand icon, below the 320px document floor
     ".auth input { width:180px }", // flex:1 by the ≤720px query inside a 100%-wide row
     "table { min-width:980px }", // inside .table-scroll { overflow-x:auto }
   ]);
@@ -659,6 +660,33 @@ test("#1977: the theme control is available on the login screen and the shell", 
   assert.match(DASHBOARD_HTML, /<button id="theme">Theme: system<\/button>/);
   assert.doesNotMatch(DASHBOARD_HTML, /aria-label="Change color theme"/);
   assert.match(DASHBOARD_JS, /THEME_BUTTON_IDS = \["theme", "theme-login"\]/);
+});
+test("#1977: the authenticated header implements the shared shell contract", () => {
+  // misospace/ui#42: the icon and the bold product name form one root link
+  // with 12px between them and 24px before the navigation, a muted 12px
+  // version follows the navigation, and the right-side actions end with the
+  // compact theme control. The GitHub repo action is unavailable here and
+  // stays omitted per the contract.
+  assert.match(DASHBOARD_HTML, /<a class="brand" href="\.\/">\s*<span class="brand-mark" aria-hidden="true">K<\/span>\s*<span class="brand-name">Kanmon<small>controller console<\/small><\/span>\s*<\/a>\s*<nav aria-label="Main navigation">/);
+  assert.match(DASHBOARD_HTML, /\.brand \{[^}]*display:flex;[^}]*gap:12px;[^}]*color:var\(--ms-foreground\);[^}]*text-decoration:none;/);
+  assert.match(DASHBOARD_HTML, /\.brand-mark \{[^}]*width:28px;[^}]*height:28px;[^}]*background:var\(--ms-primary\);[^}]*color:var\(--ms-primary-foreground\)/);
+  assert.match(DASHBOARD_HTML, /\.brand-name \{ font-size:var\(--ms-text-lg\); line-height:var\(--ms-leading-lg\); \}/);
+  assert.match(DASHBOARD_HTML, /\.topbar \{[^}]*gap:24px;/);
+  assert.match(DASHBOARD_HTML, /<\/nav>\s*<span class="version">/);
+  assert.match(DASHBOARD_HTML, /\.version \{ color:var\(--ms-muted-foreground\); font-size:var\(--ms-text-xs\); \}/);
+  assert.match(DASHBOARD_HTML, /\.version:empty \{ display:none; \}/);
+  // The unstamped test build cannot observe the stamp, so pin the source-level
+  // wiring: the version span interpolates the stamped ACTION_VERSION.
+  const source = readFileSync("src/admin/dashboard.ts", "utf8");
+  assert.match(source, /<span class="version">\$\{ACTION_VERSION\}<\/span>/);
+  assert.match(DASHBOARD_HTML, /<div class="auth" id="auth"><\/div>\s*<button id="theme">Theme: system<\/button>\s*<\/header>/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const nameRatio = contrastRatio(tokenColor(tokens, "--ms-foreground"), tokenColor(tokens, "--ms-card"));
+    assert.ok(nameRatio >= 4.5, `${theme} brand name on the topbar: ${nameRatio.toFixed(2)}:1 < 4.5:1`);
+    const markRatio = contrastRatio(tokenColor(tokens, "--ms-primary-foreground"), tokenColor(tokens, "--ms-primary"));
+    assert.ok(markRatio >= 4.5, `${theme} brand mark letter: ${markRatio.toFixed(2)}:1 < 4.5:1`);
+  }
 });
 test("method and path discipline: the shell is GET-only and exact-match", async (t) => {
   const f = await listening(true);
