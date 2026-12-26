@@ -15,8 +15,9 @@ the results.
 Everything here is deterministic and offline. No model endpoint, no
 network, no database. The harness runs the real v4 tool catalog
 (`src/tools/executors.ts`) through `executeToolRequest` on synthetic git
-repositories, and scores a test-local exact/symbol collector against the
-same gold items. The scoring shape (recall, items, noise, bytes, estimated
+repositories and on the committed reviewed snapshots that ship with the
+evals corpora, and scores a test-local exact/symbol collector against the
+same items. The scoring shape (recall, items, noise, bytes, estimated
 tokens at 4 bytes per token) follows the measured evaluation in
 [docs/architecture/syntax-aware-context.md](syntax-aware-context.md), which
 is the historical template for this method (#764, removed by the v4
@@ -25,11 +26,12 @@ cutover).
 Two measurement paths exist for each case:
 
 - v4-tool-surface: a fixed policy drives the real loop tools. It greps
-  every identifier on the changed lines (round 1) and reads up to four
-  files around the hits (round 2). The policy models a competent model
-  inside the loop budgets (`tool-max-rounds` default 4, primary tool
-  budget 40 requests). It is a policy, not the model, so the numbers are a
-  lower bound on what the surface can retrieve, priced in requests.
+  identifiers on the changed lines (round 1, capped at 36 so the two
+  rounds fit the primary tool budget) and reads up to four files around
+  the hits (round 2). The policy models a competent model inside the loop
+  budgets (`tool-max-rounds` default 4, primary tool budget 40 requests).
+  It is a policy, not the model, so the numbers are a lower bound on what
+  the surface can retrieve, priced in requests.
 - candidate-exact-symbol: a deterministic collector with a
   line-anchored declaration grammar and an indentation-aware scope walk.
   It collects whole touched declarations, module-scope definitions of
@@ -73,18 +75,28 @@ Clean and misleading controls come from three corpora:
 - All 15 clean entries in `evals/corpus-real-prs.json` (real merged PRs
   with no later fix). They guard the retrieval against fabrication on
   large, noisy changes such as PR #630 (3,771 changed lines).
-- Four misleading controls from `evals/corpus-historical-dogfood.json`:
-  scenario 6451 (a deleted name tempts a false still-exists claim), 7481
-  (a docs-only change with mention-shaped path tokens), 7577 (a fixture
-  that passes on token co-occurrence, not dataflow), and 8004 (a
-  dependency bump that must not fabricate historical claims).
+- Four controls from `evals/corpus-historical-dogfood.json`, each bound
+  to the revision its replay fixture records (fixture integrity is
+  sha256-verified) and classified by the source corpus's own class: three
+  negative controls — scenario 6451 (a deleted name tempts a false
+  still-exists claim), 7481 (a docs-only change with mention-shaped path
+  tokens), and 8004 (a dependency bump that must not fabricate historical
+  claims; its recorded PR reference resolves to no pull request, so the
+  row cites the scenario's live provenance reference, issue #627) — and
+  one incidental positive, scenario 7577 (a fixture that passes on token
+  co-occurrence, not dataflow).
 - Two controls from `evals/organic-regressions.json`: PR
   [#1888](https://github.com/misospace/pr-reviewer-action/pull/1888), a
   version-shaped scaffold edit that reads exactly like a dependency pin,
   and PR
   [#1886](https://github.com/misospace/pr-reviewer-action/pull/1886), a
-  verified counterexample whose controls execute only at the corrected
-  head.
+  verified counterexample, version-split: the original head `a732d171` is
+  retained as the defective version (the fixture files reference
+  `common.http.json_response` without the import and `TransientError`
+  without a definition, so the controls do not execute there), and the
+  corrected head `5cfba22` — which adds the import and defines the
+  exception path — is the clean control that retrieval-grounded control
+  evidence must bind to.
 
 The misleading controls matter for this issue more than the clean ones.
 Lexical similarity ranks them high: the shadowed binding, the mention of a
@@ -93,6 +105,8 @@ Retrieval that serves them without scope resolution and exact-head
 provenance converts noise into false findings.
 
 ## Baseline measurement
+
+### Synthetic shapes
 
 Four synthetic cases reconstruct the shapes the evidence table names. The
 full table (printed by the test):
@@ -123,6 +137,85 @@ Three findings follow:
    3 to 6 of the 40 tool requests per case, so retrieval displaces other
    tool work inside one review.
 
+### Committed reviewed snapshots and controls
+
+The synthetic shapes measure retrieval behavior; they do not run either
+path against the corpora's actual reviewed bytes. The second comparison
+does: it materializes every reviewed snapshot the evals corpora commit —
+the four dogfood control fixtures and both organic PR 1886 fixtures (the
+defective and the corrected head, exact blobs retrieved from GitHub
+commit objects) — and runs both paths over the real changed lines with
+the same bounded policy. Controls have no gold context to retrieve; the
+measurement is what each path surfaces, at what cost, and which control
+invariants hold. The full table (printed by the test):
+
+| case | path | items | bytes | est tokens | tool requests |
+|---|---|---|---|---|---|
+| dogfood-6451-deleted-declarations | v4 tools | 0 | 0 | 0 | 3 of 40 |
+| dogfood-6451-deleted-declarations | candidate | 0 | 0 | 0 | - |
+| dogfood-7481-docs-only | v4 tools | 1 | 206 | 52 | 20 of 40 |
+| dogfood-7481-docs-only | candidate | 0 | 0 | 0 | - |
+| dogfood-7577-incidental-positive | v4 tools | 2 | 314 | 79 | 35 of 40 |
+| dogfood-7577-incidental-positive | candidate | 3 | 112 | 28 | - |
+| dogfood-8004-dependency-bump | v4 tools | 2 | 42 | 11 | 3 of 40 |
+| dogfood-8004-dependency-bump | candidate | 0 | 0 | 0 | - |
+| organic-1886-defective-head | v4 tools | 3 | 419 | 105 | 39 of 40 |
+| organic-1886-defective-head | candidate | 0 | 0 | 0 | - |
+| organic-1886-corrected-head | v4 tools | 2 | 722 | 181 | 28 of 40 |
+| organic-1886-corrected-head | candidate | 0 | 0 | 0 | - |
+
+What the real snapshots establish:
+
+1. Head-exact retrieval cannot resurrect deleted declarations. At the
+   6451 snapshot both paths return zero items: the deleted names are
+   absent from the reviewed head. An index built at the base commit would
+   still hold them and serve them as live context — the head-provenance
+   risk below, made concrete on a real control.
+2. The candidate path stays silent on control surfaces that carry no
+   declaration grammar: the docs-only change, the JSON fixture blobs, and
+   the version-shaped dependency bump. That is the correct negative-control
+   behavior, and it bounds the candidate's advantage: its recall gain
+   exists only where real declaration grammars exist.
+3. The tool surface retrieves the misleading material lexically, as
+   predicted: it reads the incidental-token windows (7577) and the
+   docs-only README mention (7481) at bounded cost. The candidate path
+   collects the incidental-positive handler declarations but stays silent
+   on the docs-only mention. Retrieval that ranks by lexical similarity
+   does reproduce the 7577 confusion on real bytes.
+4. The PR 1886 version split holds at the snapshot level: a literal grep
+   at the defective head finds neither `def json_response` nor
+   `class TransientError`, so retrieval cannot ground the
+   executable-controls claim there; both definitions exist at the
+   corrected head, which is why the clean control binds to `5cfba22`.
+5. The tool surface stays inside the 40-request budget on every snapshot
+   but saturates it when changed lines are identifier-dense: the 360-line
+   1886 fixture consumed 39 of the 40 requests (36 identifier greps plus
+   3 file reads). Retrieval on a large real diff competes with everything
+   else the loop does.
+
+### Why the eight historical misses are not replayed offline
+
+The eight context-related missed defects are not reproducible in this
+suite, and the comparison above does not pretend otherwise:
+
+- The source corpus commits no replay fixture for any of them. It carries
+  fixtures only for two entries, both classified not-context-related; the
+  harness asserts that all eight miss entries still have no fixture, so
+  the claim cannot rot — committing a fixture for a miss fails the test
+  until the snapshot comparison is extended.
+- Their reviewed heads are pull-request refs in the source repositories
+  (`refs/pull/<N>/head`). The two dispatch heads live in
+  `misospace/dispatch`, a different repository absent from this checkout;
+  the CI job that runs this suite checks out shallow.
+- The suite is offline by design (Method above), and the dogfood corpus
+  policy (#627) deliberately stores reconstructed fixtures "not a
+  dependency on mutable live PR state."
+
+The corpus-level conclusions below are therefore scoped: the measurements
+cover retrieval shapes (synthetic) and control behavior plus budget cost
+(committed snapshots). They do not replay the confirmed historical misses,
+and no conclusion here rests on a claimed replay of them.
+
 ## Head-provenance risks
 
 The v4 tools read the pinned checkout and bind committed reads to the
@@ -148,12 +241,15 @@ Reject persistent retrieval for the reviewer. Record the reasons:
 
 1. The measured delta of exact/symbol retrieval over the current tool
    surface is one synthetic case of recall, at bounded token cost, with
-   equal or lower noise. The evidence table shows 8 of 27 real missed
-   defects are context-related, so the ceiling on value is real but
-   narrow, and retrieval measurements say nothing about reviewer use.
-   No measured incremental reviewer-quality value exists yet. The #764
-   history already shows a stage with good retrieval numbers being
-   removed at the v4 cutover.
+   equal or lower noise; on the committed reviewed snapshots the
+   candidate path adds nothing beyond staying silent on control surfaces
+   with no declaration grammar, and the tool surface stays inside its
+   request budget but saturates it on identifier-dense diffs. The
+   evidence table shows 8 of 27 real missed defects are context-related,
+   so the ceiling on value is real but narrow, and retrieval measurements
+   say nothing about reviewer use. No measured incremental
+   reviewer-quality value exists yet. The #764 history already shows a
+   stage with good retrieval numbers being removed at the v4 cutover.
 2. Persistence adds a database, an embedder, and an index lifecycle to a
    single-file JavaScript action, and every stateful design fails the
    exact-head provenance requirement above unless it rebuilds per run.
@@ -174,8 +270,8 @@ catalog.
 
 | criterion | where it is met |
 |---|---|
-| Evidence table of context-related missed defects and clean/misleading controls with exact review/head references | `evals/retrieval-validation.json`, guarded by the integrity test. Every SHA and review URL is re-checked against the source corpora, and the classification is exhaustive over all 27 vulnerable and 15 clean entries. |
-| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above |
+| Evidence table of context-related missed defects and clean/misleading controls with exact review/head references | `evals/retrieval-validation.json`, guarded by the integrity test. Every SHA and review URL is re-checked against the source corpora, the dogfood controls are bound to the sha256-verified revision their replay fixture records, the PR 1886 control binds to the corrected head with the original retained as defective, and the classification is exhaustive over all 27 vulnerable and 15 clean entries. |
+| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above: synthetic shapes, the six committed reviewed snapshots and controls with their control invariants, and the asserted non-replayability of the eight historical misses |
 | Documented decision to reject persistence, or a small implementation ticket backed by demonstrated incremental value | This page, Decision section: persistence rejected, with reopen conditions |
 | Existing reviewer fully functional with no database, embedder, or persistent index | No `src/` change in this work. The test and data are additive. |
 | No approval gate, semantic evidence verifier, or model budget weakened | No `src/` change. The loop budgets are only read, never relaxed. |

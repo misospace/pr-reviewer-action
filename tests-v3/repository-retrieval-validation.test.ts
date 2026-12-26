@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -40,7 +41,7 @@ function initRepo(files: Record<string, string>): { dir: string; base: string; h
 const keywords = new Set("const let var function return if else true false null undefined export import from class new this throw await async def for while try catch".split(" "));
 const identifiers = (text: string) => [...new Set((text.match(/[A-Za-z_$][\w$]*/g) ?? []).filter((x) => !keywords.has(x)))];
 type Item = { path: string; text: string };
-type Scenario = { name: string; dir: string; base: string; changed: string; changedLines: string[]; gold: Item[] };
+type Scenario = { name: string; dir: string; base: string; changed: string[]; changedLines: string[]; gold: Item[] };
 
 type Decl = { path: string; start: number; end: number; text: string; names: string[]; scoped: string[]; moduleScope: boolean };
 
@@ -75,6 +76,8 @@ function parseDecls(files: Map<string, string>): Decl[] {
 }
 
 const MAX_CANDIDATE_BYTES = 8000;
+// The 40-request primary tool budget reserves four requests for round-2 file reads.
+const TOOL_GREP_BUDGET = 36;
 
 function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
   const decls = parseDecls(files);
@@ -91,11 +94,11 @@ function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
   const names = identifiers(s.changedLines.join("\n"));
   for (const name of names) {
     // Definitions: module-scope bindings of the referenced name.
-    for (const d of decls) if (d.moduleScope && d.names.includes(name) && d.path !== s.changed) push({ path: d.path, text: d.text });
+    for (const d of decls) if (d.moduleScope && d.names.includes(name) && !s.changed.includes(d.path)) push({ path: d.path, text: d.text });
     // Callers: call-shaped usages, minus the definition itself and usages inside a scope that shadows the name.
     const binders = decls.filter((d) => d.names.includes(name) || d.scoped.includes(name));
     for (const [file, text] of files) {
-      if (file === s.changed) continue;
+      if (s.changed.includes(file)) continue;
       text.split(/(?<=\n)/).forEach((line, i) => {
         if (!new RegExp(`\\b${name}\\s*\\(`).test(line)) return;
         if (binders.some((d) => d.path === file && i + 1 >= d.start && i + 1 <= d.end)) return;
@@ -103,17 +106,17 @@ function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
       });
     }
   }
-  // Touched declarations: module-scope declaration in the changed file containing a changed line.
-  for (const d of decls) if (d.moduleScope && d.path === s.changed && s.changedLines.some((line) => d.text.includes(line.trim()))) push({ path: d.path, text: d.text });
+  // Touched declarations: module-scope declaration in a changed file containing a changed line.
+  for (const d of decls) if (d.moduleScope && s.changed.includes(d.path) && s.changedLines.some((line) => d.text.includes(line.trim()))) push({ path: d.path, text: d.text });
   return [...results.values()];
 }
 
-async function toolCollect(s: Scenario, head: string): Promise<{ items: Item[]; requests: number }> {
+async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GREP_BUDGET): Promise<{ items: Item[]; requests: number }> {
   const listing = git(s.dir, ["ls-files", "-z"]);
   const ctx: ToolContext = { workspaceRoot: s.dir, sourceRevision: head, trackedIndex: buildTrackedIndex(listing), deps: { env: { PATH: process.env.PATH } } };
   const found: Array<{ path: string; line: number }> = [];
   let requests = 0;
-  for (const identifier of identifiers(s.changedLines.join("\n"))) {
+  for (const identifier of identifiers(s.changedLines.join("\n")).slice(0, maxGreps)) {
     requests++;
     const response = await executeToolRequest("git_grep", { pattern: identifier, literal: true, max_results: 3, mode: "matches" }, ctx);
     const matches = (response.result?.matches ?? []).map((value: string) => { const match = /^(.*):(\d+):(.*)$/.exec(value); return match ? { path: match[1], lineno: match[2], content: match[3] } : {}; });
@@ -150,11 +153,32 @@ test("retrieval validation evidence table remains tied to its source corpora", (
   assert.deepEqual(new Set(table.negative_controls.filter((x: any) => x.source === "corpus-real-prs").map((x: any) => x.id)), new Set(real.clean.map((x: any) => x.id)));
   for (const row of table.negative_controls.filter((x: any) => x.source === "corpus-historical-dogfood")) {
     const record = dogfood.find((x: any) => x.number === row.scenario);
-    assert.ok(record); if (row.kind === "negative_control") assert.equal(record.negative_control, true); if (row.kind === "incidental_positive") assert.equal(record.class, "incidental_positive_fixture");
+    assert.ok(record, `${row.id}: scenario missing from the dogfood corpus`);
+    assert.ok(record.fixture?.path && record.fixture?.sha256, `${row.id}: fixture reference missing`);
+    const raw = fs.readFileSync(path.join(root, "evals", record.fixture.path));
+    assert.equal(createHash("sha256").update(raw).digest("hex"), record.fixture.sha256, `${row.id}: fixture integrity`);
+    const fixture = JSON.parse(raw.toString("utf8"));
+    assert.equal(row.head_sha, fixture.pr_json.head.sha, `${row.id}: head must bind to the revision the fixture replays`);
+    assert.ok(row.review_ref === record.url || row.review_ref === record.provenance.issue_url, `${row.id}: review_ref must be a reference recorded by the source corpus`);
+    if (row.kind === "negative_control") {
+      assert.equal(record.negative_control, true, `${row.id}: classification`);
+    } else if (row.kind === "incidental_positive") {
+      assert.equal(record.class, "incidental_positive_fixture", `${row.id}: classification`);
+    } else {
+      assert.fail(`${row.id}: kind "${row.kind}" has no classification check`);
+    }
   }
   for (const row of table.negative_controls.filter((x: any) => x.source === "organic-regressions")) {
-    const record = organic.find((x: any) => x.pr === row.pr && x.head_sha === row.head_sha);
-    assert.ok(record); assert.equal(record.review_url, row.review_ref);
+    const record = organic.find((x: any) => x.pr === row.pr && (x.head_sha === row.head_sha || x.corrected_head_sha === row.head_sha));
+    assert.ok(record, `${row.id}: organic record missing`);
+    assert.equal(record.review_url, row.review_ref);
+    if (row.original_head_sha !== undefined) {
+      // Version-split binding: the clean control is the corrected head; the original head stays recorded as the defective version.
+      assert.equal(record.head_sha, row.original_head_sha, `${row.id}: original head retained as defective`);
+      assert.equal(record.corrected_head_sha, row.head_sha, `${row.id}: clean control binds to the corrected head`);
+      assert.equal(record.status, "verified_counterexample");
+      assert.ok(record.counterexample?.missing_import && record.counterexample?.undefined_exception, `${row.id}: counterexample detail missing`);
+    }
   }
   assert.equal(table.missed_context_defects.length, 8);
 });
@@ -162,15 +186,15 @@ test("retrieval validation evidence table remains tied to its source corpora", (
 test("synthetic retrieval measurement compares v4 tools with exact/symbol collection", async (t) => {
   const scenarios: Scenario[] = [];
   const a = initRepo({ "src/changed.ts": "export function routeValue() { return 'bad'; }\n", "src/consumer.ts": "export function consume() {\n  return routeValue() === 'bad' ? 'defect' : 'ok';\n}\n" });
-  scenarios.push({ name: "caller_outside_diff", ...a, changed: "src/changed.ts", changedLines: ["export function routeValue() { return 'bad'; }"], gold: [{ path: "src/consumer.ts", text: "return routeValue() === 'bad' ? 'defect' : 'ok';" }] });
+  scenarios.push({ name: "caller_outside_diff", ...a, changed: ["src/changed.ts"], changedLines: ["export function routeValue() { return 'bad'; }"], gold: [{ path: "src/consumer.ts", text: "return routeValue() === 'bad' ? 'defect' : 'ok';" }] });
   const b = initRepo({ "src/changed.ts": "export function review() { return parseResult; }\n", "src/parser.ts": "export const parseResult = { status: 'invalid', value: null };\n" });
-  scenarios.push({ name: "definition_outside_diff", ...b, changed: "src/changed.ts", changedLines: ["export function review() { return parseResult; }"], gold: [{ path: "src/parser.ts", text: "export const parseResult = { status: 'invalid', value: null };" }] });
+  scenarios.push({ name: "definition_outside_diff", ...b, changed: ["src/changed.ts"], changedLines: ["export function review() { return parseResult; }"], gold: [{ path: "src/parser.ts", text: "export const parseResult = { status: 'invalid', value: null };" }] });
   const cBody = ["function resolveScope(forceReview) {", ...Array.from({ length: 38 }, (_, i) => `  const stage${i} = forceReview ? ${i} : ${i + 1};`), "  return stage37;", "}"].join("\n") + "\n";
   const c = initRepo({ "src/scope.ts": cBody });
   const changedLine = "  const stage19 = forceReview ? 19 : 20;";
-  scenarios.push({ name: "whole_declaration", ...c, changed: "src/scope.ts", changedLines: [changedLine], gold: [{ path: "src/scope.ts", text: cBody.trimEnd() }] });
+  scenarios.push({ name: "whole_declaration", ...c, changed: ["src/scope.ts"], changedLines: [changedLine], gold: [{ path: "src/scope.ts", text: cBody.trimEnd() }] });
   const d = initRepo({ "src/changed.ts": "export function importData() { return load('item'); }\n", "lib/loader.ts": "export function load(name) { return readModule(name); }\n", "lib/importer.ts": "export function run() {\n  const load = (name) => cache[name];\n  return load('local');\n}\n" });
-  scenarios.push({ name: "ambiguous_same_name", ...d, changed: "src/changed.ts", changedLines: ["export function importData() { return load('item'); }"], gold: [{ path: "lib/loader.ts", text: "export function load(name) { return readModule(name); }" }] });
+  scenarios.push({ name: "ambiguous_same_name", ...d, changed: ["src/changed.ts"], changedLines: ["export function importData() { return load('item'); }"], gold: [{ path: "lib/loader.ts", text: "export function load(name) { return readModule(name); }" }] });
   t.after(() => { for (const s of scenarios) fs.rmSync(s.dir, { recursive: true, force: true }); });
   const rows: Array<{ case: string; path: string; recall: number; items: number; noise: number; bytes: number; tokens: number; requests?: number }> = [];
   for (const s of scenarios) {
@@ -211,4 +235,99 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
   const current = git(caseB.dir, ["show", `${latest}:src/parser.ts`]);
   assert.notEqual(stale, current); // #1015 exact-revision authority forbids stale bytes claiming the head.
   assert.equal(authorizesLiteralClaim({ representation: "committed_source", synthesized: false, redactionCount: 0, file: "src/parser.ts", revision: caseB.base }, latest), false);
+});
+
+const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
+
+test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
+  // The eight context-related historical misses cannot be replayed offline: their
+  // reviewed heads are pull refs in the source repositories (the dispatch heads are
+  // in a different repository), the CI checkout is shallow, this suite is offline by
+  // design, and the source corpus commits no replay fixture for them. Assert the
+  // fixture absence so the non-reproducibility claim cannot rot.
+  const vulnerable = new Map(real.vulnerable.map((x: any) => [x.id, x]));
+  for (const row of table.missed_context_defects) {
+    const source: any = vulnerable.get(row.id);
+    assert.ok(source);
+    assert.equal(source.fixture, undefined, `${row.id}: a replay fixture was committed — extend the snapshot comparison instead of leaving the claim stale`);
+  }
+
+  const snapshots = [
+    { id: "dogfood-6451-deleted-declarations", file: "historical-dogfood/6451.json" },
+    { id: "dogfood-7481-docs-only", file: "historical-dogfood/7481.json" },
+    { id: "dogfood-7577-incidental-positive", file: "historical-dogfood/7577.json" },
+    { id: "dogfood-8004-dependency-bump", file: "historical-dogfood/8004.json" },
+    { id: "organic-1886-defective-head", file: "real-pr-fixtures/pr-1886-a732d17.json" },
+    { id: "organic-1886-corrected-head", file: "real-pr-fixtures/pr-1886-corrected-5cfba22.json" },
+  ] as const;
+  const dirs: string[] = [];
+  t.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
+  const rows: Array<{ case: string; path: string; items: number; bytes: number; tokens: number; requests?: number }> = [];
+  for (const snap of snapshots) {
+    const fixture = JSON.parse(fs.readFileSync(path.join(root, "evals", snap.file), "utf8"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-snapshot-"));
+    dirs.push(dir);
+    git(dir, ["init", "-q"]);
+    for (const file of fixture.files) write(dir, file.path, file.content);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "reviewed snapshot"]);
+    const head = git(dir, ["rev-parse", "HEAD"]).trim();
+    const changedLines: string[] = fixture.diff.split("\n").filter((line: string) => /^[+-]/.test(line) && !/^(?:\+\+\+|---)/.test(line)).map((line: string) => line.slice(1));
+    const changed: string[] = (fixture.pr_files ?? []).map((x: any) => x.filename);
+    const files = new Map<string, string>();
+    for (const file of fixture.files) files.set(file.path, file.content);
+    const s: Scenario = { name: snap.id, dir, base: head, changed, changedLines, gold: [] };
+    const tool = await toolCollect(s, head);
+    const candidate = candidateCollect(s, files);
+    const toolBytes = Buffer.byteLength(tool.items.map((x) => x.text).join("\n"));
+    const candidateBytes = Buffer.byteLength(candidate.map((x) => x.text).join("\n"));
+    rows.push({ case: snap.id, path: "v4-tool-surface", items: tool.items.length, bytes: toolBytes, tokens: Math.ceil(toolBytes / 4), requests: tool.requests });
+    rows.push({ case: snap.id, path: "candidate-exact-symbol", items: candidate.length, bytes: candidateBytes, tokens: Math.ceil(candidateBytes / 4) });
+    assert.ok(tool.requests <= 40, `${snap.id}: tool budget`);
+    assert.ok(candidateBytes <= MAX_CANDIDATE_BYTES, `${snap.id}: candidate byte budget`);
+    switch (snap.id) {
+      case "dogfood-6451-deleted-declarations":
+        // The deleted declarations are absent from the reviewed head: retrieval must
+        // not resurrect them (an index built at the base commit would still hold them).
+        assert.equal(tool.items.length, 0, "deleted declarations are not retrievable from the exact head (tool)");
+        assert.equal(candidate.length, 0, "deleted declarations are not retrievable from the exact head (candidate)");
+        break;
+      case "dogfood-7481-docs-only":
+        // A docs-only change has no declaration grammar: exact/symbol retrieval stays silent.
+        assert.equal(candidate.length, 0, "docs-only change has no declaration grammar");
+        break;
+      case "dogfood-7577-incidental-positive":
+        // The incidental-token surface is retrievable on both paths — lexical ranking
+        // reproduces the fixture's pass-for-the-wrong-reason confusion.
+        assert.ok(candidate.some((item) => item.text.includes("is_upload_handler")), "incidental-positive handler is retrievable");
+        assert.ok(tool.items.length > 0, "tool surface engages the incidental-token snapshot");
+        break;
+      case "dogfood-8004-dependency-bump":
+        // The version-shaped bump is a lexical hit; no declaration grammar matches it.
+        assert.equal(candidate.length, 0, "version-shaped bump has no declaration grammar");
+        assert.ok(tool.items.some((item) => item.path === "requirements.txt"), "the version-shaped edit is retrieved lexically");
+        break;
+      case "organic-1886-defective-head": {
+        // Version split: the definitions that make the controls execute are absent at
+        // the defective head, so retrieval cannot ground the executable-controls claim.
+        const ctx = snapshotContext(dir, head);
+        for (const probe of ["def json_response", "class TransientError"]) {
+          const response = await executeToolRequest("git_grep", { pattern: probe, literal: true, max_results: 5, mode: "matches" }, ctx);
+          assert.equal((response.result?.matches ?? []).length, 0, `${probe} must not exist at the defective head`);
+        }
+        break;
+      }
+      case "organic-1886-corrected-head": {
+        // The corrected head is where the controls execute: the definitions are present.
+        const ctx = snapshotContext(dir, head);
+        for (const probe of ["def json_response", "class TransientError"]) {
+          const response = await executeToolRequest("git_grep", { pattern: probe, literal: true, max_results: 5, mode: "matches" }, ctx);
+          assert.ok((response.result?.matches ?? []).length > 0, `${probe} must exist at the corrected head`);
+        }
+        break;
+      }
+    }
+  }
+  console.log("case | path | items | bytes | est tokens | tool requests (budget 40)");
+  for (const row of rows) console.log(`${row.case} | ${row.path} | ${row.items} | ${row.bytes} | ${row.tokens} | ${row.requests ?? "-"}`);
 });
