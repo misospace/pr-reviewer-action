@@ -118,7 +118,8 @@ the engine.
 ### Tests and fixtures
 
 - **`tests/forgejo_e2e_smoke.sh`** — Opt-in (`FORGEJO_E2E=true`, needs Docker) disposable Forgejo E2E: REST backend smoke (#254) plus the #683 runner-compat phase, which registers an ephemeral act_runner and executes the #682 v3 composite fixture as a real Forgejo Actions workflow job. Notes: the token needs the `write:user` scope on Forgejo 9 (repo creation), runner registration uses the server CLI (no REST endpoint), and `FORGEJO_E2E_HOST_ALIAS` must match `[A-Za-z0-9._-]+`
-- **`tests/test_*.sh`** — shell suites for the repository tooling (bootstrap, dev-contract, release convergence/tagging) plus the Forgejo E2E smoke guard and the self-hosted qualification E2E; the Python pytest suite was deleted with the v4 cutover. Run in CI by auto-discovery over `tests/test_*.sh` (each under a 120 s bound)
+- **`tests/test_*.sh`** — shell suites for the repository tooling (bootstrap, dev-contract, release convergence/tagging) plus the Forgejo E2E smoke guard; the Python pytest suite was deleted with the v4 cutover. Run in CI by auto-discovery over `tests/test_*.sh` (each under a 120 s bound)
+- **`tests/self_hosted_e2e_qualification.sh`** — the self-hosted qualification harness (#1482/#1486): starts disposable containers and reads a model credential, so it runs only when a maintainer dispatches the `self-hosted-qualification.yaml` workflow (engine-parity variant: `self-hosted-qualification-parity.yaml`, credential-free). It does not match `tests/test_*.sh` and is not part of the CI auto-discovery loop — the pull_request CI stays secret-free. See [docs/self-hosted-qualification.md](../self-hosted-qualification.md).
 - **`tests-v3/`** — focused node:test regression suites for the TypeScript runtime, including retained CI gate and platform-read behavior.
 
 ## Architecture
