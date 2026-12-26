@@ -1054,6 +1054,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   promptState = applySystemPromptFragments(promptState, {
     ...(env.PR_THREAD_CONTEXT !== undefined ? { prThreadContext: env.PR_THREAD_CONTEXT } : {}),
     ...(env.REVIEW_VERBOSITY !== undefined ? { reviewVerbosity: env.REVIEW_VERBOSITY } : {}),
+    ...(env.UPGRADE_SUGGESTIONS !== undefined ? { upgradeSuggestions: env.UPGRADE_SUGGESTIONS } : {}),
   }, ws);
   env.SYSTEM_PROMPT = `${promptState.systemPrompt}${env.REPOSITORY_SKILLS_CATALOG ?? ""}`;
 

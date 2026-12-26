@@ -324,6 +324,13 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
   if (triageEnabled && (routingMode === "advisory" || routingMode === "request")) {
     lines.push(`REVIEW_TRIAGE_ROUTING_MODE=${routingMode}`);
   }
+  // #2049: upgrade suggestions only ride dependency-update reviews when the
+  // operator opted in, so only the enabled state contributes and the default
+  // leaves existing fingerprints valid (an unconditional line would churn
+  // every installation's cached review on upgrade).
+  if ((env.UPGRADE_SUGGESTIONS ?? "").trim().toLowerCase() === "true") {
+    lines.push("UPGRADE_SUGGESTIONS=true");
+  }
   // #998: only a resolved effort contributes. The value is the request's own
   // field, so a change here is a real behavior change (and the emitted line
   // is byte-identical to the sweep's, keeping one canonical form per key).

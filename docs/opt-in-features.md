@@ -74,11 +74,58 @@ ledger entries, visible in `requirement-ledger.json`/`requirement-ledger.md`.
 blind-adjudicated A/B (`evals/reports/harness-obligations/`) found no
 measurable difference in findings, verdicts, or FP rate versus control, so
 it stays off by default.
+## `upgrade-suggestions`
+
+**What it does:** when enabled, dependency-update reviews (Helm charts,
+container images, packages, GitHub Actions, and platform/runtime upgrades —
+recognized by the existing dependency classification, regardless of the PR
+author) may receive at most two short suggestions in the review summary under
+an "Optional improvements" heading. Each suggestion names a new upstream
+setting, API, or capability, points to the current repository configuration
+or usage it would affect, and explains a concrete benefit and trade-off,
+citing the upstream release or documentation that supports it. Suggestions
+prioritize removing workarounds and reducing maintenance, resource, or
+operational risk. It is one prompt fragment riding the same review, the same
+evidence, and the same tool budget — no separate review pass, service, or
+model call is dedicated to suggestions.
+
+Suggestions stay optional and advisory: they never enter findings, unknowns,
+inline review threads, or the remediation handoff, and missing evidence for
+one never produces an incomplete review or a request for changes. Pure
+rebuilds, lockfile-only churn, and digest-only updates receive none, and
+generic best-practice or changelog-recap suggestions are not allowed. A
+genuine regression or required migration in the updated version still follows
+the normal review policy.
+
+**Enable:** `upgrade-suggestions: true` (workflow input; also settable in
+repository config). Off by default. Applies only to the bundled default
+prompt — a `system-prompt-mode: replace` override is used verbatim.
+
+**Resulting review:** with the opt-in on, a chart upgrade can publish an
+approval like this:
+
+> **Approve**
+>
+> ## Review summary
+> The chart bump is a version-only change, and the upstream release notes
+> list no breaking change for the range.
+>
+> Optional improvements
+> - The updated chart exposes a `podDisruptionBudget` value this release did
+>   not have; wiring one into `charts/api/values.yaml` would remove the
+>   manual budget patch in `deploy/patches/` (upstream chart v1.5.0).
+
+The remediation handoff stays empty: suggestions are not findings.
+
+**Status:** default off. Toggling the input changes the effective review
+configuration, so a cached review for an unchanged diff is invalidated and
+the pull request is re-reviewed.
 ## Summary
 
 Two of the original opt-in features remain: `equivalent-paths` and
-`harness-obligations`. Both are off by default because no measurement has
-shown them helpful as a default; `harness-obligations` has its own
+`harness-obligations`, and `upgrade-suggestions` (#2049) is a newer
+prompt-level opt-in. All three are off by default; no measurement has shown
+them helpful as a default, and `harness-obligations` has its own
 blind-adjudicated A/B. They are safe to try (each fail-soft and leaves
 verdict policy alone), but treat them as experiments. The v4 cutover removed the
 other four (`claim-falsification`, `derived-obligations`,
