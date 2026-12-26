@@ -141,13 +141,17 @@ Three findings follow:
 
 The synthetic shapes measure retrieval behavior; they do not run either
 path against the corpora's actual reviewed bytes. The second comparison
-does: it materializes every reviewed snapshot the evals corpora commit —
-the four dogfood control fixtures and both organic PR 1886 fixtures (the
-defective and the corrected head, exact blobs retrieved from GitHub
-commit objects) — and runs both paths over the real changed lines with
-the same bounded policy. Controls have no gold context to retrieve; the
-measurement is what each path surfaces, at what cost, and which control
-invariants hold. The full table (printed by the test):
+does: it materializes the six committed control snapshots this table
+replays — the four dogfood control fixtures and both organic PR 1886
+fixtures (the defective and the corrected head, exact blobs retrieved
+from GitHub commit objects) — and runs both paths over the real changed
+lines with the same bounded policy. The corpora commit two more
+real-snapshot fixtures (pr-99, pr-1891), retained by #1609 for offline
+context-only replay; those entries are classified not-context-related —
+platform and language semantics where retrieval has no decisive role — so
+they stay outside this comparison. Controls have no gold context to
+retrieve; the measurement is what each path surfaces, at what cost, and
+which control invariants hold. The full table (printed by the test):
 
 | case | path | items | bytes | est tokens | tool requests |
 |---|---|---|---|---|---|
