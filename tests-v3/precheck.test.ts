@@ -363,6 +363,52 @@ test("#1005/#1003: a routing-mode or triage flip on an unchanged PR re-reviews i
   assert.equal(reReviewed.decision, "review_needed");
 });
 
+test("#2049: upgrade-suggestions enters the config fingerprint only when enabled", () => {
+  const base = collectConfigLines({ AI_MODEL: "m" });
+
+  // Upgrade safety: unset, empty, and "false" (the contract default) leave
+  // the hash byte-identical to a build without the feature — an operator
+  // upgrading does not invalidate every existing cached review.
+  for (const value of [undefined, "", "false", "False"]) {
+    const env: Record<string, string> = { AI_MODEL: "m" };
+    if (value !== undefined) env.UPGRADE_SUGGESTIONS = value;
+    assert.deepEqual(collectConfigLines(env), base, `value=${String(value)}`);
+    assert.equal(computeConfigHash(collectConfigLines(env)), computeConfigHash(base));
+  }
+
+  // The enabled state is review-shaping config: it changes the hash so an
+  // unchanged PR re-reviews instead of skipping. The dial is
+  // case-normalized like the prompt assembly reads it.
+  for (const value of ["true", "TRUE"]) {
+    const lines = collectConfigLines({ AI_MODEL: "m", UPGRADE_SUGGESTIONS: value });
+    assert.ok(lines.includes("UPGRADE_SUGGESTIONS=true"), value);
+    assert.notEqual(computeConfigHash(base), computeConfigHash(lines));
+  }
+});
+
+test("#2049: an upgrade-suggestions flip on an unchanged PR re-reviews instead of skipping", () => {
+  // Full dataflow: contract load -> stage-env projection -> config hash ->
+  // precheck decision. The stored marker was produced with the defaults
+  // (suggestions off); the next run enables the opt-in on the same diff. The
+  // config hash must differ, so the skip must not fire.
+  const raw = Object.fromEntries(V3_CONTRACT.inputs.map((input) => [input.id, "default" in input && input.default !== undefined ? String(input.default) : ""]));
+  raw["ai-base-url"] = "https://primary";
+  raw["ai-model"] = "m";
+  const enabled = loadConfig(V3_CONTRACT, { ...raw, "upgrade-suggestions": "true" });
+  const defaults = loadConfig(V3_CONTRACT, raw);
+
+  const defaultsHash = computeConfigHash(collectConfigLines(stageEnvFromConfig(defaults)));
+  const enabledHash = computeConfigHash(collectConfigLines(stageEnvFromConfig(enabled)));
+  assert.notEqual(defaultsHash, enabledHash);
+
+  const diff = "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
+  const marker = buildMarkerFingerprint(computeDiffFingerprint(diff), defaultsHash);
+  const skipped = evaluatePrecheck(diff, [marker], { configHash: defaultsHash });
+  assert.equal(skipped.decision, "skip_already_reviewed");
+  const reReviewed = evaluatePrecheck(diff, [marker], { configHash: enabledHash });
+  assert.equal(reReviewed.decision, "review_needed");
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

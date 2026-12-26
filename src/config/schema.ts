@@ -8,6 +8,9 @@ export const BOOLEAN_INPUTS = new Set([
   "publish-review-comment", "allow-approve", "approve-forks", "repo-map-context", "pr-thread-context", "review-threads-context",
   "forgejo-skip-permission-preflight", "skip-if-diff-unchanged", "force-review",
   "ci-status-check", "ci-skip-on-timeout", "review-triage", "repository-skills",
+  // #2049: opt-in summary suggestions on dependency-update reviews. Off by
+  // default; the fragment rides the existing dependency classification.
+  "upgrade-suggestions",
   // #998: the operator's explicit assertion that the Anthropic-compatible
   // endpoint accepts `output_config.effort`. Default off; without it no
   // Anthropic request ever carries an effort field. Per-lane (#1049 review):

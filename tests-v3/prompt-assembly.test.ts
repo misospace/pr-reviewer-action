@@ -19,6 +19,7 @@ import {
   publicAnalysisEngine,
   resolveSystemPrompt,
   workspaceAt,
+  type FragmentDials,
 } from "../src/prompt/index.js";
 import { seedPromptWorkspace } from "../src/prompt/fixture.js";
 
@@ -29,6 +30,8 @@ const PLACEHOLDERS = [
   "VERBOSITY_GUIDANCE",
   // #1379: upstream-evidence obligations for dependency-update kinds.
   "DEPENDENCY_EVIDENCE_GUIDANCE",
+  // #2049: opt-in summary suggestions for dependency-update kinds.
+  "UPGRADE_SUGGESTIONS_GUIDANCE",
 ];
 
 function withWorkspace(files: Record<string, string>, body: (dir: string) => void): void {
@@ -74,13 +77,19 @@ test("assembly leaves no placeholder on any gate combination and appends the tra
     { "classification.json": '{"pr_kind":"k8s_manifest"}', "review-threads-present.txt": "1", "human-reviews-present.txt": "1", "requirement-ledger-present.txt": "1" },
     { "classification.json": '{"pr_kind":"renovate_digest_only"}' },
   ];
+  const dialSets: Parameters<typeof applySystemPromptFragments>[1][] = [
+    { reviewVerbosity: "concise" },
+    { upgradeSuggestions: "true" },
+  ];
   for (const files of combos) {
-    withWorkspace(files, (dir) => {
-      const ws = workspaceAt(dir);
-      const state = applySystemPromptFragments(resolveSystemPrompt({}, ws), { reviewVerbosity: "concise" }, ws);
-      assert.equal(state.systemPrompt.includes("{{"), false);
-      assert.equal(state.systemPrompt.endsWith(CROSS_STEP_TRACE_GUIDANCE), true);
-    });
+    for (const dials of dialSets) {
+      withWorkspace(files, (dir) => {
+        const ws = workspaceAt(dir);
+        const state = applySystemPromptFragments(resolveSystemPrompt({}, ws), dials, ws);
+        assert.equal(state.systemPrompt.includes("{{"), false);
+        assert.equal(state.systemPrompt.endsWith(CROSS_STEP_TRACE_GUIDANCE), true);
+      });
+    }
   }
 });
 
@@ -383,13 +392,19 @@ test("the bundle assembles prompts without the repository's scripts/ directory",
   const cwd = mkdtempSync(join(tmpdir(), "v3-prompt-bundle-"));
   try {
     const fixture = join(cwd, "fixture.json");
-    writeFileSync(fixture, JSON.stringify({ env: { REVIEW_VERBOSITY: "concise" }, files: { "classification.json": '{"pr_kind":"k8s_manifest"}' } }));
+    writeFileSync(fixture, JSON.stringify({
+      env: { REVIEW_VERBOSITY: "concise", UPGRADE_SUGGESTIONS: "true" },
+      files: { "classification.json": '{"pr_kind":"chart_update"}' },
+    }));
     const result = spawnSync(process.execPath, [resolve("dist/index.js"), "prompt-assembly-fixture", fixture], { cwd, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     const payload = JSON.parse(result.stdout) as { ok: boolean; values: Record<string, string> };
     assert.equal(payload.ok, true);
     assert.equal(payload.values.system_prompt!.includes(BUNDLED_PROMPT_ASSETS.fragments.version_bump!.trimEnd()), true);
     assert.equal(payload.values.system_prompt!.includes(BUNDLED_PROMPT_ASSETS.fragments.concise!.trimEnd()), true);
+    // #2049: the fixture CLI carries the upgrade-suggestions dial, so the
+    // enabled dependency kind picks up the summary-suggestions fragment.
+    assert.equal(payload.values.system_prompt!.includes(BUNDLED_PROMPT_ASSETS.fragments.upgrade_suggestions!.trimEnd()), true);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -534,6 +549,86 @@ test("#1595: the lockfile-only scoped triage swaps in the advisory-only fragment
   });
 });
 
+test("#2049: the upgrade-suggestions opt-in gates the summary-suggestions fragment", () => {
+  const fragment = BUNDLED_PROMPT_ASSETS.fragments.upgrade_suggestions!;
+  // The fragment states the advisory contract: at most two suggestions in the
+  // summary, each tied to the repository's current configuration and an
+  // upstream citation; never findings, unknowns, threads, or handoff items;
+  // missing evidence never forces incomplete/request-changes; a genuine
+  // regression still follows the normal review policy.
+  const required = [
+    "at most two short suggestions",
+    "under an \"Optional improvements\" heading",
+    "citing the upstream release or documentation that supports it",
+    "checking the exact old→new version range",
+    "separating chart or image packaging changes from application features",
+    "a pure rebuild or lockfile churn carries no suggestion",
+    "Omit the section entirely when nothing useful is verified",
+    "never pad it with generic best practices or a changelog recap",
+    "Keep them out of findings, unknowns, inline review threads, and the remediation handoff",
+    "never let missing evidence for one produce an incomplete review or request changes",
+    "A genuine regression or required migration in the updated version still follows the review policy above",
+  ];
+  for (const phrase of required) assert.equal(fragment.includes(phrase), true, phrase);
+
+  const assemble = (classification: Record<string, unknown> | undefined, dials: FragmentDials): string => {
+    let prompt = "";
+    withWorkspace(
+      classification === undefined ? {} : { "classification.json": JSON.stringify(classification) },
+      (dir) => {
+        const ws = workspaceAt(dir);
+        prompt = applySystemPromptFragments(resolveSystemPrompt({}, ws), dials, ws).systemPrompt;
+      },
+    );
+    return prompt;
+  };
+  const carries = (prompt: string) => prompt.includes(fragment.trimEnd());
+
+  // Default off: no dependency kind picks up the fragment without the dial,
+  // and an explicit "false" behaves exactly like unset.
+  const dependencyKinds = [
+    "dependency_upgrade", "chart_update", "image_update", "renovate_chart_update",
+    "renovate_image_update", "action_update", "platform_version_update",
+  ];
+  for (const prKind of dependencyKinds) {
+    assert.equal(carries(assemble({ pr_kind: prKind }, {})), false, prKind);
+    assert.equal(carries(assemble({ pr_kind: prKind }, { upgradeSuggestions: "false" })), false, prKind);
+  }
+
+  // Enabled: the fragment rides the SAME dependency classification — every
+  // dependency-evidence kind picks it up, no authorship gate, no second
+  // classifier.
+  for (const prKind of dependencyKinds) {
+    assert.equal(carries(assemble({ pr_kind: prKind }, { upgradeSuggestions: "true" })), true, prKind);
+  }
+  // The dial is case-normalized like the other dials.
+  assert.equal(carries(assemble({ pr_kind: "chart_update" }, { upgradeSuggestions: "TRUE" })), true);
+
+  // Unrelated PRs stay out even when enabled.
+  for (const prKind of ["app_code", "k8s_manifest", "db_or_migration_changes"]) {
+    assert.equal(carries(assemble({ pr_kind: prKind }, { upgradeSuggestions: "true" })), false, prKind);
+  }
+
+  // Rebuild-only and lockfile churn stay out: the zero-material lockfile-only
+  // triage and the digest-only kinds never pick up the fragment.
+  assert.equal(carries(assemble({ pr_kind: "dependency_upgrade", lockfile_only_refresh: { material: 0, low_risk: 3, parseable: true } }, { upgradeSuggestions: "true" })), false);
+  assert.equal(carries(assemble({ pr_kind: "dependency_upgrade", lockfile_only_refresh: { material: 1, low_risk: 1, parseable: true } }, { upgradeSuggestions: "true" })), true);
+  for (const prKind of ["renovate_digest_only", "image_digest_only"]) {
+    assert.equal(carries(assemble({ pr_kind: prKind }, { upgradeSuggestions: "true" })), false, prKind);
+  }
+
+  // A replace-mode operator prompt strips the placeholder — the fragment
+  // never rides a custom prompt, even when enabled. The operator text
+  // carries the literal placeholder so the strip is pinned, not vacuous.
+  withWorkspace({ "classification.json": '{"pr_kind":"chart_update"}' }, (dir) => {
+    const ws = workspaceAt(dir);
+    const replaced = resolveSystemPrompt({ systemPrompt: "Rules. {{UPGRADE_SUGGESTIONS_GUIDANCE}}Keep." }, ws);
+    const state = applySystemPromptFragments(replaced, { upgradeSuggestions: "true" }, ws);
+    assert.equal(state.systemPrompt, "Rules. Keep.");
+    assert.equal(state.systemPrompt.includes(fragment.trimEnd()), false);
+  });
+});
+
 test("#1800: human change requests are settled by evidence for their own concern, completely", () => {
   // Organic re-reviews judged a request "addressed" by citing an unrelated
   // already-fixed finding and treated a partially addressed request as fully
@@ -585,24 +680,30 @@ test("#1994: every assembled bundled prompt uses the v4 terminal review contract
     { pr_kind: "renovate_digest_only" },
     { pr_kind: "renovate_image_update" },
     { pr_kind: "dependency_upgrade" },
+    { pr_kind: "chart_update" },
     { pr_kind: "dependency_upgrade", lockfile_only_refresh: { material: 0, low_risk: 3, parseable: true } },
   ];
   for (const classification of classifications) {
     for (const reviewVerbosity of ["normal", "concise"]) {
-      withWorkspace({
-        "review-threads-present.txt": "1",
-        "human-reviews-present.txt": "1",
-        ...(classification === undefined ? {} : { "classification.json": JSON.stringify(classification) }),
-      }, (dir) => {
-        const ws = workspaceAt(dir);
-        const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), { reviewVerbosity }, ws).systemPrompt;
-        assert.doesNotMatch(assembled, /\b(?:review_markdown|required_check_dispositions|material_unknowns|dependency_coverage|smart_review_requested|smart_review_reason|thread_dispositions|human_review_dispositions|requirement_coverage)\b/);
-        assert.match(assembled, /Use the terminal review format supplied for this run/);
-        assert.match(assembled, /priorFindingChecks/);
-        assert.match(assembled, /only when it is merge-critical/);
-        assert.match(assembled, /Missing optional dependency evidence is merge-critical only when it leaves a concrete concern open/);
-        assert.ok(assembled.includes(VERDICT_CHOICES_RULE));
-      });
+      // #2049: sweep both dial states — with the opt-in enabled on a
+      // dependency kind the upgrade-suggestions fragment rides the prompt,
+      // and it must satisfy the retired-fields sweep too.
+      for (const upgradeSuggestions of ["", "true"]) {
+        withWorkspace({
+          "review-threads-present.txt": "1",
+          "human-reviews-present.txt": "1",
+          ...(classification === undefined ? {} : { "classification.json": JSON.stringify(classification) }),
+        }, (dir) => {
+          const ws = workspaceAt(dir);
+          const assembled = applySystemPromptFragments(resolveSystemPrompt({}, ws), { reviewVerbosity, upgradeSuggestions }, ws).systemPrompt;
+          assert.doesNotMatch(assembled, /\b(?:review_markdown|required_check_dispositions|material_unknowns|dependency_coverage|smart_review_requested|smart_review_reason|thread_dispositions|human_review_dispositions|requirement_coverage)\b/);
+          assert.match(assembled, /Use the terminal review format supplied for this run/);
+          assert.match(assembled, /priorFindingChecks/);
+          assert.match(assembled, /only when it is merge-critical/);
+          assert.match(assembled, /Missing optional dependency evidence is merge-critical only when it leaves a concrete concern open/);
+          assert.ok(assembled.includes(VERDICT_CHOICES_RULE));
+        });
+      }
     }
   }
 });

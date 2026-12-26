@@ -177,6 +177,7 @@ still also set them as a workflow `with:` input:
 | `syntax-context-provider` | string | operator-explicit wins |
 | `system-prompt-mode` | enum | operator-explicit wins |
 | `review-verbosity` | enum | operator-explicit wins |
+| `upgrade-suggestions` | boolean | operator-explicit wins |
 | `standards-file` | string (path) | operator-explicit wins |
 | `context-limit-mode` | enum | operator-explicit wins |
 | `repo-map-context` | boolean | operator-explicit wins |

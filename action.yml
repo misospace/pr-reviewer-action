@@ -245,6 +245,10 @@ inputs:
     description: "Output-length dial for the bundled default prompt. 'normal' (default) leaves the prompt unchanged. 'concise' adds a brevity fragment: a ~300-word target, prose limited to blocker/major issues with minor/info left to the findings array, no diff restatement, and Standards Compliance omitted unless a convention is violated. must_check coverage and the Unknowns section are explicitly exempt, so brevity cannot hide a gap. Applies only to the bundled default — a replace-mode system_prompt override is used verbatim."
     required: false
     default: "normal"
+  upgrade-suggestions:
+    description: "Opt in to optional improvement suggestions on dependency-update reviews. When 'true', dependency-update pull requests (Helm chart, container image, package, GitHub Action, or platform/runtime upgrades — any author, recognized by the existing dependency classification) may receive at most two short suggestions in the review summary under an 'Optional improvements' heading. Each suggestion names a new upstream setting, API, or capability, points to the repository configuration or usage it would affect, and cites the upstream release or documentation supporting it. Suggestions are advisory: they stay out of findings, unknowns, inline review threads, and the remediation handoff, and missing evidence for one never produces an incomplete review or a request for changes. Pure rebuilds, lockfile-only churn, and digest-only updates receive none. Applies only to the bundled default prompt — a replace-mode system-prompt override is used verbatim. No extra review pass, service, or model call is dedicated to suggestions."
+    required: false
+    default: "false"
   standards-file:
     description: Repository standards file path for conventions and policy context
     required: false
