@@ -2537,6 +2537,21 @@ export interface PRClassification {
    * specialist role selection behind a `SUBSTANTIAL_CODE_CHANGE` env var —
    * are retired; nothing reads the signal today.) */
   substantialCodeChange: boolean;
+  /** #2036: the single derived decision for the opt-in lower-cost reviewer
+   * (#2037 consumes it): true only when the PR's kind is one of the verified
+   * dependency-update shapes, the kind's own strict proof holds (complete
+   * file listing reconciled against the authoritative count, complete
+   * untruncated diff, every changed line a reference/version line), every
+   * version transition is a forward stable-semver patch or minor bump within
+   * a non-zero major (the #1595 materiality rule vouches for both sides),
+   * and no risk flag or unresolved selection-relevant linked metadata vetoes.
+   * Author, title, label, branch, and bot identity never grant eligibility —
+   * the decision rides on the pure-diff proof alone. It selects the reviewer
+   * only: severity, evidence requirements, and merge rules are untouched.
+   * Deliberately NOT part of `classificationToArtifact`'s persisted shape
+   * (the artifact stays byte-identical to v2), same discipline as
+   * `substantialCodeChange`. */
+  lowerCostReviewerEligible: boolean;
 }
 
 /** #871: threshold (in changed lines — additions + deletions) above which a
@@ -4206,6 +4221,315 @@ export function evaluateLockfileOnlyRefresh(fullDiffText: string): LockfileOnlyR
  * proved an all-low-risk, parseable lockfile-only refresh. */
 function isLowRiskLockfileOnlyRefresh(triage: LockfileOnlyRefresh | null): boolean {
   return triage !== null && triage.parseable && triage.material === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Lower-cost reviewer eligibility (#2036)
+// ---------------------------------------------------------------------------
+
+/** #2036: the pr_kinds whose OWN proof is a verified dependency-update shape
+ * the lower-cost decision may start from. `image_digest_only` is the starting
+ * family (same image repository, tag, and location; only the digest changes —
+ * the kind's strict walk proves all of it). The image/chart update kinds add
+ * their tag/version transitions to the proof below. Deliberately excluded:
+ * `renovate_digest_only` and `dependency_upgrade` (a lockfile/manifest
+ * filename shape, not a reference-identity proof), `platform_version_update`
+ * (a runtime upgrade), and `action_update` (no family proof yet) — those keep
+ * the ordinary primary. */
+const LOWER_COST_ELIGIBLE_KINDS: ReadonlySet<string> = new Set([
+  "image_digest_only",
+  "image_update",
+  "renovate_image_update",
+  "chart_update",
+  "renovate_chart_update",
+]);
+
+/** #2036: the chart rule's combined chart-bearing name set, split by
+ * dependency ownership. A `helmrelease`-named file IS a HelmRelease manifest,
+ * so its `version:` is an external chart dependency's version. A
+ * `chart.yaml`-named file is the chart's OWN manifest — its `version:`/
+ * `appVersion:` are the project's own release metadata, never an external
+ * dependency update. */
+const HELMRELEASE_FILE_RE = /helmrelease\.ya?ml$/i;
+const CHART_OWN_MANIFEST_FILE_RE = /chart\.ya?ml$/i;
+
+/** #2036: the version-transition shape the eligibility decision requires:
+ * the existing #1595 materiality rule must vouch for both sides (strictly
+ * pinned semver, same major, no prerelease, non-zero major — anything else
+ * is material/ambiguous), and the pair must be a FORWARD patch or minor bump
+ * within that major. A backward or equal pair, a major jump, a prerelease,
+ * an unstable `0.` major, or any value the existing rule cannot parse (a tag
+ * like `latest`, a `v`-prefixed pin, a two-component version) is not routine
+ * and keeps the ordinary primary. */
+function isForwardStablePatchOrMinor(oldVersion: string, newVersion: string): boolean {
+  if (isMaterialVersionPair(oldVersion, newVersion)) return false;
+  const oldCore = PINNED_SEMVER_RE.exec(oldVersion);
+  const newCore = PINNED_SEMVER_RE.exec(newVersion);
+  if (oldCore === null || newCore === null) return false;
+  const oldMinor = Number(oldCore[2]);
+  const oldPatch = Number(oldCore[3]);
+  const newMinor = Number(newCore[2]);
+  const newPatch = Number(newCore[3]);
+  if (newMinor > oldMinor) return true;
+  return newMinor === oldMinor && newPatch > oldPatch;
+}
+
+/** #2036: the tag transitions of a strict image-reference walk — every
+ * validated pair whose tag differs, as [oldTag, newTag] with null for an
+ * absent side (an added/removed tag pin is not a version transition the
+ * decision can vouch for). Mirrors `evaluateImageRefBlock`'s invariants
+ * exactly — equal run lengths, byte-identical normalized form (the repository
+ * and everything around the reference stay fixed), repository/tag/digest
+ * comparison for the change claim — so the walk holds exactly when the kind's
+ * own proof held. Returns null when the strict walk does not hold at all
+ * (fail closed: the decision never reasons over an impure diff). */
+function collectImageTagTransitions(fullDiffText: string): Array<[string | null, string | null]> | null {
+  const transitions: Array<[string | null, string | null]> = [];
+  const walk = walkImageRefBlocks(
+    fullDiffText,
+    parseImageRefLine,
+    (removed, added) => {
+      if (removed.length === 0 || removed.length !== added.length) return null;
+      let refChanged = false;
+      for (let index = 0; index < removed.length; index += 1) {
+        const before = removed[index]!;
+        const after = added[index]!;
+        if (before.normalized !== after.normalized) return null;
+        if (before.tag !== after.tag) transitions.push([before.tag, after.tag]);
+        if (before.repo !== after.repo || before.tag !== after.tag || before.digest !== after.digest) {
+          refChanged = true;
+        }
+      }
+      return refChanged;
+    },
+    { lenient: false },
+  );
+  if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return null;
+  return transitions;
+}
+
+/** #2036: a YAML line observed while tracking the ancestor path of a changed
+ * chart-version line through its diff hunk. `key: "<list>"` marks a sequence
+ * entry: a `version:` nested inside a list element is not a mapping field and
+ * can never match a chart-dependency path. */
+interface YamlPathEntry {
+  indent: number;
+  key: string;
+}
+
+/** #2036: the exact ancestor key paths of the external chart dependency's
+ * `version:` field in a HelmRelease — the legacy `spec.chart.version` (v1)
+ * and the current `spec.chart.spec.version` (v2). Matching is exact and
+ * anchored at the outermost `spec`: a `version:` under any other `chart:`
+ * key (an annotation, a values structure, a second document) does not match,
+ * and a hunk whose context does not reach the outermost `spec:` fails closed
+ * rather than guessing at ownership. */
+const CHART_DEPENDENCY_ANCESTOR_PATHS: ReadonlyArray<readonly string[]> = [
+  ["spec", "chart"],
+  ["spec", "chart", "spec"],
+];
+
+/** #2036: the version transitions of a strict, path-attributed chart-version
+ * walk — every validated pair whose value differs, as [oldValue, newValue].
+ * Mirrors `evaluateChartVersionBlock`'s invariants exactly (equal run
+ * lengths, same key, byte-identical normalized form, and a changed `chart:`
+ * value invalidates the block — the walk's own rejection is what proves the
+ * dependency's identity/source unchanged), and additionally attributes each
+ * changed `version:` line to the external chart dependency by tracking its
+ * YAML key path through the hunk. The path stack resets at file headers,
+ * hunk headers, and YAML document separators (`---` as diff content), so a
+ * `version:` in a second document starts with no visible ancestors. Only
+ * context lines extend the stack; a removal and its addition sit at the same
+ * file position and are checked against the same ancestors. A transition
+ * counts only when the tracked ancestor path exactly equals one of
+ * `CHART_DEPENDENCY_ANCESTOR_PATHS`. `appVersion` is never a chart-dependency
+ * field in a HelmRelease. A bare `version:` with no visible chart-dependency
+ * path, a `values` or list ancestry, or any changed line the walk cannot
+ * place fails closed (returns null). */
+function collectChartVersionTransitions(fullDiffText: string): Array<[string, string]> | null {
+  const transitions: Array<[string, string]> = [];
+  let removed: ChartVersionLine[] = [];
+  let added: ChartVersionLine[] = [];
+  let sawBlock = false;
+  let anyTrue = false;
+  const pathStack: YamlPathEntry[] = [];
+
+  const flush = (): boolean => {
+    if (removed.length === 0 && added.length === 0) return true;
+    if (removed.length === 0 || removed.length !== added.length) return false;
+    let valueChanged = false;
+    for (let index = 0; index < removed.length; index += 1) {
+      const before = removed[index]!;
+      const after = added[index]!;
+      if (before.key !== after.key) return false;
+      if (before.normalized !== after.normalized) return false;
+      if (before.key === "chart" && before.value !== after.value) return false;
+      if (before.value !== after.value) {
+        transitions.push([before.value, after.value]);
+        valueChanged = true;
+      }
+    }
+    sawBlock = true;
+    anyTrue = anyTrue || valueChanged;
+    removed = [];
+    added = [];
+    return true;
+  };
+
+  for (const line of fullDiffText.split("\n")) {
+    // File/hunk headers and YAML document separators reset path attribution:
+    // a version line after one of these starts with no visible ancestors, so
+    // a second document's `version:` can never inherit the first document's
+    // `chart` ancestry. The separator forms are `---` / `...` at column zero
+    // of the YAML content (after the diff prefix), optionally followed by
+    // whitespace or a comment; indented lookalikes are scalar content and do
+    // not match.
+    if (
+      line.startsWith("diff --git ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("@@") ||
+      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
+    ) {
+      if (!flush()) return null;
+      pathStack.length = 0;
+      continue;
+    }
+    if (
+      DIFF_TRUNCATION_MARKER_RE.test(line) ||
+      BINARY_DIFF_LINE_RE.test(line) ||
+      STRUCTURAL_DIFF_LINE_RE.test(line)
+    ) {
+      return null;
+    }
+    const isRemoved = line.startsWith("-") && !line.startsWith("---");
+    const isAdded = line.startsWith("+") && !line.startsWith("+++");
+    const isContext = !isRemoved && !isAdded;
+    const content = line.slice(1);
+    // A sequence entry disrupts the mapping path: everything nested under it
+    // is a list element, not a mapping field. A changed sequence entry can
+    // never be a chart-version line.
+    const listMatch = /^(\s*)-(?:\s|$)/.exec(content);
+    if (listMatch !== null) {
+      if (!isContext) return null;
+      const indent = listMatch[1]!.length;
+      while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) {
+        pathStack.pop();
+      }
+      pathStack.push({ indent, key: "<list>" });
+      if (!flush()) return null;
+      continue;
+    }
+    // Path tracking: a `key:` line pops deeper-or-equal entries and, for a
+    // context line, pushes itself as a new ancestor. Changed lines are
+    // checked against the ancestors built from the context above them but
+    // never pushed — a removal and its addition share one file position.
+    const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
+    if (keyMatch !== null) {
+      const indent = keyMatch[1]!.length;
+      const key = keyMatch[2]!;
+      while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) {
+        pathStack.pop();
+      }
+      if (isContext) {
+        pathStack.push({ indent, key });
+      } else if (key === "appVersion") {
+        return null;
+      } else if (key === "version") {
+        const ancestors = pathStack.map((entry) => entry.key);
+        const attributed = CHART_DEPENDENCY_ANCESTOR_PATHS.some(
+          (path) => path.length === ancestors.length && path.every((segment, index) => segment === ancestors[index]),
+        );
+        if (!attributed) return null;
+      }
+    } else if (!isContext) {
+      // A changed line that is not a `key:` line cannot be a chart-version
+      // line; the strict walk below would reject it as well.
+      return null;
+    }
+    if (isContext) {
+      // A context line completes the current change block.
+      if (!flush()) return null;
+      continue;
+    }
+    const parsed = parseChartVersionLine(content);
+    if (parsed === null) return null;
+    if (isRemoved) {
+      // Git emits a block's removals before its additions; a removal after an
+      // addition means the block boundary was mis-detected — fail closed.
+      if (added.length > 0) return null;
+      removed.push(parsed);
+    } else {
+      added.push(parsed);
+    }
+  }
+  if (!flush()) return null;
+  if (!sawBlock || !anyTrue) return null;
+  return transitions;
+}
+
+/** #2036: every changed file must be attributed to a HelmRelease manifest —
+ * by its `helmrelease` name, or by the HelmRelease marker (`kind:
+ * HelmRelease` / `apiVersion: helm.toolkit.fluxcd.io`) in its OWN diff region
+ * (the chart rule's own per-file attribution discipline). The chart's own
+ * manifest is never attributed as an external dependency, marker or not:
+ * with several documents in one file the version line's owner is ambiguous,
+ * and ambiguity keeps the ordinary primary. */
+function chartUpdateIsExternalDependency(files: readonly ChangedFile[], fullDiffText: string): boolean {
+  if (files.length === 0) return false;
+  const regions = diffFileRegions(fullDiffText, files);
+  return files.every((file) => {
+    if (CHART_OWN_MANIFEST_FILE_RE.test(file.filename)) return false;
+    if (HELMRELEASE_FILE_RE.test(file.filename)) return true;
+    const region = regions.get(file.filename) ?? "";
+    return CHART_PR_MARKER_RE.test(region);
+  });
+}
+
+/** #2036: the single derived eligibility decision the lower-cost reviewer
+ * (#2037) consumes. A PR qualifies only when its kind is one of the verified
+ * dependency-update shapes, the kind's own strict proof (complete file listing
+ * reconciled against the authoritative count, complete untruncated diff, every
+ * changed line a reference/version line) holds, every version transition is a
+ * forward stable-semver patch or minor bump within a non-zero major, and no
+ * risk flag or unresolved selection-relevant linked metadata (#633) vetoes.
+ * Author, title, label, branch, and bot identity never grant eligibility —
+ * the decision rides on the pure-diff proof alone, so the same update from
+ * Renovate, Dependabot, a shared automation account, or a human gets the same
+ * decision. It selects the reviewer only: severity, evidence requirements,
+ * and merge rules are untouched. */
+function deriveLowerCostReviewerEligibility(
+  prKind: string,
+  files: readonly ChangedFile[],
+  fullDiffText: string,
+  riskFlags: readonly string[],
+  linkedMetadataUncertain: boolean,
+): boolean {
+  if (!LOWER_COST_ELIGIBLE_KINDS.has(prKind)) return false;
+  // Vetoes: any risk flag (risk signals may only make routing more
+  // conservative), or a selection-relevant metadata source that was expected
+  // but could not be determined — missing signals are not absent signals.
+  if (riskFlags.length > 0) return false;
+  if (linkedMetadataUncertain) return false;
+  // The starting family: the kind's proof already established that repository,
+  // tag, and location are byte-identical and only the digest changed — no
+  // version transition to vet.
+  if (prKind === "image_digest_only") return true;
+  if (prKind === "image_update" || prKind === "renovate_image_update") {
+    const transitions = collectImageTagTransitions(fullDiffText);
+    if (transitions === null) return false;
+    return transitions.every(
+      ([oldTag, newTag]) => oldTag !== null && newTag !== null && isForwardStablePatchOrMinor(oldTag, newTag),
+    );
+  }
+  // Chart kinds: the version must belong to an EXTERNAL chart dependency —
+  // the chart's own manifest carries the project's own release metadata and
+  // never qualifies, and a file with no HelmRelease attribution proves
+  // neither ownership nor source.
+  if (!chartUpdateIsExternalDependency(files, fullDiffText)) return false;
+  const transitions = collectChartVersionTransitions(fullDiffText);
+  if (transitions === null) return false;
+  return transitions.every(([oldValue, newValue]) => isForwardStablePatchOrMinor(oldValue, newValue));
 }
 
 // ---------------------------------------------------------------------------
@@ -5923,6 +6247,15 @@ export function classifyPr(input: ClassifyInput): PRClassification {
       ? evaluateLockfileOnlyRefresh(fullDiffText ?? diffText)
       : null;
   const { flags, flagsWithFiles } = detectRiskFlags(prFiles, diffText, fullDiffText ?? diffText, linkedIssues, prKind, metadata);
+  // #2036: the single derived lower-cost reviewer eligibility decision, over
+  // the same complete-diff surface the kind rules and risk scan use.
+  const lowerCostReviewerEligible = deriveLowerCostReviewerEligibility(
+    prKind,
+    prFiles,
+    fullDiffText ?? diffText,
+    flags,
+    uncertainty.uncertain,
+  );
   const mustCheck = buildMustCheck(prKind, flags, flagsWithFiles, input.npmPrimaryUpdate ? null : lockfileOnlyRefresh);
   if (input.npmPrimaryUpdate) {
     for (const check of DEPENDENCY_EVIDENCE_CHECKS) if (!mustCheck.includes(check)) mustCheck.push(check);
@@ -5964,5 +6297,6 @@ export function classifyPr(input: ClassifyInput): PRClassification {
     lockfileOnlyRefresh,
     firstPartyMetadataEdits,
     substantialCodeChange,
+    lowerCostReviewerEligible,
   };
 }
