@@ -1,5 +1,29 @@
 # Changelog
 
+## [4.1.0](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.1...source-v4.1.0) (2026-12-26)
+
+
+### Features
+
+* **dashboard:** adopt shared Misospace UI styling ([#1977](https://github.com/misospace/pr-reviewer-action/issues/1977)) ([#2052](https://github.com/misospace/pr-reviewer-action/issues/2052)) ([57d22f4](https://github.com/misospace/pr-reviewer-action/commit/57d22f447d50a71748c4485854e4d19ba3ea0ca3))
+* **prompt:** add opt-in upgrade suggestions for dependency-update reviews ([#2055](https://github.com/misospace/pr-reviewer-action/issues/2055)) ([1705826](https://github.com/misospace/pr-reviewer-action/commit/1705826a0b4bcefdabe0802d986a6783e46886cd))
+
+
+### Chores
+
+* **container:** update image node (d1bc497 → a74d637) ([#2044](https://github.com/misospace/pr-reviewer-action/issues/2044)) ([578e91b](https://github.com/misospace/pr-reviewer-action/commit/578e91b4d565175ae594cd13e9e07722d2ceec21))
+
+
+### Documentation
+
+* **ci-performance:** describe the current five-leaf CI shape ([#2047](https://github.com/misospace/pr-reviewer-action/issues/2047)) ([#2057](https://github.com/misospace/pr-reviewer-action/issues/2057)) ([597f0ed](https://github.com/misospace/pr-reviewer-action/commit/597f0ed056948d89e8c291b8c5df78d53944bdf5))
+* **code-map:** drop deleted Python tooling from the code map ([#2046](https://github.com/misospace/pr-reviewer-action/issues/2046)) ([#2056](https://github.com/misospace/pr-reviewer-action/issues/2056)) ([c673097](https://github.com/misospace/pr-reviewer-action/commit/c673097d8dca511382ec575bb68dcd7c9f64ac1c))
+
+
+### Refactors
+
+* **platform:** share the tangled record-value guards (asRecord/str) ([#2048](https://github.com/misospace/pr-reviewer-action/issues/2048)) ([3e36ba1](https://github.com/misospace/pr-reviewer-action/commit/3e36ba11a504c5114b89841ac844f89cb5641310))
+
 ## [4.0.1](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.0...source-v4.0.1) (2026-12-21)
 
 
