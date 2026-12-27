@@ -491,9 +491,11 @@ test("#2028: a duplicate dispatch recovers the handoff the queue never received"
   const captured: ReviewJob[] = [];
   const first = makeConsumer(adapter, {
     ledger,
-    // The handoff fails AFTER the claim was taken: the durable reservation
-    // is released by the dispatch contract, so re-seed it below to model the
-    // crash window (claim stands, the queue never knew the job).
+    // The handoff fails: the dispatch contract releases the generation
+    // reservation and the failed handoff releases the request reservation.
+    // Re-seed the generation below to model the claim-horizon-expired state
+    // (the generation reservation stands, the request claim is absent, and
+    // the queue never knew the job).
     enqueueRereviewJob: async (job) => {
       captured.push(job);
       return false;
@@ -548,7 +550,104 @@ test("#2028: a duplicate dispatch whose generation the queue still knows stays a
   assert.equal(recovered.length, 0, "no re-enqueue when the queue knows the generation");
 });
 
-test("#2028: a redelivery in the enqueue/claim window dedupes on the request probe when the head moved", async () => {
+test("#2028: concurrent deliveries of one comment serialize on the atomic request reservation", async () => {
+  const { adapter, calls } = makeAdapter();
+  // Park the first delivery INSIDE head resolution: the second delivery
+  // arrives while the first holds the request reservation, and must dedupe
+  // WITHOUT resolving the head or enqueueing. Without the atomic
+  // reservation the two deliveries could resolve different heads (the head
+  // moving between their reads) and mint competing generations — the second
+  // enqueue would supersede the first and cancel the pinned review.
+  let releaseHead: ((sha: string) => void) | undefined;
+  const headGate = new Promise<string>((resolve) => {
+    releaseHead = resolve;
+  });
+  let signalHeadEntered: () => void = () => undefined;
+  const headEntered = new Promise<void>((resolve) => {
+    signalHeadEntered = resolve;
+  });
+  adapter.resolveHeadSha = async () => {
+    calls.resolveHeadSha += 1;
+    signalHeadEntered();
+    return headGate;
+  };
+  const ledger = new MemoryGenerationLedger();
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const first = consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  // Deterministic: the first delivery is parked in head resolution — past
+  // the authority gate and holding the request reservation.
+  await headEntered;
+
+  const second = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(
+    second,
+    { status: "rereview", disposition: "duplicate" },
+    "the second delivery dedupes on the request reservation",
+  );
+  assert.equal(calls.resolveHeadSha, 1, "the second delivery never re-resolves the head");
+  assert.equal(enqueued.length, 0, "the second delivery never enqueues a competing generation");
+
+  // The parked delivery completes the request: exactly ONE generation,
+  // pinned to the head its own resolution read.
+  releaseHead!(RESOLVED_HEAD);
+  const firstOutcome = await first;
+  assert.deepEqual(firstOutcome, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0]!.headSha, RESOLVED_HEAD);
+});
+
+test("#2028: a duplicate dispatch whose recovery handoff fails releases the request reservation", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const captured: ReviewJob[] = [];
+  const first = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      captured.push(job);
+      return false;
+    },
+  });
+  const outcome1 = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome1, { status: "rereview", disposition: "refused" });
+  // Model the claim-horizon-expired state: the generation reservation
+  // stands, the request claim is absent, the queue never knew the job.
+  ledger.add(captured[0]!.jobId);
+
+  // The recovery handoff fails again: the request reservation is released
+  // and the dead delivery's generation reservation is never touched.
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async () => false,
+    hasQueuedRereviewJob: async () => false,
+  });
+  const outcome2 = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome2, { status: "rereview", disposition: "refused" });
+
+  // A third delivery recovers the request: the reservation is free and the
+  // working handoff enqueues the same generation.
+  const recovered: ReviewJob[] = [];
+  const third = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      recovered.push(job);
+      return true;
+    },
+    hasQueuedRereviewJob: async () => false,
+  });
+  const outcome3 = await third.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome3, { status: "rereview", disposition: "enqueued" });
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0]!.jobId, captured[0]!.jobId, "the same generation is recovered");
+});
+
+test("#2028: a redelivery in the claim-horizon window dedupes on the request probe when the head moved", async () => {
   const { adapter } = makeAdapter();
   let head = RESOLVED_HEAD;
   let headReads = 0;
@@ -556,8 +655,8 @@ test("#2028: a redelivery in the enqueue/claim window dedupes on the request pro
     headReads += 1;
     return head;
   };
-  // The first delivery fulfils the request normally: it enqueues the
-  // generation AND takes the REQUEST claim on its own ledger.
+  // The first delivery fulfils the request normally: it reserves the
+  // REQUEST claim and enqueues the generation on its own ledger.
   const firstLedger = new MemoryGenerationLedger();
   const firstEnqueued: ReviewJob[] = [];
   const first = makeConsumer(adapter, {
@@ -570,15 +669,15 @@ test("#2028: a redelivery in the enqueue/claim window dedupes on the request pro
   const firstOutcome = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
   assert.deepEqual(firstOutcome, { status: "rereview", disposition: "enqueued" });
 
-  // Model the crash window: the daemon died BETWEEN the queue handoff and
-  // the REQUEST claim, so the claim is ABSENT while the queue still holds
-  // the generation. The PR head has since moved — the generation identity
-  // would re-key and mint a second generation if nothing deduped on the
-  // REQUEST. The request-keyed probe (the daemon's queue scan by nonce) is
-  // what closes the window.
+  // Model the claim-horizon window: the claim's horizon has EXPIRED while
+  // the queue still holds the generation, so the claim is ABSENT on a fresh
+  // ledger while the queue snapshot still carries the nonce. The PR head has
+  // since moved — the generation identity would re-key and mint a second
+  // generation if nothing deduped on the REQUEST. The request-keyed probe
+  // (the daemon's queue scan by nonce) is what closes the window.
   const ledger = new MemoryGenerationLedger();
   ledger.add(firstEnqueued[0]!.jobId); // the reservation stands, ...
-  // ... but the request claim was never taken (nothing else is seeded).
+  // ... but the request claim is absent (nothing else is seeded).
   head = "f".repeat(40);
   const queuedNonces = new Set(firstEnqueued.map((job) => job.nonce));
   const reEnqueued: ReviewJob[] = [];
@@ -619,15 +718,16 @@ test("#2028: a throwing request probe reads as not queued — the rereview still
   assert.equal(enqueued.length, 1, "the rereview proceeds when the window probe throws");
 });
 
-test("#2028: a build-options resolver refusal stops the rereview before the ledger is touched", async () => {
+test("#2028: a build-options resolver refusal refuses the rereview and releases the request reservation", async () => {
   const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
   const ledger = new RecordingLedger();
   let enqueueCalls = 0;
+  let resolverRefused = true;
   const consumer = makeConsumer(adapter, {
     ledger,
     // The adoption policy refused the repository: the same gate the daemon
     // intake applies.
-    resolveBuildOptions: async () => null,
+    resolveBuildOptions: async () => (resolverRefused ? null : { configFingerprint: "abcd1234" }),
     enqueueRereviewJob: async () => {
       enqueueCalls += 1;
       return true;
@@ -635,8 +735,25 @@ test("#2028: a build-options resolver refusal stops the rereview before the ledg
   });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
   assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
-  assert.equal(ledger.addIfAbsentCalls.length, 0, "no generation is minted when the policy refuses the repository");
+  assert.equal(
+    ledger.addIfAbsentCalls.length,
+    1,
+    "only the request reservation is taken — no generation is minted when the policy refuses the repository",
+  );
+  assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls, "the request reservation is released");
+  assert.equal(
+    await ledger.has(ledger.addIfAbsentCalls[0]!),
+    false,
+    "released, so a redelivery can retry the request",
+  );
   assert.equal(enqueueCalls, 0);
+
+  // The failed handoff is recoverable: once the policy grants the
+  // repository, a redelivery of the same comment enqueues.
+  resolverRefused = false;
+  const retry = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(retry, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueueCalls, 1);
 });
 
 test("#2028: the resolver's build options are the ones the mint carries", async () => {
@@ -662,7 +779,27 @@ test("#2028: the resolver's build options are the ones the mint carries", async 
   assert.equal(enqueued[0]!.adoptionEpoch, "7");
 });
 
-test("a rereview with an unresolvable head is refused before any ledger reservation", async () => {
+test("#2028: an unschedulable projection refuses the rereview and releases the request reservation", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new RecordingLedger();
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    // An invalid static fingerprint makes buildReviewJob refuse the
+    // projection: the dispatch outcome is "ignored" — the request
+    // reservation is released so a redelivery can retry.
+    buildOptions: { configFingerprint: "ZZZZ" },
+    enqueueRereviewJob: async () => {
+      throw new Error("must not enqueue an unschedulable projection");
+    },
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
+  assert.equal(ledger.addIfAbsentCalls.length, 1, "only the request reservation is taken");
+  assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls, "the request reservation is released");
+  assert.equal(await ledger.has(ledger.addIfAbsentCalls[0]!), false, "released, so a redelivery can retry");
+});
+
+test("a rereview with an unresolvable head is refused and releases the request reservation", async () => {
   for (const options of [{ resolveHeadSha: null }, { resolveHeadShaThrows: true }] as const) {
     const { adapter } = makeAdapter(options);
     const ledger = new RecordingLedger();
@@ -676,8 +813,17 @@ test("a rereview with an unresolvable head is refused before any ledger reservat
     });
     const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
     assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
-    assert.equal(ledger.addIfAbsentCalls.length, 0, "no generation is minted without a provable exact head");
-    assert.equal(ledger.removed.length, 0);
+    assert.equal(
+      ledger.addIfAbsentCalls.length,
+      1,
+      "only the request reservation is taken — no generation is minted without a provable exact head",
+    );
+    assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls, "the request reservation is released");
+    assert.equal(
+      await ledger.has(ledger.addIfAbsentCalls[0]!),
+      false,
+      "released, so a redelivery can retry the request",
+    );
     assert.equal(enqueueCalls, 0);
   }
 });
@@ -712,9 +858,28 @@ test("a failed enqueue handoff releases the minted reservation", async () => {
   });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
   assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
-  assert.equal(ledger.addIfAbsentCalls.length, 1);
-  assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls, "the reservation is released with the minted id");
+  assert.equal(ledger.addIfAbsentCalls.length, 2, "the request reservation AND the generation reservation");
+  assert.deepEqual(
+    [...ledger.removed].sort(),
+    [...ledger.addIfAbsentCalls].sort(),
+    "both reservations are released",
+  );
   assert.equal(await ledger.has(ledger.addIfAbsentCalls[0]!), false, "released, so a redelivery can re-mint");
+  assert.equal(await ledger.has(ledger.addIfAbsentCalls[1]!), false);
+
+  // The failed handoff is recoverable: a redelivery with a working handoff
+  // mints and enqueues the review.
+  const redelivered: ReviewJob[] = [];
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      redelivered.push(job);
+      return true;
+    },
+  });
+  const retry = await second.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(retry, { status: "rereview", disposition: "enqueued" });
+  assert.equal(redelivered.length, 1);
 });
 
 test("a throwing enqueue handoff releases the minted reservation too", async () => {
@@ -728,9 +893,10 @@ test("a throwing enqueue handoff releases the minted reservation too", async () 
   });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
   assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
-  assert.equal(ledger.addIfAbsentCalls.length, 1);
-  assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls);
+  assert.equal(ledger.addIfAbsentCalls.length, 2);
+  assert.deepEqual([...ledger.removed].sort(), [...ledger.addIfAbsentCalls].sort());
   assert.equal(await ledger.has(ledger.addIfAbsentCalls[0]!), false);
+  assert.equal(await ledger.has(ledger.addIfAbsentCalls[1]!), false);
 });
 
 test("a Forgejo comment rereview mints the same exact-head generation shape", async () => {

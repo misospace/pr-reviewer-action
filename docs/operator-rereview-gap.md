@@ -52,25 +52,32 @@ carries the re-review intent to the engine:
   (`src/ingress/followup-host.ts`); the admin path keeps its fresh random
   nonce.
 - **The comment request dedupes on the REQUEST, not the generation.** The
-  follow-up host takes a request claim keyed on the comment
-  (`authorizedRereviewRequestClaim`) once the handoff succeeds, so a
-  redelivery of the same comment short-circuits even when the head moved
-  in between or a previously failed identity read now succeeds — the
-  generation identity would otherwise re-key and schedule a second forced
-  review of an already-fulfilled request. Because the claim is taken only
-  AFTER the queue handoff, there is a window between the handoff and the
-  claim in which the claim is still absent while the queue already holds
-  the generation; the host closes it with a REQUEST-keyed queue probe
-  (`hasQueuedRereviewRequest`, supplied by the daemon as a scan of the
-  queue snapshot by the generation nonce). The nonce is stable per request
-  (the comment id, never the head), so a redelivery landing in that window
-  dedupes on the REQUEST even when the resolved head or hydrated identity
-  changed, instead of re-minting a second generation. A `duplicate`
-  dispatch outcome recovers the missing handoff when the caller supplies
-  the queue probe: the reservation was taken but the job never reached the
-  queue (the daemon died between the claim and the handoff), and the
-  re-enqueue is idempotent — the same recovery the daemon intake's own
-  duplicate branch performs.
+  follow-up host atomically RESERVES a request claim keyed on the comment
+  (`authorizedRereviewRequestClaim`) before any forge read, so concurrent
+  deliveries of one comment serialize: the delivery that does not take the
+  claim never resolves the head or enqueues, and a redelivery of the same
+  comment short-circuits even when the head moved in between or a previously
+  failed identity read now succeeds — the generation identity would otherwise
+  re-key and schedule a second forced review of an already-fulfilled request,
+  and the second enqueue would supersede (cancel) the first. The claim's
+  serialization is what the generation ledger alone cannot give this path: a
+  comment rereview's identity depends on out-of-band resolved state (head, PR
+  identity), so two concurrent deliveries can compute different generation
+  ids. Every unfulfilled path (unresolvable head, adoption refusal, ignored
+  dispatch, failed handoff or recovery re-enqueue) RELEASES the claim, so a
+  redelivery can retry the request; the queue probe + idempotent re-enqueue
+  keep recovering generations the queue never received. Because the claim's
+  horizon can expire while the queue still holds the generation, a REQUEST-
+  keyed queue probe (`hasQueuedRereviewRequest`, supplied by the daemon as a
+  scan of the queue snapshot by the generation nonce) still dedupes a
+  redelivery landing in that window: the nonce is stable per request (the
+  comment id, never the head), so the probe dedupes on the REQUEST even when
+  the resolved head or hydrated identity changed, instead of re-minting a
+  second generation. A `duplicate` dispatch outcome recovers the missing
+  handoff when the caller supplies the queue probe: the reservation was taken
+  but the job never reached the queue (the daemon died between the claim and
+  the handoff), and the re-enqueue is idempotent — the same recovery the
+  daemon intake's own duplicate branch performs.
 - **The intent rides the envelope.** The execution request carries an
   optional `forceRereview` flag (`src/executor/types.ts`), the controller
   stamps it onto a re-review generation (`src/controller/execution.ts`),
@@ -86,9 +93,9 @@ carries the re-review intent to the engine:
   per-event build-options resolver (`resolveBuildOptions`), the SAME
   adoption-gated resolution the intake and the reconciliation poll mint
   with: a comment command on a repository the adoption policy refuses is
-  refused BEFORE the ledger is touched, exactly like a webhook delivery —
-  the default handoff only checks the forge identity and must never be
-  the only gate.
+  refused with the request reservation released, exactly like a webhook
+  delivery — the default handoff only checks the forge identity and must
+  never be the only gate.
 
 ## What the fix preserves
 
@@ -105,9 +112,9 @@ carries the re-review intent to the engine:
 - **Authorization stays fail closed.** The admin path keeps bearer
   auth and the adoption gate; the comment path keeps the triage-or-
   higher permission read AND the adoption-gated build-options resolver
-  (a repository the policy refuses is refused before the ledger is
-  touched); the label path keeps its shipped semantics plus the intake's
-  adoption gate.
+  (a repository the policy refuses is refused with the request
+  reservation released); the label path keeps its shipped semantics plus
+  the intake's adoption gate.
 - **Exact head stays pinned and re-verified.** The generation identity
   keeps the head SHA, and the publication gate keeps refusing a result
   that does not match the current head. A forced review does not bypass

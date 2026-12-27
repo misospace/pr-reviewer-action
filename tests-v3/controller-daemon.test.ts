@@ -3487,8 +3487,8 @@ test("#2028: a comment command on a repository the adoption policy refuses never
   // The PRODUCTION wiring again, but the adoption policy refuses owner/repo:
   // the comment-command rereview must pass through the SAME gate the intake
   // applies (the daemon's per-event build-options resolver) and be refused
-  // before the ledger is touched — never enqueued through the default
-  // handoff, which only checks the forge identity.
+  // with the request reservation released — never enqueued through the
+  // default handoff, which only checks the forge identity.
   const port = await freePort();
   const store = new InMemoryQueueStore();
   const h = await start({

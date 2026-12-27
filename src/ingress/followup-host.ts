@@ -28,22 +28,24 @@
  *   read mirroring the shipped `comment-pr-closed` / `comment-pr-draft`
  *   comment-command gates — never a payload sniff; an unproven state fails
  *   closed with no model work and no reply;
- * - a rereview request whose exact head cannot be resolved is refused BEFORE
- *   the generation ledger is touched (no partial generation, no leaked
+ * - a rereview request whose exact head cannot be resolved is refused and
+ *   releases its request reservation (no partial generation, no leaked
  *   reservation);
  * - the rereview's build options come from the caller's per-event resolver
  *   when one is supplied (the daemon supplies the intake's adoption-gated
- *   resolution): a refusal there is refused BEFORE the ledger is touched,
- *   exactly like the intake's gate;
+ *   resolution): a refusal there refuses the rereview and releases the
+ *   request reservation, exactly like the intake's gate;
  * - the authorized request dedupes on the REQUEST, not the generation: a
- *   request claim keyed on the comment is taken once the handoff succeeds,
- *   so a redelivery of the same comment short-circuits even when the head
- *   moved or a previously failed identity read now succeeds; because the
- *   claim is taken only AFTER the handoff, a request-keyed queue probe
- *   (`hasQueuedRereviewRequest`, keyed on the stable per-request nonce)
- *   closes the window between the handoff and the claim, so a redelivery
- *   landing there still dedupes on the REQUEST instead of re-minting a
- *   second generation of the changed identity;
+ *   request claim keyed on the comment is atomically RESERVED before any
+ *   forge read, so concurrent deliveries of one comment serialize — the
+ *   delivery that does not take the claim never resolves the head or
+ *   enqueues, and a redelivery short-circuits even when the head moved or a
+ *   previously failed identity read now succeeds (the generation identity
+ *   would otherwise re-key and schedule a second forced review). Every
+ *   unfulfilled path releases the claim so a redelivery can retry; a
+ *   request-keyed queue probe (`hasQueuedRereviewRequest`, keyed on the
+ *   stable per-request nonce) still dedupes a redelivery that arrives after
+ *   the claim's horizon expired while the queue holds the generation;
  * - a `duplicate` dispatch outcome recovers the missing handoff when the
  *   caller supplies the queue probe: the reservation was taken but the job
  *   never reached the queue, and the re-enqueue is idempotent;
@@ -167,8 +169,9 @@ export interface FollowUpConsumerOptions {
    * adoption-gated identity resolution the daemon's intake and
    * reconciliation poll share (`resolveIntakeBuildOptions`). When present
    * it is AUTHORITATIVE: `null` means the policy refused the repository
-   * and the rereview is refused BEFORE the ledger is touched, exactly like
-   * the intake's gate. A throw is treated as a refusal (fail closed). */
+   * and the rereview is refused with the request reservation released,
+   * exactly like the intake's gate. A throw is treated as a refusal (fail
+   * closed). */
   resolveBuildOptions?(event: CanonicalForgeEvent): Promise<BuildJobOptions | null>;
   /** Hand the minted review generation to the queue. `false` (or a throw)
    * means the enqueue failed: the reservation is released and the outcome is
@@ -184,17 +187,17 @@ export interface FollowUpConsumerOptions {
    * re-enqueue is idempotent (the queue dedupes by jobId). Absent → no
    * recovery, the outcome stays `duplicate`. */
   hasQueuedRereviewJob?(jobId: string): Promise<boolean>;
-  /** Request-keyed queue probe for the enqueue/claim window (#2028): true
+  /** Request-keyed queue probe for the claim-horizon window (#2028): true
    * when the queue already holds a generation carrying `nonce`. The REQUEST
-   * claim is taken only AFTER the queue handoff succeeds, so a redelivery
-   * landing between the handoff and the claim would otherwise re-mint a
-   * SECOND generation whenever the resolved identity changed (the head
-   * moved, or a previously failed identity read now succeeds) — the
-   * generation identity re-keys and an already-fulfilled request runs
-   * twice. This probe keys on the stable per-request nonce (the comment id,
-   * never the head), so it dedupes on the REQUEST even when the identity
-   * moved. A throw is treated as "not queued" (the normal path continues).
-   * Absent → no window recovery (the claim still dedupes once taken). */
+   * claim is reserved atomically up front, but its horizon can expire while
+   * the queue still holds the generation; a redelivery landing in that
+   * window would otherwise re-mint a SECOND generation whenever the resolved
+   * identity changed (the head moved, or a previously failed identity read
+   * now succeeds) — the generation identity re-keys and an already-fulfilled
+   * request runs twice. This probe keys on the stable per-request nonce (the
+   * comment id, never the head), so it dedupes on the REQUEST even when the
+   * identity moved. A throw is treated as "not queued" (the normal path
+   * continues). Absent → no window recovery. */
   hasQueuedRereviewRequest?(nonce: string): Promise<boolean>;
 }
 
@@ -277,21 +280,26 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
         // (the consumer renders it); the adapter posts it verbatim.
         postComment: (commentBody) => adapter.postComment(repoFullName, prNumber, commentBody),
         rereview: async (rereviewEvent) => {
-          // The REQUEST claim (#2028): stable per comment, checked BEFORE any
-          // forge read — a redelivery dedupes on the request even when the
-          // head moved or a failed identity read now succeeds, where the
-          // generation identity would re-key and schedule a second review.
+          // The REQUEST claim (#2028): atomically RESERVED before any forge
+          // read. A comment rereview's generation identity depends on
+          // out-of-band resolved state (head, PR identity), so two concurrent
+          // deliveries of one comment can resolve DIFFERENT identities and
+          // mint competing generations — the second enqueue would supersede
+          // the first and cancel the pinned review. The claim is the only
+          // stable per-request serialization point: a delivery that does not
+          // take it returns duplicate without resolving or enqueueing, and
+          // every unfulfilled path below RELEASES it so a redelivery can
+          // retry the request.
           const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
-          if (await options.ledger.has(requestClaim)) return "duplicate";
+          if (!(await options.ledger.addIfAbsent(requestClaim))) return "duplicate";
 
-          // The enqueue/claim window (#2028): the REQUEST claim is taken only
-          // AFTER the queue handoff succeeds, so a redelivery landing between
-          // the handoff and the claim must still dedupe on the REQUEST. The
-          // queue probe keys on the stable per-request nonce (the comment id,
-          // never the head), so a changed resolved identity cannot re-mint a
-          // second generation of an already-fulfilled request. A throw reads
-          // as "not queued" — the normal path continues (the claim and the
-          // dispatch dedupe still apply).
+          // The claim-horizon window (#2028): the claim's horizon can expire
+          // while the queue still holds the generation; a redelivery landing
+          // there must still dedupe on the REQUEST. The queue probe keys on
+          // the stable per-request nonce (the comment id, never the head), so
+          // a changed resolved identity cannot re-mint a second generation of
+          // an already-fulfilled request. A throw reads as "not queued" —
+          // the normal path continues (the dispatch dedupe still applies).
           if (options.hasQueuedRereviewRequest !== undefined) {
             let queuedRequest: boolean;
             try {
@@ -316,9 +324,13 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               headSha = null;
             }
           }
-          // Unprovable exact head → fail closed: refuse before touching the
-          // ledger, so no partial generation and no leaked reservation.
-          if (headSha === null || headSha === "") return "refused";
+          // Unprovable exact head → fail closed: refuse and release the
+          // request reservation, so no partial generation and a redelivery
+          // can retry.
+          if (headSha === null || headSha === "") {
+            await options.ledger.remove(requestClaim);
+            return "refused";
+          }
           // Hydrate the identity fields a comment payload cannot carry
           // (`prId: 0`/`baseSha: ""` — the url-only `issue.pull_request`
           // link). Both are generation IDENTITY fields, so hydration is what
@@ -365,9 +377,10 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             baseSha,
           };
           // The adoption-gated build options (#2028): the resolver is
-          // authoritative — `null` (or a throw) refuses the rereview BEFORE
-          // the ledger is touched, exactly like the daemon intake's gate.
-          // Without a resolver the static build options apply as before.
+          // authoritative — `null` (or a throw) refuses the rereview and
+          // releases the request reservation, exactly like the daemon
+          // intake's gate. Without a resolver the static build options apply
+          // as before.
           let buildOptions = options.buildOptions;
           if (options.resolveBuildOptions !== undefined) {
             let resolved: BuildJobOptions | null;
@@ -376,7 +389,10 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             } catch {
               resolved = null;
             }
-            if (resolved === null) return "refused";
+            if (resolved === null) {
+              await options.ledger.remove(requestClaim);
+              return "refused";
+            }
             buildOptions = resolved;
           }
           const outcome = await dispatchCanonicalEvent(projected, {
@@ -386,15 +402,18 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               nonce: authorizedRereviewNonce(projected),
             },
           });
-          if (outcome.status === "ignored") return "refused";
+          if (outcome.status === "ignored") {
+            await options.ledger.remove(requestClaim);
+            return "refused";
+          }
           if (outcome.status === "duplicate") {
-            // The claim is held by an earlier delivery that may have died
-            // between the claim and the queue handoff (#2028): mirror the
-            // daemon intake's duplicate recovery and re-enqueue when the
-            // queue does not know the job (the queue's jobId dedupe makes
-            // the handoff idempotent; a claim this delivery does not own is
-            // never released). The REQUEST claim is deliberately NOT taken
-            // here — a concurrent first delivery may still be mid-handoff.
+            // The generation is held by an earlier delivery that may have
+            // died between the reservation and the queue handoff (#2028):
+            // mirror the daemon intake's duplicate recovery and re-enqueue
+            // when the queue does not know the job (the queue's jobId dedupe
+            // makes the handoff idempotent; a claim this delivery does not
+            // own is never released). A failed re-enqueue releases THIS
+            // delivery's request reservation so a redelivery can retry.
             if (
               options.hasQueuedRereviewJob !== undefined &&
               options.enqueueRereviewJob !== undefined
@@ -412,6 +431,7 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
                 } catch {
                   enqueued = false;
                 }
+                if (!enqueued) await options.ledger.remove(requestClaim);
                 return enqueued ? "enqueued" : "refused";
               }
             }
@@ -431,14 +451,12 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             }
             if (!enqueued) {
               await options.ledger.remove(outcome.job.jobId);
+              await options.ledger.remove(requestClaim);
               return "refused";
             }
           }
-          // The request is fulfilled: take the REQUEST claim so a redelivery
-          // short-circuits at the top of this effect. A store failure only
-          // costs the short-circuit (redeliveries still dedupe through
-          // dispatch), so it never fails an already-enqueued request.
-          await Promise.resolve(options.ledger.addIfAbsent(requestClaim)).catch(() => undefined);
+          // The request is fulfilled and the REQUEST claim (reserved at the
+          // top of this effect) stands: a redelivery short-circuits there.
           return "enqueued";
         },
       };

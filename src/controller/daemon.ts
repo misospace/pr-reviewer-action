@@ -2418,7 +2418,8 @@ export async function startControllerDaemon(
         // reconciliation poll mint with (`resolveIntakeBuildOptions`), so a
         // comment command can never schedule a review for a repository the
         // adoption policy would refuse through normal intake — the resolver
-        // returns null and the host refuses BEFORE the ledger is touched.
+        // returns null and the host refuses with the request reservation
+        // released.
         // It also carries the bound forge-integration identity
         // (`resolveIntakeBuildOptions` overrides it), so the static
         // build-options stamping below is no longer needed: on this
@@ -2434,15 +2435,16 @@ export async function startControllerDaemon(
         // idempotent.
         hasQueuedRereviewJob: (jobId: string) =>
           Promise.resolve(controller.recordFor(jobId) !== null),
-        // The request-keyed probe the follow-up host's enqueue/claim window
-        // needs (#2028): the REQUEST claim is taken only AFTER the queue
-        // handoff succeeds, so a redelivery landing between the handoff and
-        // the claim would otherwise re-mint a second generation when the
-        // resolved identity changed. The probe keys on the stable per-request
-        // nonce (the comment id, never the head), so the window dedupes on
-        // the REQUEST. The queue snapshot is the durable record of what the
-        // queue holds; a generation carrying the nonce — active or settled
-        // — means the request was fulfilled.
+        // The request-keyed probe the follow-up host's claim-horizon window
+        // needs (#2028): the REQUEST claim is reserved atomically up front,
+        // but its horizon can expire while the queue still holds the
+        // generation; a redelivery landing in that window would otherwise
+        // re-mint a second generation when the resolved identity changed.
+        // The probe keys on the stable per-request nonce (the comment id,
+        // never the head), so the window dedupes on the REQUEST. The queue
+        // snapshot is the durable record of what the queue holds; a
+        // generation carrying the nonce — active or settled — means the
+        // request was fulfilled.
         hasQueuedRereviewRequest: (nonce: string) =>
           Promise.resolve(
             controller.snapshot().records.some((record) => record.job.nonce === nonce),
