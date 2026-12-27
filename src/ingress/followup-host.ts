@@ -37,15 +37,17 @@
  *   request reservation, exactly like the intake's gate;
  * - the authorized request dedupes on the REQUEST, not the generation: a
  *   request claim keyed on the comment is atomically RESERVED before any
- *   forge read, so concurrent deliveries of one comment serialize — the
- *   delivery that does not take the claim never resolves the head or
- *   enqueues, and a redelivery short-circuits even when the head moved or a
- *   previously failed identity read now succeeds (the generation identity
- *   would otherwise re-key and schedule a second forced review). Every
- *   unfulfilled path releases the claim so a redelivery can retry; a
- *   request-keyed queue probe (`hasQueuedRereviewRequest`, keyed on the
- *   stable per-request nonce) still dedupes a redelivery that arrives after
- *   the claim's horizon expired while the queue holds the generation;
+ *   forge read, under a bounded LEASE (see REQUEST_CLAIM_LEASE_MS), so
+ *   concurrent deliveries of one comment serialize — the delivery that does
+ *   not take the claim never resolves the head or enqueues, and a redelivery
+ *   short-circuits even when the head moved or a previously failed identity
+ *   read now succeeds. Every unfulfilled path releases the claim so a
+ *   redelivery can retry; the LEASE makes an INTERRUPTED owner's claim
+ *   re-takeable once it lapses, so the next redelivery recovers the handoff
+ *   instead of losing the request until the ledger's multi-day default
+ *   horizon. A request-keyed queue probe (`hasQueuedRereviewRequest`, keyed
+ *   on the stable per-request nonce) still dedupes a fulfilled request whose
+ *   claim has lapsed while the queue holds the generation;
  * - a `duplicate` dispatch outcome recovers the missing handoff when the
  *   caller supplies the queue probe: the reservation was taken but the job
  *   never reached the queue, and the re-enqueue is idempotent;
@@ -79,6 +81,28 @@ import type { PrStateReading } from "../platform/pr.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
 import { authorizedRereviewNonce, authorizedRereviewRequestClaim } from "../jobs/generation.js";
 import { dispatchCanonicalEvent, type GenerationLedger } from "./dispatch.js";
+
+/** The REQUEST claim's lease horizon (#2028).
+ *
+ * The claim is the per-request serialization point: it is RESERVED before
+ * any forge read, so concurrent deliveries of one comment cannot resolve
+ * different identities and mint competing generations. But an owner that
+ * DIES between reserving the claim and handing the job to the queue leaves
+ * the claim standing, and a redelivery that arrives under a standing claim
+ * dedupes to `duplicate` — without a lease the request would be lost until
+ * the ledger's default horizon (days) elapses.
+ *
+ * The lease bounds that suppression. It is deliberately LONGER than the
+ * worst-case rereview handoff (two forge PR reads at their request timeout
+ * plus the ledger/queue writes — tens of seconds), so a LIVE owner always
+ * finishes (and fulfils the request) before its claim can lapse: concurrent
+ * deliveries still serialize on the held claim, never racing a re-take. An
+ * INTERRUPTED owner's claim lapses after the lease, and the next redelivery
+ * re-takes it and recovers the handoff. Fulfilled requests stay deduped
+ * after the lease by the request-keyed queue probe (`hasQueuedRereview-
+ * Request`, keyed on the stable per-request nonce) and the generation's own
+ * reservation — the lease only ever bounds the UNFULFILLED window. */
+export const REQUEST_CLAIM_LEASE_MS = 5 * 60 * 1_000;
 
 /** The forge capability surface one follow-up event needs. Every member is a
  * configured forge API call (read-only client / App client over the typed
@@ -281,25 +305,31 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
         postComment: (commentBody) => adapter.postComment(repoFullName, prNumber, commentBody),
         rereview: async (rereviewEvent) => {
           // The REQUEST claim (#2028): atomically RESERVED before any forge
-          // read. A comment rereview's generation identity depends on
-          // out-of-band resolved state (head, PR identity), so two concurrent
-          // deliveries of one comment can resolve DIFFERENT identities and
-          // mint competing generations — the second enqueue would supersede
-          // the first and cancel the pinned review. The claim is the only
-          // stable per-request serialization point: a delivery that does not
-          // take it returns duplicate without resolving or enqueueing, and
-          // every unfulfilled path below RELEASES it so a redelivery can
-          // retry the request.
+          // read, under the bounded LEASE documented at REQUEST_CLAIM_LEASE_MS.
+          // It is the only stable per-request serialization point: a delivery
+          // that does not take it returns duplicate without resolving or
+          // enqueueing, and every unfulfilled path below RELEASES it so a
+          // redelivery can retry. The lease keeps an INTERRUPTED owner from
+          // losing the request — a lapsed claim is re-takeable by the next
+          // redelivery — while staying longer than the worst-case handoff, so a
+          // live owner always fulfils before its claim can lapse.
           const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
-          if (!(await options.ledger.addIfAbsent(requestClaim))) return "duplicate";
+          if (
+            !(await options.ledger.addIfAbsent(requestClaim, REQUEST_CLAIM_LEASE_MS))
+          )
+            return "duplicate";
 
-          // The claim-horizon window (#2028): the claim's horizon can expire
-          // while the queue still holds the generation; a redelivery landing
-          // there must still dedupe on the REQUEST. The queue probe keys on
-          // the stable per-request nonce (the comment id, never the head), so
-          // a changed resolved identity cannot re-mint a second generation of
-          // an already-fulfilled request. A throw reads as "not queued" —
-          // the normal path continues (the dispatch dedupe still applies).
+          // The request-keyed dedupe (#2028): once the REQUEST claim's LEASE
+          // lapses (an interrupted owner, or a fulfilled request whose claim
+          // has aged out), the claim no longer suppresses a redelivery — so
+          // the REQUEST must still be deduped on something stable. This queue
+          // probe keys on the per-request nonce (the comment id, never the
+          // head), so a redelivery landing after the lease still dedupes on
+          // the REQUEST even when the resolved identity changed (the head
+          // moved, or a previously failed identity read now succeeds) and
+          // would otherwise re-mint a SECOND generation of an already-
+          // fulfilled request. A throw reads as "not queued" — the normal
+          // path continues (the dispatch dedupe still applies).
           if (options.hasQueuedRereviewRequest !== undefined) {
             let queuedRequest: boolean;
             try {

@@ -574,7 +574,12 @@ const FIRST_ADOPTION_EPOCH = "1";
  *   controller) is a DUPLICATE, never a second mint. A lost
  *   acknowledgement (the write landed, the answer did not) is resolved by
  *   reading the key back: the reservation is ours only when the stored
- *   binding IS our token.
+ *   binding IS our token. An optional per-claim `ttlMs` overrides the
+ *   ledger's default horizon for THAT claim only (the follow-up host's
+ *   request-claim lease, #2028); an EXPIRED claim is re-takeable by anyone,
+ *   so a bounded lease lets an interrupted owner's claim lapse and be
+ *   recovered instead of suppressing redeliveries for the full default
+ *   horizon. The generation reservation itself keeps the default horizon.
  * - `remove` RELEASES the durable claim (the dispatch contract for a
  *   failed enqueue) instead of only forgetting it in process memory, so a
  *   redelivery re-mints the generation immediately instead of being
@@ -605,14 +610,14 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
     return `${GENERATION_CLAIM_BINDING}#${token}`;
   }
 
-  private claimMutation(jobId: string, token: string): StateMutation {
+  private claimMutation(jobId: string, token: string, ttlMs: number = this.ttlMs): StateMutation {
     const nowMs = this.now();
     return {
       kind: "claim-idempotency",
       key: this.claimKey(jobId),
       binding: this.bindingOf(token),
       nowMs,
-      expiresAtMs: nowMs + this.ttlMs,
+      expiresAtMs: nowMs + ttlMs,
     };
   }
 
@@ -638,11 +643,11 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
     this.claims.set(jobId, token);
   }
 
-  async addIfAbsent(jobId: string): Promise<boolean> {
+  async addIfAbsent(jobId: string, ttlMs?: number): Promise<boolean> {
     if (this.claims.has(jobId)) return false;
     const token = randomUUID();
     try {
-      await this.store.apply([this.claimMutation(jobId, token)]);
+      await this.store.apply([this.claimMutation(jobId, token, ttlMs)]);
     } catch (err) {
       if (err instanceof StateConflictError) {
         // Somebody else owns the generation: a duplicate delivery, never

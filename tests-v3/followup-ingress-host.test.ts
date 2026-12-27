@@ -5,6 +5,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import {
   createFollowUpConsumer,
+  REQUEST_CLAIM_LEASE_MS,
   type FollowUpConsumer,
   type FollowUpConsumerOptions,
   type FollowUpForgeAdapter,
@@ -18,6 +19,7 @@ import {
 import { FOLLOWUP_REPLY_MARKER } from "../src/followup/classify.js";
 import { InMemoryRateLimitStore } from "../src/followup/rate-limit.js";
 import { MemoryGenerationLedger, dispatchCanonicalEvent, type GenerationLedger } from "../src/ingress/dispatch.js";
+import { authorizedRereviewRequestClaim } from "../src/jobs/generation.js";
 import {
   normalizeForgejoEvent,
   normalizeGitHubEvent,
@@ -716,6 +718,136 @@ test("#2028: a throwing request probe reads as not queued — the rereview still
   const outcome = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
   assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
   assert.equal(enqueued.length, 1, "the rereview proceeds when the window probe throws");
+});
+
+test("#2028: the request claim is reserved under the lease, not the default horizon", async () => {
+  // The request claim is the per-request serialization point, so it MUST be
+  // taken under a bounded LEASE — otherwise an owner that dies before the
+  // queue handoff leaves the claim standing for the ledger's multi-day
+  // default horizon and the redelivery is deduped (the request lost). The
+  // generation reservation inside dispatch keeps the default horizon.
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const taken: Array<[string, number | undefined]> = [];
+  const inner = new MemoryGenerationLedger();
+  const ledger: GenerationLedger = {
+    has: (jobId) => inner.has(jobId),
+    add: (jobId) => inner.add(jobId),
+    addIfAbsent: (jobId, ttlMs) => {
+      taken.push([jobId, ttlMs]);
+      return inner.addIfAbsent(jobId, ttlMs);
+    },
+    remove: (jobId) => inner.remove(jobId),
+  };
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async () => true,
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
+  const requestClaim = authorizedRereviewRequestClaim(commentEvent("/ai-review", "alice", 555));
+  assert.ok(
+    taken.some(([id, ttl]) => id === requestClaim && ttl === REQUEST_CLAIM_LEASE_MS),
+    "the request claim is taken under the lease",
+  );
+  assert.ok(
+    taken.some(([id, ttl]) => id !== requestClaim && ttl === undefined),
+    "the generation reservation keeps the default horizon",
+  );
+});
+
+test("#2028: a redelivery under a still-live claim lease dedupes (no premature recovery)", async () => {
+  // The inverse of the recovery case: while the owner's claim lease is still
+  // live, a redelivery MUST dedupe. The lease only recovers an LAPSED claim,
+  // so a live owner is never raced by a re-take (no competing generation).
+  let clock = 0;
+  const { adapter, calls } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger(() => clock);
+  const event = commentEvent("/ai-review", "alice", 555);
+  const requestClaim = authorizedRereviewRequestClaim(event);
+  // The owner reserved the claim under the lease and is still working.
+  assert.equal(ledger.addIfAbsent(requestClaim, REQUEST_CLAIM_LEASE_MS), true);
+  clock += 1; // still well within the lease
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "duplicate" });
+  assert.equal(calls.resolveHeadSha, 0, "the redelivery under a live claim never re-resolves the head");
+  assert.equal(enqueued.length, 0, "the redelivery under a live claim never enqueues");
+});
+
+test("#2028: an interrupted owner's lapsed request claim is recoverable on redelivery", async () => {
+  // The daemon died AFTER reserving the request claim but BEFORE the job
+  // reached the queue. The durable claim stands; once its LEASE lapses a
+  // redelivery must re-take it and recover the handoff — not dedupe until the
+  // ledger's multi-day default horizon elapses.
+  let clock = 0;
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger(() => clock);
+  const event = commentEvent("/ai-review", "alice", 555);
+  // Seed the claim exactly as the dead owner left it: reserved under the
+  // host's lease, never fulfilled (no generation reservation, nothing queued).
+  const requestClaim = authorizedRereviewRequestClaim(event);
+  assert.equal(ledger.addIfAbsent(requestClaim, REQUEST_CLAIM_LEASE_MS), true);
+  // The lease lapses (the dead owner never fulfils it).
+  clock += REQUEST_CLAIM_LEASE_MS + 1;
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued.length, 1, "the lapsed claim is re-taken and the request recovers");
+});
+
+test("#2028: a fulfilled request stays deduped after its claim lease lapses", async () => {
+  // The request was fulfilled (the generation is in the queue) and the claim
+  // lease has since lapsed. A redelivery must STILL dedupe on the REQUEST via
+  // the nonce probe — not re-mint a second generation of a moved head.
+  let clock = 0;
+  const { adapter } = makeAdapter();
+  let head = RESOLVED_HEAD;
+  adapter.resolveHeadSha = async () => head;
+  const ledger = new MemoryGenerationLedger(() => clock);
+  const firstEnqueued: ReviewJob[] = [];
+  const first = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      firstEnqueued.push(job);
+      return true;
+    },
+  });
+  const firstOutcome = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(firstOutcome, { status: "rereview", disposition: "enqueued" });
+  // The claim lease lapses; the PR head moves.
+  clock += REQUEST_CLAIM_LEASE_MS + 1;
+  head = "f".repeat(40);
+  const queuedNonces = new Set(firstEnqueued.map((job) => job.nonce));
+  const reEnqueued: ReviewJob[] = [];
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      reEnqueued.push(job);
+      return true;
+    },
+    hasQueuedRereviewRequest: async (nonce) => queuedNonces.has(nonce),
+  });
+  const secondOutcome = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(secondOutcome, { status: "rereview", disposition: "duplicate" });
+  assert.equal(
+    reEnqueued.length,
+    0,
+    "the lapsed-claim redelivery does not re-mint a moved-head generation",
+  );
 });
 
 test("#2028: a build-options resolver refusal refuses the rereview and releases the request reservation", async () => {
