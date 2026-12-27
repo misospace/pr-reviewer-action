@@ -2413,26 +2413,27 @@ export async function startControllerDaemon(
               },
             }
           : {}),
-        // The bound integration identity is stamped on EVERY job this
-        // daemon's intake mints — the follow-up consumer included: a
-        // rereview command on a bound daemon must reach the same
-        // installation the daemon serves, exactly like a webhook
-        // delivery. Both paths stamp the SAME identity, so they never
-        // disagree about WHICH installation a job belongs to. The
-        // remaining identity fields still come from each path's own
-        // source (the intake resolver's, resp. the operator's follow-up
-        // build options), so an operator that wants a command and a
-        // delivery on one head to collapse into ONE generation wires the
-        // same fields into both. An unbound daemon stamps nothing: the
-        // operator's own build options decide.
-        ...(options.forgeIntegration !== undefined
-          ? {
-              buildOptions: {
-                ...options.webhook.followUp?.buildOptions,
-                forgeIntegration: options.forgeIntegration,
-              },
-            }
-          : {}),
+        // The adoption-gated build options of the comment-command rereview
+        // (#2028): the SAME per-event resolution the intake and the
+        // reconciliation poll mint with (`resolveIntakeBuildOptions`), so a
+        // comment command can never schedule a review for a repository the
+        // adoption policy would refuse through normal intake — the resolver
+        // returns null and the host refuses BEFORE the ledger is touched.
+        // It also carries the bound forge-integration identity
+        // (`resolveIntakeBuildOptions` overrides it), so the static
+        // build-options stamping below is no longer needed: on this
+        // daemon-wired consumer the resolver is authoritative and any static
+        // `buildOptions` the operator spread in are ignored.
+        resolveBuildOptions: (event: CanonicalForgeEvent) => resolveIntakeBuildOptions(event),
+        // The queue probe the follow-up host's duplicate-branch recovery
+        // needs (#2028): when the durable reservation was taken but the job
+        // never reached the queue (the daemon died between the claim and
+        // the handoff), the host re-enqueues through the handoff above —
+        // the same recovery the daemon intake's own duplicate branch
+        // performs. The queue's jobId dedupe makes the re-enqueue
+        // idempotent.
+        hasQueuedRereviewJob: (jobId: string) =>
+          Promise.resolve(controller.recordFor(jobId) !== null),
       },
       dispatch: (event) => {
         const bound = daemonRef;
@@ -2568,6 +2569,7 @@ export async function startControllerDaemon(
         labelName: "",
         actor: "",
         eventReference: "",
+        deliveryDigest: "",
       };
       // The SAME adoption gate the intake applies: a repository the
       // policy did not grant never schedules — not for an operator's

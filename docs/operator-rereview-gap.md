@@ -36,13 +36,33 @@ carries the re-review intent to the engine:
 - **The generation key is the request.** `authorizedRereviewNonce`
   (`src/jobs/generation.ts`) derives the nonce a re-review generation
   carries: a comment-command re-review keys on the canonical comment id
-  (the comment IS the request), a label re-review keys on the labeled
-  event's material (platform, source, repository, PR, head/base, label,
-  actor). The same delivery redelivered therefore dedupes, while a
-  distinct request mints its own generation. The label path applies the
-  nonce in the daemon's intake (`src/controller/daemon.ts`), the comment
-  path in the follow-up host (`src/ingress/followup-host.ts`); the admin
-  path keeps its fresh random nonce.
+  (the comment IS the request), a label re-review keys on the
+  authenticated delivery digest — the sha256 of the RAW signed body the
+  ingress verified (`deliveryDigest`, attached by the GitHub, Forgejo/
+  Gitea and GitLab intakes). The digest is authenticated request
+  identity: a redelivery of the same delivery carries the identical body
+  and dedupes, while a distinct action (the same label removed and
+  re-added by the same actor on the same unchanged PR) carries a
+  different body and mints its own generation. The unsigned delivery
+  headers are never used — the HMAC covers the body only, so a header
+  can be re-keyed by a replay. Events with no signed body behind them
+  (polls, manual projections) fall back to the event material. The label
+  path applies the nonce in the daemon's intake
+  (`src/controller/daemon.ts`), the comment path in the follow-up host
+  (`src/ingress/followup-host.ts`); the admin path keeps its fresh random
+  nonce.
+- **The comment request dedupes on the REQUEST, not the generation.** The
+  follow-up host takes a request claim keyed on the comment
+  (`authorizedRereviewRequestClaim`) once the handoff succeeds, so a
+  redelivery of the same comment short-circuits even when the head moved
+  in between or a previously failed identity read now succeeds — the
+  generation identity would otherwise re-key and schedule a second forced
+  review of an already-fulfilled request. A `duplicate` dispatch outcome
+  recovers the missing handoff when the caller supplies the queue probe:
+  the reservation was taken but the job never reached the queue (the
+  daemon died between the claim and the handoff), and the re-enqueue is
+  idempotent — the same recovery the daemon intake's own duplicate
+  branch performs.
 - **The intent rides the envelope.** The execution request carries an
   optional `forceRereview` flag (`src/executor/types.ts`), the controller
   stamps it onto a re-review generation (`src/controller/execution.ts`),
@@ -50,11 +70,17 @@ carries the re-review intent to the engine:
   (`src/executor/worker-main.ts`). The engine's admission projects it to
   precheck's `FORCE_REVIEW` gate, which overrides ONLY the
   diff-unchanged skip.
-- **The comment command reaches the queue.** The daemon supplies the
-  follow-up consumer's queue handoff (`src/controller/daemon.ts`), so a
-  minted re-review generation is queued by the daemon itself — without
-  it the ledger reservation was the only handoff and the generation
-  never ran.
+- **The comment command reaches the queue through the same gate as the
+  intake.** The daemon supplies the follow-up consumer's queue handoff
+  (`src/controller/daemon.ts`), so a minted re-review generation is
+  queued by the daemon itself — without it the ledger reservation was the
+  only handoff and the generation never ran. The daemon also supplies the
+  per-event build-options resolver (`resolveBuildOptions`), the SAME
+  adoption-gated resolution the intake and the reconciliation poll mint
+  with: a comment command on a repository the adoption policy refuses is
+  refused BEFORE the ledger is touched, exactly like a webhook delivery —
+  the default handoff only checks the forge identity and must never be
+  the only gate.
 
 ## What the fix preserves
 
@@ -70,7 +96,10 @@ carries the re-review intent to the engine:
   tooling.
 - **Authorization stays fail closed.** The admin path keeps bearer
   auth and the adoption gate; the comment path keeps the triage-or-
-  higher permission read; the label path keeps its shipped semantics.
+  higher permission read AND the adoption-gated build-options resolver
+  (a repository the policy refuses is refused before the ledger is
+  touched); the label path keeps its shipped semantics plus the intake's
+  adoption gate.
 - **Exact head stays pinned and re-verified.** The generation identity
   keeps the head SHA, and the publication gate keeps refusing a result
   that does not match the current head. A forced review does not bypass
@@ -78,10 +107,11 @@ carries the re-review intent to the engine:
   check out still skips fail closed.
 - **Ordinary dedupe keeps working.** Duplicate webhook deliveries and
   reconciliation polls of one head still converge on one generation —
-  neither carries a re-review nonce — and the daemon intake's duplicate
-  re-enqueue branch keeps recovering generations the queue never
-  received (`src/controller/daemon.ts`); only an authorized request may
-  mint a fresh review of an unchanged head.
+  neither carries a re-review nonce — and both duplicate branches keep
+  recovering generations the queue never received: the daemon intake's
+  own (`src/controller/daemon.ts`) and the follow-up host's
+  (`src/ingress/followup-host.ts`, through the queue probe); only an
+  authorized request may mint a fresh review of an unchanged head.
 - **The force gate overrides only the diff-unchanged skip.** That is
   the engine's existing contract (`src/engine/admission.ts` projects
   the request's re-review intent onto `FORCE_REVIEW`, which sits

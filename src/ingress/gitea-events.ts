@@ -41,7 +41,7 @@
 // never throws, never mutates its input, and degrades fail-closed to a shape the
 // normalizer maps to `unknown`.
 
-import { computeForgejoWebhookSignature, verifyForgejoWebhookSignature } from "./signature.js";
+import { computeForgejoWebhookSignature, verifyForgejoWebhookSignature, webhookBodyDigest } from "./signature.js";
 import { normalizeForgejoEvent } from "../events/normalize.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CanonicalForgeEvent, ForgeEventKind } from "../events/types.js";
@@ -251,17 +251,25 @@ export async function dispatchGiteaWebhookEvent(
       eventTypeHeader: delivery.eventTypeHeader ?? "",
     });
     if (event === null) return { status: "ignored" };
+    // #2028: the authenticated per-delivery identity — the digest of the
+    // RAW body the HMAC was verified over (the HTTP handler's production
+    // path attaches it in webhook-handler.ts; this core mirrors it so a
+    // layered handler cannot grow the weaker behavior).
+    const identified: CanonicalForgeEvent = Object.freeze({
+      ...event,
+      deliveryDigest: webhookBodyDigest(delivery.rawBody),
+    });
 
     try {
-      if (event.kind === "follow_up" && options.router !== undefined) {
-        await options.router.handleEvent(event);
+      if (identified.kind === "follow_up" && options.router !== undefined) {
+        await options.router.handleEvent(identified);
       } else {
-        await options.onEvent(event);
+        await options.onEvent(identified);
       }
     } catch {
       return { status: "error" };
     }
-    return { status: "accepted", kind: event.kind };
+    return { status: "accepted", kind: identified.kind };
   } catch {
     return { status: "error" };
   }

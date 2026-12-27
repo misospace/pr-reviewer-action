@@ -45,6 +45,7 @@ function followUpEvent(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalF
     labelName: "",
     actor: "alice",
     eventReference: "101",
+    deliveryDigest: "",
     ...overrides,
   };
 }

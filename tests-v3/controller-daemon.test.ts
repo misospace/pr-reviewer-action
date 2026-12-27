@@ -136,6 +136,7 @@ function event(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForgeEven
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   };
 }
@@ -3482,6 +3483,94 @@ test("#2028: the operator's comment-command re-review reaches the daemon's own q
   assert.equal(h.fake.started[0]!.forceRereview, true);
 });
 
+test("#2028: a comment command on a repository the adoption policy refuses never schedules", async (t) => {
+  // The PRODUCTION wiring again, but the adoption policy refuses owner/repo:
+  // the comment-command rereview must pass through the SAME gate the intake
+  // applies (the daemon's per-event build-options resolver) and be refused
+  // before the ledger is touched — never enqueued through the default
+  // handoff, which only checks the forge identity.
+  const port = await freePort();
+  const store = new InMemoryQueueStore();
+  const h = await start({
+    options: {
+      queueStore: store,
+      instance: {
+        ...instanceConfig(),
+        forges: giteaForges(),
+        adoption: {
+          mode: "allowlist",
+          allowlist: ["other/repo"],
+          denylist: [],
+          discoveredDefault: "adopt",
+        },
+      } as InstanceConfig,
+      webhook: {
+        platform: "gitea",
+        port,
+        secret: GITEA_WEBHOOK_SECRET,
+        followUp: {
+          adapter: {
+            ...followUpAdapter(),
+            async readPermission() {
+              return { permission: "admin", roleName: "", subject: "absent" };
+            },
+            async readComment() {
+              return "/ai-review";
+            },
+          },
+          botLogin: async () => "reviewer-bot",
+          clock: () => 1_000_000,
+          rereviewCommand: "/ai-review",
+          mentionHandles: ["reviewer-bot"],
+          answer: async () => "an answer",
+        },
+      },
+      forgeIntegration: "git-primary",
+    },
+  });
+  t.after(async () => {
+    await h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+
+  const body = JSON.stringify({
+    action: "created",
+    pull_request: {
+      id: 70,
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      merged: false,
+      head: { ref: "feature", sha: "a".repeat(40) },
+      base: { ref: "main", sha: "b".repeat(40) },
+    },
+    issue: {
+      id: 12,
+      url: "https://gitea.example/owner/repo/issues/7",
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      pull_request: { url: "https://gitea.example/owner/repo/pulls/7", merged: false },
+    },
+    comment: { id: 555, user: { login: "alice" }, body: "/ai-review" },
+    repository: { full_name: "owner/repo" },
+    sender: { login: "alice" },
+  });
+  const res = await fetch(`http://127.0.0.1:${port}/webhooks/gitea`, {
+    method: "POST",
+    headers: {
+      "x-gitea-event": "issue_comment",
+      "x-gitea-signature": computeForgejoWebhookSignature(GITEA_WEBHOOK_SECRET, body),
+    },
+    body,
+  });
+  assert.equal(res.status, 202);
+  // The refused rereview mints nothing: no queue record, no execution.
+  await settleFor(200);
+  assert.equal(store.load().records.length, 0, "the adoption gate refused the comment-command rereview");
+  assert.equal(h.fake.started.length, 0, "no execution was started");
+});
+
 test("the daemon serves the Gitea intake on the canonical Gitea route (#1682)", async (t) => {
   // The route is NAMED by the ingress seam (`selectIngressEndpoints`), so the
   // operator's webhook URL and the daemon's own surface cannot disagree: a
@@ -3674,6 +3763,7 @@ test("the daemon serves the GitLab intake on the canonical GitLab route (#1677)"
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
   };
   const expected = buildReviewJob(gitlabEvent, { adoptionEpoch: "1" });
   assert.notEqual(expected, null, "the gitlab event mints a job");
@@ -4352,6 +4442,35 @@ test("#2028: an authorized same-head re-review mints a fresh generation whose en
   assert.equal(forced.headSha, ordinary.headSha, "of the very same head");
   // The same delivery redelivered dedupes.
   assert.equal(await h.daemon.ingest(label), "duplicate");
+});
+
+test("#2028: two distinct label deliveries of the same unchanged head mint two fresh generations", async (t) => {
+  const store = new InMemoryQueueStore();
+  const h = await start({ options: { queueStore: store } });
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  // The same actor removing and re-adding `ai-review` on the same unchanged
+  // PR produces two deliveries with IDENTICAL event material; only the
+  // authenticated delivery digest (the raw signed body) differs.
+  const label = (digest: string) =>
+    event({ kind: "rereview_label", labelName: "ai-review", deliveryDigest: digest });
+  assert.equal(await h.daemon.ingest(label("a".repeat(64))), "scheduled");
+  await waitFor(() => h.fake.started.length === 1);
+  assert.equal(
+    await h.daemon.ingest(label("b".repeat(64))),
+    "scheduled",
+    "the re-added label is a distinct authorized request, not a suppressed duplicate",
+  );
+  assert.equal(
+    await h.daemon.ingest(label("a".repeat(64))),
+    "duplicate",
+    "a redelivery of the same delivery still dedupes",
+  );
+  await waitFor(() => h.fake.started.length === 2);
+  const jobIds = h.fake.started.map((request) => request.jobId);
+  assert.equal(new Set(jobIds).size, 2, "two distinct generations ran");
 });
 
 test("cancelRun: an unknown run id is refused (#1772)", async (t) => {

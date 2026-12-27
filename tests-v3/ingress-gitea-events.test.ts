@@ -15,6 +15,7 @@ import {
 import { createForgejoWebhookHandler } from "../src/ingress/webhook-handler.js";
 import { projectForgejoWebhookPayload } from "../src/ingress/forgejo-events.js";
 import { normalizeGitHubEvent } from "../src/events/normalize.js";
+import { webhookBodyDigest } from "../src/ingress/signature.js";
 import type { CanonicalForgeEvent } from "../src/events/types.js";
 
 const SECRET = "gitea-webhook-secret";
@@ -316,6 +317,24 @@ test("dispatch: a valid delivery is accepted with its canonical kind", async () 
   const [first] = seen;
   assert.ok(first);
   assert.equal(first.headSha, "d".repeat(40));
+});
+
+test("#2028: dispatch attaches the authenticated raw-body digest", async () => {
+  const seen: CanonicalForgeEvent[] = [];
+  const outcome = await dispatchGiteaWebhookEvent(delivery(SYNCED), {
+    secret: SECRET,
+    onEvent: (event) => { seen.push(event); },
+  });
+  assert.deepEqual(outcome, { status: "accepted", kind: "synchronize" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.deliveryDigest, webhookBodyDigest(SYNCED));
+  const distinct = JSON.stringify({ ...JSON.parse(SYNCED), padding: "x" });
+  await dispatchGiteaWebhookEvent(delivery(distinct), {
+    secret: SECRET,
+    onEvent: (event) => { seen.push(event); },
+  });
+  assert.equal(seen.length, 2);
+  assert.notEqual(seen[1]!.deliveryDigest, seen[0]!.deliveryDigest);
 });
 
 test("dispatch: the signature is verified before the body is parsed", async () => {

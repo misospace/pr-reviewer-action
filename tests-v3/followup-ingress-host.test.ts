@@ -436,6 +436,161 @@ test("a redelivery of the same rereview comment dedupes without re-enqueueing", 
   assert.equal(await ledger.has(enqueued[0]!.jobId), true);
 });
 
+test("#2028: a redelivery of the same comment after the head moved still dedupes on the request", async () => {
+  const { adapter } = makeAdapter();
+  let head = RESOLVED_HEAD;
+  let headReads = 0;
+  adapter.resolveHeadSha = async () => {
+    headReads += 1;
+    return head;
+  };
+  const ledger = new MemoryGenerationLedger();
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const first = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(first, { status: "rereview", disposition: "enqueued" });
+  head = "f".repeat(40);
+  const second = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(second, { status: "rereview", disposition: "duplicate" });
+  assert.equal(enqueued.length, 1, "the redelivered command does not mint a generation of the moved head");
+  assert.equal(headReads, 1, "the redelivery short-circuits before re-resolving the head");
+});
+
+test("#2028: a redelivery of the same comment after a previously failed identity read succeeds still dedupes", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  let identityAvailable = false;
+  adapter.resolvePrIdentity = async () =>
+    identityAvailable ? { prId: 4242, baseSha: "b".repeat(40) } : null;
+  const ledger = new MemoryGenerationLedger();
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const first = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(first, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued[0]!.prId, 0, "the first delivery minted with the sentinel identity");
+  identityAvailable = true;
+  const second = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(second, { status: "rereview", disposition: "duplicate" });
+  assert.equal(enqueued.length, 1, "the hydrated identity does not re-key the fulfilled request");
+});
+
+test("#2028: a duplicate dispatch recovers the handoff the queue never received", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const captured: ReviewJob[] = [];
+  const first = makeConsumer(adapter, {
+    ledger,
+    // The handoff fails AFTER the claim was taken: the durable reservation
+    // is released by the dispatch contract, so re-seed it below to model the
+    // crash window (claim stands, the queue never knew the job).
+    enqueueRereviewJob: async (job) => {
+      captured.push(job);
+      return false;
+    },
+  });
+  const outcome1 = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome1, { status: "rereview", disposition: "refused" });
+  assert.equal(captured.length, 1);
+  ledger.add(captured[0]!.jobId);
+
+  const recovered: ReviewJob[] = [];
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      recovered.push(job);
+      return true;
+    },
+    hasQueuedRereviewJob: async () => false,
+  });
+  const outcome2 = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome2, { status: "rereview", disposition: "enqueued" });
+  assert.equal(recovered.length, 1, "the missing handoff is recovered on the duplicate");
+  assert.equal(recovered[0]!.jobId, captured[0]!.jobId, "the same generation is re-enqueued");
+});
+
+test("#2028: a duplicate dispatch whose generation the queue still knows stays a duplicate", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const captured: ReviewJob[] = [];
+  const first = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      captured.push(job);
+      return false;
+    },
+  });
+  await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.equal(captured.length, 1);
+  ledger.add(captured[0]!.jobId);
+
+  const recovered: ReviewJob[] = [];
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      recovered.push(job);
+      return true;
+    },
+    hasQueuedRereviewJob: async () => true,
+  });
+  const outcome2 = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome2, { status: "rereview", disposition: "duplicate" });
+  assert.equal(recovered.length, 0, "no re-enqueue when the queue knows the generation");
+});
+
+test("#2028: a build-options resolver refusal stops the rereview before the ledger is touched", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new RecordingLedger();
+  let enqueueCalls = 0;
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    // The adoption policy refused the repository: the same gate the daemon
+    // intake applies.
+    resolveBuildOptions: async () => null,
+    enqueueRereviewJob: async () => {
+      enqueueCalls += 1;
+      return true;
+    },
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
+  assert.equal(ledger.addIfAbsentCalls.length, 0, "no generation is minted when the policy refuses the repository");
+  assert.equal(enqueueCalls, 0);
+});
+
+test("#2028: the resolver's build options are the ones the mint carries", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const enqueued: ReviewJob[] = [];
+  const seen: CanonicalForgeEvent[] = [];
+  const consumer = makeConsumer(adapter, {
+    resolveBuildOptions: async (event) => {
+      seen.push(event);
+      return { configFingerprint: "abcd1234", adoptionEpoch: "7" };
+    },
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.kind, "rereview_label", "the resolver sees the projected event");
+  assert.equal(seen[0]!.headSha, RESOLVED_HEAD);
+  assert.equal(enqueued[0]!.configFingerprint, "abcd1234");
+  assert.equal(enqueued[0]!.adoptionEpoch, "7");
+});
+
 test("a rereview with an unresolvable head is refused before any ledger reservation", async () => {
   for (const options of [{ resolveHeadSha: null }, { resolveHeadShaThrows: true }] as const) {
     const { adapter } = makeAdapter(options);

@@ -31,6 +31,17 @@
  * - a rereview request whose exact head cannot be resolved is refused BEFORE
  *   the generation ledger is touched (no partial generation, no leaked
  *   reservation);
+ * - the rereview's build options come from the caller's per-event resolver
+ *   when one is supplied (the daemon supplies the intake's adoption-gated
+ *   resolution): a refusal there is refused BEFORE the ledger is touched,
+ *   exactly like the intake's gate;
+ * - the authorized request dedupes on the REQUEST, not the generation: a
+ *   request claim keyed on the comment is taken once the handoff succeeds,
+ *   so a redelivery of the same comment short-circuits even when the head
+ *   moved or a previously failed identity read now succeeds;
+ * - a `duplicate` dispatch outcome recovers the missing handoff when the
+ *   caller supplies the queue probe: the reservation was taken but the job
+ *   never reached the queue, and the re-enqueue is idempotent;
  * - a failed enqueue handoff releases the ledger reservation (the
  *   reservation contract in `./dispatch.js`) so a redelivery can re-mint the
  *   review instead of losing it until restart.
@@ -59,7 +70,7 @@ import type { RateLimitStore } from "../followup/rate-limit.js";
 import type { AuthorityReading } from "../precheck/comment-authority.js";
 import type { PrStateReading } from "../platform/pr.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
-import { authorizedRereviewNonce } from "../jobs/generation.js";
+import { authorizedRereviewNonce, authorizedRereviewRequestClaim } from "../jobs/generation.js";
 import { dispatchCanonicalEvent, type GenerationLedger } from "./dispatch.js";
 
 /** The forge capability surface one follow-up event needs. Every member is a
@@ -141,14 +152,33 @@ export interface FollowUpConsumerOptions {
   answer: (prompt: string) => Promise<string>;
   /** The process-shared generation ledger for review dedupe. */
   ledger: GenerationLedger;
-  /** Job build options (config fingerprint, adoption epoch, …) for the
-   * rereview generation; forwarded to the dispatch path unchanged. */
+  /** Static job build options (config fingerprint, adoption epoch, …) for
+   * the rereview generation; forwarded to the dispatch path unchanged.
+   * IGNORED when `resolveBuildOptions` is present — the per-event resolver
+   * is authoritative, because a static value cannot mirror a
+   * per-repository fingerprint (the reconcile context's rule). */
   buildOptions?: BuildJobOptions;
+  /** PER-EVENT build-options resolver for the rereview generation — the
+   * adoption-gated identity resolution the daemon's intake and
+   * reconciliation poll share (`resolveIntakeBuildOptions`). When present
+   * it is AUTHORITATIVE: `null` means the policy refused the repository
+   * and the rereview is refused BEFORE the ledger is touched, exactly like
+   * the intake's gate. A throw is treated as a refusal (fail closed). */
+  resolveBuildOptions?(event: CanonicalForgeEvent): Promise<BuildJobOptions | null>;
   /** Hand the minted review generation to the queue. `false` (or a throw)
    * means the enqueue failed: the reservation is released and the outcome is
    * `refused`. Absent means the ledger reservation is the handoff the
    * daemon drains. */
   enqueueRereviewJob?(job: ReviewJob): Promise<boolean>;
+  /** Queue probe for the duplicate-branch recovery (#2028): true when the
+   * queue still knows the generation. On a `duplicate` dispatch outcome the
+   * host re-enqueues through `enqueueRereviewJob` when the probe says the
+   * queue does NOT know the job — the durable reservation was taken but the
+   * job never reached the queue (the daemon died between the claim and the
+   * handoff) — mirroring the daemon intake's duplicate recovery. The
+   * re-enqueue is idempotent (the queue dedupes by jobId). Absent → no
+   * recovery, the outcome stays `duplicate`. */
+  hasQueuedRereviewJob?(jobId: string): Promise<boolean>;
 }
 
 /** One operator-mode follow-up consumer; call `handleEvent` per canonical
@@ -230,6 +260,13 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
         // (the consumer renders it); the adapter posts it verbatim.
         postComment: (commentBody) => adapter.postComment(repoFullName, prNumber, commentBody),
         rereview: async (rereviewEvent) => {
+          // The REQUEST claim (#2028): stable per comment, checked BEFORE any
+          // forge read — a redelivery dedupes on the request even when the
+          // head moved or a failed identity read now succeeds, where the
+          // generation identity would re-key and schedule a second review.
+          const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
+          if (await options.ledger.has(requestClaim)) return "duplicate";
+
           // The exact head the rereview generation is about. Comment
           // payloads normalize with headSha "" (the platform adapter has not
           // hydrated them), so resolve the current head through the
@@ -249,11 +286,11 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // (`prId: 0`/`baseSha: ""` — the url-only `issue.pull_request`
           // link). Both are generation IDENTITY fields, so hydration is what
           // makes a comment-command rereview dedupe against a label/push
-          // generation of the same head+config. Best-effort: a missing or
+          // generation of the same head. Best-effort: a missing or
           // failed read (or an unusable value) only loses that CROSS-TRIGGER
           // dedupe — the projected generation is still exactly one valid
-          // review — while comment-vs-comment dedupe always holds (same
-          // head, same sentinel identity).
+          // review — while comment-vs-comment dedupe always holds (the
+          // request claim above keys on the comment, not the identity).
           let prId = rereviewEvent.prId;
           let baseSha = rereviewEvent.baseSha;
           if (prId === 0 || baseSha === "") {
@@ -290,15 +327,59 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             prId,
             baseSha,
           };
+          // The adoption-gated build options (#2028): the resolver is
+          // authoritative — `null` (or a throw) refuses the rereview BEFORE
+          // the ledger is touched, exactly like the daemon intake's gate.
+          // Without a resolver the static build options apply as before.
+          let buildOptions = options.buildOptions;
+          if (options.resolveBuildOptions !== undefined) {
+            let resolved: BuildJobOptions | null;
+            try {
+              resolved = await options.resolveBuildOptions(projected);
+            } catch {
+              resolved = null;
+            }
+            if (resolved === null) return "refused";
+            buildOptions = resolved;
+          }
           const outcome = await dispatchCanonicalEvent(projected, {
             ledger: options.ledger,
             buildOptions: {
-              ...options.buildOptions,
+              ...buildOptions,
               nonce: authorizedRereviewNonce(projected),
             },
           });
           if (outcome.status === "ignored") return "refused";
-          if (outcome.status === "duplicate") return "duplicate";
+          if (outcome.status === "duplicate") {
+            // The claim is held by an earlier delivery that may have died
+            // between the claim and the queue handoff (#2028): mirror the
+            // daemon intake's duplicate recovery and re-enqueue when the
+            // queue does not know the job (the queue's jobId dedupe makes
+            // the handoff idempotent; a claim this delivery does not own is
+            // never released). The REQUEST claim is deliberately NOT taken
+            // here — a concurrent first delivery may still be mid-handoff.
+            if (
+              options.hasQueuedRereviewJob !== undefined &&
+              options.enqueueRereviewJob !== undefined
+            ) {
+              let queued = true;
+              try {
+                queued = await options.hasQueuedRereviewJob(outcome.job.jobId);
+              } catch {
+                queued = true;
+              }
+              if (!queued) {
+                let enqueued = false;
+                try {
+                  enqueued = await options.enqueueRereviewJob(outcome.job);
+                } catch {
+                  enqueued = false;
+                }
+                return enqueued ? "enqueued" : "refused";
+              }
+            }
+            return "duplicate";
+          }
           // "scheduled" means the generation is RESERVED in the ledger, not
           // enqueued (the reservation contract in ./dispatch.js). A failed
           // handoff releases the reservation so a redelivery can re-mint
@@ -316,6 +397,11 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               return "refused";
             }
           }
+          // The request is fulfilled: take the REQUEST claim so a redelivery
+          // short-circuits at the top of this effect. A store failure only
+          // costs the short-circuit (redeliveries still dedupe through
+          // dispatch), so it never fails an already-enqueued request.
+          await Promise.resolve(options.ledger.addIfAbsent(requestClaim)).catch(() => undefined);
           return "enqueued";
         },
       };

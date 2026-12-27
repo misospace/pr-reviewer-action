@@ -3112,6 +3112,7 @@ test("#1772: the admin surface drives the REAL composition (a forced rereview mi
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
   };
   assert.equal(await started.daemon.ingest(event), "scheduled");
   await waitFor(() => fake.started.length >= 2);

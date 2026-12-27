@@ -117,13 +117,20 @@ export function deriveGenerationId(identity: GenerationIdentity): string {
  * - a comment-command re-review keys on the canonical comment id (the
  *   comment IS the request): the same comment redelivered dedupes, a
  *   different comment mints a fresh generation;
- * - a label re-review keys on the labeled event's material (platform,
- *   source, repository, PR, head/base, label, actor): the same delivery
- *   redelivered dedupes, and it never collides with the no-nonce
- *   generation a push or poll of the same head mints.
+ * - a label re-review keys on the labeled delivery itself: the digest of
+ *   the RAW signed body the ingress verified (`deliveryDigest`) is
+ *   authenticated request identity — a redelivery of the same delivery
+ *   carries the identical body and the same digest, while a distinct
+ *   action (the same label removed and re-added by the same actor on the
+ *   same unchanged PR) carries a different body and a different digest,
+ *   and so mints its own generation. The unsigned delivery headers are
+ *   never used: the HMAC covers the body only, so a header can be re-keyed
+ *   by a replay and must never drive generation identity. Events with no
+ *   signed body behind them (polls, manual projections, hand-built
+ *   fixtures) fall back to the event material.
  *
  * The result always matches the nonce grammar (`[A-Za-z0-9._-]{1,64}`),
- * is stable for an identical event, and never carries a newline. */
+ * is stable for an identical delivery, and never carries a newline. */
 export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
   if (COMMENT_ID_PATTERN.test(event.eventReference)) {
     return `rereview-comment-${event.eventReference}`;
@@ -138,8 +145,23 @@ export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
     event.baseSha,
     event.labelName,
     event.actor,
+    event.deliveryDigest,
   ].join("\n");
   return `rereview-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
+}
+
+/** The ledger claim id an authorized comment re-review REQUEST carries
+ * (#2028): stable per comment, independent of the generation the request
+ * eventually mints. The follow-up host takes it BEFORE minting so a
+ * redelivery of the same comment dedupes on the REQUEST even when the head
+ * moved or a previously failed identity read now succeeds (the generation
+ * identity would otherwise re-key and schedule a second forced review).
+ * The id is namespaced (`rereview-request-`) so it can never collide with
+ * a 64-hex generation id; the ledger's own claim-key prefix applies on
+ * top. */
+export function authorizedRereviewRequestClaim(event: CanonicalForgeEvent): string {
+  const nonce = authorizedRereviewNonce(event);
+  return `rereview-request-${createHash("sha256").update(nonce, "utf8").digest("hex").slice(0, 40)}`;
 }
 
 /** Kinds that never produce a job. Scheduling policy lives in
@@ -327,8 +349,6 @@ export function buildReviewJob(
   const nonce = kind === "review" ? optionalIdentityMember(options.nonce, NONCE_PATTERN) : "";
   if (nonce === null) return null;
 
-  // Unlike the nonce (ignored for follow_up), the adoption epoch is an
-  // identity field of every job kind.
   // Unlike the nonce (ignored for follow_up), the adoption epoch is an
   // identity field of every job kind.
   const adoptionEpoch = optionalIdentityMember(options.adoptionEpoch, ADOPTION_EPOCH_PATTERN);

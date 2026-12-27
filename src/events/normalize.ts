@@ -432,6 +432,7 @@ interface EventFields {
   labelName: string;
   actor: string;
   eventReference: string;
+  deliveryDigest: string;
 }
 
 /** The canonical platform vocabulary — the ONE spelling shared by the event
@@ -516,6 +517,10 @@ function normalizeEvent(
       // during the priority-order resolution above.
       actor,
       eventReference,
+      // The normalizer sees only the (possibly projected) payload; the raw
+      // body digest is attached by the ingress handler that verified the
+      // signature, never invented here.
+      deliveryDigest: "",
     });
   } catch {
     return null;
@@ -614,6 +619,8 @@ export function reconciliationPollEvent(
       labelName: "",
       actor,
       eventReference: "",
+      // A poll observation has no signed webhook body behind it.
+      deliveryDigest: "",
     });
   } catch {
     return null;

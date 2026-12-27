@@ -31,6 +31,7 @@ function makeEvent(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForge
     labelName: "",
     actor: "",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   });
 }

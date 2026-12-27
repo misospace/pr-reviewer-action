@@ -24,7 +24,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeForgejoEvent } from "../events/normalize.js";
 import type { CanonicalForgeEvent } from "../events/types.js";
 import { projectForgejoWebhookPayload } from "./forgejo-events.js";
-import { verifyForgejoWebhookSignature } from "./signature.js";
+import { verifyForgejoWebhookSignature, webhookBodyDigest } from "./signature.js";
 import type { OperatorEventRouter } from "./operator-router.js";
 
 export const DEFAULT_MAX_WEBHOOK_BODY_BYTES = 1_048_576;
@@ -206,10 +206,20 @@ export function createForgejoWebhookHandler(
         settle(200, '{"status":"ignored"}');
         return;
       }
+      // #2028: the authenticated per-delivery identity — the digest of the
+      // RAW body the HMAC was verified over, attached AFTER the native
+      // projection. A redelivery of this delivery carries the identical body
+      // and dedupes on it; a distinct action (the same label removed and
+      // re-added) carries a different body and mints its own generation.
+      // The unsigned delivery headers are never used.
+      const identified: CanonicalForgeEvent = Object.freeze({
+        ...event,
+        deliveryDigest: webhookBodyDigest(bodyBuffer),
+      });
 
       try {
         const router = options.router;
-        if (event.kind === "follow_up" && router !== undefined) {
+        if (identified.kind === "follow_up" && router !== undefined) {
           // The operator lane CONSUMES the canonical follow-up event here:
           // the router drives the shared follow-up consumer, so the delivery
           // is planned and answered instead of only being forwarded. The
@@ -217,16 +227,16 @@ export function createForgejoWebhookHandler(
           // store contract violation out of the planner still degrades to
           // the same fixed 500 as a throwing `onEvent` — the response
           // contract is identical, and the forge redelivers.
-          await router.handleEvent(event);
+          await router.handleEvent(identified);
         } else {
-          await options.onEvent(event);
+          await options.onEvent(identified);
         }
       } catch {
         // Keep the error local — no logging of the event.
         settle(500, '{"status":"internal error"}');
         return;
       }
-      settle(202, `{"status":"accepted","kind":"${event.kind}"}`);
+      settle(202, `{"status":"accepted","kind":"${identified.kind}"}`);
     }
   };
 }
