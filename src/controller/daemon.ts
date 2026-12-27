@@ -2434,6 +2434,19 @@ export async function startControllerDaemon(
         // idempotent.
         hasQueuedRereviewJob: (jobId: string) =>
           Promise.resolve(controller.recordFor(jobId) !== null),
+        // The request-keyed probe the follow-up host's enqueue/claim window
+        // needs (#2028): the REQUEST claim is taken only AFTER the queue
+        // handoff succeeds, so a redelivery landing between the handoff and
+        // the claim would otherwise re-mint a second generation when the
+        // resolved identity changed. The probe keys on the stable per-request
+        // nonce (the comment id, never the head), so the window dedupes on
+        // the REQUEST. The queue snapshot is the durable record of what the
+        // queue holds; a generation carrying the nonce — active or settled
+        // — means the request was fulfilled.
+        hasQueuedRereviewRequest: (nonce: string) =>
+          Promise.resolve(
+            controller.snapshot().records.some((record) => record.job.nonce === nonce),
+          ),
       },
       dispatch: (event) => {
         const bound = daemonRef;

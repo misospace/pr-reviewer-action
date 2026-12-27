@@ -57,12 +57,20 @@ carries the re-review intent to the engine:
   redelivery of the same comment short-circuits even when the head moved
   in between or a previously failed identity read now succeeds — the
   generation identity would otherwise re-key and schedule a second forced
-  review of an already-fulfilled request. A `duplicate` dispatch outcome
-  recovers the missing handoff when the caller supplies the queue probe:
-  the reservation was taken but the job never reached the queue (the
-  daemon died between the claim and the handoff), and the re-enqueue is
-  idempotent — the same recovery the daemon intake's own duplicate
-  branch performs.
+  review of an already-fulfilled request. Because the claim is taken only
+  AFTER the queue handoff, there is a window between the handoff and the
+  claim in which the claim is still absent while the queue already holds
+  the generation; the host closes it with a REQUEST-keyed queue probe
+  (`hasQueuedRereviewRequest`, supplied by the daemon as a scan of the
+  queue snapshot by the generation nonce). The nonce is stable per request
+  (the comment id, never the head), so a redelivery landing in that window
+  dedupes on the REQUEST even when the resolved head or hydrated identity
+  changed, instead of re-minting a second generation. A `duplicate`
+  dispatch outcome recovers the missing handoff when the caller supplies
+  the queue probe: the reservation was taken but the job never reached the
+  queue (the daemon died between the claim and the handoff), and the
+  re-enqueue is idempotent — the same recovery the daemon intake's own
+  duplicate branch performs.
 - **The intent rides the envelope.** The execution request carries an
   optional `forceRereview` flag (`src/executor/types.ts`), the controller
   stamps it onto a re-review generation (`src/controller/execution.ts`),

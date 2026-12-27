@@ -548,6 +548,77 @@ test("#2028: a duplicate dispatch whose generation the queue still knows stays a
   assert.equal(recovered.length, 0, "no re-enqueue when the queue knows the generation");
 });
 
+test("#2028: a redelivery in the enqueue/claim window dedupes on the request probe when the head moved", async () => {
+  const { adapter } = makeAdapter();
+  let head = RESOLVED_HEAD;
+  let headReads = 0;
+  adapter.resolveHeadSha = async () => {
+    headReads += 1;
+    return head;
+  };
+  // The first delivery fulfils the request normally: it enqueues the
+  // generation AND takes the REQUEST claim on its own ledger.
+  const firstLedger = new MemoryGenerationLedger();
+  const firstEnqueued: ReviewJob[] = [];
+  const first = makeConsumer(adapter, {
+    ledger: firstLedger,
+    enqueueRereviewJob: async (job) => {
+      firstEnqueued.push(job);
+      return true;
+    },
+  });
+  const firstOutcome = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(firstOutcome, { status: "rereview", disposition: "enqueued" });
+
+  // Model the crash window: the daemon died BETWEEN the queue handoff and
+  // the REQUEST claim, so the claim is ABSENT while the queue still holds
+  // the generation. The PR head has since moved — the generation identity
+  // would re-key and mint a second generation if nothing deduped on the
+  // REQUEST. The request-keyed probe (the daemon's queue scan by nonce) is
+  // what closes the window.
+  const ledger = new MemoryGenerationLedger();
+  ledger.add(firstEnqueued[0]!.jobId); // the reservation stands, ...
+  // ... but the request claim was never taken (nothing else is seeded).
+  head = "f".repeat(40);
+  const queuedNonces = new Set(firstEnqueued.map((job) => job.nonce));
+  const reEnqueued: ReviewJob[] = [];
+  const second = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      reEnqueued.push(job);
+      return true;
+    },
+    hasQueuedRereviewRequest: async (nonce) => queuedNonces.has(nonce),
+  });
+  const secondOutcome = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(secondOutcome, { status: "rereview", disposition: "duplicate" });
+  assert.equal(
+    reEnqueued.length,
+    0,
+    "the window redelivery does not mint a second generation of the moved head",
+  );
+  assert.equal(headReads, 1, "the request probe dedupes before re-resolving the moved head");
+});
+
+test("#2028: a throwing request probe reads as not queued — the rereview still proceeds", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+    hasQueuedRereviewRequest: async () => {
+      throw new Error("probe down");
+    },
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueued.length, 1, "the rereview proceeds when the window probe throws");
+});
+
 test("#2028: a build-options resolver refusal stops the rereview before the ledger is touched", async () => {
   const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
   const ledger = new RecordingLedger();

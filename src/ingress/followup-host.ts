@@ -38,7 +38,12 @@
  * - the authorized request dedupes on the REQUEST, not the generation: a
  *   request claim keyed on the comment is taken once the handoff succeeds,
  *   so a redelivery of the same comment short-circuits even when the head
- *   moved or a previously failed identity read now succeeds;
+ *   moved or a previously failed identity read now succeeds; because the
+ *   claim is taken only AFTER the handoff, a request-keyed queue probe
+ *   (`hasQueuedRereviewRequest`, keyed on the stable per-request nonce)
+ *   closes the window between the handoff and the claim, so a redelivery
+ *   landing there still dedupes on the REQUEST instead of re-minting a
+ *   second generation of the changed identity;
  * - a `duplicate` dispatch outcome recovers the missing handoff when the
  *   caller supplies the queue probe: the reservation was taken but the job
  *   never reached the queue, and the re-enqueue is idempotent;
@@ -179,6 +184,18 @@ export interface FollowUpConsumerOptions {
    * re-enqueue is idempotent (the queue dedupes by jobId). Absent → no
    * recovery, the outcome stays `duplicate`. */
   hasQueuedRereviewJob?(jobId: string): Promise<boolean>;
+  /** Request-keyed queue probe for the enqueue/claim window (#2028): true
+   * when the queue already holds a generation carrying `nonce`. The REQUEST
+   * claim is taken only AFTER the queue handoff succeeds, so a redelivery
+   * landing between the handoff and the claim would otherwise re-mint a
+   * SECOND generation whenever the resolved identity changed (the head
+   * moved, or a previously failed identity read now succeeds) — the
+   * generation identity re-keys and an already-fulfilled request runs
+   * twice. This probe keys on the stable per-request nonce (the comment id,
+   * never the head), so it dedupes on the REQUEST even when the identity
+   * moved. A throw is treated as "not queued" (the normal path continues).
+   * Absent → no window recovery (the claim still dedupes once taken). */
+  hasQueuedRereviewRequest?(nonce: string): Promise<boolean>;
 }
 
 /** One operator-mode follow-up consumer; call `handleEvent` per canonical
@@ -266,6 +283,26 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // generation identity would re-key and schedule a second review.
           const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
           if (await options.ledger.has(requestClaim)) return "duplicate";
+
+          // The enqueue/claim window (#2028): the REQUEST claim is taken only
+          // AFTER the queue handoff succeeds, so a redelivery landing between
+          // the handoff and the claim must still dedupe on the REQUEST. The
+          // queue probe keys on the stable per-request nonce (the comment id,
+          // never the head), so a changed resolved identity cannot re-mint a
+          // second generation of an already-fulfilled request. A throw reads
+          // as "not queued" — the normal path continues (the claim and the
+          // dispatch dedupe still apply).
+          if (options.hasQueuedRereviewRequest !== undefined) {
+            let queuedRequest: boolean;
+            try {
+              queuedRequest = await options.hasQueuedRereviewRequest(
+                authorizedRereviewNonce(rereviewEvent),
+              );
+            } catch {
+              queuedRequest = false;
+            }
+            if (queuedRequest) return "duplicate";
+          }
 
           // The exact head the rereview generation is about. Comment
           // payloads normalize with headSha "" (the platform adapter has not
@@ -362,14 +399,14 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               options.hasQueuedRereviewJob !== undefined &&
               options.enqueueRereviewJob !== undefined
             ) {
-              let queued = true;
+              let queued: boolean;
               try {
                 queued = await options.hasQueuedRereviewJob(outcome.job.jobId);
               } catch {
                 queued = true;
               }
               if (!queued) {
-                let enqueued = false;
+                let enqueued: boolean;
                 try {
                   enqueued = await options.enqueueRereviewJob(outcome.job);
                 } catch {
@@ -386,7 +423,7 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // the review; without an enqueue seam the reservation itself is
           // the handoff the daemon drains.
           if (options.enqueueRereviewJob !== undefined) {
-            let enqueued = false;
+            let enqueued: boolean;
             try {
               enqueued = await options.enqueueRereviewJob(outcome.job);
             } catch {
