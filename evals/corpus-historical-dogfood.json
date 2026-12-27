@@ -3035,12 +3035,11 @@
     {
       "number": 8004,
       "repo_full_name": "misospace/pr-reviewer-action",
-      "url": "https://github.com/misospace/pr-reviewer-action/pull/8004",
+      "url": "https://github.com/misospace/pr-reviewer-action/issues/627",
       "title": "chore(deps): bump transitive runtime dependency (no surface change)",
       "provenance": {
-        "pr": 8004,
         "issue": 627,
-        "pr_url": "https://github.com/misospace/pr-reviewer-action/pull/8004",
+        "pr_url": "https://github.com/misospace/pr-reviewer-action/issues/627",
         "issue_url": "https://github.com/misospace/pr-reviewer-action/issues/627"
       },
       "class": "negative_control",
@@ -3151,8 +3150,7 @@
       654,
       655,
       689,
-      756,
-      8004
+      756
     ],
     "stages": [
       "specialist",
