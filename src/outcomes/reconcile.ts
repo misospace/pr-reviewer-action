@@ -75,6 +75,20 @@ export function outcomeEventInstant(at: string | null | undefined): number {
   return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 }
 
+/** Chronological order of a ledger's events: by parsed instant, with the
+ * original array order as the explicit tie-breaker. Every reader of event
+ * history applies this one rule — latest-wins aggregation, the lost-history
+ * scan, and both recency caps — because array order is not chronology (an
+ * older run can be merged after a newer one) and an operator-written instant
+ * may carry a UTC offset; ordering on the parsed value is what makes mixed
+ * offsets compare correctly. */
+export function orderEventsByInstant(events: readonly OutcomeEvent[]): OutcomeEvent[] {
+  return events
+    .map((event, index) => ({ event, index, at: outcomeEventInstant(event.at) }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.index - b.index))
+    .map((entry) => entry.event);
+}
+
 export function deriveOutcomeEvents(options: DeriveOutcomeOptions): OutcomeEvent[] {
   const base: OutcomeEvent[] = deriveCurrentEvents(options);
   if (options.priorLedger === undefined) return base;
@@ -208,11 +222,9 @@ function deriveCurrentEvents(options: DeriveOutcomeOptions): OutcomeEvent[] {
   // identity's LATEST status is what decides whether its absence is lost
   // history: `reported(A,t1)` followed by `resolved(A,t2)` means A was
   // accounted for, and re-declaring it `unknown` would be a false alarm.
-  const ordered = options.priorLedger
-    .map((event, index) => ({ event, index, at: outcomeEventInstant(event.at) }))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.index - b.index));
+  const ordered = orderEventsByInstant(options.priorLedger);
   const lastStatus = new Map<string, OutcomeEvent["kind"]>();
-  for (const { event } of ordered) {
+  for (const event of ordered) {
     if (STATUS_KINDS.has(event.kind)) lastStatus.set(event.finding_id, event.kind);
   }
   for (const [identity, kind] of lastStatus) {
@@ -295,8 +307,5 @@ function mergeLedger(
     merged.push(event);
   }
   if (merged.length <= MAX_LEDGER_EVENTS) return merged;
-  const ordered = merged
-    .map((event, index) => ({ event, index, at: outcomeEventInstant(event.at) }))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.index - b.index));
-  return ordered.slice(ordered.length - MAX_LEDGER_EVENTS).map((entry) => entry.event);
+  return orderEventsByInstant(merged).slice(-MAX_LEDGER_EVENTS);
 }

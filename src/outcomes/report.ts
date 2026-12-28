@@ -11,7 +11,7 @@
  * 👎 reaction, or a vanished comment can move open/resolved/dismissed counts
  * and reaction tallies, but never the adjudicated numbers.
  */
-import { outcomeEventInstant } from "./reconcile.js";
+import { orderEventsByInstant } from "./reconcile.js";
 import type { AdjudicationLabel, OutcomeEvent } from "./schema.js";
 
 export interface OutcomeAggregate {
@@ -62,11 +62,9 @@ export function aggregateOutcomeEvents(
   // Latest-wins by INSTANT, not raw text or array position: a merged ledger
   // can carry events whose array order does not match their instants (an older
   // run merged after a newer one), and an operator-written instant may carry a
-  // UTC offset. Ties fall back to array order.
-  const order = events
-    .map((event, index) => ({ event, index, at: outcomeEventInstant(event.at) }))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.index - b.index));
-  for (const { event } of order) {
+  // UTC offset.
+  const order = orderEventsByInstant(events);
+  for (const event of order) {
     const kindStatus = STATUS_OF_KIND[event.kind];
     if (kindStatus !== undefined) status.set(event.finding_id, kindStatus);
     // Adjudication counts FINDINGS, not events: a corrected label
