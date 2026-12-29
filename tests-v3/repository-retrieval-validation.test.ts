@@ -155,10 +155,14 @@ test("retrieval validation evidence table remains tied to its source corpora", (
     const record = dogfood.find((x: any) => x.number === row.scenario);
     assert.ok(record, `${row.id}: scenario missing from the dogfood corpus`);
     assert.ok(record.fixture?.path && record.fixture?.sha256, `${row.id}: fixture reference missing`);
+    // Dogfood fixtures are reconstructed scenarios, not snapshots of the PR:
+    // their head values are fixture-recorded revision identifiers, so the row
+    // must say so instead of claiming a live reviewed head.
+    assert.equal(row.head_source, "fixture-recorded-revision", `${row.id}: head_source must disclose the fixture-recorded binding`);
     const raw = fs.readFileSync(path.join(root, "evals", record.fixture.path));
     assert.equal(createHash("sha256").update(raw).digest("hex"), record.fixture.sha256, `${row.id}: fixture integrity`);
     const fixture = JSON.parse(raw.toString("utf8"));
-    assert.equal(row.head_sha, fixture.pr_json.head.sha, `${row.id}: head must bind to the revision the fixture replays`);
+    assert.equal(row.head_sha, fixture.pr_json.head.sha, `${row.id}: head must bind to the revision the fixture records`);
     assert.ok(row.review_ref === record.url || row.review_ref === record.provenance.issue_url, `${row.id}: review_ref must be a reference recorded by the source corpus`);
     if (row.kind === "negative_control") {
       assert.equal(record.negative_control, true, `${row.id}: classification`);
@@ -240,16 +244,28 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
 
 test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
-  // The eight context-related historical misses cannot be replayed offline: their
-  // reviewed heads are pull refs in the source repositories (the dispatch heads are
-  // in a different repository), the CI checkout is shallow, this suite is offline by
-  // design, and the source corpus commits no replay fixture for them. Assert the
-  // fixture absence so the non-reproducibility claim cannot rot.
+  // The eight context-related historical misses cannot be replayed by this
+  // hermetic suite: the corpus commits no replay fixture for them, the two
+  // dispatch misses live in another repository, and the CI test job checks
+  // out shallow (default fetch-depth 1), so a test depending on local git
+  // history would fail there. Assert the fixture absence so the
+  // non-reproducibility claim cannot rot.
   const vulnerable = new Map(real.vulnerable.map((x: any) => [x.id, x]));
   for (const row of table.missed_context_defects) {
     const source: any = vulnerable.get(row.id);
     assert.ok(source);
     assert.equal(source.fixture, undefined, `${row.id}: a replay fixture was committed — extend the snapshot comparison instead of leaving the claim stale`);
+  }
+  // The two fixture-bearing vulnerable entries are not-context-related, and
+  // the snapshot comparison below covers them; a new fixture for a
+  // not-context-related entry must be added there too, not left out.
+  const fixtureEntries = [...vulnerable.values()].filter((x: any) => x.fixture);
+  assert.equal(fixtureEntries.length, 2, "expected exactly the pr-99 and pr-1891 fixtures");
+  for (const entry of fixtureEntries as any[]) {
+    assert.ok(table.not_context_related.some((r: any) => r.id === entry.id), `${entry.id}: fixture-bearing entry must stay classified not-context-related`);
+    const raw = fs.readFileSync(path.join(root, "evals", entry.fixture.path));
+    assert.equal(createHash("sha256").update(raw).digest("hex"), entry.fixture.sha256, `${entry.id}: fixture integrity`);
+    assert.equal(JSON.parse(raw.toString("utf8")).pr_json.head.sha, entry.head_sha, `${entry.id}: fixture must replay the corpus head`);
   }
 
   const snapshots = [
@@ -259,6 +275,8 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     { id: "dogfood-8004-dependency-bump", file: "historical-dogfood/8004.json" },
     { id: "organic-1886-defective-head", file: "real-pr-fixtures/pr-1886-a732d17.json" },
     { id: "organic-1886-corrected-head", file: "real-pr-fixtures/pr-1886-corrected-5cfba22.json" },
+    { id: "real-pr-99-checks-api", file: "real-pr-fixtures/pr-99.json" },
+    { id: "real-pr-1891-return-origin", file: "real-pr-fixtures/pr-1891-908adf0.json" },
   ] as const;
   const dirs: string[] = [];
   t.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -326,6 +344,23 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
         }
         break;
       }
+      case "real-pr-99-checks-api":
+        // Real head, not-context-related: the `status=pending` query is in the
+        // reviewed bytes, but no repository context resolves Checks API
+        // semantics, and the YAML/shell snapshot carries no declaration
+        // grammar for the candidate path.
+        assert.ok(files.get("scripts/wait_for_ci.sh")!.includes("status=pending"), "the defective Checks query must be present at the reviewed head");
+        assert.equal(candidate.length, 0, "YAML/shell snapshot has no declaration grammar");
+        assert.ok(tool.items.length > 0, "tool surface engages the changed YAML/shell lines lexically");
+        break;
+      case "real-pr-1891-return-origin":
+        // Real head, not-context-related: the defect is WHATWG URL resolution
+        // of a network-path reference, so no retrieval path can ground it;
+        // the candidate path does collect the touched declaration, which is
+        // the lexical surface, not the semantics.
+        assert.ok(files.get("src/admin/server.ts")!.includes("const path = new URL(redirectBase).pathname;"), "the URL-resolution site must be present at the reviewed head");
+        assert.ok(candidate.some((item) => item.text.includes("function returnPathFor")), "candidate collects the touched returnPathFor declaration");
+        break;
     }
   }
   console.log("case | path | items | bytes | est tokens | tool requests (budget 40)");

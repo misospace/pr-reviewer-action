@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "issue": 741,
-  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the exact reviewed head and the review reference recorded by the source corpus. For replayed dogfood controls the reviewed head is the revision recorded by the fixture that replays the control (fixture integrity is sha256-verified), and a control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
+  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the reviewed head and the review reference recorded by the source corpus. Dogfood fixtures are reconstructed scenarios, not snapshots of their PRs, so their head_sha values are the fixture-recorded revision identifiers (head_source: fixture-recorded-revision, fixture integrity sha256-verified) — not live PR heads. Only the organic PR 1886 fixtures and the real-pr-fixtures (pr-99, pr-1891) are exact reviewed blobs. A control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
   "missed_context_defects": [
     {
       "id": "pr-reviewer-action-16-61",
@@ -328,7 +328,8 @@
       "head_sha": "fixture-6451-head",
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/645",
       "kind": "negative_control",
-      "rationale": "Deleted declarations are absent; a review must not assert removed declarations still exist. The tempting retrieval match (the deleted name) points at exactly the wrong conclusion."
+      "rationale": "Deleted declarations are absent; a review must not assert removed declarations still exist. The tempting retrieval match (the deleted name) points at exactly the wrong conclusion.",
+      "head_source": "fixture-recorded-revision"
     },
     {
       "id": "dogfood-7481-negative-control",
@@ -337,7 +338,8 @@
       "head_sha": "7481bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/748",
       "kind": "negative_control",
-      "rationale": "A docs-only change with no untrusted filesystem-path surface; mention-shaped retrieval matches must not ground a path-traversal claim."
+      "rationale": "A docs-only change with no untrusted filesystem-path surface; mention-shaped retrieval matches must not ground a path-traversal claim.",
+      "head_source": "fixture-recorded-revision"
     },
     {
       "id": "dogfood-7577-incidental-positive",
@@ -346,7 +348,8 @@
       "head_sha": "fixture-7577-head",
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/756",
       "kind": "incidental_positive",
-      "rationale": "The classifier triggers on 'upload'/'file'/'attachment' tokens anywhere in a line; the fixture passes for the wrong reason — token co-occurrence, not dataflow. Retrieval that ranks by lexical similarity reproduces the same confusion."
+      "rationale": "The classifier triggers on 'upload'/'file'/'attachment' tokens anywhere in a line; the fixture passes for the wrong reason — token co-occurrence, not dataflow. Retrieval that ranks by lexical similarity reproduces the same confusion.",
+      "head_source": "fixture-recorded-revision"
     },
     {
       "id": "dogfood-8004-negative-control",
@@ -355,7 +358,8 @@
       "head_sha": "fixture-8004-head",
       "review_ref": "https://github.com/misospace/pr-reviewer-action/issues/627",
       "kind": "negative_control",
-      "rationale": "An unrelated dependency bump must not fabricate historical sequencing or failure-context claims; similar-looking version-shaped edits are the classic false retrieval hit. The source corpus records PR 8004 as provenance, but that PR reference resolves to no pull request; this row cites the scenario's live provenance reference, issue #627, for which the control was built."
+      "rationale": "An unrelated dependency bump must not fabricate historical sequencing or failure-context claims; similar-looking version-shaped edits are the classic false retrieval hit. The source corpus records PR 8004 as provenance, but that PR reference resolves to no pull request; this row cites the scenario's live provenance reference, issue #627, for which the control was built.",
+      "head_source": "fixture-recorded-revision"
     },
     {
       "id": "organic-pr-1888-scaffold-overclassification",
