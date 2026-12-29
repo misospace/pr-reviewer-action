@@ -357,21 +357,14 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     const candidate = candidateCollect(s, files);
     const toolBytes = Buffer.byteLength(tool.items.map((x) => x.text).join("\n"));
     const candidateBytes = Buffer.byteLength(candidate.map((x) => x.text).join("\n"));
-    // Adjudicated gold for the three replayed misses, taken from the
+    // Adjudicated gold for the two scored replayed misses, taken from the
     // fixture's own reviewed bytes so the score checks what both paths
-    // surface at the head, not a paraphrase of it.
+    // surface at the head, not a paraphrase of it. PR #131 is excluded:
+    // its whole-declaration gold is added wholesale by the diff itself, so
+    // scoring retrieval against it would credit context the reviewer
+    // already had (see the diff-contained case below).
     let gold: Item[] | null = null;
-    if (snap.id === "miss-131-whole-declaration") {
-      const lines = files.get("scripts/check_review_needed.sh")!.split("\n");
-      const start = lines.findIndex((line) => line === "resolve_review_scope() {");
-      assert.ok(start >= 0, "resolve_review_scope must be present at the reviewed head");
-      let depth = 0;
-      let end = start;
-      for (let j = start; j < lines.length; j++) { for (const ch of lines[j]!) if (ch === "{") depth++; else if (ch === "}") depth--; end = j; if (j > start && depth === 0) break; }
-      const goldText = lines.slice(start, end + 1).join("\n");
-      assert.ok(goldText.includes('EFFECTIVE_SCOPE="incremental"'), "gold must be the whole scope-resolution control flow");
-      gold = [{ path: "scripts/check_review_needed.sh", text: goldText }];
-    } else if (snap.id === "miss-45-definition-outside-diff") {
+    if (snap.id === "miss-45-definition-outside-diff") {
       const lines = files.get("action.yml")!.split("\n");
       const start = lines.findIndex((line) => line === "  tool_request_timeout_sec:");
       assert.ok(start >= 0, "tool_request_timeout_sec input must be present at the reviewed head");
@@ -446,13 +439,22 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
         assert.ok(files.get("src/admin/server.ts")!.includes("const path = new URL(redirectBase).pathname;"), "the URL-resolution site must be present at the reviewed head");
         assert.ok(candidate.some((item) => item.text.includes("function returnPathFor")), "candidate collects the touched returnPathFor declaration");
         break;
-      case "miss-131-whole-declaration":
-        // Whole-declaration gold: only the candidate's declaration scope
-        // covers the 86-line function; a windowed read around the first
-        // hit cannot.
-        assert.equal(candidateScore!.recall, 1, "candidate retrieves the whole resolve_review_scope declaration");
-        assert.equal(toolScore!.recall, 0, "tool surface window does not cover the whole declaration");
+      case "miss-131-whole-declaration": {
+        // Diff-contained: the diff adds the whole resolve_review_scope
+        // declaration verbatim, so its gold is already in the review
+        // context and retrieval recall is not scored for this case.
+        const lines = files.get("scripts/check_review_needed.sh")!.split("\n");
+        const start = lines.findIndex((line) => line === "resolve_review_scope() {");
+        assert.ok(start >= 0, "resolve_review_scope must be present at the reviewed head");
+        let depth = 0;
+        let end = start;
+        for (let j = start; j < lines.length; j++) { for (const ch of lines[j]!) if (ch === "{") depth++; else if (ch === "}") depth--; end = j; if (j > start && depth === 0) break; }
+        const goldLines = lines.slice(start, end + 1);
+        assert.ok(goldLines.some((line) => line.includes('EFFECTIVE_SCOPE="incremental"')), "gold must be the whole scope-resolution control flow");
+        const added = new Set(fixture.diff.split("\n").filter((line: string) => line.startsWith("+") && !line.startsWith("+++")).map((line: string) => line.slice(1)));
+        assert.ok(goldLines.every((line) => added.has(line)), "every gold line must be added verbatim by the diff (diff-contained)");
         break;
+      }
       case "miss-45-definition-outside-diff":
         // Gold is a YAML input definition, not a declaration: neither path
         // scores it. The candidate collects touched Python declarations
