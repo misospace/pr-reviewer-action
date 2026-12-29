@@ -29,14 +29,21 @@ Two measurement paths exist for each case:
 - v4-tool-surface: a fixed policy drives the real loop tools. It greps
   identifiers on the changed lines (round 1, capped at 36 so the two
   rounds fit the primary tool budget) and reads up to four files around
-  the hits (round 2). The measured item set is the union of the grep
-  match lines themselves (deduplicated by path+text) and the read
-  windows, so recall and byte/token cost include the grep payload a
-  model would actually see, not just the windows. The policy models a
-  competent model inside the loop budgets (`tool-max-rounds` default 4,
-  primary tool budget 40 requests). It is a policy, not the model, so
-  the numbers are a lower bound on what the surface can retrieve, priced
-  in requests.
+  the hits (round 2). Relevance is scored on a deduplicated set: the grep
+  match lines plus the read windows, deduped by path+text, so recall
+  includes a gold line surfaced only by grep. Cost is counted separately,
+  per delivery: every response is summed once at its serialized
+  `executeToolRequest` size (`pyDumpsSorted` of the full
+  tool/status/result/provenance envelope — the string `Conversation.addToolResult`
+  feeds the loop) — duplicates across grep requests and envelope
+  metadata included, the `<untrusted_tool_result>` wire fence excluded.
+  A line returned by several greps therefore costs several deliveries,
+  even though it scores once. The policy models a competent model inside
+  the loop budgets (`tool-max-rounds` default 4, primary tool budget 40
+  requests). It is a policy, not the model, so the numbers are a lower
+  bound on what the surface can retrieve, priced in requests. The
+  candidate's bytes, by contrast, are its deduplicated collected set,
+  since it returns one assembled context rather than deliveries.
 - candidate-exact-symbol: a deterministic collector with a
   line-anchored declaration grammar and a scope walk. Brace languages
   end at the matching `}`; Python declarations end at the first
@@ -135,15 +142,15 @@ full table (printed by the test):
 
 | case | path | recall | items | noise | bytes | est tokens | tool requests |
 |---|---|---|---|---|---|---|---|
-| caller-outside-diff | v4 tools | 1 | 4 | 2 | 227 | 57 | 4 of 40 |
+| caller-outside-diff | v4 tools | 1 | 4 | 2 | 1,541 | 386 | 4 of 40 |
 | caller-outside-diff | candidate | 1 | 2 | 1 | 99 | 25 | - |
-| definition-outside-diff | v4 tools | 1 | 4 | 2 | 225 | 57 | 4 of 40 |
+| definition-outside-diff | v4 tools | 1 | 4 | 2 | 1,463 | 366 | 4 of 40 |
 | definition-outside-diff | candidate | 1 | 2 | 1 | 113 | 29 | - |
-| whole-declaration | v4 tools | 0 | 5 | 5 | 400 | 100 | 3 of 40 |
+| whole-declaration | v4 tools | 0 | 5 | 5 | 1,340 | 335 | 3 of 40 |
 | whole-declaration | candidate | 1 | 1 | 0 | 1,586 | 397 | - |
-| ambiguous-same-name | v4 tools | 1 | 7 | 5 | 372 | 93 | 6 of 40 |
+| ambiguous-same-name | v4 tools | 1 | 7 | 5 | 2,255 | 564 | 6 of 40 |
 | ambiguous-same-name | candidate | 1 | 2 | 1 | 111 | 28 | - |
-| python-whole-def-shadowed | v4 tools | 1 | 5 | 4 | 182 | 46 | 4 of 40 |
+| python-whole-def-shadowed | v4 tools | 1 | 5 | 4 | 1,450 | 363 | 4 of 40 |
 | python-whole-def-shadowed | candidate | 1 | 2 | 1 | 82 | 21 | - |
 
 Three findings follow:
@@ -187,27 +194,27 @@ table (printed by the test):
 
 | case | path | recall | items | bytes | est tokens | tool requests |
 |---|---|---|---|---|---|---|
-| dogfood-6451-deleted-declarations | v4 tools | - | 0 | 0 | 0 | 3 of 40 |
+| dogfood-6451-deleted-declarations | v4 tools | - | 0 | 750 | 188 | 3 of 40 |
 | dogfood-6451-deleted-declarations | candidate | - | 0 | 0 | 0 | - |
-| dogfood-7481-docs-only | v4 tools | - | 6 | 426 | 107 | 20 of 40 |
+| dogfood-7481-docs-only | v4 tools | - | 6 | 7,088 | 1,772 | 20 of 40 |
 | dogfood-7481-docs-only | candidate | - | 0 | 0 | 0 | - |
-| dogfood-7577-incidental-positive | v4 tools | - | 13 | 860 | 215 | 35 of 40 |
+| dogfood-7577-incidental-positive | v4 tools | - | 13 | 13,621 | 3,406 | 35 of 40 |
 | dogfood-7577-incidental-positive | candidate | - | 3 | 386 | 97 | - |
-| dogfood-8004-dependency-bump | v4 tools | - | 4 | 83 | 21 | 3 of 40 |
+| dogfood-8004-dependency-bump | v4 tools | - | 4 | 1,000 | 250 | 3 of 40 |
 | dogfood-8004-dependency-bump | candidate | - | 0 | 0 | 0 | - |
-| organic-1886-defective-head | v4 tools | - | 37 | 3,242 | 811 | 39 of 40 |
+| organic-1886-defective-head | v4 tools | - | 37 | 26,800 | 6,700 | 39 of 40 |
 | organic-1886-defective-head | candidate | - | 0 | 0 | 0 | - |
-| organic-1886-corrected-head | v4 tools | - | 26 | 3,339 | 835 | 28 of 40 |
+| organic-1886-corrected-head | v4 tools | - | 26 | 26,941 | 6,736 | 28 of 40 |
 | organic-1886-corrected-head | candidate | - | 0 | 0 | 0 | - |
-| real-pr-99-checks-api | v4 tools | - | 43 | 3,860 | 965 | 38 of 40 |
+| real-pr-99-checks-api | v4 tools | - | 43 | 21,587 | 5,397 | 38 of 40 |
 | real-pr-99-checks-api | candidate | - | 3 | 178 | 45 | - |
-| real-pr-1891-return-origin | v4 tools | - | 56 | 7,918 | 1,980 | 39 of 40 |
+| real-pr-1891-return-origin | v4 tools | - | 56 | 40,005 | 10,002 | 39 of 40 |
 | real-pr-1891-return-origin | candidate | - | 7 | 1,383 | 346 | - |
-| miss-131-whole-declaration | v4 tools | - | 64 | 3,166 | 792 | 37 of 40 |
+| miss-131-whole-declaration | v4 tools | - | 64 | 18,197 | 4,550 | 37 of 40 |
 | miss-131-whole-declaration | candidate | - | 2 | 3,500 | 875 | - |
-| miss-45-definition-outside-diff | v4 tools | 0 | 57 | 4,155 | 1,039 | 38 of 40 |
+| miss-45-definition-outside-diff | v4 tools | 0 | 57 | 18,403 | 4,601 | 38 of 40 |
 | miss-45-definition-outside-diff | candidate | 0 | 7 | 7,757 | 1,940 | - |
-| real-pr-16-producer-shape | v4 tools | - | 56 | 3,425 | 857 | 38 of 40 |
+| real-pr-16-producer-shape | v4 tools | - | 56 | 18,964 | 4,741 | 38 of 40 |
 | real-pr-16-producer-shape | candidate | - | 12 | 3,033 | 759 | - |
 
 What the real snapshots establish:
@@ -238,7 +245,8 @@ What the real snapshots establish:
 5. The tool surface stays inside the 40-request budget on every snapshot
    but saturates it when changed lines are identifier-dense: the 360-line
    1886 fixture consumed 39 of the 40 requests (36 identifier greps plus
-   3 file reads) and 3,242 bytes once the grep match lines are counted.
+   3 file reads) and 26,800 delivered bytes (duplicate grep deliveries
+   and envelope metadata included).
    Retrieval on a large real diff competes with everything else the loop
    does, in requests and in context bytes.
 6. On the two real, not-context-related snapshots, neither path grounds
@@ -248,9 +256,9 @@ What the real snapshots establish:
    while the tool surface engages the changed lines lexically. At pr-1891 the candidate path collects seven
    items including the touched `returnPathFor` declaration — the lexical
    surface — while the defect is WHATWG URL resolution of a network-path
-   reference, which no repository retrieval resolves. Counting the grep
-   payload, the tool surface also costs more bytes than the candidate on
-   both snapshots (3,860 vs 178 at pr-99; 7,918 vs 1,383 at pr-1891)
+    reference, which no repository retrieval resolves. Counting every
+    delivered response, the tool surface also costs more bytes than the candidate on
+   both snapshots (21,587 vs 178 at pr-99; 40,005 vs 1,383 at pr-1891)
    while grounding neither defect. Running both paths on exact reviewed
    blobs of defects retrieval cannot address bounds the candidate's value
    from the other side: it retrieves declarations around the defect, not

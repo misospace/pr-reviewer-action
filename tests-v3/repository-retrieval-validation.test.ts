@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { buildTrackedIndex, executeToolRequest, type ToolContext } from "../src/tools/executors.js";
+import { pyDumpsSorted } from "../src/model/conversation.js";
 import { authorizesLiteralClaim } from "../src/context/evidence-provenance.js";
 
 const root = process.cwd();
@@ -142,16 +143,25 @@ function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
   return [...results.values()];
 }
 
-async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GREP_BUDGET): Promise<{ items: Item[]; requests: number }> {
+async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GREP_BUDGET): Promise<{ items: Item[]; requests: number; bytes: number }> {
   const listing = git(s.dir, ["ls-files", "-z"]);
   const ctx: ToolContext = { workspaceRoot: s.dir, sourceRevision: head, trackedIndex: buildTrackedIndex(listing), deps: { env: { PATH: process.env.PATH } } };
   const found: Array<{ path: string; line: number }> = [];
-  // The measured item set is what the model actually sees: the grep match
-  // lines themselves plus the read windows around them. Dropping the grep
-  // content (keeping only path:line to pick read targets) would understate
-  // recall and bytes, since a gold line can be a grep hit without a window
-  // covering it. Dedupe by path+text so one line hit by several
-  // identifiers counts once.
+  // Relevance items are a deduplicated set: the grep match lines plus the
+  // read windows, deduped by path+text so one line hit by several
+  // identifiers scores once. Dropping the grep content (keeping only
+  // path:line to pick read targets) would understate recall, since a gold
+  // line can be a grep hit without a window covering it.
+  // Cost is separate from that set: every delivered response is counted
+  // once, at its serialized size, duplicates included. A line returned by
+  // several greps reaches the model several times, and the serialized
+  // `executeToolRequest` envelope (tool/status/result/provenance, match
+  // prefixes and metadata) is what `Conversation.addToolResult`
+  // stringifies and `review-loop` accounts as tool-result bytes — counting
+  // only extracted content would understate both the duplicates and that
+  // metadata. The `<untrusted_tool_result>` fence wrapper is wire framing
+  // added at render time, not part of the tool payload, so it is excluded
+  // from both paths' accounting.
   const items: Item[] = [];
   const seen = new Set<string>();
   const push = (item: Item) => {
@@ -161,9 +171,12 @@ async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GR
     items.push(item);
   };
   let requests = 0;
+  let bytes = 0;
+  const delivered = (response: Awaited<ReturnType<typeof executeToolRequest>>): void => { bytes += Buffer.byteLength(pyDumpsSorted(response), "utf8"); };
   for (const identifier of identifiers(s.changedLines.join("\n")).slice(0, maxGreps)) {
     requests++;
     const response = await executeToolRequest("git_grep", { pattern: identifier, literal: true, max_results: 3, mode: "matches" }, ctx);
+    delivered(response);
     const matches = (response.result?.matches ?? []).map((value: string) => { const match = /^(.*):(\d+):(.*)$/.exec(value); return match ? { path: match[1], lineno: match[2], content: match[3] } : {}; });
     for (const match of matches) if (typeof match.path === "string" && Number(match.lineno) > 0 && typeof match.content === "string") {
       found.push({ path: match.path, line: Number(match.lineno) });
@@ -174,9 +187,10 @@ async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GR
     const hit = found.find((x) => x.path === file)!;
     requests++;
     const response = await executeToolRequest("read_file", { path: file, offset: Math.max(1, hit.line - 2), limit: 6 }, ctx);
+    delivered(response);
     if (typeof response.result?.content === "string") push({ path: file, text: response.result.content });
   }
-  return { items, requests };
+  return { items, requests, bytes };
 }
 
 function score(items: Item[], gold: Item[]) {
@@ -274,9 +288,13 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
     for (const name of git(s.dir, ["ls-files"]).trim().split("\n")) files.set(name, git(s.dir, ["show", `${head}:${name}`]));
     const tool = await toolCollect(s, head);
     const candidate = candidateCollect(s, files);
-    for (const [label, items, requests] of [["v4-tool-surface", tool.items, tool.requests], ["candidate-exact-symbol", candidate, undefined]] as const) {
+    for (const [label, items, requests, deliveredBytes] of [["v4-tool-surface", tool.items, tool.requests, tool.bytes], ["candidate-exact-symbol", candidate, undefined, undefined]] as const) {
       const result = score(items, s.gold);
-      rows.push({ case: s.name, path: label, ...result, tokens: Math.ceil(result.bytes / 4), ...(requests === undefined ? {} : { requests }) });
+      // Tool bytes are the per-delivery serialized total (duplicates and
+      // envelope metadata included); candidate bytes are its deduplicated
+      // collected set, since the candidate returns one assembled context.
+      const bytes = deliveredBytes ?? result.bytes;
+      rows.push({ case: s.name, path: label, recall: result.recall, items: result.items, noise: result.noise, bytes, tokens: Math.ceil(bytes / 4), ...(requests === undefined ? {} : { requests }) });
     }
   }
   console.log("case | path | recall | items | noise | bytes | est tokens | tool requests (budget 40)");
@@ -305,6 +323,49 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
   const current = git(caseB.dir, ["show", `${latest}:src/parser.ts`]);
   assert.notEqual(stale, current); // #1015 exact-revision authority forbids stale bytes claiming the head.
   assert.equal(authorizesLiteralClaim({ representation: "committed_source", synthesized: false, redactionCount: 0, file: "src/parser.ts", revision: caseB.base }, latest), false);
+});
+
+test("toolCollect counts every delivered response, not the deduplicated relevance set", async (t) => {
+  const repo = initRepo({
+    "src/changed.ts": "export function go() { return alpha(beta); }\n",
+    "src/target.ts": "export function target() {\n  return alpha(beta);\n}\n",
+  });
+  t.after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
+  const s: Scenario = {
+    name: "duplicate-delivery",
+    dir: repo.dir,
+    base: repo.base,
+    changed: ["src/changed.ts"],
+    changedLines: ["export function go() { return alpha(beta); }", "missingName()"],
+    gold: [{ path: "src/target.ts", text: "return alpha(beta);" }],
+  };
+  const tool = await toolCollect(s, repo.head);
+  // Relevance stays deduplicated: the shared line hit by both `alpha` and
+  // `beta` greps is one item, even though both responses delivered it.
+  assert.equal(tool.items.filter((item) => item.text === "  return alpha(beta);").length, 1);
+  // Cost does not: it exceeds the deduplicated set's joined content, which
+  // would omit the duplicate deliveries and all envelope metadata.
+  assert.ok(tool.bytes > Buffer.byteLength(tool.items.map((x) => x.text).join("\n")), "delivered bytes must exceed deduplicated content bytes");
+  // The total is exactly the sum of the serialized responses, including
+  // the empty `missingName` grep, in request order.
+  const ctx: ToolContext = { workspaceRoot: repo.dir, sourceRevision: repo.head, trackedIndex: buildTrackedIndex(git(repo.dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } };
+  let expected = 0;
+  const found: Array<{ path: string; line: number }> = [];
+  for (const identifier of identifiers(s.changedLines.join("\n"))) {
+    const response = await executeToolRequest("git_grep", { pattern: identifier, literal: true, max_results: 3, mode: "matches" }, ctx);
+    expected += Buffer.byteLength(pyDumpsSorted(response), "utf8");
+    for (const value of (response.result?.matches ?? []) as string[]) {
+      const match = /^(.*):(\d+):(.*)$/.exec(value);
+      if (match) found.push({ path: match[1]!, line: Number(match[2]) });
+    }
+  }
+  for (const file of [...new Set(found.map((x) => x.path))].slice(0, 4)) {
+    const hit = found.find((x) => x.path === file)!;
+    const response = await executeToolRequest("read_file", { path: file, offset: Math.max(1, hit.line - 2), limit: 6 }, ctx);
+    expected += Buffer.byteLength(pyDumpsSorted(response), "utf8");
+  }
+  assert.equal(tool.bytes, expected);
+  assert.equal(tool.requests, 4 + [...new Set(found.map((x) => x.path))].slice(0, 4).length);
 });
 
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
@@ -385,7 +446,9 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     const s: Scenario = { name: snap.id, dir, base: head, changed, changedLines, gold: [] };
     const tool = await toolCollect(s, head);
     const candidate = candidateCollect(s, files);
-    const toolBytes = Buffer.byteLength(tool.items.map((x) => x.text).join("\n"));
+    // Per-delivery serialized total for the tool path (see toolCollect);
+    // the candidate's deduplicated collected set for the other path.
+    const toolBytes = tool.bytes;
     const candidateBytes = Buffer.byteLength(candidate.map((x) => x.text).join("\n"));
     // Adjudicated gold for the one scored replayed miss, taken from the
     // fixture's own reviewed bytes so the score checks what both paths
