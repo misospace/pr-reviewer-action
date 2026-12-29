@@ -29,10 +29,14 @@ Two measurement paths exist for each case:
 - v4-tool-surface: a fixed policy drives the real loop tools. It greps
   identifiers on the changed lines (round 1, capped at 36 so the two
   rounds fit the primary tool budget) and reads up to four files around
-  the hits (round 2). The policy models a competent model inside the loop
-  budgets (`tool-max-rounds` default 4, primary tool budget 40 requests).
-  It is a policy, not the model, so the numbers are a lower bound on what
-  the surface can retrieve, priced in requests.
+  the hits (round 2). The measured item set is the union of the grep
+  match lines themselves (deduplicated by path+text) and the read
+  windows, so recall and byte/token cost include the grep payload a
+  model would actually see, not just the windows. The policy models a
+  competent model inside the loop budgets (`tool-max-rounds` default 4,
+  primary tool budget 40 requests). It is a policy, not the model, so
+  the numbers are a lower bound on what the surface can retrieve, priced
+  in requests.
 - candidate-exact-symbol: a deterministic collector with a
   line-anchored declaration grammar and a scope walk. Brace languages
   end at the matching `}`; Python declarations end at the first
@@ -122,24 +126,25 @@ full table (printed by the test):
 
 | case | path | recall | items | noise | bytes | est tokens | tool requests |
 |---|---|---|---|---|---|---|---|
-| caller-outside-diff | v4 tools | 1 | 2 | 1 | 129 | 33 | 4 of 40 |
+| caller-outside-diff | v4 tools | 1 | 4 | 2 | 227 | 57 | 4 of 40 |
 | caller-outside-diff | candidate | 1 | 2 | 1 | 99 | 25 | - |
-| definition-outside-diff | v4 tools | 1 | 2 | 1 | 113 | 29 | 4 of 40 |
+| definition-outside-diff | v4 tools | 1 | 4 | 2 | 225 | 57 | 4 of 40 |
 | definition-outside-diff | candidate | 1 | 2 | 1 | 113 | 29 | - |
-| whole-declaration | v4 tools | 0 | 1 | 1 | 246 | 62 | 3 of 40 |
+| whole-declaration | v4 tools | 0 | 5 | 5 | 400 | 100 | 3 of 40 |
 | whole-declaration | candidate | 1 | 1 | 0 | 1,586 | 397 | - |
-| ambiguous-same-name | v4 tools | 1 | 3 | 2 | 200 | 50 | 6 of 40 |
+| ambiguous-same-name | v4 tools | 1 | 7 | 5 | 372 | 93 | 6 of 40 |
 | ambiguous-same-name | candidate | 1 | 2 | 1 | 111 | 28 | - |
-| python-whole-def-shadowed | v4 tools | 1 | 2 | 1 | 114 | 29 | 4 of 40 |
+| python-whole-def-shadowed | v4 tools | 1 | 5 | 4 | 182 | 46 | 4 of 40 |
 | python-whole-def-shadowed | candidate | 1 | 2 | 1 | 82 | 21 | - |
 
 Three findings follow:
 
 1. The v4 tool surface retrieves the gold item in 4 of 5 cases under the
-   bounded policy. The miss is the whole-declaration case: a windowed
-   read around the hit does not cover a 40-line function. The surface can
-   read whole files, but the loop budgets push a model toward windows, so
-   the honest expectation is that this case is flaky, not impossible.
+   bounded policy. The miss is the whole-declaration case: neither the
+   grep match lines nor a windowed read around the hit covers a 41-line
+   function. The surface can read whole files, but the loop budgets push
+   a model toward windows, so the honest expectation is that this case is
+   flaky, not impossible.
 2. The candidate exact/symbol path retrieves the gold item in 5 of 5
    cases with noise equal to or lower than the tool surface on every
    case, including the Python whole-`def` case whose shadowed local
@@ -174,25 +179,25 @@ table (printed by the test):
 |---|---|---|---|---|---|---|
 | dogfood-6451-deleted-declarations | v4 tools | - | 0 | 0 | 0 | 3 of 40 |
 | dogfood-6451-deleted-declarations | candidate | - | 0 | 0 | 0 | - |
-| dogfood-7481-docs-only | v4 tools | - | 1 | 206 | 52 | 20 of 40 |
+| dogfood-7481-docs-only | v4 tools | - | 6 | 426 | 107 | 20 of 40 |
 | dogfood-7481-docs-only | candidate | - | 0 | 0 | 0 | - |
-| dogfood-7577-incidental-positive | v4 tools | - | 2 | 314 | 79 | 35 of 40 |
+| dogfood-7577-incidental-positive | v4 tools | - | 13 | 860 | 215 | 35 of 40 |
 | dogfood-7577-incidental-positive | candidate | - | 3 | 386 | 97 | - |
-| dogfood-8004-dependency-bump | v4 tools | - | 2 | 42 | 11 | 3 of 40 |
+| dogfood-8004-dependency-bump | v4 tools | - | 4 | 83 | 21 | 3 of 40 |
 | dogfood-8004-dependency-bump | candidate | - | 0 | 0 | 0 | - |
-| organic-1886-defective-head | v4 tools | - | 3 | 419 | 105 | 39 of 40 |
+| organic-1886-defective-head | v4 tools | - | 37 | 3,242 | 811 | 39 of 40 |
 | organic-1886-defective-head | candidate | - | 0 | 0 | 0 | - |
-| organic-1886-corrected-head | v4 tools | - | 2 | 722 | 181 | 28 of 40 |
+| organic-1886-corrected-head | v4 tools | - | 26 | 3,339 | 835 | 28 of 40 |
 | organic-1886-corrected-head | candidate | - | 0 | 0 | 0 | - |
-| real-pr-99-checks-api | v4 tools | - | 2 | 585 | 147 | 38 of 40 |
+| real-pr-99-checks-api | v4 tools | - | 43 | 3,860 | 965 | 38 of 40 |
 | real-pr-99-checks-api | candidate | - | 3 | 178 | 45 | - |
-| real-pr-1891-return-origin | v4 tools | - | 3 | 1,606 | 402 | 39 of 40 |
+| real-pr-1891-return-origin | v4 tools | - | 56 | 7,918 | 1,980 | 39 of 40 |
 | real-pr-1891-return-origin | candidate | - | 7 | 1,383 | 346 | - |
-| miss-131-whole-declaration | v4 tools | - | 1 | 241 | 61 | 37 of 40 |
+| miss-131-whole-declaration | v4 tools | - | 64 | 3,166 | 792 | 37 of 40 |
 | miss-131-whole-declaration | candidate | - | 2 | 3,500 | 875 | - |
-| miss-45-definition-outside-diff | v4 tools | 0 | 2 | 355 | 89 | 38 of 40 |
+| miss-45-definition-outside-diff | v4 tools | 0 | 57 | 4,155 | 1,039 | 38 of 40 |
 | miss-45-definition-outside-diff | candidate | 0 | 7 | 7,757 | 1,940 | - |
-| miss-16-producer-consumer | v4 tools | 0 | 2 | 442 | 111 | 38 of 40 |
+| miss-16-producer-consumer | v4 tools | 0 | 56 | 3,425 | 857 | 38 of 40 |
 | miss-16-producer-consumer | candidate | 0 | 12 | 3,033 | 759 | - |
 
 What the real snapshots establish:
@@ -223,8 +228,9 @@ What the real snapshots establish:
 5. The tool surface stays inside the 40-request budget on every snapshot
    but saturates it when changed lines are identifier-dense: the 360-line
    1886 fixture consumed 39 of the 40 requests (36 identifier greps plus
-   3 file reads). Retrieval on a large real diff competes with everything
-   else the loop does.
+   3 file reads) and 3,242 bytes once the grep match lines are counted.
+   Retrieval on a large real diff competes with everything else the loop
+   does, in requests and in context bytes.
 6. On the two real, not-context-related snapshots, neither path grounds
    the defect: pr-99's `status=pending` query is present at the reviewed
    head, but the Checks API semantics that make it wrong are not in the
@@ -232,20 +238,26 @@ What the real snapshots establish:
    while the tool surface engages the changed lines lexically. At pr-1891 the candidate path collects seven
    items including the touched `returnPathFor` declaration — the lexical
    surface — while the defect is WHATWG URL resolution of a network-path
-   reference, which no repository retrieval resolves. Running both paths
-   on exact reviewed blobs of defects retrieval cannot address bounds the
-   candidate's value from the other side: it retrieves declarations
-   around the defect, not the semantics.
+   reference, which no repository retrieval resolves. Counting the grep
+   payload, the tool surface also costs more bytes than the candidate on
+   both snapshots (3,860 vs 178 at pr-99; 7,918 vs 1,383 at pr-1891)
+   while grounding neither defect. Running both paths on exact reviewed
+   blobs of defects retrieval cannot address bounds the candidate's value
+   from the other side: it retrieves declarations around the defect, not
+   the semantics.
 7. On the two scored replayed confirmed misses neither path retrieves
    gold: PR #45's gold is a YAML input definition, outside every
    declaration grammar, and PR #16's gold is a producer append in an
    unchanged file whose changed shell block is top-level, so neither
-   path has an anchor for it. PR #131 is not scored: the diff adds the
-   whole 86-line `resolve_review_scope` function verbatim, so its gold
-   was already in the review context and crediting either path would
-   measure the diff, not retrieval. Retrieval's confirmed-miss value is
-   therefore unproven on reviewed bytes: the whole-declaration advantage
-   is established only on synthetic shapes, not on a confirmed miss.
+   path has an anchor for it. The zero is not an artifact of discarding
+   grep output — grep match lines are part of the measured item set, and
+   neither gold line appears among them. PR #131 is not scored: the diff
+   adds the whole 86-line `resolve_review_scope` function verbatim, so
+   its gold was already in the review context and crediting either path
+   would measure the diff, not retrieval. Retrieval's confirmed-miss
+   value is therefore unproven on reviewed bytes: the whole-declaration
+   advantage is established only on synthetic shapes, not on a confirmed
+   miss.
 
 ### Why five historical misses are not replayed offline
 

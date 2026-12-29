@@ -146,19 +146,35 @@ async function toolCollect(s: Scenario, head: string, maxGreps: number = TOOL_GR
   const listing = git(s.dir, ["ls-files", "-z"]);
   const ctx: ToolContext = { workspaceRoot: s.dir, sourceRevision: head, trackedIndex: buildTrackedIndex(listing), deps: { env: { PATH: process.env.PATH } } };
   const found: Array<{ path: string; line: number }> = [];
+  // The measured item set is what the model actually sees: the grep match
+  // lines themselves plus the read windows around them. Dropping the grep
+  // content (keeping only path:line to pick read targets) would understate
+  // recall and bytes, since a gold line can be a grep hit without a window
+  // covering it. Dedupe by path+text so one line hit by several
+  // identifiers counts once.
+  const items: Item[] = [];
+  const seen = new Set<string>();
+  const push = (item: Item) => {
+    const key = `${item.path}\0${item.text}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(item);
+  };
   let requests = 0;
   for (const identifier of identifiers(s.changedLines.join("\n")).slice(0, maxGreps)) {
     requests++;
     const response = await executeToolRequest("git_grep", { pattern: identifier, literal: true, max_results: 3, mode: "matches" }, ctx);
     const matches = (response.result?.matches ?? []).map((value: string) => { const match = /^(.*):(\d+):(.*)$/.exec(value); return match ? { path: match[1], lineno: match[2], content: match[3] } : {}; });
-    for (const match of matches) if (typeof match.path === "string" && Number(match.lineno) > 0) found.push({ path: match.path, line: Number(match.lineno) });
+    for (const match of matches) if (typeof match.path === "string" && Number(match.lineno) > 0 && typeof match.content === "string") {
+      found.push({ path: match.path, line: Number(match.lineno) });
+      push({ path: match.path, text: match.content });
+    }
   }
-  const items: Item[] = [];
   for (const file of [...new Set(found.map((x) => x.path))].slice(0, 4)) {
     const hit = found.find((x) => x.path === file)!;
     requests++;
     const response = await executeToolRequest("read_file", { path: file, offset: Math.max(1, hit.line - 2), limit: 6 }, ctx);
-    if (typeof response.result?.content === "string") items.push({ path: file, text: response.result.content });
+    if (typeof response.result?.content === "string") push({ path: file, text: response.result.content });
   }
   return { items, requests };
 }
