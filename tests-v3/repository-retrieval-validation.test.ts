@@ -203,6 +203,11 @@ test("retrieval validation evidence table remains tied to its source corpora", (
   }
   for (const row of table.not_context_related) assert.ok(vulnerable.has(row.id));
   assert.deepEqual(new Set([...table.missed_context_defects.map((x: any) => x.id), ...table.not_context_related.map((x: any) => x.id)]), new Set(real.vulnerable.map((x: any) => x.id)));
+  // PR #16 is adjudicated against its reviewed-head bytes, not the corpus
+  // description: the jq path and the producer append agree, so it is not a
+  // confirmed context-related miss and must not be scored as one.
+  assert.ok(!table.missed_context_defects.some((x: any) => x.id === "pr-reviewer-action-16-61"));
+  assert.ok(table.not_context_related.some((x: any) => x.id === "pr-reviewer-action-16-61"));
   assert.deepEqual(new Set(table.negative_controls.filter((x: any) => x.source === "corpus-real-prs").map((x: any) => x.id)), new Set(real.clean.map((x: any) => x.id)));
   for (const row of table.negative_controls.filter((x: any) => x.source === "corpus-historical-dogfood")) {
     const record = dogfood.find((x: any) => x.number === row.scenario);
@@ -237,7 +242,7 @@ test("retrieval validation evidence table remains tied to its source corpora", (
       assert.ok(record.counterexample?.missing_import && record.counterexample?.undefined_exception, `${row.id}: counterexample detail missing`);
     }
   }
-  assert.equal(table.missed_context_defects.length, 8);
+  assert.equal(table.missed_context_defects.length, 7);
 });
 
 test("synthetic retrieval measurement compares v4 tools with exact/symbol collection", async (t) => {
@@ -299,15 +304,17 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
 
 test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
-  // Three of the eight context-related misses are replayed below against
+  // Two of the seven context-related misses are replayed below against
   // committed exact-head fixtures (the CI checkout is shallow, so replay
   // material is committed rather than read from git history). The other
   // five have no fixture; each reason below was verified against the
   // checkout, and the set-equality assertion fails if a fixture appears
-  // for one without the comparison being extended.
+  // for one without the comparison being extended. PR #16 is not a
+  // context-related miss at its reviewed head (see the snapshot below);
+  // its fixture is replayed as a not-context-related shape check.
   const vulnerable = new Map<string, any>(real.vulnerable.map((x: any) => [x.id, x]));
   const replayed = new Set(table.missed_context_defects.filter((x: any) => x.fixture).map((x: any) => x.id));
-  assert.deepEqual(replayed, new Set(["pr-reviewer-action-16-61", "pr-reviewer-action-45-130", "pr-reviewer-action-131-274"]));
+  assert.deepEqual(replayed, new Set(["pr-reviewer-action-45-130", "pr-reviewer-action-131-274"]));
   const nonReplayed: Record<string, string> = {
     // Gold is a block retained by non-deletion in run_review.sh; the diff
     // adds new Python modules and shares no anchor with the retained
@@ -329,7 +336,7 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
   // Every fixture-bearing vulnerable entry is covered by a snapshot below
   // and must replay its corpus head byte-for-byte.
   const fixtureEntries = [...vulnerable.values()].filter((x: any) => x.fixture);
-  assert.equal(fixtureEntries.length, 5, "expected pr-99, pr-1891 and the three replayed misses");
+  assert.equal(fixtureEntries.length, 5, "expected pr-99, pr-1891, the two replayed misses and reclassified pr-16");
   for (const entry of fixtureEntries as any[]) {
     const raw = fs.readFileSync(path.join(root, "evals", entry.fixture.path));
     assert.equal(createHash("sha256").update(raw).digest("hex"), entry.fixture.sha256, `${entry.id}: fixture integrity`);
@@ -347,7 +354,7 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     { id: "real-pr-1891-return-origin", file: "real-pr-fixtures/pr-1891-908adf0.json" },
     { id: "miss-131-whole-declaration", file: "real-pr-fixtures/pr-131-374d8a48.json" },
     { id: "miss-45-definition-outside-diff", file: "real-pr-fixtures/pr-45-601b9dd2.json" },
-    { id: "miss-16-producer-consumer", file: "real-pr-fixtures/pr-16-82c4ebe8.json" },
+    { id: "real-pr-16-producer-shape", file: "real-pr-fixtures/pr-16-82c4ebe8.json" },
   ] as const;
   for (const entry of fixtureEntries as any[]) {
     assert.ok(snapshots.some((snap) => snap.file === entry.fixture.path), `${entry.id}: fixture-bearing entry must be replayed by a snapshot`);
@@ -373,22 +380,20 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     const candidate = candidateCollect(s, files);
     const toolBytes = Buffer.byteLength(tool.items.map((x) => x.text).join("\n"));
     const candidateBytes = Buffer.byteLength(candidate.map((x) => x.text).join("\n"));
-    // Adjudicated gold for the two scored replayed misses, taken from the
+    // Adjudicated gold for the one scored replayed miss, taken from the
     // fixture's own reviewed bytes so the score checks what both paths
     // surface at the head, not a paraphrase of it. PR #131 is excluded:
     // its whole-declaration gold is added wholesale by the diff itself, so
     // scoring retrieval against it would credit context the reviewer
-    // already had (see the diff-contained case below).
+    // already had (see the diff-contained case below). PR #16 is excluded
+    // for the opposite reason: the jq path and the producer append agree
+    // at its reviewed head, so there is no gold mismatch to retrieve.
     let gold: Item[] | null = null;
     if (snap.id === "miss-45-definition-outside-diff") {
       const lines = files.get("action.yml")!.split("\n");
       const start = lines.findIndex((line) => line === "  tool_request_timeout_sec:");
       assert.ok(start >= 0, "tool_request_timeout_sec input must be present at the reviewed head");
       gold = [{ path: "action.yml", text: lines.slice(start, start + 4).join("\n") }];
-    } else if (snap.id === "miss-16-producer-consumer") {
-      const line = files.get("scripts/run_tool_harness.py")!.split("\n").find((l) => l.includes('summary["tool_results"].append({"request": request_obj, "result": result})'));
-      assert.ok(line, "producer append must be present at the reviewed head");
-      gold = [{ path: "scripts/run_tool_harness.py", text: line!.trim() }];
     }
     const toolScore = gold ? score(tool.items, gold) : undefined;
     const candidateScore = gold ? score(candidate, gold) : undefined;
@@ -478,13 +483,18 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
         assert.equal(candidateScore!.recall, 0, "YAML definition is outside the candidate declaration grammar");
         assert.equal(toolScore!.recall, 0, "tool surface does not surface the input definition at this head");
         break;
-      case "miss-16-producer-consumer":
-        // Gold is the producer append in the unchanged harness file. The
-        // changed shell block is top-level, so the candidate has no
-        // declaration anchor for it; the tool surface greps identifiers
-        // from the shell diff and does not surface the append.
-        assert.equal(candidateScore!.recall, 0, "candidate has no declaration anchor for the producer append");
-        assert.equal(toolScore!.recall, 0, "tool surface does not surface the producer append");
+      case "real-pr-16-producer-shape":
+        // Reclassified, not scored: at head 82c4ebe8 the jq expressions
+        // read .tool_results[].result.status and the producer appends
+        // {"request": request_obj, "result": result} with status on
+        // result itself, so the two paths agree. The corpus description
+        // of a top-level .tool_results[].status describes the later flat
+        // producer shape PR #61 accommodated, not this head.
+        assert.ok(files.get("scripts/run_review.sh")!.includes('.tool_results[]?.result.status == "ok"'), "jq must read status under .result at this head");
+        assert.ok(!files.get("scripts/run_review.sh")!.includes('.tool_results[]?.status == "ok"'), "no top-level status path at this head");
+        const harness = files.get("scripts/run_tool_harness.py")!;
+        assert.ok(harness.includes('summary["tool_results"].append({"request": request_obj, "result": result})'), "producer append must nest status under .result at this head");
+        assert.ok(harness.includes("result.get('status', 'error')"), "the nested result itself must carry status at this head");
         break;
     }
   }

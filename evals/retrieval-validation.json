@@ -1,20 +1,8 @@
 {
   "schema": 1,
   "issue": 741,
-  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the reviewed head and the review reference recorded by the source corpus. Dogfood fixtures are reconstructed scenarios, not snapshots of their PRs, so their head_sha values are the fixture-recorded revision identifiers (head_source: fixture-recorded-revision, fixture integrity sha256-verified) — not live PR heads. The organic PR 1886 fixtures and the real-pr-fixtures (pr-99, pr-1891, and the replayed misses pr-16, pr-45 and pr-131) are exact reviewed blobs. A control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
+  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the reviewed head and the review reference recorded by the source corpus. Dogfood fixtures are reconstructed scenarios, not snapshots of their PRs, so their head_sha values are the fixture-recorded revision identifiers (head_source: fixture-recorded-revision, fixture integrity sha256-verified) — not live PR heads. The organic PR 1886 fixtures and the real-pr-fixtures (pr-99, pr-1891, the replayed misses pr-45 and pr-131, and the reclassified pr-16 snapshot) are exact reviewed blobs. A control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
   "missed_context_defects": [
-    {
-      "id": "pr-reviewer-action-16-61",
-      "source": "corpus-real-prs",
-      "repo": "misospace/pr-reviewer-action",
-      "pr": 16,
-      "head_sha": "82c4ebe8408cdab639d6e038b8841157e137842a",
-      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/16",
-      "pattern": "producer_consumer_contract",
-      "gold_context": "run_tool_harness.py writes each tool result status at .tool_results[].status (top level)",
-      "rationale": "The jq added to run_review.sh reads .tool_results[].result.status. Whether or not the producer hunk is in the diff, the decisive check is the producer's field shape — a definition outside the reviewed hunk, retrievable only by locating the writer.",
-      "fixture": "real-pr-fixtures/pr-16-82c4ebe8.json"
-    },
     {
       "id": "pr-reviewer-action-45-130",
       "source": "corpus-real-prs",
@@ -96,6 +84,10 @@
     }
   ],
   "not_context_related": [
+    {
+      "id": "pr-reviewer-action-16-61",
+      "reason": "producer-consumer match at reviewed head 82c4ebe8: run_review.sh jq reads .tool_results[].result.status and run_tool_harness.py appends {\"request\": request_obj, \"result\": result} where result itself carries status, so no mismatch at this head; the corpus description describes the later flat producer shape that PR #61 accommodated, not PR #16"
+    },
     {
       "id": "pr-reviewer-action-144-153",
       "reason": "self-contained hunk: the missing closing marker is in the added lines"

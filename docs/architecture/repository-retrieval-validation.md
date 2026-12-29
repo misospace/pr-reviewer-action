@@ -57,11 +57,10 @@ decisive evidence lives outside the diff hunk and is locatable in the
 repository: a definition, a caller, a whole declaration, or a consumer's
 semantics.
 
-Eight of the 27 vulnerable entries are context-related:
+Seven of the 27 vulnerable entries are context-related:
 
 | id | PR | reviewed head | pattern | gold context |
 |---|---|---|---|---|
-| pr-reviewer-action-16-61 | [#16](https://github.com/misospace/pr-reviewer-action/pull/16) | `82c4ebe8` | producer-consumer contract | the producer writes tool result status at `.tool_results[].status` |
 | pr-reviewer-action-45-130 | [#45](https://github.com/misospace/pr-reviewer-action/pull/45) | `601b9dd2` | producer-consumer contract | `tool-request-timeout-sec` input definition in action.yml |
 | pr-reviewer-action-68-83 | [#68](https://github.com/misospace/pr-reviewer-action/pull/68) | `f7cf2425` | diff-polarity leftover | the retained shell enforcement block in run_review.sh |
 | pr-reviewer-action-131-274 | [#131](https://github.com/misospace/pr-reviewer-action/pull/131) | `374d8a48` | whole-declaration control flow | the full `resolve_review_scope` function (added wholesale by the diff; diff-contained, see below) |
@@ -70,12 +69,18 @@ Eight of the 27 vulnerable entries are context-related:
 | dispatch-121-389 | [#121](https://github.com/misospace/dispatch/pull/121) | `14e77f18` | consumer semantics | the worker-queue filter that excludes backlog-lane issues |
 | pr-reviewer-action-457-547 | [#457](https://github.com/misospace/pr-reviewer-action/pull/457) | `06515038` | concurrent-caller context | the ThreadPoolExecutor path that calls `_get_jwt` |
 
-The remaining 19 vulnerable entries are not context-related, with the
+The remaining 20 vulnerable entries are not context-related, with the
 reason for each recorded in `evals/retrieval-validation.json`. Most are
 self-contained hunks (the defect is in the added lines) or platform and
 framework semantics (GitHub check statuses, WHATWG URL resolution, the
 Next.js chunk graph). No repository retrieval surfaces those, so a
-retrieval improvement cannot address them.
+retrieval improvement cannot address them. PR #16 was moved here after
+adjudication against its reviewed-head bytes: at `82c4ebe8` the jq
+expressions read `.tool_results[].result.status` and the producer
+appends `{"request": request_obj, "result": result}` with `status` on
+`result` itself, so the two agree; the corpus description of a
+top-level `.tool_results[].status` describes the later flat producer
+shape that PR #61 accommodated, not PR #16.
 
 ## Evidence: negative controls
 
@@ -164,15 +169,15 @@ does: it materializes the eleven committed snapshots this table replays
 fixtures (the defective and the corrected head, exact blobs retrieved
 from GitHub commit objects), the two not-context-related real-pr-fixtures
 (pr-99 and pr-1891, also exact reviewed blobs, sha256-pinned in the
-corpus), and three bounded exact-head replay fixtures for confirmed
-misses (PRs #131, #45 and #16, committed so the shallow CI checkout does
-not need git history) — and runs both paths over the real changed lines
+corpus), and two bounded exact-head replay fixtures for confirmed
+misses (PRs #131 and #45, committed so the shallow CI checkout does
+not need git history), plus the reclassified PR #16 snapshot — and runs both paths over the real changed lines
 with the same bounded policy. Controls have no gold context to retrieve;
 the measurement is what each path surfaces, at what cost, and which
-control invariants hold. Two of the three replayed misses are scored
+control invariants hold. One replayed miss (PR #45) is scored
 against adjudicated gold taken from the fixture's own reviewed bytes;
 PR #131 is diff-contained (its gold is added wholesale by the diff) and
-is not scored. The full
+PR #16 is reclassified, so neither is scored. The full
 table (printed by the test):
 
 | case | path | recall | items | bytes | est tokens | tool requests |
@@ -197,8 +202,8 @@ table (printed by the test):
 | miss-131-whole-declaration | candidate | - | 2 | 3,500 | 875 | - |
 | miss-45-definition-outside-diff | v4 tools | 0 | 57 | 4,155 | 1,039 | 38 of 40 |
 | miss-45-definition-outside-diff | candidate | 0 | 7 | 7,757 | 1,940 | - |
-| miss-16-producer-consumer | v4 tools | 0 | 56 | 3,425 | 857 | 38 of 40 |
-| miss-16-producer-consumer | candidate | 0 | 12 | 3,033 | 759 | - |
+| real-pr-16-producer-shape | v4 tools | - | 56 | 3,425 | 857 | 38 of 40 |
+| real-pr-16-producer-shape | candidate | - | 12 | 3,033 | 759 | - |
 
 What the real snapshots establish:
 
@@ -245,24 +250,24 @@ What the real snapshots establish:
    blobs of defects retrieval cannot address bounds the candidate's value
    from the other side: it retrieves declarations around the defect, not
    the semantics.
-7. On the two scored replayed confirmed misses neither path retrieves
+7. On the one scored replayed confirmed miss neither path retrieves
    gold: PR #45's gold is a YAML input definition, outside every
-   declaration grammar, and PR #16's gold is a producer append in an
-   unchanged file whose changed shell block is top-level, so neither
-   path has an anchor for it. The zero is not an artifact of discarding
-   grep output — grep match lines are part of the measured item set, and
-   neither gold line appears among them. PR #131 is not scored: the diff
-   adds the whole 86-line `resolve_review_scope` function verbatim, so
-   its gold was already in the review context and crediting either path
-   would measure the diff, not retrieval. Retrieval's confirmed-miss
-   value is therefore unproven on reviewed bytes: the whole-declaration
-   advantage is established only on synthetic shapes, not on a confirmed
-   miss.
+   declaration grammar. The zero is not an artifact of discarding
+   grep output — grep match lines are part of the measured item set,
+   and the gold line does not appear among them. PR #131 is not scored:
+   the diff adds the whole 86-line `resolve_review_scope` function
+   verbatim, so its gold was already in the review context and
+   crediting either path would measure the diff, not retrieval. PR #16
+   is not scored either: its jq path and producer append agree at the
+   reviewed head (see the evidence table), so there is no gold
+   mismatch to retrieve. Retrieval's confirmed-miss value is therefore
+   unproven on reviewed bytes: the whole-declaration advantage is
+   established only on synthetic shapes, not on a confirmed miss.
 
 ### Why five historical misses are not replayed offline
 
-Three of the eight context-related missed defects are replayed above
-against committed exact-head fixtures (#131, #45, #16). The other five
+Two of the seven context-related missed defects are replayed above
+against committed exact-head fixtures (#131, #45). The other five
 are not, for reasons verified against this checkout rather than assumed:
 
 - PR #68's gold is a block retained by non-deletion in
@@ -282,8 +287,8 @@ extended fails the test.
 
 The corpus-level conclusions below are therefore scoped: the
 measurements cover retrieval shapes (synthetic), control behavior plus
-budget cost (committed snapshots), and gold recall on two scored replayed
-confirmed misses. They do not replay the other five, and no conclusion
+budget cost (committed snapshots), and gold recall on one scored replayed
+confirmed miss. They do not replay the other five, and no conclusion
 here rests on a claimed replay of them.
 
 ## Head-provenance risks
@@ -311,14 +316,14 @@ Reject persistent retrieval for the reviewer. Record the reasons:
 
    1. The measured delta of exact/symbol retrieval over the current tool
    surface is the whole-declaration shape: 5 of 5 synthetic cases, at
-   bounded token cost, with equal or lower noise; on the two scored
-   replayed confirmed misses both paths score 0, and PR #131 is
-   diff-contained and unscored. On the committed reviewed snapshots the candidate also
+   bounded token cost, with equal or lower noise; on the one scored
+   replayed confirmed miss (PR #45) both paths score 0, PR #131 is
+   diff-contained and unscored, and PR #16 is reclassified after head-byte
+   adjudication. On the committed reviewed snapshots the candidate also
    collects declarations around defects whose semantics retrieval
-   cannot ground (pr-99, pr-1891), and on PRs #45 and #16 neither path
-   retrieves the gold, while the tool surface stays inside its request
+   cannot ground (pr-99, pr-1891), while the tool surface stays inside its request
    budget but saturates it on identifier-dense diffs. The
-   evidence table shows 8 of 27 real missed defects are context-related,
+   evidence table shows 7 of 27 real missed defects are context-related,
    so the ceiling on value is real but narrow, and retrieval measurements
    say nothing about reviewer use. No measured incremental
    reviewer-quality value exists yet. The #764 history already shows a
@@ -344,7 +349,7 @@ catalog.
 | criterion | where it is met |
 |---|---|
 | Evidence table of context-related missed defects and clean/misleading controls with exact review/head references | `evals/retrieval-validation.json`, guarded by the integrity test. Every SHA and review URL is re-checked against the source corpora, dogfood controls are bound to the sha256-verified fixture-recorded revision identifier their replay fixture records (disclosed as `head_source`, since those fixtures are reconstructed scenarios, not PR snapshots), the PR 1886 control binds to the corrected head with the original retained as defective, and the classification is exhaustive over all 27 vulnerable and 15 clean entries. |
-| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above: synthetic shapes, the eleven committed reviewed snapshots and controls with their control invariants, the two scored replayed confirmed misses scored against adjudicated gold (PR #131 classified diff-contained and unscored), and the verified non-replay reasons for the other five |
+| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above: synthetic shapes, the eleven committed reviewed snapshots and controls with their control invariants, the one scored replayed confirmed miss scored against adjudicated gold (PR #131 classified diff-contained and unscored; PR #16 reclassified after head-byte adjudication), and the verified non-replay reasons for the other five |
 | Documented decision to reject persistence, or a small implementation ticket backed by demonstrated incremental value | This page, Decision section: persistence rejected, with reopen conditions |
 | Existing reviewer fully functional with no database, embedder, or persistent index | No `src/` change in this work. The test and data are additive. |
 | No approval gate, semantic evidence verifier, or model budget weakened | No `src/` change. The loop budgets are only read, never relaxed. |
