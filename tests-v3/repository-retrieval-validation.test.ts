@@ -242,7 +242,13 @@ test("retrieval validation evidence table remains tied to its source corpora", (
       assert.ok(record.counterexample?.missing_import && record.counterexample?.undefined_exception, `${row.id}: counterexample detail missing`);
     }
   }
-  assert.equal(table.missed_context_defects.length, 7);
+  assert.equal(table.missed_context_defects.length, 6);
+  // PR #131 is adjudicated against its replay fixture, not the corpus
+  // premise: the diff adds the whole resolve_review_scope declaration
+  // verbatim, so its gold is diff-contained and it is not a
+  // context-related miss (the snapshot below proves the containment).
+  assert.ok(!table.missed_context_defects.some((x: any) => x.id === "pr-reviewer-action-131-274"));
+  assert.ok(table.not_context_related.some((x: any) => x.id === "pr-reviewer-action-131-274"));
 });
 
 test("synthetic retrieval measurement compares v4 tools with exact/symbol collection", async (t) => {
@@ -304,17 +310,18 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
 
 test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
-  // Two of the seven context-related misses are replayed below against
-  // committed exact-head fixtures (the CI checkout is shallow, so replay
+  // Of the six context-related misses, one is scored below against a
+  // committed exact-head fixture (the CI checkout is shallow, so replay
   // material is committed rather than read from git history). The other
   // five have no fixture; each reason below was verified against the
   // checkout, and the set-equality assertion fails if a fixture appears
-  // for one without the comparison being extended. PR #16 is not a
-  // context-related miss at its reviewed head (see the snapshot below);
-  // its fixture is replayed as a not-context-related shape check.
+  // for one without the comparison being extended. PR #131 is not a
+  // context-related miss: its fixture is replayed as a diff-contained
+  // shape check, and PR #16 likewise as a not-context-related shape
+  // check at its reviewed head (see the snapshots below).
   const vulnerable = new Map<string, any>(real.vulnerable.map((x: any) => [x.id, x]));
   const replayed = new Set(table.missed_context_defects.filter((x: any) => x.fixture).map((x: any) => x.id));
-  assert.deepEqual(replayed, new Set(["pr-reviewer-action-45-130", "pr-reviewer-action-131-274"]));
+  assert.deepEqual(replayed, new Set(["pr-reviewer-action-45-130"]));
   const nonReplayed: Record<string, string> = {
     // Gold is a block retained by non-deletion in run_review.sh; the diff
     // adds new Python modules and shares no anchor with the retained
@@ -336,7 +343,7 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
   // Every fixture-bearing vulnerable entry is covered by a snapshot below
   // and must replay its corpus head byte-for-byte.
   const fixtureEntries = [...vulnerable.values()].filter((x: any) => x.fixture);
-  assert.equal(fixtureEntries.length, 5, "expected pr-99, pr-1891, the two replayed misses and reclassified pr-16");
+  assert.equal(fixtureEntries.length, 5, "expected pr-99, pr-1891, scored miss pr-45, diff-contained pr-131, and reclassified pr-16");
   for (const entry of fixtureEntries as any[]) {
     const raw = fs.readFileSync(path.join(root, "evals", entry.fixture.path));
     assert.equal(createHash("sha256").update(raw).digest("hex"), entry.fixture.sha256, `${entry.id}: fixture integrity`);

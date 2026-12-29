@@ -27,18 +27,6 @@
       "rationale": "The defect is code that stayed behind: the diff adds the new Python module, and only a whole-file read of the old script reveals the duplicate pipeline the PR left intact. Hunk-scoped review cannot see an un-deleted block."
     },
     {
-      "id": "pr-reviewer-action-131-274",
-      "source": "corpus-real-prs",
-      "repo": "misospace/pr-reviewer-action",
-      "pr": 131,
-      "head_sha": "374d8a48b17362b3eb5f241012321e0b85104758",
-      "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/131",
-      "pattern": "whole_declaration_control_flow",
-      "gold_context": "the full resolve_review_scope control flow across the force-review label, workflow_dispatch, and prior-review scope resolution",
-      "rationale": "A small change inside a large resolution function silently disabled full re-reviews. The hunk shows the edited lines; the defect only appears when the whole declaration's control flow is read.",
-      "fixture": "real-pr-fixtures/pr-131-374d8a48.json"
-    },
-    {
       "id": "pr-reviewer-action-262-527",
       "source": "corpus-real-prs",
       "repo": "misospace/pr-reviewer-action",
@@ -84,6 +72,10 @@
     }
   ],
   "not_context_related": [
+    {
+      "id": "pr-reviewer-action-131-274",
+      "reason": "diff-contained: the replay fixture proves every line of the resolve_review_scope declaration was added verbatim by the diff at 374d8a48, so the whole-declaration control flow the defect turns on is already in the review context; retrieval was not needed to surface it"
+    },
     {
       "id": "pr-reviewer-action-16-61",
       "reason": "producer-consumer match at reviewed head 82c4ebe8: run_review.sh jq reads .tool_results[].result.status and run_tool_harness.py appends {\"request\": request_obj, \"result\": result} where result itself carries status, so no mismatch at this head; the corpus description describes the later flat producer shape that PR #61 accommodated, not PR #16"

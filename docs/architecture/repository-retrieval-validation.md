@@ -57,19 +57,18 @@ decisive evidence lives outside the diff hunk and is locatable in the
 repository: a definition, a caller, a whole declaration, or a consumer's
 semantics.
 
-Seven of the 27 vulnerable entries are context-related:
+Six of the 27 vulnerable entries are context-related:
 
 | id | PR | reviewed head | pattern | gold context |
 |---|---|---|---|---|
 | pr-reviewer-action-45-130 | [#45](https://github.com/misospace/pr-reviewer-action/pull/45) | `601b9dd2` | producer-consumer contract | `tool-request-timeout-sec` input definition in action.yml |
 | pr-reviewer-action-68-83 | [#68](https://github.com/misospace/pr-reviewer-action/pull/68) | `f7cf2425` | diff-polarity leftover | the retained shell enforcement block in run_review.sh |
-| pr-reviewer-action-131-274 | [#131](https://github.com/misospace/pr-reviewer-action/pull/131) | `374d8a48` | whole-declaration control flow | the full `resolve_review_scope` function (added wholesale by the diff; diff-contained, see below) |
 | pr-reviewer-action-262-527 | [#262](https://github.com/misospace/pr-reviewer-action/pull/262) | `d2cfd711` | cross-stage dataflow | the corpus rebuild after the tool harness runs |
 | dispatch-358-487 | [#358](https://github.com/misospace/dispatch/pull/358) | `20bf4965` | default-parameter definition | `fetchIssues` defaults to open-only issues |
 | dispatch-121-389 | [#121](https://github.com/misospace/dispatch/pull/121) | `14e77f18` | consumer semantics | the worker-queue filter that excludes backlog-lane issues |
 | pr-reviewer-action-457-547 | [#457](https://github.com/misospace/pr-reviewer-action/pull/457) | `06515038` | concurrent-caller context | the ThreadPoolExecutor path that calls `_get_jwt` |
 
-The remaining 20 vulnerable entries are not context-related, with the
+The remaining 21 vulnerable entries are not context-related, with the
 reason for each recorded in `evals/retrieval-validation.json`. Most are
 self-contained hunks (the defect is in the added lines) or platform and
 framework semantics (GitHub check statuses, WHATWG URL resolution, the
@@ -80,7 +79,12 @@ expressions read `.tool_results[].result.status` and the producer
 appends `{"request": request_obj, "result": result}` with `status` on
 `result` itself, so the two agree; the corpus description of a
 top-level `.tool_results[].status` describes the later flat producer
-shape that PR #61 accommodated, not PR #16.
+shape that PR #61 accommodated, not PR #16. PR #131 was moved here on
+the same basis: its replay fixture proves every line of the
+`resolve_review_scope` declaration was added verbatim by the diff at
+`374d8a48`, so the whole-declaration control flow the defect turns on
+was already in the review context and retrieval was not needed to
+surface it.
 
 ## Evidence: negative controls
 
@@ -169,9 +173,10 @@ does: it materializes the eleven committed snapshots this table replays
 fixtures (the defective and the corrected head, exact blobs retrieved
 from GitHub commit objects), the two not-context-related real-pr-fixtures
 (pr-99 and pr-1891, also exact reviewed blobs, sha256-pinned in the
-corpus), and two bounded exact-head replay fixtures for confirmed
-misses (PRs #131 and #45, committed so the shallow CI checkout does
-not need git history), plus the reclassified PR #16 snapshot — and runs both paths over the real changed lines
+corpus), and two bounded exact-head replay fixtures (the scored confirmed
+miss PR #45 and the diff-contained PR #131, committed so the shallow
+CI checkout does not need git history), plus the reclassified PR #16
+snapshot — and runs both paths over the real changed lines
 with the same bounded policy. Controls have no gold context to retrieve;
 the measurement is what each path surfaces, at what cost, and which
 control invariants hold. One replayed miss (PR #45) is scored
@@ -266,9 +271,10 @@ What the real snapshots establish:
 
 ### Why five historical misses are not replayed offline
 
-Two of the seven context-related missed defects are replayed above
-against committed exact-head fixtures (#131, #45). The other five
-are not, for reasons verified against this checkout rather than assumed:
+Of the six context-related missed defects, one (#45) is scored above
+against a committed exact-head fixture and one (#131) is replayed as a
+diff-contained shape check. The other five are not, for reasons verified
+against this checkout rather than assumed:
 
 - PR #68's gold is a block retained by non-deletion in
   `scripts/run_review.sh`; the diff adds new Python modules and shares
@@ -323,7 +329,7 @@ Reject persistent retrieval for the reviewer. Record the reasons:
    collects declarations around defects whose semantics retrieval
    cannot ground (pr-99, pr-1891), while the tool surface stays inside its request
    budget but saturates it on identifier-dense diffs. The
-   evidence table shows 7 of 27 real missed defects are context-related,
+    evidence table shows 6 of 27 real missed defects are context-related,
    so the ceiling on value is real but narrow, and retrieval measurements
    say nothing about reviewer use. No measured incremental
    reviewer-quality value exists yet. The #764 history already shows a
