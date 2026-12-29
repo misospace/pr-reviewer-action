@@ -45,31 +45,54 @@ type Scenario = { name: string; dir: string; base: string; changed: string[]; ch
 
 type Decl = { path: string; start: number; end: number; text: string; names: string[]; scoped: string[]; moduleScope: boolean };
 
-// Exact/symbol candidate: a line-anchored declaration grammar plus an
-// indentation-aware scope walk. `names` are the header bindings; `scoped` are
-// bindings made inside the body, which shadow the same name at module scope.
+// Exact/symbol candidate: a line-anchored declaration grammar plus a scope
+// walk. Brace languages end at the matching `}`; Python declarations end at
+// the first non-blank line dedented to or below the header, so `def`/`class`
+// bodies are whole declarations, not header-only items. `names` are the
+// header bindings; `scoped` are bindings made inside the body, which shadow
+// the same name at module scope. Every header is scanned, including nested
+// ones, so inner bindings are available as shadow binders.
 function parseDecls(files: Map<string, string>): Decl[] {
   const out: Decl[] = [];
-  const header = /^\s*(?:export\s+)?(?:function\s+(\w+)\s*\(|def\s+(\w+)\s*\(|(?:export\s+)?const\s+(\w+)\s*=|class\s+(\w+))/;
-  const nested = /^\s+(?:const|let|var)\s+(\w+)|^\s+def\s+(\w+)/;
+  const header = /^(?:\s*(?:export\s+)?(?:function\s+(\w+)\s*\(|def\s+(\w+)\s*\(|(?:export\s+)?const\s+(\w+)\s*=|class\s+(\w+))|(\w+)\s*\(\)\s*\{)/;
+  const nested = /^\s+(?:const|let|var)\s+(\w+)|^\s+def\s+(\w+)|^\s+(\w+)\s*=(?!=)/;
+  const indentOf = (line: string) => /^ */.exec(line)![0].length;
   for (const [file, text] of files) {
     const lines = text.split(/(?<=\n)/);
     for (let i = 0; i < lines.length; i++) {
       const match = header.exec(lines[i]!);
       if (!match) continue;
       const start = i;
-      let depth = 0;
-      let seen = false;
-      for (; i < lines.length; i++) {
-        for (const ch of lines[i]!) { if (ch === "{") { depth++; seen = true; } if (ch === "}") depth--; }
-        if (seen && depth === 0) break;
-        if (!seen) break;
+      const python = /\.py$/i.test(file) || match[2] !== undefined;
+      let end = start;
+      if (python) {
+        const base = indentOf(lines[start]!);
+        let bracketDepth = 0;
+        for (const ch of lines[start]!) if ("([{".includes(ch)) bracketDepth++; else if (")]}".includes(ch)) bracketDepth--;
+        for (let j = start + 1; j < lines.length; j++) {
+          if (bracketDepth > 0) {
+            end = j;
+            for (const ch of lines[j]!) if ("([{".includes(ch)) bracketDepth++; else if (")]}".includes(ch)) bracketDepth--;
+            continue;
+          }
+          if (lines[j]!.trim() === "") continue;
+          if (indentOf(lines[j]!) <= base) break;
+          end = j;
+        }
+      } else {
+        let depth = 0;
+        let seen = false;
+        for (let j = start; j < lines.length; j++) {
+          for (const ch of lines[j]!) { if (ch === "{") { depth++; seen = true; } if (ch === "}") depth--; }
+          end = j;
+          if (seen && depth === 0) break;
+          if (!seen) break;
+        }
       }
-      const end = i;
       const body = lines.slice(start, end + 1);
       const scoped: string[] = [];
-      for (const line of body.slice(1)) { const inner = nested.exec(line); if (inner) scoped.push(inner[1] ?? inner[2]!); }
-      out.push({ path: file, start: start + 1, end: end + 1, text: body.join(""), names: [match[1] ?? match[2] ?? match[3] ?? match[4]!], scoped, moduleScope: !/^\s/.test(lines[start]!) });
+      for (const line of body.slice(1)) { const inner = nested.exec(line); if (inner) scoped.push(inner[1] ?? inner[2] ?? inner[3]!); }
+      out.push({ path: file, start: start + 1, end: end + 1, text: body.join(""), names: [match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]!], scoped, moduleScope: !/^\s/.test(lines[start]!) });
     }
   }
   return out;
@@ -92,6 +115,16 @@ function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
     bytes += size;
   };
   const names = identifiers(s.changedLines.join("\n"));
+  // Touched declarations first: they are the diff's own declarations, and
+  // the byte budget must not be spent on definitions/callers before them.
+  // Densest changed-line containment first, so the declaration the diff
+  // actually rewrites is not crowded out by untouched neighbours.
+  const touched = decls
+    .filter((d) => d.moduleScope && s.changed.includes(d.path))
+    .map((d) => ({ d, hits: s.changedLines.filter((line) => line.trim() !== "" && d.text.includes(line.trim())).length }))
+    .filter((x) => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+  for (const { d } of touched) push({ path: d.path, text: d.text });
   for (const name of names) {
     // Definitions: module-scope bindings of the referenced name.
     for (const d of decls) if (d.moduleScope && d.names.includes(name) && !s.changed.includes(d.path)) push({ path: d.path, text: d.text });
@@ -106,8 +139,6 @@ function candidateCollect(s: Scenario, files: Map<string, string>): Item[] {
       });
     }
   }
-  // Touched declarations: module-scope declaration in a changed file containing a changed line.
-  for (const d of decls) if (d.moduleScope && s.changed.includes(d.path) && s.changedLines.some((line) => d.text.includes(line.trim()))) push({ path: d.path, text: d.text });
   return [...results.values()];
 }
 
@@ -143,6 +174,12 @@ test("retrieval validation evidence table remains tied to its source corpora", (
   for (const row of table.missed_context_defects.filter((x: any) => x.source === "corpus-real-prs")) {
     const source: any = vulnerable.get(row.id);
     assert.ok(source); assert.equal(source.head_sha, row.head_sha); assert.ok(row.review_ref.endsWith(`/pull/${row.pr}`));
+    if (row.fixture !== undefined) {
+      assert.equal(source.fixture?.path, row.fixture, `${row.id}: evidence-table fixture must match the corpus pin`);
+      const raw = fs.readFileSync(path.join(root, "evals", row.fixture));
+      assert.equal(createHash("sha256").update(raw).digest("hex"), source.fixture.sha256, `${row.id}: replay fixture integrity`);
+      assert.equal(JSON.parse(raw.toString("utf8")).pr_json.head.sha, row.head_sha, `${row.id}: replay fixture must bind to the reviewed head`);
+    }
   }
   for (const row of table.negative_controls.filter((x: any) => x.source === "corpus-real-prs")) {
     const source: any = clean.get(row.id);
@@ -199,6 +236,8 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
   scenarios.push({ name: "whole_declaration", ...c, changed: ["src/scope.ts"], changedLines: [changedLine], gold: [{ path: "src/scope.ts", text: cBody.trimEnd() }] });
   const d = initRepo({ "src/changed.ts": "export function importData() { return load('item'); }\n", "lib/loader.ts": "export function load(name) { return readModule(name); }\n", "lib/importer.ts": "export function run() {\n  const load = (name) => cache[name];\n  return load('local');\n}\n" });
   scenarios.push({ name: "ambiguous_same_name", ...d, changed: ["src/changed.ts"], changedLines: ["export function importData() { return load('item'); }"], gold: [{ path: "lib/loader.ts", text: "export function load(name) { return readModule(name); }" }] });
+  const e = initRepo({ "src/changed.py": "from lib.loader import load\n\n\ndef main():\n    return load('item')\n", "lib/loader.py": "def read_module(name):\n    return open(name)\n\n\ndef load(name):\n    return read_module(name)\n", "src/shadowed.py": "def run():\n    load = lambda name: cache[name]\n    return load('local')\n" });
+  scenarios.push({ name: "python_whole_def_shadowed", ...e, changed: ["src/changed.py"], changedLines: ["    return load('item')"], gold: [{ path: "lib/loader.py", text: "def load(name):\n    return read_module(name)" }] });
   t.after(() => { for (const s of scenarios) fs.rmSync(s.dir, { recursive: true, force: true }); });
   const rows: Array<{ case: string; path: string; recall: number; items: number; noise: number; bytes: number; tokens: number; requests?: number }> = [];
   for (const s of scenarios) {
@@ -244,25 +283,38 @@ test("synthetic retrieval measurement compares v4 tools with exact/symbol collec
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
 
 test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
-  // The eight context-related historical misses cannot be replayed by this
-  // hermetic suite: the corpus commits no replay fixture for them, the two
-  // dispatch misses live in another repository, and the CI test job checks
-  // out shallow (default fetch-depth 1), so a test depending on local git
-  // history would fail there. Assert the fixture absence so the
-  // non-reproducibility claim cannot rot.
-  const vulnerable = new Map(real.vulnerable.map((x: any) => [x.id, x]));
-  for (const row of table.missed_context_defects) {
-    const source: any = vulnerable.get(row.id);
-    assert.ok(source);
-    assert.equal(source.fixture, undefined, `${row.id}: a replay fixture was committed — extend the snapshot comparison instead of leaving the claim stale`);
+  // Three of the eight context-related misses are replayed below against
+  // committed exact-head fixtures (the CI checkout is shallow, so replay
+  // material is committed rather than read from git history). The other
+  // five have no fixture; each reason below was verified against the
+  // checkout, and the set-equality assertion fails if a fixture appears
+  // for one without the comparison being extended.
+  const vulnerable = new Map<string, any>(real.vulnerable.map((x: any) => [x.id, x]));
+  const replayed = new Set(table.missed_context_defects.filter((x: any) => x.fixture).map((x: any) => x.id));
+  assert.deepEqual(replayed, new Set(["pr-reviewer-action-16-61", "pr-reviewer-action-45-130", "pr-reviewer-action-131-274"]));
+  const nonReplayed: Record<string, string> = {
+    // Gold is a block retained by non-deletion in run_review.sh; the diff
+    // adds new Python modules and shares no anchor with the retained
+    // region, so a gold-recall fixture would measure an anchor-free
+    // leftover by construction. Covered by the 6451 deleted-declarations
+    // control (exact-head absence) instead.
+    "pr-reviewer-action-68-83": "retained-by-non-deletion, no diff anchor",
+    // Heads absent from this checkout's history (squashed/fork commits);
+    // an offline hermetic suite cannot fetch them.
+    "pr-reviewer-action-262-527": "head absent from checkout history",
+    "pr-reviewer-action-457-547": "head absent from checkout history",
+    "dispatch-358-487": "different repository (misospace/dispatch)",
+    "dispatch-121-389": "different repository (misospace/dispatch)",
+  };
+  for (const [id, reason] of Object.entries(nonReplayed)) {
+    assert.equal(vulnerable.get(id)?.fixture, undefined, `${id}: fixture committed despite non-replay reason: ${reason}`);
+    assert.ok(table.missed_context_defects.some((r: any) => r.id === id), `${id}: must stay in the missed-defects table`);
   }
-  // The two fixture-bearing vulnerable entries are not-context-related, and
-  // the snapshot comparison below covers them; a new fixture for a
-  // not-context-related entry must be added there too, not left out.
+  // Every fixture-bearing vulnerable entry is covered by a snapshot below
+  // and must replay its corpus head byte-for-byte.
   const fixtureEntries = [...vulnerable.values()].filter((x: any) => x.fixture);
-  assert.equal(fixtureEntries.length, 2, "expected exactly the pr-99 and pr-1891 fixtures");
+  assert.equal(fixtureEntries.length, 5, "expected pr-99, pr-1891 and the three replayed misses");
   for (const entry of fixtureEntries as any[]) {
-    assert.ok(table.not_context_related.some((r: any) => r.id === entry.id), `${entry.id}: fixture-bearing entry must stay classified not-context-related`);
     const raw = fs.readFileSync(path.join(root, "evals", entry.fixture.path));
     assert.equal(createHash("sha256").update(raw).digest("hex"), entry.fixture.sha256, `${entry.id}: fixture integrity`);
     assert.equal(JSON.parse(raw.toString("utf8")).pr_json.head.sha, entry.head_sha, `${entry.id}: fixture must replay the corpus head`);
@@ -277,10 +329,16 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     { id: "organic-1886-corrected-head", file: "real-pr-fixtures/pr-1886-corrected-5cfba22.json" },
     { id: "real-pr-99-checks-api", file: "real-pr-fixtures/pr-99.json" },
     { id: "real-pr-1891-return-origin", file: "real-pr-fixtures/pr-1891-908adf0.json" },
+    { id: "miss-131-whole-declaration", file: "real-pr-fixtures/pr-131-374d8a48.json" },
+    { id: "miss-45-definition-outside-diff", file: "real-pr-fixtures/pr-45-601b9dd2.json" },
+    { id: "miss-16-producer-consumer", file: "real-pr-fixtures/pr-16-82c4ebe8.json" },
   ] as const;
+  for (const entry of fixtureEntries as any[]) {
+    assert.ok(snapshots.some((snap) => snap.file === entry.fixture.path), `${entry.id}: fixture-bearing entry must be replayed by a snapshot`);
+  }
   const dirs: string[] = [];
   t.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
-  const rows: Array<{ case: string; path: string; items: number; bytes: number; tokens: number; requests?: number }> = [];
+  const rows: Array<{ case: string; path: string; recall?: number; items: number; bytes: number; tokens: number; requests?: number }> = [];
   for (const snap of snapshots) {
     const fixture = JSON.parse(fs.readFileSync(path.join(root, "evals", snap.file), "utf8"));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-snapshot-"));
@@ -299,8 +357,34 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
     const candidate = candidateCollect(s, files);
     const toolBytes = Buffer.byteLength(tool.items.map((x) => x.text).join("\n"));
     const candidateBytes = Buffer.byteLength(candidate.map((x) => x.text).join("\n"));
-    rows.push({ case: snap.id, path: "v4-tool-surface", items: tool.items.length, bytes: toolBytes, tokens: Math.ceil(toolBytes / 4), requests: tool.requests });
-    rows.push({ case: snap.id, path: "candidate-exact-symbol", items: candidate.length, bytes: candidateBytes, tokens: Math.ceil(candidateBytes / 4) });
+    // Adjudicated gold for the three replayed misses, taken from the
+    // fixture's own reviewed bytes so the score checks what both paths
+    // surface at the head, not a paraphrase of it.
+    let gold: Item[] | null = null;
+    if (snap.id === "miss-131-whole-declaration") {
+      const lines = files.get("scripts/check_review_needed.sh")!.split("\n");
+      const start = lines.findIndex((line) => line === "resolve_review_scope() {");
+      assert.ok(start >= 0, "resolve_review_scope must be present at the reviewed head");
+      let depth = 0;
+      let end = start;
+      for (let j = start; j < lines.length; j++) { for (const ch of lines[j]!) if (ch === "{") depth++; else if (ch === "}") depth--; end = j; if (j > start && depth === 0) break; }
+      const goldText = lines.slice(start, end + 1).join("\n");
+      assert.ok(goldText.includes('EFFECTIVE_SCOPE="incremental"'), "gold must be the whole scope-resolution control flow");
+      gold = [{ path: "scripts/check_review_needed.sh", text: goldText }];
+    } else if (snap.id === "miss-45-definition-outside-diff") {
+      const lines = files.get("action.yml")!.split("\n");
+      const start = lines.findIndex((line) => line === "  tool_request_timeout_sec:");
+      assert.ok(start >= 0, "tool_request_timeout_sec input must be present at the reviewed head");
+      gold = [{ path: "action.yml", text: lines.slice(start, start + 4).join("\n") }];
+    } else if (snap.id === "miss-16-producer-consumer") {
+      const line = files.get("scripts/run_tool_harness.py")!.split("\n").find((l) => l.includes('summary["tool_results"].append({"request": request_obj, "result": result})'));
+      assert.ok(line, "producer append must be present at the reviewed head");
+      gold = [{ path: "scripts/run_tool_harness.py", text: line!.trim() }];
+    }
+    const toolScore = gold ? score(tool.items, gold) : undefined;
+    const candidateScore = gold ? score(candidate, gold) : undefined;
+    rows.push({ case: snap.id, path: "v4-tool-surface", ...(toolScore ? { recall: toolScore.recall } : {}), items: tool.items.length, bytes: toolBytes, tokens: Math.ceil(toolBytes / 4), requests: tool.requests });
+    rows.push({ case: snap.id, path: "candidate-exact-symbol", ...(candidateScore ? { recall: candidateScore.recall } : {}), items: candidate.length, bytes: candidateBytes, tokens: Math.ceil(candidateBytes / 4) });
     assert.ok(tool.requests <= 40, `${snap.id}: tool budget`);
     assert.ok(candidateBytes <= MAX_CANDIDATE_BYTES, `${snap.id}: candidate byte budget`);
     switch (snap.id) {
@@ -347,10 +431,11 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
       case "real-pr-99-checks-api":
         // Real head, not-context-related: the `status=pending` query is in the
         // reviewed bytes, but no repository context resolves Checks API
-        // semantics, and the YAML/shell snapshot carries no declaration
-        // grammar for the candidate path.
+        // semantics. The candidate now collects touched shell declarations
+        // (the declaration grammar covers `name() {` functions) — the
+        // lexical surface, not the semantics.
         assert.ok(files.get("scripts/wait_for_ci.sh")!.includes("status=pending"), "the defective Checks query must be present at the reviewed head");
-        assert.equal(candidate.length, 0, "YAML/shell snapshot has no declaration grammar");
+        assert.ok(candidate.length > 0, "candidate collects touched shell declarations");
         assert.ok(tool.items.length > 0, "tool surface engages the changed YAML/shell lines lexically");
         break;
       case "real-pr-1891-return-origin":
@@ -361,8 +446,30 @@ test("bounded comparison on committed reviewed snapshots and controls", async (t
         assert.ok(files.get("src/admin/server.ts")!.includes("const path = new URL(redirectBase).pathname;"), "the URL-resolution site must be present at the reviewed head");
         assert.ok(candidate.some((item) => item.text.includes("function returnPathFor")), "candidate collects the touched returnPathFor declaration");
         break;
+      case "miss-131-whole-declaration":
+        // Whole-declaration gold: only the candidate's declaration scope
+        // covers the 86-line function; a windowed read around the first
+        // hit cannot.
+        assert.equal(candidateScore!.recall, 1, "candidate retrieves the whole resolve_review_scope declaration");
+        assert.equal(toolScore!.recall, 0, "tool surface window does not cover the whole declaration");
+        break;
+      case "miss-45-definition-outside-diff":
+        // Gold is a YAML input definition, not a declaration: neither path
+        // scores it. The candidate collects touched Python declarations
+        // (lexical surface); the tool surface greps the harness diff.
+        assert.equal(candidateScore!.recall, 0, "YAML definition is outside the candidate declaration grammar");
+        assert.equal(toolScore!.recall, 0, "tool surface does not surface the input definition at this head");
+        break;
+      case "miss-16-producer-consumer":
+        // Gold is the producer append in the unchanged harness file. The
+        // changed shell block is top-level, so the candidate has no
+        // declaration anchor for it; the tool surface greps identifiers
+        // from the shell diff and does not surface the append.
+        assert.equal(candidateScore!.recall, 0, "candidate has no declaration anchor for the producer append");
+        assert.equal(toolScore!.recall, 0, "tool surface does not surface the producer append");
+        break;
     }
   }
-  console.log("case | path | items | bytes | est tokens | tool requests (budget 40)");
-  for (const row of rows) console.log(`${row.case} | ${row.path} | ${row.items} | ${row.bytes} | ${row.tokens} | ${row.requests ?? "-"}`);
+  console.log("case | path | recall | items | bytes | est tokens | tool requests (budget 40)");
+  for (const row of rows) console.log(`${row.case} | ${row.path} | ${row.recall ?? "-"} | ${row.items} | ${row.bytes} | ${row.tokens} | ${row.requests ?? "-"}`);
 });

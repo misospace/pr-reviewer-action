@@ -34,10 +34,14 @@ Two measurement paths exist for each case:
   It is a policy, not the model, so the numbers are a lower bound on what
   the surface can retrieve, priced in requests.
 - candidate-exact-symbol: a deterministic collector with a
-  line-anchored declaration grammar and an indentation-aware scope walk.
-  It collects whole touched declarations, module-scope definitions of
-  referenced identifiers, and callers, with shadowing excluded. It is
-  test-local code and not part of the shipped runtime.
+  line-anchored declaration grammar and a scope walk. Brace languages
+  end at the matching `}`; Python declarations end at the first
+  non-blank line dedented to or below the header, and shell
+  `name() {` functions are declarations too. It collects whole touched
+  declarations first (densest changed-line containment first), then
+  module-scope definitions of referenced identifiers and callers, with
+  shadowing excluded. It is test-local code and not part of the
+  shipped runtime.
 
 ## Evidence: missed defects
 
@@ -113,7 +117,7 @@ provenance converts noise into false findings.
 
 ### Synthetic shapes
 
-Four synthetic cases reconstruct the shapes the evidence table names. The
+Five synthetic cases reconstruct the shapes the evidence table names. The
 full table (printed by the test):
 
 | case | path | recall | items | noise | bytes | est tokens | tool requests |
@@ -126,18 +130,22 @@ full table (printed by the test):
 | whole-declaration | candidate | 1 | 1 | 0 | 1,586 | 397 | - |
 | ambiguous-same-name | v4 tools | 1 | 3 | 2 | 200 | 50 | 6 of 40 |
 | ambiguous-same-name | candidate | 1 | 2 | 1 | 111 | 28 | - |
+| python-whole-def-shadowed | v4 tools | 1 | 2 | 1 | 114 | 29 | 4 of 40 |
+| python-whole-def-shadowed | candidate | 1 | 2 | 1 | 82 | 21 | - |
 
 Three findings follow:
 
-1. The v4 tool surface retrieves the gold item in 3 of 4 cases under the
+1. The v4 tool surface retrieves the gold item in 4 of 5 cases under the
    bounded policy. The miss is the whole-declaration case: a windowed
    read around the hit does not cover a 40-line function. The surface can
    read whole files, but the loop budgets push a model toward windows, so
    the honest expectation is that this case is flaky, not impossible.
-2. The candidate exact/symbol path retrieves the gold item in 4 of 4
+2. The candidate exact/symbol path retrieves the gold item in 5 of 5
    cases with noise equal to or lower than the tool surface on every
-   case. Its worst-case cost is 397 estimated tokens, against the corpus
-   body budget the loop derives from the declared model window.
+   case, including the Python whole-`def` case whose shadowed local
+   binding must not be collected as a caller. Its worst-case cost is
+   397 estimated tokens, against the corpus body budget the loop
+   derives from the declared model window.
 3. Retrieval in the current surface is not free. The bounded policy spent
    3 to 6 of the 40 tool requests per case, so retrieval displaces other
    tool work inside one review.
@@ -146,34 +154,44 @@ Three findings follow:
 
 The synthetic shapes measure retrieval behavior; they do not run either
 path against the corpora's actual reviewed bytes. The second comparison
-does: it materializes the eight committed snapshots this table replays —
-the four reconstructed dogfood control fixtures, both organic PR 1886
+does: it materializes the eleven committed snapshots this table replays
+— the four reconstructed dogfood control fixtures, both organic PR 1886
 fixtures (the defective and the corrected head, exact blobs retrieved
-from GitHub commit objects), and the two real-pr-fixtures (pr-99 and
-pr-1891, also exact reviewed blobs, sha256-pinned in the corpus) — and
-runs both paths over the real changed lines with the same bounded
-policy. Controls have no gold context to retrieve; the measurement is
-what each path surfaces, at what cost, and which control invariants
-hold. The full table (printed by the test):
+from GitHub commit objects), the two not-context-related real-pr-fixtures
+(pr-99 and pr-1891, also exact reviewed blobs, sha256-pinned in the
+corpus), and three bounded exact-head replay fixtures for confirmed
+misses (PRs #131, #45 and #16, committed so the shallow CI checkout does
+not need git history) — and runs both paths over the real changed lines
+with the same bounded policy. Controls have no gold context to retrieve;
+the measurement is what each path surfaces, at what cost, and which
+control invariants hold. The three replayed misses are scored against
+adjudicated gold taken from the fixture's own reviewed bytes. The full
+table (printed by the test):
 
-| case | path | items | bytes | est tokens | tool requests |
-|---|---|---|---|---|---|
-| dogfood-6451-deleted-declarations | v4 tools | 0 | 0 | 0 | 3 of 40 |
-| dogfood-6451-deleted-declarations | candidate | 0 | 0 | 0 | - |
-| dogfood-7481-docs-only | v4 tools | 1 | 206 | 52 | 20 of 40 |
-| dogfood-7481-docs-only | candidate | 0 | 0 | 0 | - |
-| dogfood-7577-incidental-positive | v4 tools | 2 | 314 | 79 | 35 of 40 |
-| dogfood-7577-incidental-positive | candidate | 3 | 112 | 28 | - |
-| dogfood-8004-dependency-bump | v4 tools | 2 | 42 | 11 | 3 of 40 |
-| dogfood-8004-dependency-bump | candidate | 0 | 0 | 0 | - |
-| organic-1886-defective-head | v4 tools | 3 | 419 | 105 | 39 of 40 |
-| organic-1886-defective-head | candidate | 0 | 0 | 0 | - |
-| organic-1886-corrected-head | v4 tools | 2 | 722 | 181 | 28 of 40 |
-| organic-1886-corrected-head | candidate | 0 | 0 | 0 | - |
-| real-pr-99-checks-api | v4 tools | 2 | 585 | 147 | 38 of 40 |
-| real-pr-99-checks-api | candidate | 0 | 0 | 0 | - |
-| real-pr-1891-return-origin | v4 tools | 3 | 1,606 | 402 | 39 of 40 |
-| real-pr-1891-return-origin | candidate | 8 | 1,434 | 359 | - |
+| case | path | recall | items | bytes | est tokens | tool requests |
+|---|---|---|---|---|---|---|
+| dogfood-6451-deleted-declarations | v4 tools | - | 0 | 0 | 0 | 3 of 40 |
+| dogfood-6451-deleted-declarations | candidate | - | 0 | 0 | 0 | - |
+| dogfood-7481-docs-only | v4 tools | - | 1 | 206 | 52 | 20 of 40 |
+| dogfood-7481-docs-only | candidate | - | 0 | 0 | 0 | - |
+| dogfood-7577-incidental-positive | v4 tools | - | 2 | 314 | 79 | 35 of 40 |
+| dogfood-7577-incidental-positive | candidate | - | 3 | 386 | 97 | - |
+| dogfood-8004-dependency-bump | v4 tools | - | 2 | 42 | 11 | 3 of 40 |
+| dogfood-8004-dependency-bump | candidate | - | 0 | 0 | 0 | - |
+| organic-1886-defective-head | v4 tools | - | 3 | 419 | 105 | 39 of 40 |
+| organic-1886-defective-head | candidate | - | 0 | 0 | 0 | - |
+| organic-1886-corrected-head | v4 tools | - | 2 | 722 | 181 | 28 of 40 |
+| organic-1886-corrected-head | candidate | - | 0 | 0 | 0 | - |
+| real-pr-99-checks-api | v4 tools | - | 2 | 585 | 147 | 38 of 40 |
+| real-pr-99-checks-api | candidate | - | 3 | 178 | 45 | - |
+| real-pr-1891-return-origin | v4 tools | - | 3 | 1,606 | 402 | 39 of 40 |
+| real-pr-1891-return-origin | candidate | - | 7 | 1,383 | 346 | - |
+| miss-131-whole-declaration | v4 tools | 0 | 1 | 241 | 61 | 37 of 40 |
+| miss-131-whole-declaration | candidate | 1 | 2 | 3,500 | 875 | - |
+| miss-45-definition-outside-diff | v4 tools | 0 | 2 | 355 | 89 | 38 of 40 |
+| miss-45-definition-outside-diff | candidate | 0 | 7 | 7,757 | 1,940 | - |
+| miss-16-producer-consumer | v4 tools | 0 | 2 | 442 | 111 | 38 of 40 |
+| miss-16-producer-consumer | candidate | 0 | 12 | 3,033 | 759 | - |
 
 What the real snapshots establish:
 
@@ -184,9 +202,11 @@ What the real snapshots establish:
    risk below, made concrete on a real control.
 2. The candidate path stays silent on control surfaces that carry no
    declaration grammar: the docs-only change, the JSON fixture blobs, and
-   the version-shaped dependency bump. That is the correct negative-control
-   behavior, and it bounds the candidate's advantage: its recall gain
-   exists only where real declaration grammars exist.
+   the version-shaped dependency bump. Where a grammar does exist
+   (pr-99's shell functions, pr-1891's TypeScript, miss-131's shell
+   functions) it collects touched declarations — the lexical surface,
+   not semantics. That bounds the candidate's advantage: its recall
+   gain exists only where real declaration grammars exist.
 3. The tool surface retrieves the misleading material lexically, as
    predicted: it reads the incidental-token windows (7577) and the
    docs-only README mention (7481) at bounded cost. The candidate path
@@ -206,41 +226,52 @@ What the real snapshots establish:
 6. On the two real, not-context-related snapshots, neither path grounds
    the defect: pr-99's `status=pending` query is present at the reviewed
    head, but the Checks API semantics that make it wrong are not in the
-   repository, and the YAML/shell snapshot has no declaration grammar, so
-   the candidate path stays silent while the tool surface engages the
-   changed lines lexically. At pr-1891 the candidate path collects eight
+   repository; the candidate collects three touched shell declarations
+   while the tool surface engages the changed lines lexically. At pr-1891 the candidate path collects seven
    items including the touched `returnPathFor` declaration — the lexical
    surface — while the defect is WHATWG URL resolution of a network-path
    reference, which no repository retrieval resolves. Running both paths
    on exact reviewed blobs of defects retrieval cannot address bounds the
    candidate's value from the other side: it retrieves declarations
    around the defect, not the semantics.
+7. On the three replayed confirmed misses the candidate retrieves gold
+   in one of three and the tool surface in zero of three. PR #131's
+   whole-declaration gold (the 86-line `resolve_review_scope` function
+   at `374d8a48`) is scored by the candidate and missed by the tool
+   surface's windowed read — the same shape as the synthetic case, now
+   on reviewed bytes. PR #45's gold is a YAML input definition, outside
+   every declaration grammar, and PR #16's gold is a producer append in
+   an unchanged file whose changed shell block is top-level, so neither
+   path has an anchor for it. Retrieval's confirmed-miss value is
+   therefore real but narrow: whole declarations, not cross-file
+   contracts or producer shapes.
 
-### Why the eight historical misses are not replayed offline
+### Why five historical misses are not replayed offline
 
-The eight context-related missed defects are not replayed by this
-hermetic suite, and the comparison above does not pretend otherwise:
+Three of the eight context-related missed defects are replayed above
+against committed exact-head fixtures (#131, #45, #16). The other five
+are not, for reasons verified against this checkout rather than assumed:
 
-- The source corpus commits no replay fixture for any of them. It carries
-  fixtures only for two entries, both classified not-context-related; the
-  harness asserts that all eight miss entries still have no fixture, so
-  the claim cannot rot — committing a fixture for a miss fails the test
-  until the snapshot comparison is extended.
-- Two of the eight are in `misospace/dispatch`, a different repository
-  absent from this checkout.
-- The other six are in this repository, but replaying them from git
-  history would make the suite depend on objects the CI test job does
-  not fetch: `validate-typescript` checks out with the default
-  `fetch-depth: 1`. Committing bounded snapshots of those heads is a
-  corpus-owner decision, not something this suite can do hermetically.
-- The suite is offline by design (Method above), and the dogfood corpus
-  policy (#627) deliberately stores reconstructed fixtures "not a
-  dependency on mutable live PR state."
+- PR #68's gold is a block retained by non-deletion in
+  `scripts/run_review.sh`; the diff adds new Python modules and shares
+  no anchor with the retained region, so a gold-recall fixture would
+  measure an anchor-free leftover by construction. Exact-head absence
+  is covered by the 6451 deleted-declarations control instead.
+- PRs #262 and #457 have heads (`d2cfd711`, `06515038`) absent from
+  this checkout's history (squashed/fork commits); an offline hermetic
+  suite cannot fetch them.
+- PRs #358 and #121 are in `misospace/dispatch`, a different
+  repository absent from this checkout.
 
-The corpus-level conclusions below are therefore scoped: the measurements
-cover retrieval shapes (synthetic) and control behavior plus budget cost
-(committed snapshots). They do not replay the confirmed historical misses,
-and no conclusion here rests on a claimed replay of them.
+The harness pins the replayed set and asserts the other five still have
+no fixture, so a fixture appearing for one without the comparison being
+extended fails the test.
+
+The corpus-level conclusions below are therefore scoped: the
+measurements cover retrieval shapes (synthetic), control behavior plus
+budget cost (committed snapshots), and gold recall on three replayed
+confirmed misses. They do not replay the other five, and no conclusion
+here rests on a claimed replay of them.
 
 ## Head-provenance risks
 
@@ -266,13 +297,14 @@ rebuilt. The staleness risk is structural, not implementational.
 Reject persistent retrieval for the reviewer. Record the reasons:
 
 1. The measured delta of exact/symbol retrieval over the current tool
-   surface is one synthetic case of recall, at bounded token cost, with
-   equal or lower noise; on the committed reviewed snapshots the
-   candidate path adds nothing beyond staying silent on control surfaces
-   with no declaration grammar, and where it does collect (pr-1891) it
-   retrieves declarations around a defect whose semantics retrieval
-   cannot ground, while the tool surface stays inside its request budget
-   but saturates it on identifier-dense diffs. The
+   surface is the whole-declaration shape: 5 of 5 synthetic cases and
+   1 of 3 replayed confirmed misses (PR #131), at bounded token cost,
+   with equal or lower noise; the tool surface scores 0 of 3 replayed
+   misses. On the committed reviewed snapshots the candidate also
+   collects declarations around defects whose semantics retrieval
+   cannot ground (pr-99, pr-1891), and on PRs #45 and #16 neither path
+   retrieves the gold, while the tool surface stays inside its request
+   budget but saturates it on identifier-dense diffs. The
    evidence table shows 8 of 27 real missed defects are context-related,
    so the ceiling on value is real but narrow, and retrieval measurements
    say nothing about reviewer use. No measured incremental
@@ -299,7 +331,7 @@ catalog.
 | criterion | where it is met |
 |---|---|
 | Evidence table of context-related missed defects and clean/misleading controls with exact review/head references | `evals/retrieval-validation.json`, guarded by the integrity test. Every SHA and review URL is re-checked against the source corpora, dogfood controls are bound to the sha256-verified fixture-recorded revision identifier their replay fixture records (disclosed as `head_source`, since those fixtures are reconstructed scenarios, not PR snapshots), the PR 1886 control binds to the corrected head with the original retained as defective, and the classification is exhaustive over all 27 vulnerable and 15 clean entries. |
-| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above: synthetic shapes, the eight committed reviewed snapshots and controls with their control invariants, and the asserted non-replayability of the eight historical misses |
+| Baseline measurements for current v4 lookup tools versus candidate exact or symbol retrieval, with relevance, token/noise cost, and head-provenance risks | `tests-v3/repository-retrieval-validation.test.ts`, reported above: synthetic shapes, the eleven committed reviewed snapshots and controls with their control invariants, the three replayed confirmed misses scored against adjudicated gold, and the verified non-replay reasons for the other five |
 | Documented decision to reject persistence, or a small implementation ticket backed by demonstrated incremental value | This page, Decision section: persistence rejected, with reopen conditions |
 | Existing reviewer fully functional with no database, embedder, or persistent index | No `src/` change in this work. The test and data are additive. |
 | No approval gate, semantic evidence verifier, or model budget weakened | No `src/` change. The loop budgets are only read, never relaxed. |

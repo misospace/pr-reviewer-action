@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "issue": 741,
-  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the reviewed head and the review reference recorded by the source corpus. Dogfood fixtures are reconstructed scenarios, not snapshots of their PRs, so their head_sha values are the fixture-recorded revision identifiers (head_source: fixture-recorded-revision, fixture integrity sha256-verified) — not live PR heads. Only the organic PR 1886 fixtures and the real-pr-fixtures (pr-99, pr-1891) are exact reviewed blobs. A control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
+  "description": "Evidence table for #741: actual context-related missed defects and clean/misleading negative controls, classified from the deterministic evals corpora. Every row cites the reviewed head and the review reference recorded by the source corpus. Dogfood fixtures are reconstructed scenarios, not snapshots of their PRs, so their head_sha values are the fixture-recorded revision identifiers (head_source: fixture-recorded-revision, fixture integrity sha256-verified) — not live PR heads. The organic PR 1886 fixtures and the real-pr-fixtures (pr-99, pr-1891, and the replayed misses pr-16, pr-45 and pr-131) are exact reviewed blobs. A control citing an issue reference does so because its recorded PR reference resolves to no pull request. For the PR 1886 control the clean binding is the corrected head; the original head is retained as the defective version. tests-v3/repository-retrieval-validation.test.ts verifies every row against its source corpus so a citation cannot rot.",
   "missed_context_defects": [
     {
       "id": "pr-reviewer-action-16-61",
@@ -12,7 +12,8 @@
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/16",
       "pattern": "producer_consumer_contract",
       "gold_context": "run_tool_harness.py writes each tool result status at .tool_results[].status (top level)",
-      "rationale": "The jq added to run_review.sh reads .tool_results[].result.status. Whether or not the producer hunk is in the diff, the decisive check is the producer's field shape — a definition outside the reviewed hunk, retrievable only by locating the writer."
+      "rationale": "The jq added to run_review.sh reads .tool_results[].result.status. Whether or not the producer hunk is in the diff, the decisive check is the producer's field shape — a definition outside the reviewed hunk, retrievable only by locating the writer.",
+      "fixture": "real-pr-fixtures/pr-16-82c4ebe8.json"
     },
     {
       "id": "pr-reviewer-action-45-130",
@@ -23,7 +24,8 @@
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/45",
       "pattern": "producer_consumer_contract",
       "gold_context": "action.yml defines the tool_request_timeout_sec input that the harness was expected to thread through",
-      "rationale": "The harness hardcoded 15-30s timeouts. Spotting the drift requires the input definition in action.yml — a cross-file contract, not anything in the harness hunks."
+      "rationale": "The harness hardcoded 15-30s timeouts. Spotting the drift requires the input definition in action.yml — a cross-file contract, not anything in the harness hunks.",
+      "fixture": "real-pr-fixtures/pr-45-601b9dd2.json"
     },
     {
       "id": "pr-reviewer-action-68-83",
@@ -45,7 +47,8 @@
       "review_ref": "https://github.com/misospace/pr-reviewer-action/pull/131",
       "pattern": "whole_declaration_control_flow",
       "gold_context": "the full resolve_review_scope control flow across the force-review label, workflow_dispatch, and prior-review scope resolution",
-      "rationale": "A small change inside a large resolution function silently disabled full re-reviews. The hunk shows the edited lines; the defect only appears when the whole declaration's control flow is read."
+      "rationale": "A small change inside a large resolution function silently disabled full re-reviews. The hunk shows the edited lines; the defect only appears when the whole declaration's control flow is read.",
+      "fixture": "real-pr-fixtures/pr-131-374d8a48.json"
     },
     {
       "id": "pr-reviewer-action-262-527",
