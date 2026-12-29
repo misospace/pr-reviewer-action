@@ -314,15 +314,17 @@ SHA as `revision`, which is what allows a literal claim at that revision
 under the #1015 provenance contract
 ([source-evidence-provenance.md](source-evidence-provenance.md)).
 
-A persistent index breaks that binding by construction. The harness
-materializes an index snapshot at the base commit, then commits a change
-to the definition file, and shows the index bytes differ from the head
-bytes. Serving index bytes at the reviewed head therefore cannot claim
-byte-identity, and `authorizesLiteralClaim` refuses exactly that
-combination. An index that is rebuilt or verified per exact head is
-correct but keeps no state between runs, so it is not an index anymore;
-one that keeps state between runs is stale at every new head until
-rebuilt. The staleness risk is structural, not implementational.
+A persistent index breaks that binding when it serves bytes that no run
+verified against the reviewed head. The harness materializes an index
+snapshot at the base commit, then commits a change to the definition
+file, and shows the index bytes differ from the head bytes. Serving
+those bytes at the reviewed head cannot claim byte-identity, and
+`authorizesLiteralClaim` refuses exactly that combination. A cache that
+retains separately keyed generations, verifies each generation against
+its exact head before serving, and refuses stale entries keeps state
+between runs without violating the binding. The demonstrated risk is
+structural for designs that serve unverified bytes: those bytes are
+stale at every new head until the index is rebuilt or re-verified.
 
 ## Decision
 
@@ -343,8 +345,9 @@ Reject persistent retrieval for the reviewer. Record the reasons:
    reviewer-quality value exists yet. The #764 history already shows a
    stage with good retrieval numbers being removed at the v4 cutover.
 2. Persistence adds a database, an embedder, and an index lifecycle to a
-   single-file JavaScript action, and every stateful design fails the
-   exact-head provenance requirement above unless it rebuilds per run.
+   single-file JavaScript action, and every design that serves bytes
+   unverified against the reviewed head fails the exact-head provenance
+   requirement above.
 3. The misleading controls show the failure mode of retrieval without
    scope resolution and provenance: confident false findings. That risk
    grows with index recall, because higher recall pulls the misleading
