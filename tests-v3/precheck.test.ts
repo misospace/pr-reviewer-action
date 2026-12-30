@@ -643,6 +643,150 @@ test("#2071 finding 2: a base-ref read failure forces a fresh review instead of 
   }
 });
 
+test("#2071 finding: a missing base SHA forces a fresh review instead of skipping on a fingerprint without a standards line", async () => {
+  const root = standardsTestRepo();
+  try {
+    // The base carries no standards file, so a run that CAN read the base
+    // fingerprints without a standards line (no candidate matched).
+    standardsTestWrite(root, "src/x.txt", "content\n");
+    const baseSha = standardsTestCommit(root, "base without standards file");
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output1 = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output1.should_review, "true");
+
+    // Store the marker from the first run. Its fingerprint carries no
+    // standards line.
+    const storedMarker = output1.diff_fingerprint;
+    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+
+    // Second run: the PR read returns no base SHA, so the trusted base is
+    // unavailable and the standards selection cannot be established. The
+    // unchanged diff and the stored marker match exactly — only forceReview
+    // can prevent the skip, even though the base standards may have changed
+    // since the first run.
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        comments: [{
+          id: 1,
+          body: commentBody,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-02T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output2.should_review, "true", "an unavailable trusted base must force a fresh review, never skip");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071 finding: a failed PR read forces the review path, which fails closed instead of skipping", async () => {
+  const root = standardsTestRepo();
+  try {
+    // First run: the base carries no standards file, so the stored
+    // fingerprint has no standards line.
+    standardsTestWrite(root, "src/x.txt", "content\n");
+    const baseSha = standardsTestCommit(root, "base without standards file");
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output1 = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output1.should_review, "true");
+
+    const storedMarker = output1.diff_fingerprint;
+    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+
+    // Second run: the PR read FAILS (null), so the trusted base — and with
+    // it the standards selection — is unknown. The unchanged diff and the
+    // stored marker match exactly; the run must not skip. The forced review
+    // path re-reads the PR and fails closed on the persistent null lookup
+    // (#1312) instead of succeeding as a skip.
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        pr_error: true,
+        comments: [{
+          id: 1,
+          body: commentBody,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-02T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    await assert.rejects(
+      runPrecheck({
+        env: fx2.env,
+        adapter: new FixtureAdapter("github", fx2.platform),
+      }),
+      /Could not read pull request/,
+      "a failed PR read must force the review path, which fails closed — never a silent skip",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

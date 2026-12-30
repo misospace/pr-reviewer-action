@@ -652,7 +652,14 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // be read) means the standards selection is unknown — force a fresh
   // review on every affected run rather than emitting a stable fingerprint
   // value that could match a previously stored one and skip. No candidate
-  // match emits no line (baseline stable).
+  // match emits no line (baseline stable) because the base ref is
+  // available and any later standards change alters the fingerprint. The
+  // same fail-closed rule covers the gate itself: an unavailable trusted
+  // base ref makes the selection unknown — the review engine may still
+  // resolve a base ref from another source and consume standards the
+  // fingerprint omits — so a missing base SHA forces a fresh review
+  // instead of letting a fingerprint without a standards line match a
+  // stored marker and skip.
   if (workspace !== "" && baseRef !== "") {
     let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
     if (effectiveStandardsFile === "") {
@@ -701,6 +708,17 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
       forceReview = true;
       diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)}); forcing a fresh review\n`);
     }
+  } else if (baseRef === "" && precheckPr !== undefined) {
+    // A PR read happened but yielded no usable base SHA — either the
+    // object lacks one or the lookup failed (null) — so the trusted base
+    // is unavailable and the standards selection is unknown: force a fresh
+    // review on every affected run rather than letting a fingerprint that
+    // omits the standards selection match a stored marker and skip. A null
+    // lookup then re-reads in the review path and fails closed there
+    // (#1312), never succeeding as a skip. (No PR read at all — the fetch
+    // condition above was false — keeps its established behavior.)
+    forceReview = true;
+    diagnostics(`[precheck] WARNING: trusted base revision unavailable; standards selection unknown; forcing a fresh review\n`);
   }
   const configLines = collectConfigLines(configEnv);
   const configHash = computeConfigHash(configLines);
