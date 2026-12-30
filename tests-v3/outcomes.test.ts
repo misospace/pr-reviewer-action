@@ -64,6 +64,24 @@ test("#1027 identity: deterministic and drift-invariant", () => {
   assert.notEqual(findingIdentityFromRecord(findingRecord({ file: "src/other.ts" })), base);
 });
 
+test("#1027 identity: `other` is the unspecified category on every side of the round trip", () => {
+  // Publication renders `other` without a suffix, so its thread reads back
+  // with no category; identity cannot depend on which side spelled the absence.
+  const unspecified = findingIdentityFromRecord(findingRecord({ category: "other" }))!;
+  assert.equal(findingIdentityFromRecord(findingRecord({ category: "" })), unspecified);
+  assert.equal(findingIdentityFromRecord(findingRecord({ category: null })), unspecified);
+  assert.equal(findingIdentityFromRecord(findingRecord({ category: undefined })), unspecified);
+  assert.equal(findingIdentityFromRecord(findingRecord({ category: " Other " })), unspecified);
+  assert.equal(
+    findingIdentity({ path: "src/app.ts", severity: "major", message: "unchecked null deref" }),
+    unspecified,
+    "an omitted category input is the same finding",
+  );
+  // A specific category still tells findings apart.
+  assert.notEqual(findingIdentityFromRecord(findingRecord({ category: "bug" })), unspecified);
+  assert.notEqual(findingIdentityFromRecord(findingRecord({ category: "others" })), unspecified, "only the exact category is unspecified");
+});
+
 test("#1027 identity: secrets are redacted before hashing", () => {
   const secret = "github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12";
   assert.equal(

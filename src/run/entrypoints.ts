@@ -40,6 +40,7 @@ import { isMergeAffectingRowClass } from "../enforcement/required-checks.js";
 import { boundedIdList } from "../context/id-lists.js";
 import { MODEL_UNAVAILABLE_ENGINE } from "../prompt/failure.js";
 import { parseFinalDisposition } from "../disposition/final.js";
+import type { CarriedPriorFindingInput } from "../publish/handoff.js";
 import { MAX_SNAPSHOT_DIFF_BYTES } from "../acquisition/review-snapshot.js";
 import { readBoundedFileNoFollow } from "../executor/paths.js";
 import { isProvenHeadSha } from "../outcomes/schema.js";
@@ -705,6 +706,99 @@ export function runDirPublicationFields(
     ...(coverage.partialCoverage ? { partialCoverage: coverage.partialCoverage } : {}),
     ...(coverage.unknown ? { coverageUnknown: true } : {}),
     ...mergeGatingFieldsFromRunDir(env, reader),
+    ...carriedPriorFindingsFromRunDir(env),
+  };
+}
+
+/** #2068: the engine's carried-prior-findings artifact, read through the
+ * same bounded no-follow reader as the disposition. A malformed record is
+ * dropped; a malformed top level omits both fields (unknown, never guessed).
+ * `carried_total` is the pre-drop source count: when present it must be a
+ * non-negative integer at least the raw array length, and a truncated
+ * artifact without a valid one omits the carried input entirely, so dropped
+ * records can never be disclosed as absent. `evidence_truncated`, when
+ * present, must be a boolean; absent stays undefined (unknown, never false).
+ * The artifact is bound to the reviewed head: its `head_sha` must equal the
+ * proven head in the environment, or — when no head is in the environment —
+ * the head stamped in this run's `review-request.json`. An unbound or
+ * mismatched artifact reads as absent, so a reused run directory can never
+ * present a previous run's carried findings as current-head work. */
+function carriedPriorFindingsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInput> {
+  const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
+  if (runDir === undefined) return {};
+  let expectedHeadSha: string | undefined;
+  if (isProvenHeadSha(env.HEAD_SHA)) {
+    expectedHeadSha = env.HEAD_SHA;
+  } else {
+    const requestText = readRunDirArtifactNoFollow(join(runDir, "review-request.json"), 64 * 1024);
+    if (requestText !== null) {
+      try {
+        const request: unknown = JSON.parse(requestText);
+        if (request !== null && typeof request === "object" && !Array.isArray(request)
+          && isProvenHeadSha((request as Record<string, unknown>).head_sha)) {
+          expectedHeadSha = (request as Record<string, unknown>).head_sha as string;
+        }
+      } catch {
+        // Unparseable provenance binds nothing: the artifact stays absent.
+      }
+    }
+  }
+  if (expectedHeadSha === undefined) return {};
+  const text = readRunDirArtifactNoFollow(join(runDir, "carried-prior-findings.json"), CARRIED_PRIOR_FINDINGS_MAX_BYTES);
+  if (text === null) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  if (record.version !== 1 || !Array.isArray(record.carried)) return {};
+  if (record.head_sha !== expectedHeadSha) return {};
+  if (record.truncated !== undefined && typeof record.truncated !== "boolean") return {};
+  if (record.evidence_truncated !== undefined && typeof record.evidence_truncated !== "boolean") return {};
+  if (record.prior_evidence_unavailable !== undefined && typeof record.prior_evidence_unavailable !== "boolean") return {};
+  let carriedTotal: number | undefined;
+  if (record.carried_total !== undefined) {
+    if (typeof record.carried_total !== "number" || !Number.isSafeInteger(record.carried_total)
+      || record.carried_total < 0 || record.carried_total < record.carried.length) return {};
+    carriedTotal = record.carried_total;
+  }
+  if (record.truncated === true && carriedTotal === undefined) return {};
+  const carried: CarriedPriorFindingInput[] = [];
+  for (const raw of record.carried) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.id !== "string" || typeof row.severity !== "string" || typeof row.message !== "string"
+      || typeof row.path !== "string" || typeof row.line !== "number" || !Number.isFinite(row.line)) continue;
+    if ((row.category !== undefined && typeof row.category !== "string")
+      || (row.prior_path !== undefined && row.prior_path !== null && typeof row.prior_path !== "string")
+      || (row.prior_line !== undefined && row.prior_line !== null && (typeof row.prior_line !== "number" || !Number.isFinite(row.prior_line)))
+      || (row.end_line !== undefined && row.end_line !== null && (typeof row.end_line !== "number" || !Number.isFinite(row.end_line)))
+      || (row.evidence !== undefined && typeof row.evidence !== "string")) continue;
+    carried.push({
+      id: row.id,
+      severity: row.severity,
+      message: row.message,
+      ...(typeof row.category === "string" ? { category: row.category } : {}),
+      ...(typeof row.prior_path === "string" ? { priorPath: row.prior_path } : {}),
+      ...(typeof row.prior_line === "number" ? { priorLine: row.prior_line } : {}),
+      path: row.path,
+      line: row.line,
+      ...(row.end_line !== undefined ? { endLine: row.end_line as number | null } : {}),
+      ...(typeof row.evidence === "string" ? { evidence: row.evidence } : {}),
+    });
+  }
+  return {
+    carriedPriorFindings: carried,
+    ...(carriedTotal !== undefined ? { carriedPriorFindingsSourceTotal: carriedTotal } : {}),
+    ...(typeof record.evidence_truncated === "boolean"
+      ? { carriedPriorEvidenceTruncated: record.evidence_truncated }
+      : {}),
+    ...(typeof record.prior_evidence_unavailable === "boolean"
+      ? { carriedPriorEvidenceUnavailable: record.prior_evidence_unavailable }
+      : {}),
   };
 }
 
@@ -733,6 +827,7 @@ function reviewRoutingFromRunDir(env: NodeJS.ProcessEnv): HumanReviewRoutingPlan
  * `publish` CLI's async no-follow read uses, so both paths refuse the same
  * oversized artifact. */
 const FINAL_DISPOSITION_MAX_BYTES = 256 * 1024;
+const CARRIED_PRIOR_FINDINGS_MAX_BYTES = 64 * 1024;
 
 /** One bounded, no-follow read of a run-directory artifact — the shared
  * reader the publish boundary's two run-dir reads (`reviewedDiffFromRunDir`

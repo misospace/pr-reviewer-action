@@ -169,7 +169,8 @@ only. An unknown state is never read as `complete`.
 ### Findings
 
 - `id` is the stable finding digest from the #1027 outcome contract (SHA-256
-  over path, severity, category, and the redacted message — not the line).
+  over path, severity, category, and the redacted message — not the line;
+  `other` is the unspecified category and hashes as none).
   The same finding re-anchored after a force-push keeps its id; a rewritten
   message honestly gets a new one. `id` is `null` when the record cannot
   prove one (for example an unanchorable path).

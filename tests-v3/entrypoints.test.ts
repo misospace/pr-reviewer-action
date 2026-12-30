@@ -1277,6 +1277,79 @@ function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
   writeFileSync(join(dir, "analysis_engine.txt"), `${engine}\n`);
 }
 
+test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, dropping malformed records", () => {
+  const head = "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c";
+  withRunDir((dir) => {
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head,
+      carried: [
+        { id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" },
+        { id: "PRRT_bad", severity: "blocker", message: "no path", line: 5 },
+        { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, prior_path: null, prior_line: null, end_line: null },
+      ],
+      prior_evidence_unavailable: true,
+      evidence_truncated: true,
+    }));
+    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.deepEqual(input.carriedPriorFindings, [
+      { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
+      { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, endLine: null },
+    ]);
+    assert.equal(input.carriedPriorEvidenceUnavailable, true);
+    assert.equal(input.carriedPriorEvidenceTruncated, true);
+    // A valid carried_total is forwarded as the pre-drop source count.
+    const validRecord = { id: "PRRT_1", severity: "blocker", message: "still applies", path: "app.py", line: 5 };
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], carried_total: 3, truncated: true,
+    }));
+    const withTotal = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.equal(withTotal.carriedPriorFindingsSourceTotal, 3);
+    assert.deepEqual(withTotal.carriedPriorFindings, [validRecord]);
+    // A truncated artifact without a carried_total omits the carried input.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], truncated: true,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // A carried_total below the raw array length is contradictory.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord, validRecord], carried_total: 1,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // A non-integer carried_total is malformed.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], carried_total: 1.5,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // Absent flag: records still ride, flag stays undefined.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: head, carried: [] }));
+    const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.deepEqual(noFlag.carriedPriorFindings, []);
+    assert.equal(noFlag.carriedPriorEvidenceUnavailable, undefined);
+    assert.equal(noFlag.carriedPriorEvidenceTruncated, undefined, "absent evidence_truncated is unknown, never false");
+    // A non-boolean evidence_truncated omits the carried input entirely.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], evidence_truncated: "yes",
+    }));
+    const badEvidenceFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.equal(badEvidenceFlag.carriedPriorFindings, undefined);
+    assert.equal(badEvidenceFlag.carriedPriorEvidenceTruncated, undefined);
+    // A stale artifact from a previous head reads as absent.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: "0".repeat(40), carried: [] }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // Without HEAD_SHA in the environment, review-request.json binds it.
+    writeFileSync(join(dir, "review-request.json"), JSON.stringify({ head_sha: head }));
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: head, carried: [] }));
+    assert.deepEqual(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").carriedPriorFindings, []);
+    // Top-level malformed: both fields omitted.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 2, carried: [] }));
+    const bad = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.equal(bad.carriedPriorFindings, undefined);
+    assert.equal(bad.carriedPriorEvidenceUnavailable, undefined);
+    writeFileSync(join(dir, "carried-prior-findings.json"), "not json");
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+  });
+});
+
 test("#1537: required-check ids are recomputed from the run's own fold inputs", () => {
   withRunDir((dir) => {
     writeEngineRecord(dir);

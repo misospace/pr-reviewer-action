@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { runReviewEngine, RunReviewError } from "../src/engine/review.js";
+import { boundCarriedPriorFindingsArtifact, runReviewEngine, RunReviewError } from "../src/engine/review.js";
 import { acquireForkHeadStore } from "../src/engine/fork-acquisition.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
 import type { PlatformReadAdapter, ExternalCheck } from "../src/platform/types.js";
@@ -1493,6 +1493,187 @@ test("a grounded persistent blocker alone supports request_changes on the first 
     assert.equal(server.requests.length, 1);
     assert.equal(result.outputs.verdict, "request_changes");
     assert.equal(result.finalDisposition?.kind, "request_changes");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: a carried blocker writes carried-prior-findings.json with current-head and prior anchors", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "request_changes",
+    summary: "The original blocker still applies.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:4-5", explanation: "The handler still evaluates request input." }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.equal(artifact.version, 1);
+    assert.equal(artifact.head_sha, f.headSha);
+    assert.equal(artifact.truncated, false);
+    assert.equal(artifact.prior_evidence_unavailable, false);
+    assert.deepEqual(artifact.carried, [{
+      id: "PRRT_blocker_1", severity: "blocker", category: "bug",
+      message: "eval on untrusted request input allows remote code execution.",
+      prior_path: "app.py", prior_line: 5, path: "app.py", line: 4, end_line: 5,
+      evidence: "The handler still evaluates request input.",
+    }]);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: an unsubstantiated recheck writes no carried record and discloses the evidence gap", async () => {
+  // The thread is available, but the recheck grounds neither `persists` nor
+  // `resolved`: the boundary leaves the finding unresolved, so no record is
+  // invented. The flag is then the only disclosure; without it a consumer
+  // reads the empty carried set as "no earlier blocker persists". (A
+  // whitespace-only explanation is refused earlier as a malformed verdict.)
+  const cases: Array<{ name: string; checks: Record<string, unknown>[] }> = [
+    { name: "no recheck row", checks: [] },
+    { name: "persists without evidence", checks: [{ id: "PRRT_blocker_1", state: "persists" }] },
+    {
+      name: "persists citing a line the snapshot cannot vouch for",
+      checks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:9999", explanation: "Still evaluates request input." }],
+    },
+    {
+      name: "resolved without a citation",
+      checks: [{ id: "PRRT_blocker_1", state: "resolved", explanation: "The handler is gone." }],
+    },
+  ];
+  for (const { name, checks } of cases) {
+    const server = await responderServer(() => ({ body: terminalVerdictBody({
+      decision: "approve",
+      summary: "No new defect in this change.",
+      findings: [],
+      unknowns: [],
+      priorFindingChecks: checks,
+    }) }));
+    const f = gitFixture();
+    try {
+      const result = await runEngine(f, server.url, {
+        adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+        snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      });
+      if ("thrown" in result) assert.fail(`${name}: ${result.thrown.message}`);
+      assert.equal(result.outputs.verdict, "incomplete", `${name}: an unresolved prior finding withholds approval`);
+      const artifact = readRunJson(f, "carried-prior-findings.json");
+      assert.deepEqual(artifact.carried, [], `${name}: no record is invented for an unproven recheck`);
+      assert.equal(artifact.carried_total, 0, name);
+      assert.equal(artifact.truncated, false, name);
+      assert.equal(artifact.prior_evidence_unavailable, true, `${name}: the reviewer evidence gap is disclosed`);
+    } finally { await server.close(); f.cleanup(); }
+  }
+});
+
+test("#2068: a grounded resolution leaves no carried record and no evidence gap", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "approve",
+    summary: "The earlier blocker is fixed.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "resolved", citation: "app.py:4-5", explanation: "The handler no longer evaluates request input." }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.deepEqual(artifact.carried, [], "a resolved blocker is no remaining work");
+    assert.equal(artifact.carried_total, 0);
+    assert.equal(artifact.prior_evidence_unavailable, false, "a settled recheck is not an evidence gap");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: a carried recheck with an oversized explanation writes a bounded artifact disclosing truncation", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "request_changes",
+    summary: "The original blocker still applies.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:4-5", explanation: "x".repeat(10000) }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    const raw = readFileSync(join(f.root, "run", "carried-prior-findings.json"), "utf8");
+    assert.ok(Buffer.byteLength(raw, "utf8") <= 64 * 1024, "artifact fits the reader ceiling");
+    const artifact = JSON.parse(raw) as Record<string, unknown>;
+    assert.equal(artifact.truncated, true);
+    assert.equal(artifact.evidence_truncated, true);
+    const carried = artifact.carried as Array<Record<string, unknown>>;
+    assert.ok(Array.from(carried[0]!.evidence as string).length <= 400, "evidence capped at the handoff bound");
+    assert.ok((carried[0]!.evidence as string).endsWith("…"), "truncation is marked in the evidence");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: boundCarriedPriorFindingsArtifact shrinks astral evidence by codepoint count until it fits", () => {
+  const head = "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c";
+  const record = (index: number): Record<string, unknown> => ({
+    id: `PRRT_${index}`, severity: "blocker", category: "bug",
+    message: "eval on untrusted request input".padEnd(200, "m"),
+    prior_path: "app.py", prior_line: 5, path: "app.py", line: 4, end_line: 5,
+    evidence: "𝕏".repeat(400), // 400 codepoints, 800 UTF-16 units
+  });
+  const bounded = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 200 }, (_, i) => record(i)), priorEvidenceUnavailable: false });
+  assert.ok(Buffer.byteLength(bounded.serialized, "utf8") <= 64 * 1024, "serialized artifact fits the reader ceiling");
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.evidenceTruncated, true);
+  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number; evidence_truncated: boolean };
+  assert.equal(parsed.carried_total, 200, "carried_total is the pre-drop source count even when records were dropped");
+  assert.equal(parsed.evidence_truncated, true);
+  assert.ok(parsed.carried.length < 200, "the bound dropped trailing records once evidence hit the floor");
+  assert.ok(parsed.carried.length > 0);
+  for (const item of parsed.carried) {
+    const length = Array.from(item.evidence as string).length;
+    assert.ok(length <= 400, "no evidence exceeds the codepoint cap");
+    assert.ok(length >= 40, "surviving evidence keeps at least the 40-codepoint floor");
+  }
+  const short = boundCarriedPriorFindingsArtifact({ headSha: head, carried: [{ ...record(0), evidence: "still applies" }], priorEvidenceUnavailable: false });
+  assert.equal(short.truncated, false);
+  assert.equal(short.evidenceTruncated, false);
+  assert.equal(JSON.parse(short.serialized).carried_total, 1);
+  assert.equal(JSON.parse(short.serialized).evidence_truncated, false);
+  assert.equal(JSON.parse(short.serialized).carried[0].evidence, "still applies");
+  // Drop-only: short evidence cannot shrink, so records drop while
+  // evidence_truncated stays false (truncated discloses the drop alone).
+  const dropOnly = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 500 }, (_, i) => ({ ...record(i), evidence: "still applies" })), priorEvidenceUnavailable: false });
+  const dropParsed = JSON.parse(dropOnly.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number; evidence_truncated: boolean };
+  assert.ok(Buffer.byteLength(dropOnly.serialized, "utf8") <= 64 * 1024);
+  assert.equal(dropOnly.truncated, true);
+  assert.equal(dropOnly.evidenceTruncated, false);
+  assert.equal(dropParsed.evidence_truncated, false);
+  assert.equal(dropParsed.carried_total, 500);
+  assert.ok(dropParsed.carried.length < 500 && dropParsed.carried.length > 0);
+  assert.ok(dropParsed.carried.every((item) => item.evidence === "still applies"));
+});
+
+test("#2068: a reused run directory drops the previous run's carried-prior-findings artifact", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    mkdirSync(join(f.root, "run"), { recursive: true });
+    writeFileSync(join(f.root, "run", "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: "0".repeat(40), carried: [{ id: "stale" }] }));
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    // The stale file is cleared at run start; this run rewrites it only as
+    // its own head-bound empty artifact, never leaving the previous run's
+    // record readable.
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.equal(artifact.head_sha, f.headSha);
+    assert.deepEqual(artifact.carried, []);
   } finally { await server.close(); f.cleanup(); }
 });
 

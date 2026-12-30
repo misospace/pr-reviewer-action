@@ -106,7 +106,7 @@ import {
   type ReviewToolDispatcher,
   type TerminalReviewVerdict,
 } from "../tools/review-loop.js";
-import { decideReviewBoundary, type ReviewBoundaryDecision, type SnapshotValidation } from "../disposition/review-boundary.js";
+import { decideReviewBoundary, type PriorFindingCheck, type ReviewBoundaryDecision, type SnapshotValidation } from "../disposition/review-boundary.js";
 import { createHeadBlobIndex } from "./head-blobs.js";
 import { acquireForkHeadStore } from "./fork-acquisition.js";
 import { forgejoTokenFromEnv } from "../platform/forgejo-auth.js";
@@ -118,7 +118,7 @@ import {
   type TrackedIndex,
 } from "../tools/executors.js";
 import { resolveToolMaxRequests } from "../tools/budget.js";
-import { parseCitationLocation } from "../enforcement/citations.js";
+import { citationNamesExplicitLine, parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
 import { gitInvocationEnv } from "../acquisition/git-env.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition, type FinalDispositionInput, type FinalDispositionSourceRefusal } from "../disposition/final.js";
@@ -126,6 +126,7 @@ import { isProvenHeadSha } from "../outcomes/schema.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { enforcementView, listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
+import { pyCodepointSlice } from "../platform/py.js";
 import { buildRunMetadataMarker } from "../metadata/markers.js";
 import { ACTION_VERSION } from "../version.js";
 import { formatOutputAssignment, formatReviewStepOutputs, type ReviewStepOutputs } from "../publish/outputs.js";
@@ -499,6 +500,71 @@ export function renderSnapshotManifest(
   return { lines, omitted };
 }
 
+/** #2068: bound the carried-prior-findings artifact to the reader's ceiling
+ * (CARRIED_PRIOR_FINDINGS_MAX_BYTES in src/run/entrypoints.ts). Evidence is
+ * capped at the handoff's evidence bound (400 codepoints), then the
+ * serialized artifact is shrunk — halving every evidence field above a
+ * 40-codepoint floor, dropping trailing records only once no field can
+ * shrink — until it fits. `truncated` discloses any shrink or drop;
+ * `evidence_truncated` discloses evidence shortening alone. `carried_total`
+ * is the pre-drop source count (evidence shrinking does not change it).
+ * `prior_evidence_unavailable` marks any prior-evidence gap: an unreadable
+ * or incomplete thread listing, or an unresolved recheck.
+ * Every pass strictly shrinks a codepoint count or pops a record, so the
+ * loop always ends. */
+export function boundCarriedPriorFindingsArtifact(input: {
+  headSha: string;
+  carried: Array<Record<string, unknown>>;
+  priorEvidenceUnavailable: boolean;
+}): { serialized: string; truncated: boolean; evidenceTruncated: boolean } {
+  const MAX_BYTES = 64 * 1024;
+  const EVIDENCE_MAX_CODEPOINTS = 400;
+  const EVIDENCE_MIN_CODEPOINTS = 40;
+  let truncated = false;
+  let evidenceTruncated = false;
+  const carried = input.carried.map((record) => {
+    const evidence = record.evidence;
+    if (typeof evidence !== "string" || Array.from(evidence).length <= EVIDENCE_MAX_CODEPOINTS) {
+      return { ...record };
+    }
+    truncated = true;
+    evidenceTruncated = true;
+    return { ...record, evidence: `${pyCodepointSlice(evidence, EVIDENCE_MAX_CODEPOINTS - 1)}…` };
+  });
+  let artifact = {
+    version: 1,
+    head_sha: input.headSha,
+    carried,
+    carried_total: input.carried.length,
+    prior_evidence_unavailable: input.priorEvidenceUnavailable,
+    truncated,
+    evidence_truncated: evidenceTruncated,
+  };
+  let serialized = `${pyJsonDumps(artifact)}\n`;
+  while (Buffer.byteLength(serialized, "utf8") > MAX_BYTES && carried.length > 0) {
+    // Halve every evidence field above the floor by codepoint count in one
+    // pass, never below the floor: each pass strictly shrinks a field or
+    // pops a record once all fields sit at or below the floor.
+    let shrank = false;
+    for (const record of carried) {
+      if (typeof record.evidence !== "string") continue;
+      const codepoints = Array.from(record.evidence).length;
+      if (codepoints <= EVIDENCE_MIN_CODEPOINTS) continue;
+      const shrunk = pyCodepointSlice(record.evidence, Math.max(EVIDENCE_MIN_CODEPOINTS, Math.floor(codepoints / 2)));
+      if (shrunk !== record.evidence) {
+        record.evidence = shrunk;
+        shrank = true;
+        evidenceTruncated = true;
+      }
+    }
+    if (!shrank) carried.pop();
+    truncated = true;
+    artifact = { ...artifact, carried, truncated, evidence_truncated: evidenceTruncated };
+    serialized = `${pyJsonDumps(artifact)}\n`;
+  }
+  return { serialized, truncated, evidenceTruncated };
+}
+
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {
   if (request.signal !== undefined && request.signal.aborted) throw new RunReviewError("review request cancelled before start", 1);
   const cancellation = createRunCancellation(request);
@@ -738,6 +804,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // `pr.diff` reuse this retires was itself a stale-authority path: a shared
   // run dir could otherwise review one head's diff under another's identity.)
   ws.remove("final-disposition.json");
+  ws.remove("carried-prior-findings.json");
   ws.remove("pr.diff");
   ws.remove("pr-files.json");
   ws.remove("finding-outcomes.json");
@@ -1549,6 +1616,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // clean CI state.
   let ciWindowUnresolved = false;
   let reviewEvidenceGaps: readonly ReviewEvidenceGap[] = [];
+  // #2068: the grounded `persists` row per carried prior id, captured while
+  // the snapshot resolver is in scope (terminal validation) for the tail's
+  // carried-prior-findings artifact — the first persists row may be an
+  // ungrounded duplicate of the one that carried the blocker.
+  const groundedPersistsById = new Map<string, PriorFindingCheck>();
   const toolCallRecords: Array<{ tier: string; tool: string; status: string }> = [];
 
   if (snapshot !== null && snapshot.files.available && authorityRefusal === "") {
@@ -1747,6 +1819,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         snapshot: snapshotValidation,
       });
       if (boundaryDecision.result === "unavailable") return { ok: false };
+      for (const id of boundaryDecision.carriedPriorFindingIds) {
+        if (groundedPersistsById.has(id)) continue;
+        const row = verdict.priorFindingChecks.find((candidate) => {
+          if (candidate.id !== id || candidate.state !== "persists" || candidate.citation === undefined) return false;
+          if (typeof candidate.explanation !== "string" || candidate.explanation.trim() === "") return false;
+          const location = parseCitationLocation(candidate.citation);
+          if (location === null) return false;
+          const endMatch = citationNamesExplicitLine(candidate.citation)
+            ? /-(\d+)(?::\d+)?$/.exec(candidate.citation.trim()) : null;
+          const endLine = endMatch !== null && Number.isSafeInteger(Number(endMatch[1])) ? Number(endMatch[1]) : null;
+          return snapshotValidation.resolveLocation({ file: location.file, line: location.line, endLine });
+        });
+        if (row !== undefined) groundedPersistsById.set(id, row);
+      }
       return { ok: true, accepted: boundaryDecision };
     };
 
@@ -2082,6 +2168,46 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // The persisted disposition binds to the reviewed head at the write site:
   // the publication read-back can prove WHICH head this disposition settled.
   ws.write("final-disposition.json", Buffer.from(`${pyJsonDumps({ ...finalDisposition, reviewedHeadSha: headSha })}\n`, "utf8"));
+
+  // #2068: carried prior blockers, built only from the boundary decision
+  // joined with the prior view and the persists recheck at the current head.
+  // An id with no view or no parseable persists row is skipped, never invented.
+  if (accepted !== null) {
+    const carried: Array<Record<string, unknown>> = [];
+    for (const id of accepted.carriedPriorFindingIds) {
+      const view = priorViewById.get(id);
+      const check = groundedPersistsById.get(id);
+      const location = check?.citation !== undefined ? parseCitationLocation(check.citation) : null;
+      if (view === undefined || check === undefined || location === null) continue;
+      const endMatch = check.citation !== undefined && citationNamesExplicitLine(check.citation)
+        ? /-(\d+)(?::\d+)?$/.exec(check.citation.trim()) : null;
+      const endLine = endMatch !== null && Number.isSafeInteger(Number(endMatch[1])) ? Number(endMatch[1]) : null;
+      carried.push({
+        id,
+        severity: view.severity,
+        category: view.category ?? "",
+        message: maskKnownSecrets(view.message, acceptedLaneSecrets),
+        prior_path: view.path,
+        prior_line: view.line,
+        path: location.file,
+        line: location.line,
+        end_line: endLine,
+        evidence: maskKnownSecrets(check.explanation ?? "", acceptedLaneSecrets),
+      });
+    }
+    // An unresolved prior finding (recheck grounded neither persists nor
+    // resolved) is a reviewer evidence gap like an unreadable thread list:
+    // it yields no record, so the flag is the only place the gap is disclosed.
+    const priorEvidenceUnavailable = reviewEvidenceGaps.some(
+      (gap) => gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
+    ) || accepted.unresolvedPriorFindingIds.length > 0;
+    const { serialized } = boundCarriedPriorFindingsArtifact({
+      headSha,
+      carried,
+      priorEvidenceUnavailable,
+    });
+    ws.write("carried-prior-findings.json", Buffer.from(serialized, "utf8"));
+  }
 
   // The disposition records incomplete or unavailable reviews. This artifact
   // records only independently observed coverage gaps and required-check status.

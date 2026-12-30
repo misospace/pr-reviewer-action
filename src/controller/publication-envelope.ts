@@ -58,6 +58,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "../publish/publish.js";
+import type { CarriedPriorFindingInput } from "../publish/handoff.js";
 import { PUBLICATION_ENVELOPE_MAX_CHARS, PUBLICATION_ENVELOPE_SCHEMA } from "../state/index.js";
 
 // The schema tag lives beside the state-layer ceiling it unlocks
@@ -86,6 +87,10 @@ export interface EnvelopePublicationFields {
   readonly unresolvedRequirementIdsSourceTotal?: number;
   readonly unresolvedRequiredChecks?: readonly string[];
   readonly unresolvedRequiredChecksSourceTotal?: number;
+  readonly carriedPriorFindings?: readonly CarriedPriorFindingInput[];
+  readonly carriedPriorFindingsSourceTotal?: number;
+  readonly carriedPriorEvidenceUnavailable?: boolean;
+  readonly carriedPriorEvidenceTruncated?: boolean;
 }
 
 /** #1926: the reviewed diff's anchor projection — only the final-file lines
@@ -286,6 +291,18 @@ export async function composePublicationEnvelope(input: {
   if (fields.unresolvedRequiredChecksSourceTotal !== undefined) {
     carriedFields.unresolvedRequiredChecksSourceTotal = fields.unresolvedRequiredChecksSourceTotal;
   }
+  if (fields.carriedPriorFindings !== undefined) {
+    carriedFields.carriedPriorFindings = fields.carriedPriorFindings;
+  }
+  if (fields.carriedPriorFindingsSourceTotal !== undefined) {
+    carriedFields.carriedPriorFindingsSourceTotal = fields.carriedPriorFindingsSourceTotal;
+  }
+  if (fields.carriedPriorEvidenceUnavailable !== undefined) {
+    carriedFields.carriedPriorEvidenceUnavailable = fields.carriedPriorEvidenceUnavailable;
+  }
+  if (fields.carriedPriorEvidenceTruncated !== undefined) {
+    carriedFields.carriedPriorEvidenceTruncated = fields.carriedPriorEvidenceTruncated;
+  }
 
   // The disposition comes from `derived` — the Action's OWN merge-gating
   // read already decided it: parsed object (authoritative), `refused: true`
@@ -419,6 +436,26 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
       ? { unresolved_required_checks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolved_required_checks_source_total: fields.unresolvedRequiredChecksSourceTotal } : {}),
+    ...(fields.carriedPriorFindings !== undefined
+      ? { carried_prior_findings: fields.carriedPriorFindings.map((finding) => ({
+          id: finding.id,
+          severity: finding.severity,
+          ...(finding.category !== undefined ? { category: finding.category } : {}),
+          message: finding.message,
+          ...(finding.priorPath !== undefined ? { prior_path: finding.priorPath } : {}),
+          ...(finding.priorLine !== undefined ? { prior_line: finding.priorLine } : {}),
+          path: finding.path,
+          line: finding.line,
+          ...(finding.endLine !== undefined ? { end_line: finding.endLine } : {}),
+          ...(finding.evidence !== undefined ? { evidence: finding.evidence } : {}),
+        })) }
+      : {}),
+    ...(fields.carriedPriorFindingsSourceTotal !== undefined
+      ? { carried_prior_findings_source_total: fields.carriedPriorFindingsSourceTotal } : {}),
+    ...(fields.carriedPriorEvidenceUnavailable !== undefined
+      ? { carried_prior_evidence_unavailable: fields.carriedPriorEvidenceUnavailable } : {}),
+    ...(fields.carriedPriorEvidenceTruncated !== undefined
+      ? { carried_prior_evidence_truncated: fields.carriedPriorEvidenceTruncated } : {}),
   };
 }
 
@@ -586,6 +623,8 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
       "required_evidence_state", "partial_coverage", "coverage_unknown",
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
+      "carried_prior_findings", "carried_prior_findings_source_total", "carried_prior_evidence_unavailable",
+      "carried_prior_evidence_truncated",
     ].includes(key)) return null;
   }
   if (typeof value.required_checks !== "string") return null;
@@ -635,7 +674,53 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
   if (value.unresolved_required_checks_source_total !== undefined
     && checkTotal === undefined) return null;
   if (checkTotal !== undefined) fields.unresolvedRequiredChecksSourceTotal = checkTotal;
+  if (value.carried_prior_findings !== undefined) {
+    const parsedCarried = parseCarriedPriorFindings(value.carried_prior_findings);
+    if (parsedCarried === undefined) return null;
+    fields.carriedPriorFindings = parsedCarried;
+  }
+  const carriedSourceTotal = nonNegativeInteger(value.carried_prior_findings_source_total);
+  if (value.carried_prior_findings_source_total !== undefined && carriedSourceTotal === undefined) return null;
+  if (carriedSourceTotal !== undefined && fields.carriedPriorFindings !== undefined
+    && carriedSourceTotal < fields.carriedPriorFindings.length) return null;
+  if (carriedSourceTotal !== undefined) fields.carriedPriorFindingsSourceTotal = carriedSourceTotal;
+  if (value.carried_prior_evidence_unavailable !== undefined) {
+    if (typeof value.carried_prior_evidence_unavailable !== "boolean") return null;
+    fields.carriedPriorEvidenceUnavailable = value.carried_prior_evidence_unavailable;
+  }
+  if (value.carried_prior_evidence_truncated !== undefined) {
+    if (typeof value.carried_prior_evidence_truncated !== "boolean") return null;
+    fields.carriedPriorEvidenceTruncated = value.carried_prior_evidence_truncated;
+  }
   return fields;
+}
+
+function parseCarriedPriorFindings(value: unknown): readonly CarriedPriorFindingInput[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const carried: CarriedPriorFindingInput[] = [];
+  for (const raw of value) {
+    if (!isPlainRecord(raw)) return undefined;
+    if (typeof raw.id !== "string" || typeof raw.severity !== "string" || typeof raw.message !== "string"
+      || typeof raw.path !== "string" || typeof raw.line !== "number" || !Number.isFinite(raw.line)) return undefined;
+    if ((raw.category !== undefined && typeof raw.category !== "string")
+      || (raw.prior_path !== undefined && raw.prior_path !== null && typeof raw.prior_path !== "string")
+      || (raw.prior_line !== undefined && raw.prior_line !== null && (typeof raw.prior_line !== "number" || !Number.isFinite(raw.prior_line)))
+      || (raw.end_line !== undefined && raw.end_line !== null && (typeof raw.end_line !== "number" || !Number.isFinite(raw.end_line)))
+      || (raw.evidence !== undefined && typeof raw.evidence !== "string")) return undefined;
+    carried.push({
+      id: raw.id,
+      severity: raw.severity,
+      message: raw.message,
+      ...(typeof raw.category === "string" ? { category: raw.category } : {}),
+      ...(typeof raw.prior_path === "string" ? { priorPath: raw.prior_path } : {}),
+      ...(typeof raw.prior_line === "number" ? { priorLine: raw.prior_line } : {}),
+      path: raw.path,
+      line: raw.line,
+      ...(raw.end_line !== undefined ? { endLine: raw.end_line as number | null } : {}),
+      ...(typeof raw.evidence === "string" ? { evidence: raw.evidence } : {}),
+    });
+  }
+  return carried;
 }
 
 /** Map a parsed envelope plus publish-time identity onto the shared
@@ -716,6 +801,14 @@ export function buildVerdictPublishInput(
       ? { unresolvedRequiredChecks: fields.unresolvedRequiredChecks } : {}),
     ...(fields.unresolvedRequiredChecksSourceTotal !== undefined
       ? { unresolvedRequiredChecksSourceTotal: fields.unresolvedRequiredChecksSourceTotal } : {}),
+    ...(fields.carriedPriorFindings !== undefined
+      ? { carriedPriorFindings: fields.carriedPriorFindings } : {}),
+    ...(fields.carriedPriorFindingsSourceTotal !== undefined
+      ? { carriedPriorFindingsSourceTotal: fields.carriedPriorFindingsSourceTotal } : {}),
+    ...(fields.carriedPriorEvidenceUnavailable !== undefined
+      ? { carriedPriorEvidenceUnavailable: fields.carriedPriorEvidenceUnavailable } : {}),
+    ...(fields.carriedPriorEvidenceTruncated !== undefined
+      ? { carriedPriorEvidenceTruncated: fields.carriedPriorEvidenceTruncated } : {}),
     ...(envelope.finalDisposition !== null
       ? { finalDisposition: envelope.finalDisposition }
       : {}),

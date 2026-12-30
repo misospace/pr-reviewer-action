@@ -64,7 +64,8 @@ REVIEW_HANDOFF_MAX_IDS,
 import { actionMain } from "../src/run/action.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 import { buildPublishApi } from "../src/run/entrypoints.js";
-import { buildComments, prescriptionKey, prescriptionKeyDigest } from "../src/publish/inline-findings.js";
+import { buildComments, findingToBody, prescriptionKey, prescriptionKeyDigest } from "../src/publish/inline-findings.js";
+import { enforcementView, normalizeThread } from "../src/context/review-threads.js";
 import { computeReviewDisposition } from "../src/publish/disposition.js";
 import { publishReview, renderOutsideDiffSection } from "../src/publish/publish.js";
 import { redactText } from "../src/context/redact.js";
@@ -498,6 +499,442 @@ test("#1541: the publisher discloses its own cap's drop when the producer carrie
   assert.ok(doc !== null);
   assert.equal(doc!.unresolved_requirement_ids.length, REVIEW_HANDOFF_MAX_IDS, "the cap kept twenty ids");
   assert.equal(doc!.unresolved_requirement_ids_source_total, 30, "the publisher's own drop is disclosed");
+});
+
+// ── #2068: carried prior findings ──
+
+const CARRIED = {
+  id: "PRRT_blocker_1", severity: "blocker", category: "bug",
+  message: "eval on untrusted request input", priorPath: "app.py", priorLine: 5,
+  path: "app.py", line: 5, endLine: 6, evidence: "handler still evaluates request input",
+} as const;
+
+test("#2068: a carried blocker survives alone, with current-head anchor, prior anchor, and evidence", () => {
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [CARRIED], carriedPriorEvidenceUnavailable: false,
+  })))!;
+  assert.deepEqual(doc.items, []);
+  assert.equal(doc.items_total, 0);
+  assert.equal(doc.carried_items.length, 1);
+  assert.deepEqual(doc.carried_items[0], {
+    id: "PRRT_blocker_1", severity: "blocker", category: "bug", path: "app.py", line: 5, end_line: 6,
+    message: "eval on untrusted request input", evidence: "handler still evaluates request input",
+    prior_path: "app.py", prior_line: 5,
+  });
+  assert.equal(doc.carried_items_total, 1);
+  assert.equal(doc.carried_items_truncated, false);
+  assert.equal(doc.carried_prior_evidence_unavailable, false);
+});
+
+test("#2068: only an admitted item with the same finding identity supersedes the carried record", () => {
+  // Same path/severity/category/message at a different line is the same
+  // finding (#1027 identity is line-independent): the admitted new item
+  // supersedes, and the carried record drops out of the total.
+  const same = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(same.items.length, 1);
+  assert.deepEqual(same.carried_items, []);
+  assert.equal(same.carried_items_total, 0, "superseded records do not count");
+  assert.equal(same.carried_items_truncated, false);
+  // The item keeps the NEW finding's anchor; the entry keeps the recheck's.
+  assert.equal(same.items[0]!.line, 9);
+  assert.deepEqual(same.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+  ], "the recheck's current-head anchor survives supersession");
+  // A different defect at the same anchor keeps both.
+  const different = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 5, message: "a different defect" }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(different.items.length, 1);
+  assert.equal(different.carried_items.length, 1);
+  assert.equal(different.carried_items_total, 1);
+});
+
+test("#2068: a duplicate refused by the byte budget leaves the carried record in place", () => {
+  // Fill the budget with long new findings, then present the same finding
+  // as the carried record last: it is refused, so the carried record (with
+  // its prior anchor and evidence) must survive with a total of one.
+  const fillers = Array.from({ length: 16 }, (_, index) => ({
+    severity: "major" as const, category: "bug", file: `filler-${index}.py`, line: index + 1,
+    message: `filler ${index} ${"n".repeat(380)}`,
+  }));
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [
+      ...fillers,
+      { severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message },
+    ],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.carried_items.length, 1, "refused duplicate must not drop the carried record");
+  assert.equal(doc.carried_items[0]?.prior_path, "app.py");
+  assert.equal(doc.carried_items_total, 1);
+  assert.equal(doc.carried_items_truncated, false);
+  assert.ok(!doc.items.some((item) => item.message === CARRIED.message), "the duplicate itself was refused");
+});
+
+test("#2068: carried items are admitted before new items under the shared byte budget", () => {
+  const carried = Array.from({ length: 30 }, (_, index) => ({
+    id: `PRRT_${index}`, severity: "blocker", category: "bug", message: `carried ${index} ${"c".repeat(200)}`,
+    priorPath: "old.py", priorLine: 1, path: `carried-${index}.py`, line: index + 1, evidence: "still applies",
+  }));
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: Array.from({ length: 30 }, (_, index) => ({
+      severity: "major", category: "bug", file: `new-${index}.py`, line: index + 1, message: `new ${index} ${"n".repeat(200)}`,
+    })),
+    carriedPriorFindings: carried,
+  })))!;
+  assert.ok(Buffer.byteLength(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: carried,
+  })), "utf8") <= REVIEW_HANDOFF_MAX_BYTES);
+  assert.ok(doc.carried_items.length > 0, "carried items admitted first");
+  assert.equal(doc.carried_items_total, 30, "total is the deduped carried count before admission");
+  assert.equal(doc.carried_items_truncated, doc.carried_items.length < 30);
+  assert.ok(doc.items.length + doc.carried_items.length <= REVIEW_HANDOFF_MAX_ITEMS);
+  // New items only fill what carried admission left.
+  assert.ok(doc.carried_items.length + doc.items.length <= REVIEW_HANDOFF_MAX_ITEMS);
+});
+
+test("#2068: a producer-dropped carried count joins the total and discloses truncation", () => {
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 3,
+  })));
+  assert.ok(doc !== null, "parseReviewHandoff accepts total > listLength with truncated=true");
+  assert.equal(doc.carried_items.length, 1);
+  assert.equal(doc.carried_items_total, 3, "total includes the producer-dropped records");
+  assert.equal(doc.carried_items_truncated, true);
+  // A superseding admitted item drops only the candidate, not the dropped count.
+  const superseded = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 3,
+  })))!;
+  assert.deepEqual(superseded.carried_items, []);
+  assert.equal(superseded.carried_items_total, 2, "producer-dropped records stay in the total");
+  assert.equal(superseded.carried_items_truncated, true);
+  // An invalid source count is UNKNOWN (same rule as sourceIdCount): it
+  // discloses nothing instead of emitting a non-integer total the parser
+  // would refuse.
+  const invalid = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 2.5,
+  })))!;
+  assert.equal(invalid.carried_items_total, 1, "invalid count discloses nothing");
+  assert.equal(invalid.carried_items_truncated, false);
+});
+
+test("#2068: the evidence-unavailable flag is disclosed, and omitted input is unknown", () => {
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED], carriedPriorEvidenceUnavailable: true,
+  })))!.carried_prior_evidence_unavailable, true);
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED],
+  })))!.carried_prior_evidence_unavailable, false, "provided input without a flag defaults to false");
+  const omitted = parseReviewHandoff(buildReviewHandoff(baseInput()))!;
+  assert.deepEqual(omitted.carried_items, []);
+  assert.equal(omitted.carried_items_total, null, "omitted input is unknown, never a proven empty set");
+  assert.equal(omitted.carried_items_truncated, null);
+  assert.equal(omitted.carried_prior_evidence_unavailable, null);
+});
+
+test("#2068: an empty carried set beside the unavailable flag reads as a reviewer gap, not as clean", () => {
+  // An unsubstantiated recheck leaves no carried record; the flag alone keeps
+  // a consumer from reading the empty set as "no earlier blocker persists".
+  const gap = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [], carriedPriorEvidenceUnavailable: true,
+  })))!;
+  assert.deepEqual(gap.items, []);
+  assert.deepEqual(gap.carried_items, []);
+  assert.equal(gap.carried_items_total, 0);
+  assert.equal(gap.carried_items_truncated, false);
+  assert.equal(gap.carried_prior_evidence_unavailable, true);
+  // The same empty set with the flag low is a settled, clean result.
+  const settled = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [], carriedPriorEvidenceUnavailable: false,
+  })))!;
+  assert.deepEqual(settled.carried_items, []);
+  assert.equal(settled.carried_prior_evidence_unavailable, false);
+});
+
+test("#2068: the evidence-truncated flag is disclosed, unknown when omitted, and proven by oversized evidence", () => {
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED], carriedPriorEvidenceTruncated: true,
+  })))!.carried_prior_evidence_truncated, true);
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED],
+  })))!.carried_prior_evidence_truncated, null, "provided input without a flag is unknown, never false");
+  const oversized = parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [{ ...CARRIED, evidence: "x".repeat(401) }],
+  })))!;
+  assert.equal(oversized.carried_prior_evidence_truncated, true, "a >400-codepoint candidate proves shortening without a flag");
+  assert.ok(Array.from(oversized.carried_items[0]!.evidence!).length <= 400, "evidence is still bounded");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput()))!.carried_prior_evidence_truncated, null,
+    "omitted input is unknown");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED], carriedPriorEvidenceTruncated: false,
+  })))!.carried_prior_evidence_truncated, false, "an explicit false is disclosed as false");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [{ ...CARRIED, evidence: "x".repeat(401) }], carriedPriorEvidenceTruncated: false,
+  })))!.carried_prior_evidence_truncated, true, "oversized evidence overrides an explicit false");
+});
+
+test("#2068: the parser refuses contradictory carried counters and malformed carried items", () => {
+  const disclosed = JSON.parse(buildReviewHandoff(baseInput({ carriedPriorFindings: [CARRIED] }))) as Record<string, unknown>;
+  assert.ok(parseReviewHandoff(JSON.stringify(disclosed)) !== null);
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items_total: 0 })), null, "count below listed length");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items_total: 2 })), null, "count disagrees while not truncated");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items_truncated: true })), null, "truncation with matching count");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_prior_evidence_unavailable: "yes" })), null);
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_prior_evidence_truncated: "yes" })), null);
+  const badItem = [...(disclosed.carried_items as unknown[]), { id: 1, severity: "blocker" }];
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items: badItem, carried_items_total: 2 })), null);
+  const legacy = {
+    schema: REVIEW_HANDOFF_SCHEMA, review_id: "0123456789abcdef", head_sha: HEAD,
+    verdict: "request_changes", review_result: "findings", required_checks: "complete",
+    items: [], items_total: 0, items_truncated: false,
+    unresolved_requirement_ids: [], unresolved_required_checks: [],
+  };
+  const parsed = parseReviewHandoff(JSON.stringify(legacy));
+  assert.ok(parsed !== null, "a pre-#2068 document stays parseable");
+  assert.deepEqual(parsed!.carried_items, []);
+  assert.equal(parsed!.carried_items_total, null);
+  assert.equal(parsed!.carried_items_truncated, null);
+  assert.equal(parsed!.carried_prior_evidence_unavailable, null);
+  assert.equal(parsed!.carried_prior_evidence_truncated, null);
+});
+
+// ── #2069: dedup inherits the superseded record's evidence and identity ──
+
+test("#2069: a superseding item inherits the carried record's evidence and prior identity", () => {
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, "handler still evaluates request input");
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+  ]);
+  assert.equal(doc.carried_items_total, 0, "the superseded record still drops out of the total");
+});
+
+test("#2069: the recheck anchor survives when the new finding is anchored elsewhere", () => {
+  // #1027 identity is line-independent, so the new finding and the recheck
+  // of the prior blocker can cite different current-head lines. The evidence
+  // belongs to the RECHECK's location: a consumer reading only the document
+  // must still locate it, and the original thread, after dedup.
+  const moved = {
+    id: "PRRT_moved", severity: "blocker", category: "bug", message: CARRIED.message,
+    priorPath: "legacy/app.py", priorLine: 41, path: "app.py", line: 4451, endLine: 4460,
+    evidence: "the blank line at 4453 still clears the block-scalar context",
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 4500, end_line: 4502, message: CARRIED.message }],
+    carriedPriorFindings: [moved],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.line, 4500, "the item keeps the new finding's anchor");
+  assert.equal(doc.items[0]!.end_line, 4502);
+  assert.equal(doc.items[0]!.evidence, moved.evidence, "the evidence rides the item");
+  assert.deepEqual(doc.items[0]!.carried_from, [{
+    id: "PRRT_moved", path: "app.py", line: 4451, end_line: 4460, prior_path: "legacy/app.py", prior_line: 41,
+  }], "the entry locates the evidence (recheck anchor) and the thread (prior anchor)");
+});
+
+test("#2069: an `other` finding survives the published-thread round trip and still dedups", () => {
+  // Publication renders `other` without a category suffix, so the thread it
+  // leaves behind reads back with no category. The carried record is built
+  // from that view field for field, as the engine builds it; the new finding
+  // spells the same absence `other`. It is one finding and must report once.
+  const record = { severity: "blocker", category: "other", file: "app.py", line: 5, message: CARRIED.message };
+  const body = findingToBody(record, "inert");
+  assert.doesNotMatch(body, /\(other\)/, "publication omits the unspecified category");
+  const thread = normalizeThread({
+    thread_id: "PRRT_other", path: "app.py", line: 5, resolved: false, outdated: false,
+    comments: [{
+      id: "comment-1", user: "fixture-bot", user_type: "Bot",
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", body,
+    }],
+  })!;
+  const view = enforcementView([thread])[0]!;
+  assert.equal(view.category, null, "the published thread reads back with no category");
+  assert.equal(view.message, CARRIED.message);
+  const carried = {
+    id: view.thread_id, severity: view.severity, category: view.category ?? "",
+    message: view.message,
+    ...(view.path !== null ? { priorPath: view.path } : {}),
+    ...(view.line !== null ? { priorLine: view.line } : {}),
+    path: "app.py", line: 5, endLine: 6, evidence: CARRIED.evidence,
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ ...record, line: 9 }],
+    carriedPriorFindings: [carried],
+  })))!;
+  assert.equal(doc.items.length, 1, "the same finding reports once");
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.carried_items_total, 0);
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_other", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+  ]);
+});
+
+test("#2069: superseding a record without evidence still preserves its prior identity", () => {
+  const bare = {
+    id: "PRRT_2", severity: "major", category: "bug", message: "log it",
+    priorPath: "a.ts", priorLine: 1, path: "a.ts", line: 2,
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "a.ts", line: 3, message: "log it" }],
+    carriedPriorFindings: [bare],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, undefined, "no carried evidence, no inherited field");
+  assert.deepEqual(doc.items[0]!.carried_from, [{ id: "PRRT_2", path: "a.ts", line: 2, prior_path: "a.ts", prior_line: 1 }]);
+});
+
+test("#2069: multiple matching carried records ride the item together, in carried order", () => {
+  const second = { ...CARRIED, id: "PRRT_blocker_2", priorPath: "old.py", priorLine: 7, evidence: "second recheck" };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED, second],
+  })))!;
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, "handler still evaluates request input\n\nsecond recheck");
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+    { id: "PRRT_blocker_2", path: "app.py", line: 5, end_line: 6, prior_path: "old.py", prior_line: 7 },
+  ]);
+  assert.equal(doc.carried_items_total, 0);
+});
+
+test("#2069: a dedup join cut by the evidence bound is disclosed", () => {
+  // Both records fit the bound alone, so neither is oversized; the JOIN is
+  // what crosses it, and the cut must show in the document flag.
+  const long = "y".repeat(240);
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [
+      { ...CARRIED, evidence: long },
+      { ...CARRIED, id: "PRRT_blocker_2", priorPath: "old.py", priorLine: 7, evidence: long },
+    ],
+  })))!;
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.carried_prior_evidence_truncated, true, "a cut join proves shortening without a producer flag");
+  assert.ok(Array.from(doc.items[0]!.evidence!).length <= 400, "the inherited evidence is still bounded");
+});
+
+test("#2069: a duplicate the budget refuses keeps the carried record and its evidence", () => {
+  const fillers = Array.from({ length: 16 }, (_, index) => ({
+    severity: "major" as const, category: "bug", file: `filler-${index}.py`, line: index + 1,
+    message: `filler ${index} ${"n".repeat(380)}`,
+  }));
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [
+      ...fillers,
+      { severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message },
+    ],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.carried_items.length, 1, "the refused duplicate must not drop the carried record");
+  assert.equal(doc.carried_items[0]!.evidence, "handler still evaluates request input");
+  assert.equal(doc.carried_items_total, 1);
+  assert.ok(!doc.items.some((item) => item.message === CARRIED.message));
+});
+
+test("#2069: the parser carries the provenance fields and refuses malformed ones", () => {
+  const plain = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "a.ts", line: 1, message: "unrelated" }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(plain.items[0]!.evidence, undefined, "a non-superseding item stays clean");
+  assert.equal(plain.items[0]!.carried_from, undefined);
+
+  const doc = JSON.parse(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED],
+  }))) as Record<string, unknown>;
+  assert.ok(parseReviewHandoff(JSON.stringify(doc)) !== null);
+  const item = (doc.items as Record<string, unknown>[])[0]!;
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, evidence: 7 }] })), null, "non-string evidence");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: "PRRT" }] })), null, "non-array carried_from");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: 1 }] }] })), null, "non-string carried id");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: null, prior_line: null }] }] })), null, "a missing recheck anchor");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: 5, line: null, prior_path: null, prior_line: null }] }] })), null, "non-string recheck path");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: "5", prior_path: null, prior_line: null }] }] })), null, "non-integer recheck line");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, end_line: 1.5, prior_path: null, prior_line: null }] }] })), null, "non-integer recheck end_line");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, prior_path: 5, prior_line: null }] }] })), null, "non-string prior_path");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, prior_path: null, prior_line: "5" }] }] })), null, "non-integer prior_line");
+});
+
+test("#2069: dedup identity follows the contract's 500-codepoint bound, not the 400 projection", () => {
+  const long = "x".repeat(450);
+  const carried = {
+    id: "PRRT_long", severity: "major", category: "bug", message: `${long}alpha tail`,
+    priorPath: "old.py", priorLine: 1, path: "long.py", line: 1, evidence: "carried evidence",
+  };
+  // A sibling differing only past codepoint 450 shares the whole 400-codepoint
+  // projection prefix but has a different contract identity: no merge.
+  const sibling = { severity: "major", category: "bug", file: "long.py", line: 9, message: `${long}beta tail` };
+  const kept = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [sibling], carriedPriorFindings: [carried],
+  })))!;
+  assert.equal(kept.items.length, 1);
+  assert.equal(kept.carried_items.length, 1, "a different finding sharing the 400-prefix does not supersede");
+  assert.equal(kept.carried_items_total, 1);
+  assert.equal(kept.items[0]!.carried_from, undefined);
+  // The same finding re-anchored still supersedes, evidence inherited.
+  const same = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "long.py", line: 9, message: carried.message }],
+    carriedPriorFindings: [carried],
+  })))!;
+  assert.deepEqual(same.carried_items, []);
+  assert.equal(same.carried_items_total, 0);
+  assert.equal(same.items[0]!.evidence, "carried evidence");
+  assert.deepEqual(same.items[0]!.carried_from, [{ id: "PRRT_long", path: "long.py", line: 1, prior_path: "old.py", prior_line: 1 }]);
+});
+
+test("#2069: a budget-refused carried record is counted and disclosed, never silently superseded", () => {
+  const message = `refused ${"r".repeat(370)}`;
+  // The refused record is LARGER than its twin finding (evidence + prior
+  // anchor ride only the carried record), so a budget can refuse the record
+  // while still admitting the smaller twin that shares its identity.
+  const refused = {
+    id: "PRRT_refused", severity: "blocker", category: "bug", message,
+    priorPath: "old.py", priorLine: 1, path: "refused.py", line: 1,
+    evidence: `still applies ${"e".repeat(370)}`,
+  };
+  const twin = { severity: "blocker", category: "bug", file: "refused.py", line: 5, message };
+  const carried = (i: number, len: number) => ({
+    id: `PRRT_fill_${i}`, severity: "major", category: "bug", message: `filler ${i} ${"f".repeat(len)}`,
+    priorPath: "old.py", priorLine: i, path: `filler-${i}.py`, line: i,
+  });
+  // Search for a byte-budget position where every filler is admitted, the
+  // refused record is not, and the twin still fits.
+  let doc: ReturnType<typeof parseReviewHandoff> = null;
+  let fillers = 0;
+  outer:
+  for (let n = 10; n <= 24; n++) {
+    for (let lastLen = 1; lastLen <= 400; lastLen += 3) {
+      const list = Array.from({ length: n }, (_, i) => carried(i, i === n - 1 ? lastLen : 380));
+      const built = parseReviewHandoff(buildReviewHandoff(baseInput({
+        findings: [twin], carriedPriorFindings: [...list, refused],
+      })));
+      if (built === null) continue;
+      if (built.carried_items.length === n && built.items.length === 1
+        && built.items[0]!.carried_from === undefined) {
+        doc = built;
+        fillers = n;
+        break outer;
+      }
+    }
+  }
+  assert.ok(doc !== null, "scenario reachable: fillers admitted, the refused record refused, the twin admitted");
+  assert.equal(doc!.carried_items_total, fillers + 1, "the refused record stays counted, not subtracted");
+  assert.equal(doc!.carried_items_truncated, true, "the unlisted record is disclosed as truncation");
+  assert.equal(doc!.items[0]!.carried_from, undefined, "an unadmitted record cannot be superseded");
 });
 
 test("#1518: a suggestion rides the handoff only when THIS run published that replacement", () => {

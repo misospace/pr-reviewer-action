@@ -479,6 +479,57 @@ test("#1926: the verdict publish input is fork-fail-closed and delivers inline a
   }
 });
 
+test("#2068: compose carries carried prior findings and the evidence flag through the envelope", async () => {
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "review-request.json": JSON.stringify({ head_sha: "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c" }),
+    "carried-prior-findings.json": JSON.stringify({
+      version: 1, head_sha: "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c",
+      carried: [{ id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" }],
+      carried_total: 3, truncated: true,
+      prior_evidence_unavailable: true,
+      evidence_truncated: true,
+    }),
+  });
+  try {
+    const composed = await composePublicationEnvelope({ runDir, review: REVIEW, reviewId: "abcd1234" });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.deepEqual(composed.envelope.fields.carriedPriorFindings, [
+      { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
+    ]);
+    assert.equal(composed.envelope.fields.carriedPriorEvidenceUnavailable, true);
+    assert.equal(composed.envelope.fields.carriedPriorEvidenceTruncated, true);
+    assert.equal(composed.envelope.fields.carriedPriorFindingsSourceTotal, 3);
+    assert.deepEqual(buildVerdictPublishInput(composed.envelope, target()).carriedPriorFindings, composed.envelope.fields.carriedPriorFindings);
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorEvidenceUnavailable, true);
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorEvidenceTruncated, true);
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorFindingsSourceTotal, 3);
+    const replay = classifyPublicationPayload(composed.payload);
+    if (replay.kind !== "envelope") assert.fail("expected envelope");
+    assert.equal(replay.envelope.fields.carriedPriorFindingsSourceTotal, 3);
+    assert.equal(replay.envelope.fields.carriedPriorEvidenceTruncated, true);
+    assert.equal(serializePublicationEnvelope(replay.envelope), composed.payload);
+    // An incoherent source total below the carried array length is refused.
+    const incoherent = JSON.parse(composed.payload) as Record<string, Record<string, unknown>>;
+    incoherent.fields!.carried_prior_findings_source_total = 0;
+    assert.equal(classifyPublicationPayload(JSON.stringify(incoherent)).kind, "invalid");
+    assert.equal(parsePublicationEnvelope(JSON.parse(JSON.stringify(incoherent))), null);
+    // A non-integer source total is refused like every incoherent member.
+    const wrongType = JSON.parse(composed.payload) as Record<string, Record<string, unknown>>;
+    wrongType.fields!.carried_prior_findings_source_total = "3";
+    assert.equal(classifyPublicationPayload(JSON.stringify(wrongType)).kind, "invalid");
+    assert.equal(parsePublicationEnvelope(JSON.parse(JSON.stringify(wrongType))), null);
+    // A non-boolean evidence_truncated is refused like every incoherent member.
+    const wrongEvidenceFlag = JSON.parse(composed.payload) as Record<string, Record<string, unknown>>;
+    wrongEvidenceFlag.fields!.carried_prior_evidence_truncated = "yes";
+    assert.equal(classifyPublicationPayload(JSON.stringify(wrongEvidenceFlag)).kind, "invalid");
+    assert.equal(parsePublicationEnvelope(JSON.parse(JSON.stringify(wrongEvidenceFlag))), null);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
 test("#1926: the envelope persists the findings-relevant anchor projection and round-trips it", async () => {
   // A reviewed diff whose added lines are 2..4 of `a.ts`; a finding at line 3
   // anchors, and ONLY that line is projected (the full position map is not
