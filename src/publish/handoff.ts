@@ -146,14 +146,22 @@ export interface ReviewHandoffItem {
    * this item superseded, so dedup cannot drop the only copy of why the
    * blocker still applies. Absent when none of them carried evidence. */
   evidence?: string;
-  /** #2069: prior identity and anchor of each carried record this item
-   * superseded, in carried-set order. */
+  /** #2069: identity and both anchors of each carried record this item
+   * superseded, in carried-set order. The inherited `evidence` was grounded
+   * at these records' current-head citations, which can differ from this
+   * item's own anchor because #1027 identity is line-independent. */
   carried_from?: HandoffCarriedFrom[];
 }
 
-/** #2069: the carried identity a deduplicated item supersedes. */
+/** #2069: one carried record a deduplicated item supersedes, under the
+ * `carried_items[]` anchor names: `path`/`line`/`end_line` are the record's
+ * current-head recheck citation, `prior_path`/`prior_line` the original
+ * thread anchor. */
 export interface HandoffCarriedFrom {
   id: string;
+  path: string | null;
+  line: number | null;
+  end_line?: number;
   prior_path: string | null;
   prior_line: number | null;
 }
@@ -432,7 +440,10 @@ function rawCarriedIdentity(value: Record<string, unknown>): string | null {
 }
 
 /** #2069: an admitted item that supersedes carried record(s) inherits their
- * recheck evidence and prior identity. Joined evidence is bounded like a
+ * recheck evidence and prior identity. The item keeps the NEW finding's
+ * anchor, so each entry keeps the record's own current-head anchor: the
+ * evidence is grounded there, and #1027 identity being line-independent
+ * means the two anchors can differ. Joined evidence is bounded like a
  * carried record's; `evidenceCut` reports that the bound shortened the join
  * so the document can disclose it. */
 function withCarriedProvenance(
@@ -453,6 +464,9 @@ function withCarriedProvenance(
         : {}),
       carried_from: superseded.map((record) => ({
         id: record.id,
+        path: record.path,
+        line: record.line,
+        ...(record.end_line !== undefined ? { end_line: record.end_line } : {}),
         prior_path: record.prior_path,
         prior_line: record.prior_line,
       })),
@@ -747,6 +761,9 @@ function parseHandoffItem(value: unknown): ReviewHandoffItem | null {
       if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
       const from = entry as Record<string, unknown>;
       if (typeof from.id !== "string") return null;
+      if (!(from.path === null || typeof from.path === "string")) return null;
+      if (!(from.line === null || (typeof from.line === "number" && Number.isInteger(from.line)))) return null;
+      if (from.end_line !== undefined && !(typeof from.end_line === "number" && Number.isInteger(from.end_line))) return null;
       if (!(from.prior_path === null || typeof from.prior_path === "string")) return null;
       if (!(from.prior_line === null
         || (typeof from.prior_line === "number" && Number.isInteger(from.prior_line)))) return null;
@@ -767,6 +784,9 @@ function parseHandoffItem(value: unknown): ReviewHandoffItem | null {
   if (Array.isArray(record.carried_from)) {
     item.carried_from = (record.carried_from as Record<string, unknown>[]).map((from) => ({
       id: from.id as string,
+      path: from.path as string | null,
+      line: from.line as number | null,
+      ...(typeof from.end_line === "number" ? { end_line: from.end_line } : {}),
       prior_path: from.prior_path as string | null,
       prior_line: from.prior_line as number | null,
     }));

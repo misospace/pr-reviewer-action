@@ -537,6 +537,11 @@ test("#2068: only an admitted item with the same finding identity supersedes the
   assert.deepEqual(same.carried_items, []);
   assert.equal(same.carried_items_total, 0, "superseded records do not count");
   assert.equal(same.carried_items_truncated, false);
+  // The item keeps the NEW finding's anchor; the entry keeps the recheck's.
+  assert.equal(same.items[0]!.line, 9);
+  assert.deepEqual(same.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+  ], "the recheck's current-head anchor survives supersession");
   // A different defect at the same anchor keeps both.
   const different = parseReviewHandoff(buildReviewHandoff(baseInput({
     findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 5, message: "a different defect" }],
@@ -689,9 +694,33 @@ test("#2069: a superseding item inherits the carried record's evidence and prior
   assert.deepEqual(doc.carried_items, []);
   assert.equal(doc.items[0]!.evidence, "handler still evaluates request input");
   assert.deepEqual(doc.items[0]!.carried_from, [
-    { id: "PRRT_blocker_1", prior_path: "app.py", prior_line: 5 },
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
   ]);
   assert.equal(doc.carried_items_total, 0, "the superseded record still drops out of the total");
+});
+
+test("#2069: the recheck anchor survives when the new finding is anchored elsewhere", () => {
+  // #1027 identity is line-independent, so the new finding and the recheck
+  // of the prior blocker can cite different current-head lines. The evidence
+  // belongs to the RECHECK's location: a consumer reading only the document
+  // must still locate it, and the original thread, after dedup.
+  const moved = {
+    id: "PRRT_moved", severity: "blocker", category: "bug", message: CARRIED.message,
+    priorPath: "legacy/app.py", priorLine: 41, path: "app.py", line: 4451, endLine: 4460,
+    evidence: "the blank line at 4453 still clears the block-scalar context",
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 4500, end_line: 4502, message: CARRIED.message }],
+    carriedPriorFindings: [moved],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.line, 4500, "the item keeps the new finding's anchor");
+  assert.equal(doc.items[0]!.end_line, 4502);
+  assert.equal(doc.items[0]!.evidence, moved.evidence, "the evidence rides the item");
+  assert.deepEqual(doc.items[0]!.carried_from, [{
+    id: "PRRT_moved", path: "app.py", line: 4451, end_line: 4460, prior_path: "legacy/app.py", prior_line: 41,
+  }], "the entry locates the evidence (recheck anchor) and the thread (prior anchor)");
 });
 
 test("#2069: superseding a record without evidence still preserves its prior identity", () => {
@@ -706,7 +735,7 @@ test("#2069: superseding a record without evidence still preserves its prior ide
   assert.equal(doc.items.length, 1);
   assert.deepEqual(doc.carried_items, []);
   assert.equal(doc.items[0]!.evidence, undefined, "no carried evidence, no inherited field");
-  assert.deepEqual(doc.items[0]!.carried_from, [{ id: "PRRT_2", prior_path: "a.ts", prior_line: 1 }]);
+  assert.deepEqual(doc.items[0]!.carried_from, [{ id: "PRRT_2", path: "a.ts", line: 2, prior_path: "a.ts", prior_line: 1 }]);
 });
 
 test("#2069: multiple matching carried records ride the item together, in carried order", () => {
@@ -718,8 +747,8 @@ test("#2069: multiple matching carried records ride the item together, in carrie
   assert.deepEqual(doc.carried_items, []);
   assert.equal(doc.items[0]!.evidence, "handler still evaluates request input\n\nsecond recheck");
   assert.deepEqual(doc.items[0]!.carried_from, [
-    { id: "PRRT_blocker_1", prior_path: "app.py", prior_line: 5 },
-    { id: "PRRT_blocker_2", prior_path: "old.py", prior_line: 7 },
+    { id: "PRRT_blocker_1", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+    { id: "PRRT_blocker_2", path: "app.py", line: 5, end_line: 6, prior_path: "old.py", prior_line: 7 },
   ]);
   assert.equal(doc.carried_items_total, 0);
 });
@@ -775,8 +804,12 @@ test("#2069: the parser carries the provenance fields and refuses malformed ones
   assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, evidence: 7 }] })), null, "non-string evidence");
   assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: "PRRT" }] })), null, "non-array carried_from");
   assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: 1 }] }] })), null, "non-string carried id");
-  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: 5, prior_line: null }] }] })), null, "non-string prior_path");
-  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: null, prior_line: "5" }] }] })), null, "non-integer prior_line");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: null, prior_line: null }] }] })), null, "a missing recheck anchor");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: 5, line: null, prior_path: null, prior_line: null }] }] })), null, "non-string recheck path");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: "5", prior_path: null, prior_line: null }] }] })), null, "non-integer recheck line");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, end_line: 1.5, prior_path: null, prior_line: null }] }] })), null, "non-integer recheck end_line");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, prior_path: 5, prior_line: null }] }] })), null, "non-string prior_path");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", path: null, line: null, prior_path: null, prior_line: "5" }] }] })), null, "non-integer prior_line");
 });
 
 test("#2069: dedup identity follows the contract's 500-codepoint bound, not the 400 projection", () => {
@@ -803,7 +836,7 @@ test("#2069: dedup identity follows the contract's 500-codepoint bound, not the 
   assert.deepEqual(same.carried_items, []);
   assert.equal(same.carried_items_total, 0);
   assert.equal(same.items[0]!.evidence, "carried evidence");
-  assert.deepEqual(same.items[0]!.carried_from, [{ id: "PRRT_long", prior_path: "old.py", prior_line: 1 }]);
+  assert.deepEqual(same.items[0]!.carried_from, [{ id: "PRRT_long", path: "long.py", line: 1, prior_path: "old.py", prior_line: 1 }]);
 });
 
 test("#2069: a budget-refused carried record is counted and disclosed, never silently superseded", () => {
