@@ -1642,6 +1642,10 @@ for (const workflowChanged of [false, true]) {
       const result = await runEngine(f, server.url, {
         snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
         checks: [[{ name: "ci", state: workflowChanged ? "success" : "pending" }]],
+        // A pending declared check waits out ci-timeout-sec before certifying;
+        // bound the wait — the assertions cover the outcome, not its length,
+        // and the file must stay inside the Node 22 per-file test timeout.
+        extraInputs: { "ci-timeout-sec": "2" },
       });
       if ("thrown" in result) assert.fail(result.thrown.message);
       assert.equal(result.outputs.verdict, "approve");
