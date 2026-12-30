@@ -157,6 +157,18 @@ test("#998: an unset reasoning effort leaves the config hash untouched; a change
   assert.ok(!collectConfigLines({ AI_REASONING_EFFORT: "high", AI_API_KEY: "sk-secret" }).some((line) => line.includes("secret")));
 });
 
+test("#2037: dependency primary contributes only when effective; its key digests like other lanes", () => {
+  const base = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
+  assert.deepEqual(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_ENABLED: "false" }), collectConfigLines(base));
+  assert.deepEqual(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_REASONING_EFFORT: "", AI_DEPENDENCY_PRIMARY_ANTHROPIC_EFFORT_SUPPORT: "false" }), collectConfigLines(base));
+  assert.notEqual(computeConfigHash(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_ENABLED: "true" })), computeConfigHash(collectConfigLines(base)));
+  assert.notEqual(computeConfigHash(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_MODEL: "dep" })), computeConfigHash(collectConfigLines(base)));
+  assert.notEqual(computeConfigHash(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_RESPONSE_FORMAT: "json_schema" })), computeConfigHash(collectConfigLines(base)));
+  const keyed = collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_API_KEY: "dep-secret" });
+  assert.ok(keyed.some((line) => line.startsWith("AI_DEPENDENCY_PRIMARY_API_KEY=") && !line.includes("dep-secret")));
+  assert.notEqual(computeConfigHash(keyed), computeConfigHash(collectConfigLines({ ...base, AI_DEPENDENCY_PRIMARY_API_KEY: "dep-rotated" })));
+});
+
 test("#1152: configured lane credentials contribute one-way digests; unset config stays byte-identical", () => {
   const base = { AI_MODEL: "m", AI_BASE_URL: "https://primary" };
   const credentialKeys = ["AI_API_KEY", "AI_PRIMARY_API_KEY", "AI_FALLBACK_API_KEY"] as const;

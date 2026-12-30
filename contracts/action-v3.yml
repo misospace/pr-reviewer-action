@@ -202,6 +202,46 @@ inputs:
     required: false
     default: ""
     description: "API key for the primary lane. Defaults to ai_api_key."
+  - id: ai-dependency-primary-enabled
+    required: false
+    default: "false"
+    description: "Opt in to reviewing routine dependency updates with the ai-dependency-primary-* model instead of the ordinary primary. Selection is made once, before inference, from trusted operator configuration plus the deterministic lower-cost eligibility proof (#2036) for the exact head; when disabled (the default) or the pull request is ineligible, the ordinary primary reviews. Operator-only: never repository-configurable."
+  - id: ai-dependency-primary-model
+    required: false
+    default: ""
+    description: "Model for routine dependency-update reviews when ai-dependency-primary-enabled is true and the pull request is lower-cost eligible (#2036). Empty means the dependency primary is not configured, so the ordinary primary reviews even when enabled. Retries, streaming, and request/connect timeouts are the primary lane's (ai-primary-retries, ai-primary-retry-delay-sec, ai-stream, ai-request-timeout-sec, ai-connect-timeout-sec)."
+  - id: ai-dependency-primary-base-url
+    required: false
+    default: ""
+    description: "Base URL for the dependency primary lane. Defaults to ai-primary-base-url, then ai_base_url."
+  - id: ai-dependency-primary-api-format
+    required: false
+    default: ""
+    description: "API format for the dependency primary lane (openai or anthropic). Defaults to ai-primary-api-format, then ai_api_format."
+  - id: ai-dependency-primary-api-key
+    required: false
+    default: ""
+    description: "API key for the dependency primary lane. Defaults to ai-primary-api-key, then ai_api_key."
+  - id: ai-dependency-primary-response-format
+    required: false
+    default: ""
+    description: "Dependency-primary-lane override for the response_format mode (off, json_object, or json_schema). Empty (the default) inherits ai-response-format. On the anthropic format json_schema is enforced only with ai-dependency-primary-anthropic-structured-output-support; json_object stays prompt-only."
+  - id: ai-dependency-primary-reasoning-effort
+    required: false
+    default: ""
+    description: "Dependency-primary-lane override for the reasoning effort. Empty (the default) inherits ai-reasoning-effort. Values are passed through verbatim like ai-reasoning-effort; a value that fails shape is dropped as unset with a warning. On Anthropic requests the effort is sent only when ai-dependency-primary-anthropic-effort-support is true."
+  - id: ai-dependency-primary-anthropic-effort-support
+    required: false
+    default: "false"
+    description: "Operator assertion that the dependency primary lane's Anthropic-compatible endpoint/proxy is known to accept output_config.effort. Does not inherit ai-anthropic-effort-support or ai-fallback-anthropic-effort-support: the lane asserts its own endpoint. Default false."
+  - id: ai-dependency-primary-anthropic-structured-output-support
+    required: false
+    default: "false"
+    description: "Operator assertion that the dependency primary lane's Anthropic-compatible endpoint/proxy is known to accept Anthropic-native structured output (output_config.format with the verdict JSON schema). Does not inherit ai-anthropic-structured-output-support or ai-fallback-anthropic-structured-output-support. Default false."
+  - id: ai-dependency-primary-model-context-tokens
+    required: false
+    default: ""
+    description: "Dependency-primary context window in tokens; empty inherits primary-model-context-tokens, then model-context-tokens/context-limit-mode. When configured, the shared corpus and diff budgets are capped to the smaller window so an eligible review fits the selected model."
   - id: ai-stream
     v2_id: ai_stream
     required: false

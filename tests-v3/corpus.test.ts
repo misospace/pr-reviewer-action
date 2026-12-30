@@ -161,6 +161,17 @@ test("invalid tier tokens carry the v2 per-variable message", () => {
 // jq projections
 // ---------------------------------------------------------------------------
 
+test("#2037: a declared dependency window caps the shared primary corpus", () => {
+  const budgets = resolveTierBudgets({
+    primaryModelContextTokens: "1000000",
+    dependencyPrimaryModelContextTokens: "262144",
+    aiMaxTokens: "16384",
+  });
+  assert.deepEqual(budgets.primary, resolveTierBudgets({ primaryModelContextTokens: "262144", aiMaxTokens: "16384" }).primary);
+  assert.equal(budgets.dependencyPrimary?.maxCorpus, budgets.primary.maxCorpus);
+  assert.throws(() => resolveTierBudgets({ dependencyPrimaryModelContextTokens: "abc" }), /DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS/);
+});
+
 test("#922: a declared fallback window caps the shared primary corpus", () => {
   const budgets = resolveTierBudgets({
     primaryModelContextTokens: "1000000",

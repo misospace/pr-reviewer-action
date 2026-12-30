@@ -54,7 +54,7 @@ import {
   parseAllowedRepos,
 } from "../context/index.js";
 import { classifyPr, classificationToArtifact, parseDependencyScope } from "../classification/classify.js";
-import { resolveTierProfiles, tierRequestShape, type TierProfiles } from "../routing/tiers.js";
+import { resolveTierProfiles, selectEffectivePrimary, tierRequestShape, type TierProfiles } from "../routing/tiers.js";
 import {
   forkGate,
   type ForkedGate,
@@ -779,17 +779,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     primaryModelContextTokens: env.PRIMARY_MODEL_CONTEXT_TOKENS,
     // #922: only a configured fallback model can receive the shared corpus.
     fallbackModelContextTokens: (env.AI_FALLBACK_MODEL ?? "") !== "" ? env.FALLBACK_MODEL_CONTEXT_TOKENS : undefined,
+    // #2037: only a configured dependency primary can receive the shared
+    // corpus; its window caps the primary budgets the same way.
+    dependencyPrimaryModelContextTokens: (env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== "" ? env.AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS : undefined,
     aiMaxTokens: env.AI_MAX_TOKENS,
     contextLimitMode: env.CONTEXT_LIMIT_MODE,
   });
   // #922: a declared window too small for the native loop fails up front,
   // like a too-small corpus window, rather than overflowing every turn.
   const contextLimits = loopContextLimits(env, "primary");
-  const primaryWindow = declaredWindowTokens(env, "primary");
+  let primaryWindow = declaredWindowTokens(env, "primary");
   // #1598 (review): the fallback tier's native loop enforces the fallback
   // lane's own window, so a fallback window too small for the loop fails
   // up front too — before the failover would ever need it.
   if ((env.AI_FALLBACK_MODEL ?? "") !== "") loopContextLimits(env, "fallback");
+  if ((env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== "" && (env.AI_DEPENDENCY_PRIMARY_ENABLED ?? "").trim().toLowerCase() === "true") loopContextLimits(env, "dependency-primary");
 
   // Every ws.write below persists forge/model-read data as run artifacts —
   // untrusted data on disk is the pipeline's design (CodeQL
@@ -1149,6 +1153,17 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ? (classificationArtifact.risk_flags as string[]).join(",")
     : "none";
   log(`PR classification complete: ${String(classificationArtifact.pr_kind ?? "unknown")} (risk_flags=${classificationFlags})`);
+  // #2037: the one primary selection, before inference: trusted operator
+  // configuration plus the exact-head eligibility proof. The dependency
+  // primary is a primary variant — same loop, evidence, and fallback policy.
+  const effectivePrimary = selectEffectivePrimary(profiles, env, classification.lowerCostReviewerEligible);
+  if (effectivePrimary.lane === "dependency-primary") {
+    log(`dependency primary selected: ${effectivePrimary.profile.model} (routine dependency update, #2037)`);
+    primaryWindow = declaredWindowTokens(env, "dependency-primary") ?? primaryWindow;
+  }
+  const effectiveContextLimits = effectivePrimary.lane === "dependency-primary"
+    ? loopContextLimits(env, "dependency-primary")
+    : contextLimits;
 
   // System prompt: the fragments the retained context stages can set (the
   // PR-thread fragment has no producer on this path and stays unset).
@@ -1398,7 +1413,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const descriptionText = redactText(String(pr.body ?? ""));
   const patchLabel = snapshot?.diff.available ? diffLabel : partialDiffLabel;
   const patchNoticeBytes = patchLabel === diffLabel ? 0 : bytes(partialDiffNotice(files.length)) + 1;
-  const corpusRoom = contextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
+  const corpusRoom = effectiveContextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
   // Reserve the complete fence overhead before selecting source excerpts.
   const fenceOverhead = (label: string): number => bytes(fenced(label, "`".repeat(10))) - 10;
   const manifestBudget = Math.min(MANIFEST_RENDER_BUDGET, corpusRoom - fenceOverhead(manifestLabel)
@@ -1661,7 +1676,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     }
     // Only use spare space after the snapshot and required rechecks have been rendered.
     const issueLabel = "Linked issues (untrusted, advisory):";
-    const issueRoom = Math.min(4500, contextLimits.corpusMaxBytes - bytes(priorFindingsSection)
+    const issueRoom = Math.min(4500, effectiveContextLimits.corpusMaxBytes - bytes(priorFindingsSection)
       - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
     const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
       ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
@@ -1707,7 +1722,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       allowedGhRepos: allowedGhRepos !== null ? [...allowedGhRepos] : [],
       currentRepo: repo,
       allowedHosts: [...parseAllowedHosts(env.ALLOWED_SOURCE_HOSTS ?? "")],
-      maxResponseBytes: contextLimits.maxResponseBytes,
+      maxResponseBytes: effectiveContextLimits.maxResponseBytes,
       requestTimeout: envIntBounded(env, "TOOL_REQUEST_TIMEOUT_SEC", 20, 1, 300),
       searchUrl: (env.SEARCH_URL ?? "").trim(),
       maxSearchResults: envIntBounded(env, "TOOL_MAX_SEARCH_RESULTS", 5, 1, 15),
@@ -1744,7 +1759,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     });
     if (toolCtx.searchUrl) toolSchemas.push(WEB_SEARCH_SCHEMA);
     let laneLabel = "primary";
-    let resultCap = contextLimits.maxResponseBytes;
+    let resultCap = effectiveContextLimits.maxResponseBytes;
     const dispatch: ReviewToolDispatcher = async ({ call, signal }) => {
       let args: Record<string, unknown> = {};
       try {
@@ -1854,7 +1869,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       maxToolResultBytes: () => resultCap,
       deadlineAtMs,
     };
-    const primaryProfile = tierProfileFrom(profiles, "primary", env);
+    const primaryProfile = tierProfileFrom(profiles, effectivePrimary.lane, env);
     const fallbackProfile = profiles.fallback.resolved ? tierProfileFrom(profiles, "fallback", env) : null;
     let loopOutcome: ReviewLoopOutcome<ReviewBoundaryDecision> | null = null;
     let availabilityFailure: ReviewLoopAvailabilityError | null = null;
@@ -1873,7 +1888,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         recoverModelTurn: (cause) => {
           if (fallbackProfile === null || !providerUnavailable(cause)) return undefined;
           laneLabel = "fallback";
-          resultCap = fallbackContextLimits?.maxResponseBytes ?? contextLimits.maxResponseBytes;
+          resultCap = fallbackContextLimits?.maxResponseBytes ?? effectiveContextLimits.maxResponseBytes;
           fallbackRelaunched = true;
           errorLog("primary lane unavailable; continuing the same review on the fallback lane");
           return reviewModelTurn(env, fallbackProfile, "recovery", { investigationTokens, turnTimeoutSec });
@@ -2470,8 +2485,8 @@ function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspac
   };
 }
 
-function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", env: StageEnv): TierProfile {
-  const resolved = tier === "fallback" ? profiles.fallback : profiles.primary;
+function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback" | "dependency-primary", env: StageEnv): TierProfile {
+  const resolved = tier === "fallback" ? profiles.fallback : tier === "dependency-primary" ? profiles.dependencyPrimary : profiles.primary;
   // #1251: the raw-env default is the contract's, not a second literal —
   // non-finite or non-positive values fall back to it, same coercion the
   // `||` performed before.
@@ -2486,7 +2501,7 @@ function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", e
   // byte-identical.
   const extraHeaders = extraHeadersForEnv(env.AI_EXTRA_HEADERS ?? "");
   return {
-    label: tier === "fallback" ? "Fallback" : "Primary",
+    label: tier === "fallback" ? "Fallback" : tier === "dependency-primary" ? "Dependency primary" : "Primary",
     baseUrl: resolved.baseUrl,
     apiFormat: resolved.apiFormat === "anthropic" ? "anthropic" : "openai",
     model: resolved.model,
@@ -2518,7 +2533,7 @@ function tierProfileFrom(profiles: TierProfiles, tier: "primary" | "fallback", e
  * contains another is masked whole: the route-bound AI_API_KEY plus each
  * configured profile, so the mask holds if the route binding changes. */
 function configuredApiKeys(routeKey: string | undefined, profiles: TierProfiles): string[] {
-  const keys = [routeKey, profiles.primary.apiKey, profiles.fallback.apiKey]
+  const keys = [routeKey, profiles.primary.apiKey, profiles.fallback.apiKey, profiles.dependencyPrimary.apiKey]
     .filter((key): key is string => typeof key === "string" && key !== "");
   return [...new Set(keys)].sort((a, b) => b.length - a.length);
 }
@@ -2547,7 +2562,7 @@ export function configuredKnownSecrets(env: StageEnv, profiles: TierProfiles): s
   // set is applied (the raw URL itself is structurally redacted at the
   // interpolation sites via `redactEndpointUrlCredential`; this value mask
   // is the defense-in-depth layer for a decoded echo).
-  const urlCredentials = [profiles.primary.baseUrl, profiles.fallback.baseUrl]
+  const urlCredentials = [profiles.primary.baseUrl, profiles.fallback.baseUrl, profiles.dependencyPrimary.baseUrl]
     .map((baseUrl) => endpointUrlCredentialOrEmpty(baseUrl))
     .filter((credential) => credential !== "");
   return [...new Set([...configuredApiKeys(env.AI_API_KEY, profiles), ...configuredExtraHeaderValues(env), ...urlCredentials])]

@@ -1,9 +1,10 @@
 export {
   resolveReviewRoute,
   resolveTierProfiles,
+  selectEffectivePrimary,
   tierRequestShape,
 } from "./tiers.js";
-export type { ReviewRoute, ResolvedTier, TierProfiles, TierSettings } from "./tiers.js";
+export type { ReviewRoute, ResolvedTier, TierLane, TierProfiles, TierSettings } from "./tiers.js";
 export {
   HUMAN_REVIEW_ROUTING_STATUSES,
   NON_MUTATING_ROUTING_STATUSES,

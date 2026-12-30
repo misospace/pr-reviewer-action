@@ -81,6 +81,23 @@ Set `ai-api-key` OR a URL userinfo, never both on one lane. Both at once are two
 
 `ai-fallback-base-url`/`ai-fallback-api-format`/`ai-fallback-api-key` each default to the primary `ai-*` value when left blank; only `ai-fallback-model` has no default (an empty value means no fallback is configured).
 
+### Dependency primary
+
+`ai-dependency-primary-*` configures an alternate primary for routine dependency updates — the same review loop, evidence, and publication rules, on a different model. It applies only when all of these hold: `ai-dependency-primary-enabled: true`, a configured `ai-dependency-primary-model`, and the deterministic lower-cost eligibility proof (#2036) for the exact head. The selection is made once, before inference; when disabled, unconfigured, or the pull request is ineligible, the ordinary primary reviews. These inputs are operator-only — a repository config file cannot enable or select the lane.
+
+```yaml
+- uses: misospace/pr-reviewer-action@v3
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    ai-base-url: https://api.example.invalid/v1
+    ai-model: main-reviewer
+    ai-dependency-primary-enabled: true
+    ai-dependency-primary-model: dependency-reviewer
+    ai-dependency-primary-base-url: https://api.example.invalid/v1
+```
+
+`ai-dependency-primary-base-url`/`-api-format`/`-api-key` default through the primary lane to `ai-base-url`/`ai-api-format`/`ai-api-key`; retries, streaming, and timeouts are the primary lane's. `ai-dependency-primary-model-context-tokens` caps the shared corpus and diff budgets when the dependency model has a smaller window. If the dependency primary cannot finish, the existing `ai-fallback-*` availability policy applies — a completed dependency-primary review never triggers a second reviewer.
+
 ## Routing
 
 The v4 cutover removed the smart lane, the specialist profiles, and

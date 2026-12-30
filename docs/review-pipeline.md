@@ -60,6 +60,14 @@ The fallback model (`ai-fallback-*`) is availability recovery only. A
 fallback call completes a review the primary could not finish. It never
 upgrades quality, and there is no post-primary escalation lane.
 
+With `ai-dependency-primary-enabled`, a routine dependency update that
+passes the deterministic lower-cost eligibility proof (#2036) starts on
+the `ai-dependency-primary-*` model instead of the ordinary primary.
+That is a primary selection made once, before inference, from trusted
+operator configuration and the exact-head proof — not a second pass: the
+same loop, evidence, and publication rules run, and a failed primary
+still reaches only the existing fallback policy.
+
 ## What the v4 cutover removed
 
 - **The old tool harness** (`src/tools/harness.ts`). The terminal review
