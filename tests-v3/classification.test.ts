@@ -6228,6 +6228,25 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(blockScalarIndent.prKind, "image_update");
   assert.equal(blockScalarIndent.lowerCostReviewerEligible, false);
+  // Block-scalar state persists across hunk headers within a file: a
+  // second hunk whose context is still indented scalar content stays
+  // unattributed even though the `data: |` header is in an earlier hunk.
+  const blockScalarAcrossHunks = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/deploy/app.yaml b/deploy/app.yaml\n" +
+      "--- a/deploy/app.yaml\n" +
+      "+++ b/deploy/app.yaml\n" +
+      "@@ -1,3 +1,3 @@\n" +
+      " data: |\n" +
+      "   some text\n" +
+      "   more text\n" +
+      "@@ -10,1 +10,1 @@\n" +
+      "-  image: ghcr.io/o/app:1.2.3\n+  image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarAcrossHunks.prKind, "image_update");
+  assert.equal(blockScalarAcrossHunks.lowerCostReviewerEligible, false);
 });
 
 test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {

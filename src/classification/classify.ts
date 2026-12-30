@@ -4297,17 +4297,16 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
   if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return false;
   const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
   for (const line of fullDiffText.split("\n")) {
-    if (
-      line.startsWith("diff --git ") ||
-      line.startsWith("--- ") ||
-      line.startsWith("+++ ") ||
-      line.startsWith("@@") ||
-      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
-    ) {
+    if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
       continue;
     }
+    if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
+      state.pathStack.length = 0;
+      continue;
+    }
+    if (line.startsWith("@@")) continue;
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
@@ -4364,17 +4363,16 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
   // `image:`-keyed lines and Dockerfile FROM name an image by themselves.
   const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
   for (const line of fullDiffText.split("\n")) {
-    if (
-      line.startsWith("diff --git ") ||
-      line.startsWith("--- ") ||
-      line.startsWith("+++ ") ||
-      line.startsWith("@@") ||
-      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
-    ) {
+    if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
       continue;
     }
+    if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
+      state.pathStack.length = 0;
+      continue;
+    }
+    if (line.startsWith("@@")) continue;
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
