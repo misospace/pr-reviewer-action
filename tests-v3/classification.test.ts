@@ -5998,6 +5998,27 @@ test("#2036: the same image digest update gets the same eligibility decision fro
   }
 });
 
+test("#2036: a top-level bare tag digest refresh is not image attribution", () => {
+  // `tag: latest@sha256:…` at column zero in an arbitrary manifest names
+  // no repository and no parent mapping — the digest-only kind's proof
+  // alone cannot attribute it, so the ordinary primary stands.
+  const bare = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `-tag: latest@sha256:${DIGEST_A}\n+tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(bare.prKind, "image_digest_only");
+  assert.equal(bare.lowerCostReviewerEligible, false);
+  // A full reference behind `image:` names its repository and qualifies.
+  const fullRef = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `- image: ghcr.io/o/app@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(fullRef.prKind, "image_digest_only");
+  assert.equal(fullRef.lowerCostReviewerEligible, true);
+});
+
 test("#2036: the same author gets eligibility for the routine update, not for a code change", () => {
   const routine = classifyPr({
     prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
