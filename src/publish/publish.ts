@@ -22,7 +22,7 @@ import {
 } from "./inline-findings.js";
 import { redactText } from "../context/redact.js";
 import { escapeCodeSpan } from "../context/fence.js";
-import { buildReviewHandoff, handoffMatchesHead, parseReviewHandoffBlock, renderReviewHandoffBlock } from "./handoff.js";
+import { buildReviewHandoff, handoffMatchesHead, parseReviewHandoffBlock, renderReviewHandoffBlock, type CarriedPriorFindingInput } from "./handoff.js";
 import { probePublishedNativeReview } from "./native-write-probe.js";
 import { normalizePublishedRecommendation } from "./disposition.js";
 import { parseFinalDisposition, reviewResultFromDisposition, unreadableFinalDisposition, type FinalDisposition, type MaterialDispositionCode } from "../disposition/final.js";
@@ -106,6 +106,10 @@ export interface PublishInput {
   unresolvedRequirementIdsSourceTotal?: number;
   /** #1541: the same honest count for the required-check ids. */
   unresolvedRequiredChecksSourceTotal?: number;
+  /** #2068: carried prior findings for the published handoff (never inline
+   * comments). Absent means unknown, not an empty carried set. */
+  carriedPriorFindings?: readonly CarriedPriorFindingInput[];
+  carriedPriorEvidenceUnavailable?: boolean;
   cleanupPreviousNativeReviews: string;
   /** #1161: DEPRECATED and inert. The input stays accepted for backward
    * compatibility, but it gates nothing and changes no published event —
@@ -2268,6 +2272,8 @@ export async function publishReview(
     unresolvedRequirementIdsSourceTotal: input.unresolvedRequirementIdsSourceTotal,
     unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
     derivedObligationState: input.derivedObligationState,
+    carriedPriorFindings: input.carriedPriorFindings,
+    carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
     publishedPrescriptions,
   }));
   // #1518: a suggestion may ride the handoff ONLY after the inline review
@@ -2296,9 +2302,11 @@ export async function publishReview(
       // #1541: the same counts as the suggestion-carrying variant above.
       unresolvedRequirementIdsSourceTotal: input.unresolvedRequirementIdsSourceTotal,
       unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
-      derivedObligationState: input.derivedObligationState,
-      publishedPrescriptions: new Map(),
-    }));
+    derivedObligationState: input.derivedObligationState,
+    carriedPriorFindings: input.carriedPriorFindings,
+    carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
+    publishedPrescriptions: new Map(),
+  }));
 
   const cleanupRequested = input.mode !== "comment"
     && resolveCleanupFlag(input.cleanupPreviousNativeReviews, input.mode) === "true";

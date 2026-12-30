@@ -1496,6 +1496,33 @@ test("a grounded persistent blocker alone supports request_changes on the first 
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2068: a carried blocker writes carried-prior-findings.json with current-head and prior anchors", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "request_changes",
+    summary: "The original blocker still applies.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:4-5", explanation: "The handler still evaluates request input." }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.equal(artifact.version, 1);
+    assert.equal(artifact.prior_evidence_unavailable, false);
+    assert.deepEqual(artifact.carried, [{
+      id: "PRRT_blocker_1", severity: "blocker", category: "bug",
+      message: "eval on untrusted request input allows remote code execution.",
+      prior_path: "app.py", prior_line: 5, path: "app.py", line: 4, end_line: 5,
+      evidence: "The handler still evaluates request input.",
+    }]);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("the review engine: an unresolved action blocker thread rides the first user message as bounded fenced recheck data", async () => {
   const requestBodies: string[] = [];
   const server = await responderServer((_model, _callIndex, body) => {

@@ -77,6 +77,7 @@ export const REVIEW_HANDOFF_MAX_MESSAGE_CHARS = 400;
 export const REVIEW_HANDOFF_MAX_SUGGESTION_CHARS = 2000;
 export const REVIEW_HANDOFF_MAX_AGENT_PROMPT_CHARS = 400;
 export const REVIEW_HANDOFF_MAX_PATH_CHARS = 300;
+export const REVIEW_HANDOFF_MAX_EVIDENCE_CHARS = 400;
 export const REVIEW_HANDOFF_MAX_CATEGORY_CHARS = 64;
 export const REVIEW_HANDOFF_MAX_TOKEN_CHARS = 200;
 
@@ -143,6 +144,37 @@ export interface ReviewHandoffItem {
   agent_prompt?: string;
 }
 
+/** #2068: one carried prior finding as the engine artifact hands it over —
+ * `path`/`line` are the CURRENT-HEAD citation, `priorPath`/`priorLine` the
+ * original thread anchor. */
+export interface CarriedPriorFindingInput {
+  id: string;
+  severity: string;
+  category?: string;
+  message: string;
+  priorPath?: string;
+  priorLine?: number;
+  path: string;
+  line: number;
+  endLine?: number | null;
+  evidence?: string;
+}
+
+/** #2068: one carried prior finding as published. `path`/`line` are the
+ * current-head anchor; `prior_path`/`prior_line` the original thread anchor. */
+export interface CarriedHandoffItem {
+  id: string;
+  severity: string;
+  category: string;
+  path: string | null;
+  line: number | null;
+  end_line?: number;
+  message: string;
+  evidence?: string;
+  prior_path: string | null;
+  prior_line: number | null;
+}
+
 /** #1521: the run's derived-obligation state (#1449's closed vocabulary).
  * `null` means the state is UNKNOWN — the feature was off, or the run could
  * not prove it. An unknown state is never read as `complete`, so the
@@ -170,6 +202,15 @@ export interface ReviewHandoff {
   items: ReviewHandoffItem[];
   items_total: number;
   items_truncated: boolean;
+  /** #2068: carried prior findings (current-head anchors), admitted before
+   * `items`. Absent on pre-#2068 documents; parsed as `[]`. */
+  carried_items: CarriedHandoffItem[];
+  carried_items_total: number | null;
+  carried_items_truncated: boolean | null;
+  /** #2068: whether prior evidence was unavailable for the carried set;
+   * `null` when the document discloses nothing (pre-#2068, or no carried
+   * input was supplied). */
+  carried_prior_evidence_unavailable: boolean | null;
   unresolved_requirement_ids: string[];
   /** #1538: the number of merge-gating requirement ids this document could
    * carry BEFORE the byte budget shortened the list. `null` when the
@@ -241,6 +282,12 @@ export interface ReviewHandoffInput {
    * never propose anything the action did not publish (a rejected or
    * unpublishable replacement never rides it). */
   publishedPrescriptions?: ReadonlyMap<string, string> | undefined;
+  /** #2068: carried prior findings from the engine artifact. Absent means
+   * unknown (no boundary decision), never an empty carried set. */
+  carriedPriorFindings?: readonly CarriedPriorFindingInput[] | undefined;
+  /** #2068: whether prior-thread evidence was unavailable for the carried
+   * set. Only read when `carriedPriorFindings` is provided. */
+  carriedPriorEvidenceUnavailable?: boolean | undefined;
 }
 
 function findingsArray(value: unknown): unknown[] {
@@ -315,6 +362,41 @@ function handoffItem(
     ...(suggestion !== null ? { suggestion } : {}),
     ...(agentPrompt !== null ? { agent_prompt: agentPrompt } : {}),
   };
+}
+
+/** #2068: project one carried prior finding. `path`/`line` keep the
+ * current-head citation; `prior_path`/`prior_line` keep the original anchor,
+ * failing closed to null when either proves no anchor. */
+function carriedHandoffItem(input: CarriedPriorFindingInput): CarriedHandoffItem {
+  const rawSeverity = typeof input.severity === "string" ? input.severity : "info";
+  const severity = (HANDOFF_SEVERITIES as readonly string[]).includes(rawSeverity) ? rawSeverity : "info";
+  const path = safePath(input.path)
+    ? boundedPublishedText(input.path, REVIEW_HANDOFF_MAX_PATH_CHARS)
+    : null;
+  const line = typeof input.line === "number" && Number.isFinite(input.line) ? Math.trunc(input.line) : null;
+  const endLine = typeof input.endLine === "number" && Number.isFinite(input.endLine) ? Math.trunc(input.endLine) : null;
+  const priorPath = typeof input.priorPath === "string" && safePath(input.priorPath)
+    ? boundedPublishedText(input.priorPath, REVIEW_HANDOFF_MAX_PATH_CHARS)
+    : null;
+  const priorLine = typeof input.priorLine === "number" && Number.isFinite(input.priorLine) ? Math.trunc(input.priorLine) : null;
+  return {
+    id: boundedPublishedText(input.id, REVIEW_HANDOFF_MAX_TOKEN_CHARS),
+    severity,
+    category: boundedPublishedText(input.category ?? "", REVIEW_HANDOFF_MAX_CATEGORY_CHARS),
+    path,
+    line,
+    ...(endLine !== null ? { end_line: endLine } : {}),
+    message: boundedPublishedText(input.message, REVIEW_HANDOFF_MAX_MESSAGE_CHARS),
+    ...(typeof input.evidence === "string" && input.evidence !== ""
+      ? { evidence: boundedPublishedText(input.evidence, REVIEW_HANDOFF_MAX_EVIDENCE_CHARS) }
+      : {}),
+    prior_path: priorPath,
+    prior_line: priorLine,
+  };
+}
+
+function anchorKey(path: string | null, line: number | null, endLine: number | null): string {
+  return `${path ?? ""}\0${line ?? ""}\0${endLine ?? ""}`;
 }
 
 /**
@@ -395,10 +477,49 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // `incomplete`/`approve`/`unavailable` without them), so for those the raw
   // pair already agrees and is published unchanged.
   const blockerOwned = input.disposition?.blockerProven === true;
+  // #2068: carried prior findings, deduped against new-item candidates at
+  // the same current-head anchor (a new finding supersedes the carried one).
+  // Match on (path, start line) only: production findings carry no `end_line`,
+  // so a ranged carried citation would never match on the range end.
+  // Deduped records do not count in the carried total.
+  const candidateAnchors = new Set(candidates
+    .filter((candidate) => typeof candidate.file === "string" && safePath(candidate.file)
+      && typeof candidate.line === "number" && Number.isFinite(candidate.line))
+    .map((candidate) => anchorKey(
+      boundedPublishedText(candidate.file as string, REVIEW_HANDOFF_MAX_PATH_CHARS),
+      Math.trunc(candidate.line as number), null,
+    )));
+  const carriedProvided = Array.isArray(input.carriedPriorFindings);
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  const carriedCandidates: CarriedHandoffItem[] = carriedProvided
+    ? (input.carriedPriorFindings as readonly unknown[])
+        .filter((value): value is Record<string, unknown> => isRecord(value)
+          && typeof value.id === "string" && typeof value.path === "string" && typeof value.message === "string"
+          && typeof value.line === "number" && Number.isFinite(value.line))
+        .map((value) => carriedHandoffItem({
+          id: value.id as string,
+          severity: typeof value.severity === "string" ? value.severity : "info",
+          ...(typeof value.category === "string" ? { category: value.category } : {}),
+          message: value.message as string,
+          ...(typeof value.priorPath === "string" ? { priorPath: value.priorPath } : {}),
+          ...(typeof value.priorLine === "number" && Number.isFinite(value.priorLine) ? { priorLine: value.priorLine } : {}),
+          path: value.path as string,
+          line: value.line as number,
+          ...(typeof value.endLine === "number" && Number.isFinite(value.endLine) ? { endLine: value.endLine } : value.endLine === null ? { endLine: null } : {}),
+          ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
+        }))
+        .filter((item) => item.path === null || !candidateAnchors.has(anchorKey(item.path, item.line, null)))
+    : [];
+  // Absent input is UNKNOWN, never a proven empty set (same rule as the
+  // other disclosure counters): the builder publishes null, not 0/false.
+  const carriedTotal: number | null = carriedProvided ? carriedCandidates.length : null;
+  const carriedUnavailable: boolean | null = carriedProvided ? (input.carriedPriorEvidenceUnavailable ?? false) : null;
   const serialize = (
     items: ReviewHandoffItem[],
     reqIds: string[],
     chkIds: string[],
+    carriedItems: CarriedHandoffItem[],
   ): string => serializeHandoff({
     schema: REVIEW_HANDOFF_SCHEMA,
     review_id: boundedPublishedText(input.reviewId ?? "", REVIEW_HANDOFF_MAX_TOKEN_CHARS),
@@ -409,6 +530,10 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     items,
     items_total: candidates.length,
     items_truncated: items.length < candidates.length,
+    carried_items: carriedItems,
+    carried_items_total: carriedTotal,
+    carried_items_truncated: carriedTotal === null ? null : carriedItems.length < carriedTotal,
+    carried_prior_evidence_unavailable: carriedUnavailable,
     unresolved_requirement_ids: reqIds,
     unresolved_requirement_ids_total: requirementTotal,
     unresolved_requirement_ids_truncated: reqIds.length < requirementTotal,
@@ -435,7 +560,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // document still fits the cap.
   let baseRequirementIds = requirementIds;
   let baseCheckIds = checkIds;
-  while (Buffer.byteLength(serialize([], baseRequirementIds, baseCheckIds), "utf8") > REVIEW_HANDOFF_MAX_BYTES
+  while (Buffer.byteLength(serialize([], baseRequirementIds, baseCheckIds, []), "utf8") > REVIEW_HANDOFF_MAX_BYTES
     && (baseRequirementIds.length > 0 || baseCheckIds.length > 0)) {
     if (baseRequirementIds.length >= baseCheckIds.length && baseRequirementIds.length > 0) {
       baseRequirementIds = baseRequirementIds.slice(0, -1);
@@ -444,16 +569,26 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     }
   }
 
+  // #2068: carried items are admitted first; the shared item cap bounds
+  // both lists together.
+  const carriedIncluded: CarriedHandoffItem[] = [];
   const included: ReviewHandoffItem[] = [];
-  if (Buffer.byteLength(serialize(included, baseRequirementIds, baseCheckIds), "utf8") <= REVIEW_HANDOFF_MAX_BYTES) {
-    for (const candidate of candidates.slice(0, REVIEW_HANDOFF_MAX_ITEMS)) {
+  if (Buffer.byteLength(serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded), "utf8") <= REVIEW_HANDOFF_MAX_BYTES) {
+    for (const item of carriedCandidates) {
+      if (carriedIncluded.length >= REVIEW_HANDOFF_MAX_ITEMS) break;
+      const next = serialize(included, baseRequirementIds, baseCheckIds, [...carriedIncluded, item]);
+      if (Buffer.byteLength(next, "utf8") > REVIEW_HANDOFF_MAX_BYTES) break;
+      carriedIncluded.push(item);
+    }
+    const remaining = REVIEW_HANDOFF_MAX_ITEMS - carriedIncluded.length;
+    for (const candidate of candidates.slice(0, remaining)) {
       const item = handoffItem(candidate, input.publishedPrescriptions);
-      const next = serialize([...included, item], baseRequirementIds, baseCheckIds);
+      const next = serialize([...included, item], baseRequirementIds, baseCheckIds, carriedIncluded);
       if (Buffer.byteLength(next, "utf8") > REVIEW_HANDOFF_MAX_BYTES) break;
       included.push(item);
     }
   }
-  return serialize(included, baseRequirementIds, baseCheckIds);
+  return serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -484,6 +619,33 @@ function parseHandoffItem(value: unknown): ReviewHandoffItem | null {
   if (typeof record.suggestion === "string") item.suggestion = record.suggestion;
   if (typeof record.agent_prompt === "string") item.agent_prompt = record.agent_prompt;
   return item;
+}
+
+function parseCarriedItem(value: unknown): CarriedHandoffItem | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string") return null;
+  if (typeof record.severity !== "string") return null;
+  if (typeof record.category !== "string") return null;
+  if (!(record.path === null || typeof record.path === "string")) return null;
+  if (!(record.line === null || (typeof record.line === "number" && Number.isInteger(record.line)))) return null;
+  if (record.end_line !== undefined && !(typeof record.end_line === "number" && Number.isInteger(record.end_line))) return null;
+  if (typeof record.message !== "string") return null;
+  if (record.evidence !== undefined && typeof record.evidence !== "string") return null;
+  if (!(record.prior_path === null || typeof record.prior_path === "string")) return null;
+  if (!(record.prior_line === null || (typeof record.prior_line === "number" && Number.isInteger(record.prior_line)))) return null;
+  return {
+    id: record.id,
+    severity: record.severity,
+    category: record.category,
+    path: record.path as string | null,
+    line: record.line as number | null,
+    ...(typeof record.end_line === "number" ? { end_line: record.end_line } : {}),
+    message: record.message,
+    ...(typeof record.evidence === "string" ? { evidence: record.evidence } : {}),
+    prior_path: record.prior_path as string | null,
+    prior_line: record.prior_line as number | null,
+  };
 }
 
 /**
@@ -595,12 +757,33 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
     if (item === null) return null;
     items.push(item);
   }
+  // #2068: carried fields are OPTIONAL on parse (pre-#2068 documents carry
+  // none). Absent means [] / unknown counters, never a proven empty set.
+  const carriedItems: CarriedHandoffItem[] = [];
+  if (record.carried_items !== undefined) {
+    if (!Array.isArray(record.carried_items)) return null;
+    for (const raw of record.carried_items) {
+      const item = parseCarriedItem(raw);
+      if (item === null) return null;
+      carriedItems.push(item);
+    }
+  }
+  const carriedTotal = record.carried_items_total === undefined ? null : record.carried_items_total;
+  if (!(carriedTotal === null
+    || (typeof carriedTotal === "number" && Number.isInteger(carriedTotal) && carriedTotal >= 0))) return null;
+  const carriedTruncated = record.carried_items_truncated === undefined ? null : record.carried_items_truncated;
+  if (!(carriedTruncated === null || typeof carriedTruncated === "boolean")) return null;
+  const carriedUnavailable = record.carried_prior_evidence_unavailable === undefined
+    ? null
+    : record.carried_prior_evidence_unavailable;
+  if (!(carriedUnavailable === null || typeof carriedUnavailable === "boolean")) return null;
   // The counters must agree with the list. A document that lists more items
   // than it counts, or that claims no truncation while its total disagrees
   // with the list, contradicts itself — and so does one that claims a
   // truncation whose total matches the list exactly (#1547): it says it
   // dropped an item and proves it dropped none.
   if (!countersAgreeWithList(items.length, record.items_total, record.items_truncated)) return null;
+  if (!countersAgreeWithList(carriedItems.length, carriedTotal, carriedTruncated)) return null;
   // #1538: the same cross-check for the two id lists.
   if (!countersAgreeWithList(record.unresolved_requirement_ids.length, requirementTotal, requirementTruncated)) return null;
   if (!countersAgreeWithList(record.unresolved_required_checks.length, checkTotal, checkTruncated)) return null;
@@ -623,6 +806,10 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
     items,
     items_total: record.items_total,
     items_truncated: record.items_truncated,
+    carried_items: carriedItems,
+    carried_items_total: carriedTotal,
+    carried_items_truncated: carriedTruncated,
+    carried_prior_evidence_unavailable: carriedUnavailable,
     unresolved_requirement_ids: [...record.unresolved_requirement_ids],
     unresolved_requirement_ids_total: requirementTotal,
     unresolved_requirement_ids_truncated: requirementTruncated,

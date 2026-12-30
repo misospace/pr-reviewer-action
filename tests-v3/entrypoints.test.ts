@@ -1277,6 +1277,38 @@ function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
   writeFileSync(join(dir, "analysis_engine.txt"), `${engine}\n`);
 }
 
+test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, dropping malformed records", () => {
+  withRunDir((dir) => {
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1,
+      carried: [
+        { id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" },
+        { id: "PRRT_bad", severity: "blocker", message: "no path", line: 5 },
+        { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, prior_path: null, prior_line: null, end_line: null },
+      ],
+      prior_evidence_unavailable: true,
+    }));
+    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    assert.deepEqual(input.carriedPriorFindings, [
+      { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
+      { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, endLine: null },
+    ]);
+    assert.equal(input.carriedPriorEvidenceUnavailable, true);
+    // Absent flag: records still ride, flag stays undefined.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, carried: [] }));
+    const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    assert.deepEqual(noFlag.carriedPriorFindings, []);
+    assert.equal(noFlag.carriedPriorEvidenceUnavailable, undefined);
+    // Top-level malformed: both fields omitted.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 2, carried: [] }));
+    const bad = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    assert.equal(bad.carriedPriorFindings, undefined);
+    assert.equal(bad.carriedPriorEvidenceUnavailable, undefined);
+    writeFileSync(join(dir, "carried-prior-findings.json"), "not json");
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+  });
+});
+
 test("#1537: required-check ids are recomputed from the run's own fold inputs", () => {
   withRunDir((dir) => {
     writeEngineRecord(dir);

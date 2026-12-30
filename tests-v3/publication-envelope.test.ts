@@ -479,6 +479,33 @@ test("#1926: the verdict publish input is fork-fail-closed and delivers inline a
   }
 });
 
+test("#2068: compose carries carried prior findings and the evidence flag through the envelope", async () => {
+  const runDir = makeRunDir({
+    "analysis_engine.txt": "test-model\n",
+    "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "carried-prior-findings.json": JSON.stringify({
+      version: 1,
+      carried: [{ id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" }],
+      prior_evidence_unavailable: true,
+    }),
+  });
+  try {
+    const composed = await composePublicationEnvelope({ runDir, review: REVIEW, reviewId: "abcd1234" });
+    if (composed.kind !== "ok") assert.fail("expected ok");
+    assert.deepEqual(composed.envelope.fields.carriedPriorFindings, [
+      { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
+    ]);
+    assert.equal(composed.envelope.fields.carriedPriorEvidenceUnavailable, true);
+    assert.deepEqual(buildVerdictPublishInput(composed.envelope, target()).carriedPriorFindings, composed.envelope.fields.carriedPriorFindings);
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorEvidenceUnavailable, true);
+    const replay = classifyPublicationPayload(composed.payload);
+    if (replay.kind !== "envelope") assert.fail("expected envelope");
+    assert.equal(serializePublicationEnvelope(replay.envelope), composed.payload);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
 test("#1926: the envelope persists the findings-relevant anchor projection and round-trips it", async () => {
   // A reviewed diff whose added lines are 2..4 of `a.ts`; a finding at line 3
   // anchors, and ONLY that line is projected (the full position map is not

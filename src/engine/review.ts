@@ -105,7 +105,7 @@ import {
   type ReviewToolDispatcher,
   type TerminalReviewVerdict,
 } from "../tools/review-loop.js";
-import { decideReviewBoundary, type ReviewBoundaryDecision, type SnapshotValidation } from "../disposition/review-boundary.js";
+import { decideReviewBoundary, type PriorFindingCheck, type ReviewBoundaryDecision, type SnapshotValidation } from "../disposition/review-boundary.js";
 import { createHeadBlobIndex } from "./head-blobs.js";
 import { acquireForkHeadStore } from "./fork-acquisition.js";
 import { forgejoTokenFromEnv } from "../platform/forgejo-auth.js";
@@ -117,7 +117,7 @@ import {
   type TrackedIndex,
 } from "../tools/executors.js";
 import { resolveToolMaxRequests } from "../tools/budget.js";
-import { parseCitationLocation } from "../enforcement/citations.js";
+import { citationNamesExplicitLine, parseCitationLocation } from "../enforcement/citations.js";
 import { runProcess } from "../runtime/subprocess.js";
 import { gitInvocationEnv } from "../acquisition/git-env.js";
 import { computeFinalDisposition, reviewResultFromDisposition, type FinalDisposition, type FinalDispositionInput, type FinalDispositionSourceRefusal } from "../disposition/final.js";
@@ -1515,6 +1515,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // clean CI state.
   let ciWindowUnresolved = false;
   let reviewEvidenceGaps: readonly ReviewEvidenceGap[] = [];
+  // #2068: the grounded `persists` row per carried prior id, captured while
+  // the snapshot resolver is in scope (terminal validation) for the tail's
+  // carried-prior-findings artifact — the first persists row may be an
+  // ungrounded duplicate of the one that carried the blocker.
+  const groundedPersistsById = new Map<string, PriorFindingCheck>();
   const toolCallRecords: Array<{ tier: string; tool: string; status: string }> = [];
 
   if (snapshot !== null && snapshot.files.available && authorityRefusal === "") {
@@ -1705,6 +1710,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         snapshot: snapshotValidation,
       });
       if (boundaryDecision.result === "unavailable") return { ok: false };
+      for (const id of boundaryDecision.carriedPriorFindingIds) {
+        if (groundedPersistsById.has(id)) continue;
+        const row = verdict.priorFindingChecks.find((candidate) => {
+          if (candidate.id !== id || candidate.state !== "persists" || candidate.citation === undefined) return false;
+          if (typeof candidate.explanation !== "string" || candidate.explanation.trim() === "") return false;
+          const location = parseCitationLocation(candidate.citation);
+          if (location === null) return false;
+          const endMatch = citationNamesExplicitLine(candidate.citation)
+            ? /-(\d+)(?::\d+)?$/.exec(candidate.citation.trim()) : null;
+          const endLine = endMatch !== null && Number.isSafeInteger(Number(endMatch[1])) ? Number(endMatch[1]) : null;
+          return snapshotValidation.resolveLocation({ file: location.file, line: location.line, endLine });
+        });
+        if (row !== undefined) groundedPersistsById.set(id, row);
+      }
       return { ok: true, accepted: boundaryDecision };
     };
 
@@ -2040,6 +2059,41 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // The persisted disposition binds to the reviewed head at the write site:
   // the publication read-back can prove WHICH head this disposition settled.
   ws.write("final-disposition.json", Buffer.from(`${pyJsonDumps({ ...finalDisposition, reviewedHeadSha: headSha })}\n`, "utf8"));
+
+  // #2068: carried prior blockers, built only from the boundary decision
+  // joined with the prior view and the persists recheck at the current head.
+  // An id with no view or no parseable persists row is skipped, never invented.
+  if (accepted !== null) {
+    const carried: Array<Record<string, unknown>> = [];
+    for (const id of accepted.carriedPriorFindingIds) {
+      const view = priorViewById.get(id);
+      const check = groundedPersistsById.get(id);
+      const location = check?.citation !== undefined ? parseCitationLocation(check.citation) : null;
+      if (view === undefined || check === undefined || location === null) continue;
+      const endMatch = check.citation !== undefined && citationNamesExplicitLine(check.citation)
+        ? /-(\d+)(?::\d+)?$/.exec(check.citation.trim()) : null;
+      const endLine = endMatch !== null && Number.isSafeInteger(Number(endMatch[1])) ? Number(endMatch[1]) : null;
+      carried.push({
+        id,
+        severity: view.severity,
+        category: view.category ?? "",
+        message: maskKnownSecrets(view.message, acceptedLaneSecrets),
+        prior_path: view.path,
+        prior_line: view.line,
+        path: location.file,
+        line: location.line,
+        end_line: endLine,
+        evidence: maskKnownSecrets(check.explanation ?? "", acceptedLaneSecrets),
+      });
+    }
+    ws.write("carried-prior-findings.json", Buffer.from(`${pyJsonDumps({
+      version: 1,
+      carried,
+      prior_evidence_unavailable: reviewEvidenceGaps.some(
+        (gap) => gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
+      ),
+    })}\n`, "utf8"));
+  }
 
   // The disposition records incomplete or unavailable reviews. This artifact
   // records only independently observed coverage gaps and required-check status.
