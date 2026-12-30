@@ -4285,11 +4285,11 @@ function isForwardStablePatchOrMinor(oldVersion: string, newVersion: string): bo
  * (fail closed: the decision never reasons over an impure diff). */
 /** #2036: a digest-only transition still needs attribution evidence that
  * the changed line is an image reference, not a digest-bearing value in
- * unrelated configuration. A full reference (a `/` in the ref before the
- * digest) proves the repository directly. Otherwise the line must be
- * nested under an image-related parent key (`image`, `ref`,
- * `repository`, `chart`) visible in the hunk context — a bare `tag:`
- * under `security:` or with no visible parent fails closed. */
+ * unrelated configuration. An `image:` key (or Dockerfile FROM) names an
+ * image by itself. A `tag:` key needs an image-related parent key
+ * (`image`, `ref`, `repository`, `chart`) visible in the hunk context:
+ * a slash in the value or a bare `tag:` with no visible parent fails
+ * closed. */
 const DIGEST_TAG_PARENT_KEYS: ReadonlySet<string> = new Set(["image", "ref", "repository", "chart"]);
 
 function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
@@ -4326,10 +4326,11 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     // (`image:` next to `tag:`) would masquerade as a parent.
     const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
     while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
-    const refPart = content.slice(0, content.indexOf("@sha256:"));
-    const ref = refPart.replace(/^\s*(?:FROM\s+(?:--platform=\S+\s+)?|(?:image|tag)\s*:\s*)/i, "");
-    const attributed =
-      ref.includes("/") || pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
+    // An `image:` key (or a Dockerfile FROM) names an image by itself.
+    // A `tag:` key needs an image-related parent in context: a slash in
+    // the value alone does not prove the field is a dependency.
+    const isImageKey = /^\s*image\s*:/i.test(content) || /^\s*FROM\b/i.test(content);
+    const attributed = isImageKey || pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
     if (!attributed) return false;
   }
   return true;
@@ -4360,6 +4361,42 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
     { lenient: false },
   );
   if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return null;
+  // A `tag:`-keyed line still needs context attribution: a repository in
+  // the value alone does not prove the field is an image dependency
+  // (e.g. `security: { tag: ghcr.io/o/policy:1.2.3 }`). It must sit
+  // under an image-related parent key visible in the hunk context;
+  // `image:`-keyed lines and Dockerfile FROM name an image by themselves.
+  const pathStack: YamlPathEntry[] = [];
+  for (const line of fullDiffText.split("\n")) {
+    if (
+      line.startsWith("diff --git ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("@@") ||
+      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
+    ) {
+      pathStack.length = 0;
+      continue;
+    }
+    const isRemoved = line.startsWith("-") && !line.startsWith("---");
+    const isAdded = line.startsWith("+") && !line.startsWith("+++");
+    if (!isRemoved && !isAdded) {
+      const content = line.slice(1);
+      const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
+      if (keyMatch !== null) {
+        const indent = keyMatch[1]!.length;
+        while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
+        pathStack.push({ indent, key: keyMatch[2]! });
+      }
+      continue;
+    }
+    const content = line.slice(1);
+    if (parseImageRefLine(content) === null) return null;
+    if (!/^\s*tag\s*:/i.test(content)) continue;
+    const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+    while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
+    if (!pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
+  }
   return transitions;
 }
 

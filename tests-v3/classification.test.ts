@@ -6177,14 +6177,27 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   assert.equal(bareTagDigest.prKind, "image_update");
   assert.equal(bareTagDigest.lowerCostReviewerEligible, false);
   // A full reference behind a `tag:` key names its repository and
-  // qualifies on the same terms as an `image:` reference.
+  // qualifies when nested under an image-related parent.
   const fullRefTag = classifyPr({
     prFiles: [digestFile("deploy/app.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: "- tag: ghcr.io/o/app:1.2.3\n+ tag: ghcr.io/o/app:1.3.0\n",
+    diffText:
+      " image:\n" +
+      "-  tag: ghcr.io/o/app:1.2.3\n+  tag: ghcr.io/o/app:1.3.0\n",
   });
   assert.equal(fullRefTag.prKind, "image_update");
   assert.equal(fullRefTag.lowerCostReviewerEligible, true);
+  // The same full reference under an unrelated parent is configuration,
+  // not an image dependency.
+  const securityTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " security:\n" +
+      "-  tag: ghcr.io/o/policy:1.2.3\n+  tag: ghcr.io/o/policy:1.3.0\n",
+  });
+  assert.equal(securityTag.prKind, "image_update");
+  assert.equal(securityTag.lowerCostReviewerEligible, false);
 });
 
 test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {
