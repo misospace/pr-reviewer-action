@@ -204,10 +204,11 @@ export interface PrecheckOutput {
    * carried-pointer semantics, a different field). */
   prior_head_sha?: string;
   /** #2072: the repository-skills catalog the precheck fingerprinted, carried
-   * to the review engine so both consume the SAME content. Undefined when
-   * skills were not fingerprinted or discovery hit an infrastructure
-   * failure (which already forced a fresh review with an `unavailable`
-   * fingerprint). */
+   * to the review engine so both consume the SAME content. The catalog's
+   * `ref` is the base it was discovered at — the engine reuses the catalog
+   * only when `ref` matches its own base. Undefined when skills were not
+   * fingerprinted or discovery hit an infrastructure failure (which already
+   * forced a fresh review with an `unavailable` fingerprint). */
   skillsCatalog?: SkillCatalog | undefined;
 }
 
@@ -608,8 +609,14 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
 
   // ── The should-review decision ────────────────────────────────────────
   let skillsCatalog: SkillCatalog | undefined;
+  // The PR snapshot the skills catalog was discovered from. Threaded to the
+  // review path so `base_sha` and the fingerprinted catalog always describe
+  // the same snapshot — a second `getPr()` could observe an advanced base
+  // and pair a stale catalog with the new base's fingerprint.
+  let discoveryPrObject: unknown | undefined;
   if ((configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "") {
     const precheckPr = commentPrObject ?? await spec.adapter.getPr();
+    if (commentPrObject === undefined && precheckPr !== null) discoveryPrObject = precheckPr;
     const rawBase = precheckPr !== null && typeof precheckPr === "object"
       ? (precheckPr as { base?: unknown }).base
       : null;
@@ -650,6 +657,9 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   });
   const { shouldReview, skipReason } = decisionToOutputs(result.decision);
   const broadFingerprint = result.broad_fingerprint;
+  // One snapshot for the review path: the comment branch's PR object, or the
+  // PR object the skills catalog was fingerprinted from.
+  const reviewPrSnapshot = commentPrObject ?? discoveryPrObject;
 
   if (!shouldReview) {
     if (skipReason === "diff-unchanged" && diffContent.trim() === "") {
@@ -673,7 +683,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
         diagnostics(
           "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
         );
-        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, skillsCatalog);
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
       }
     }
     if (skipReason === "diff-unchanged") {
@@ -707,7 +717,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes marker lacks " + (headSha === "" ? "head_sha" : "ci_state") + "; forcing a fresh review (fail closed)\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, skillsCatalog);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
           }
           const checks = await readAdapter.externalChecks(headSha).catch(() => null);
           const live = checks === null ? null : externalChecksConclusion(checks);
@@ -718,7 +728,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes is CI-stale (stored: " + storedCiState + ", live: " + (live ?? "unknown") + "); forcing a fresh review\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, skillsCatalog);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
           }
         }
       }
@@ -758,7 +768,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", commentPrObject, commentCommandPath, priorHeadSha, skillsCatalog);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", reviewPrSnapshot, commentCommandPath, priorHeadSha, skillsCatalog);
 }
 
 async function reviewPathOutputs(
@@ -915,6 +925,8 @@ async function reviewPathOutputs(
       prior_head_sha: priorHeadSha,
       // #2072: carry the fingerprinted skills catalog so the review engine
       // consumes the SAME content instead of re-discovering independently.
+      // Its `ref` names the discovery base; the engine validates it against
+      // its own base and blanks the fingerprint on a mismatch.
       skillsCatalog,
     },
     resolvedPlatform,

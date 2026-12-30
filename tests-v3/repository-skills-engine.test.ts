@@ -65,16 +65,23 @@ function skillsFixture(): SkillsFixture {
   return { root, runDir, baseSha, headSha, cleanup: (): void => rmSync(root, { recursive: true, force: true }) };
 }
 
-function skillsPlatform(f: SkillsFixture): PlatformReadAdapter {
+function skillsPlatform(f: SkillsFixture, advancingBase = false): PlatformReadAdapter {
+  let prCalls = 0;
   return {
     platform: "github",
-    getPr: async () => ({
-      number: 7, title: "Update README", body: "", state: "open", draft: false,
-      head: { sha: f.headSha, ref: "feature", repo: { full_name: "o/r" } },
-      base: { sha: f.baseSha, ref: "main", repo: { full_name: "o/r" } },
-      user: { login: "someone" }, changed_files: 1, additions: 2, deletions: 0,
-      html_url: "https://github.com/o/r/pull/7",
-    }),
+    getPr: async () => {
+      prCalls += 1;
+      // When the PR base advances between reads, only the first read is the
+      // fingerprinted snapshot; later reads report a different base.
+      const baseSha = advancingBase && prCalls > 1 ? "b".repeat(40) : f.baseSha;
+      return {
+        number: 7, title: "Update README", body: "", state: "open", draft: false,
+        head: { sha: f.headSha, ref: "feature", repo: { full_name: "o/r" } },
+        base: { sha: baseSha, ref: "main", repo: { full_name: "o/r" } },
+        user: { login: "someone" }, changed_files: 1, additions: 2, deletions: 0,
+        html_url: "https://github.com/o/r/pull/7",
+      };
+    },
     getPrDiff: async () => "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,3 @@\n # fixture\n+\n+world\n",
     listPrFiles: async () => ({ ok: true, data: [{ filename: "README.md", status: "modified", additions: 2, deletions: 0, changes: 2 }] }),
     getIssue: async () => ({ ok: false, error: "not served" }),
@@ -104,10 +111,10 @@ function skillsRequest(aiBaseUrl: string, f: SkillsFixture, overrides: Partial<R
   };
 }
 
-function skillsDeps(f: SkillsFixture): ReviewDependencies {
+function skillsDeps(f: SkillsFixture, advancingBase = false): ReviewDependencies {
   return {
     workspace: f.root, runDir: f.runDir, outputsSink: "/dev/null",
-    stepSummaryPath: join(f.root, "summary.md"), adapter: skillsPlatform(f),
+    stepSummaryPath: join(f.root, "summary.md"), adapter: skillsPlatform(f, advancingBase),
     persistArtifacts: true, quiet: true, log: () => {}, error: () => {}, annotate: () => {},
   };
 }
@@ -201,6 +208,27 @@ test("#2072 engine: the skills-enabled happy path still publishes the diff finge
     const result = await runReviewEngine(skillsRequest(server.url, f), skillsDeps(f));
     assert.equal(result.outputs.verdict, "approve");
     assert.notEqual(result.diffFingerprint, "", "a review that consumed the catalog keeps its reusable fingerprint");
+  } finally {
+    await server.close();
+    f.cleanup();
+  }
+});
+
+test("#2072 engine: an advancing PR base does not pair the fingerprinted catalog with the new base", async () => {
+  const f = skillsFixture();
+  const server = await startMockServer((_req, _body, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(verdictBody());
+  });
+  try {
+    // The first getPr() (precheck discovery) reports f.baseSha; every later
+    // read reports a different base. Precheck must publish the discovery
+    // snapshot's base, and the review — consuming that same catalog — keeps
+    // its reusable fingerprint.
+    const result = await runReviewEngine(skillsRequest(server.url, f), skillsDeps(f, true));
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(result.admissionBaseSha, f.baseSha);
+    assert.notEqual(result.diffFingerprint, "", "the fingerprint covers the catalog the review actually consumed");
   } finally {
     await server.close();
     f.cleanup();

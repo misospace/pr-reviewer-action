@@ -832,21 +832,28 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // ref this review runs at — an explicit request base-ref pin can diverge
   // from the admission base the precheck fingerprinted.
   let skillsLookupFailed = false;
+  // A catalog fingerprinted by precheck at a different base than this review
+  // runs at must be re-discovered here, and `pre.diff_fingerprint` (computed
+  // from the other base's catalog) must not be published for this verdict.
+  let skillsCatalogRefMismatch = false;
   const skillsDiscoveryNeeded = baseRef !== "" && (canUseExplicitSkill || (skillsEnabled && forkFlag === "false"));
-  const carriedCatalogMatchesRef = pre.skillsCatalog !== undefined && pre.base_sha === baseRef;
+  const carriedCatalogMatchesRef = pre.skillsCatalog !== undefined && pre.skillsCatalog.ref === baseRef;
   if (skillsDiscoveryNeeded && carriedCatalogMatchesRef) {
     skillCatalog = pre.skillsCatalog!;
   } else if (skillsDiscoveryNeeded) {
+    if (pre.skillsCatalog !== undefined && pre.skillsCatalog.ref !== "" && pre.skillsCatalog.ref !== baseRef) {
+      skillsCatalogRefMismatch = true;
+    }
     try {
       skillCatalog = discoverRepositorySkills(baseRef, workspace);
     } catch (cause) {
       if (!(cause instanceof RepositorySkillsError)) throw cause;
       skillsLookupFailed = true;
       log(`WARNING: repository skills unavailable at trusted base (${cause.message}); continuing without skills`);
-      skillCatalog = { skills: [], warnings: [], contentFingerprint: "" };
+      skillCatalog = { ref: "", skills: [], warnings: [], contentFingerprint: "" };
     }
   } else {
-    skillCatalog = { skills: [], warnings: [], contentFingerprint: "" };
+    skillCatalog = { ref: "", skills: [], warnings: [], contentFingerprint: "" };
   }
   for (const warning of skillCatalog.warnings) log(`WARNING: ${warning}`);
   const explicitSkillInCatalog = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath);
@@ -2217,8 +2224,9 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // pre.diff_fingerprint was computed by precheck at pre.base_sha, so an
     // explicit request baseRef that diverges from it (the engine re-discovered
     // skills at the request base) makes the marker non-reusable; a skills
-    // lookup/read failure blanks it the same way.
-    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
+    // lookup/read failure or a carried catalog fingerprinted at another ref
+    // blanks it the same way.
+    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed || skillsCatalogRefMismatch || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,
