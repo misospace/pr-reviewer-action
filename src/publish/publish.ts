@@ -109,6 +109,9 @@ export interface PublishInput {
   /** #2068: carried prior findings for the published handoff (never inline
    * comments). Absent means unknown, not an empty carried set. */
   carriedPriorFindings?: readonly CarriedPriorFindingInput[];
+  /** #2068: number of carried records the engine artifact held before its
+   * 64 KiB bound dropped any; absent means unknown. */
+  carriedPriorFindingsSourceTotal?: number;
   carriedPriorEvidenceUnavailable?: boolean;
   cleanupPreviousNativeReviews: string;
   /** #1161: DEPRECATED and inert. The input stays accepted for backward
@@ -2273,6 +2276,7 @@ export async function publishReview(
     unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
     derivedObligationState: input.derivedObligationState,
     carriedPriorFindings: input.carriedPriorFindings,
+    carriedPriorFindingsSourceTotal: input.carriedPriorFindingsSourceTotal,
     carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
     publishedPrescriptions,
   }));
@@ -2304,6 +2308,7 @@ export async function publishReview(
       unresolvedRequiredChecksSourceTotal: input.unresolvedRequiredChecksSourceTotal,
     derivedObligationState: input.derivedObligationState,
     carriedPriorFindings: input.carriedPriorFindings,
+    carriedPriorFindingsSourceTotal: input.carriedPriorFindingsSourceTotal,
     carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
     publishedPrescriptions: new Map(),
   }));

@@ -504,8 +504,10 @@ export function renderSnapshotManifest(
  * capped at the handoff's evidence bound (400 codepoints), then the
  * serialized artifact is shrunk — halving every evidence field by codepoint
  * count, dropping trailing records only once evidence is empty — until it
- * fits. `truncated` discloses any shrink or drop. Every pass strictly
- * shrinks a codepoint count or pops a record, so the loop always ends. */
+ * fits. `truncated` discloses any shrink or drop. `carried_total` is the
+ * pre-drop source count (evidence shrinking does not change it). Every pass
+ * strictly shrinks a codepoint count or pops a record, so the loop always
+ * ends. */
 export function boundCarriedPriorFindingsArtifact(input: {
   headSha: string;
   carried: Array<Record<string, unknown>>;
@@ -526,6 +528,7 @@ export function boundCarriedPriorFindingsArtifact(input: {
     version: 1,
     head_sha: input.headSha,
     carried,
+    carried_total: input.carried.length,
     prior_evidence_unavailable: input.priorEvidenceUnavailable,
     truncated,
   };

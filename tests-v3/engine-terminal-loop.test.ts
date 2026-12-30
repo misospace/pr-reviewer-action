@@ -1561,13 +1561,16 @@ test("#2068: boundCarriedPriorFindingsArtifact shrinks astral evidence by codepo
   const bounded = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 200 }, (_, i) => record(i)), priorEvidenceUnavailable: false });
   assert.ok(Buffer.byteLength(bounded.serialized, "utf8") <= 64 * 1024, "serialized artifact fits the reader ceiling");
   assert.equal(bounded.truncated, true);
-  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>> };
+  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number };
+  assert.equal(parsed.carried_total, 200, "carried_total is the pre-drop source count even when records were dropped");
+  assert.ok(parsed.carried.length < 200, "the bound dropped trailing records");
   assert.ok(parsed.carried.length > 0);
   for (const item of parsed.carried) {
     assert.ok(Array.from(item.evidence as string).length <= 400, "no evidence exceeds the codepoint cap");
   }
   const short = boundCarriedPriorFindingsArtifact({ headSha: head, carried: [{ ...record(0), evidence: "still applies" }], priorEvidenceUnavailable: false });
   assert.equal(short.truncated, false);
+  assert.equal(JSON.parse(short.serialized).carried_total, 1);
   assert.equal(JSON.parse(short.serialized).carried[0].evidence, "still applies");
 });
 

@@ -1295,6 +1295,29 @@ test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, drop
       { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, endLine: null },
     ]);
     assert.equal(input.carriedPriorEvidenceUnavailable, true);
+    // A valid carried_total is forwarded as the pre-drop source count.
+    const validRecord = { id: "PRRT_1", severity: "blocker", message: "still applies", path: "app.py", line: 5 };
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], carried_total: 3, truncated: true,
+    }));
+    const withTotal = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.equal(withTotal.carriedPriorFindingsSourceTotal, 3);
+    assert.deepEqual(withTotal.carriedPriorFindings, [validRecord]);
+    // A truncated artifact without a carried_total omits the carried input.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], truncated: true,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // A carried_total below the raw array length is contradictory.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord, validRecord], carried_total: 1,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // A non-integer carried_total is malformed.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], carried_total: 1.5,
+    }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
     // Absent flag: records still ride, flag stays undefined.
     writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: head, carried: [] }));
     const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");

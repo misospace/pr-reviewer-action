@@ -88,6 +88,7 @@ export interface EnvelopePublicationFields {
   readonly unresolvedRequiredChecks?: readonly string[];
   readonly unresolvedRequiredChecksSourceTotal?: number;
   readonly carriedPriorFindings?: readonly CarriedPriorFindingInput[];
+  readonly carriedPriorFindingsSourceTotal?: number;
   readonly carriedPriorEvidenceUnavailable?: boolean;
 }
 
@@ -292,6 +293,9 @@ export async function composePublicationEnvelope(input: {
   if (fields.carriedPriorFindings !== undefined) {
     carriedFields.carriedPriorFindings = fields.carriedPriorFindings;
   }
+  if (fields.carriedPriorFindingsSourceTotal !== undefined) {
+    carriedFields.carriedPriorFindingsSourceTotal = fields.carriedPriorFindingsSourceTotal;
+  }
   if (fields.carriedPriorEvidenceUnavailable !== undefined) {
     carriedFields.carriedPriorEvidenceUnavailable = fields.carriedPriorEvidenceUnavailable;
   }
@@ -442,6 +446,8 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
           ...(finding.evidence !== undefined ? { evidence: finding.evidence } : {}),
         })) }
       : {}),
+    ...(fields.carriedPriorFindingsSourceTotal !== undefined
+      ? { carried_prior_findings_source_total: fields.carriedPriorFindingsSourceTotal } : {}),
     ...(fields.carriedPriorEvidenceUnavailable !== undefined
       ? { carried_prior_evidence_unavailable: fields.carriedPriorEvidenceUnavailable } : {}),
   };
@@ -611,7 +617,7 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
       "required_evidence_state", "partial_coverage", "coverage_unknown",
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
-      "carried_prior_findings", "carried_prior_evidence_unavailable",
+      "carried_prior_findings", "carried_prior_findings_source_total", "carried_prior_evidence_unavailable",
     ].includes(key)) return null;
   }
   if (typeof value.required_checks !== "string") return null;
@@ -666,6 +672,11 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
     if (parsedCarried === undefined) return null;
     fields.carriedPriorFindings = parsedCarried;
   }
+  const carriedSourceTotal = nonNegativeInteger(value.carried_prior_findings_source_total);
+  if (value.carried_prior_findings_source_total !== undefined && carriedSourceTotal === undefined) return null;
+  if (carriedSourceTotal !== undefined && fields.carriedPriorFindings !== undefined
+    && carriedSourceTotal < fields.carriedPriorFindings.length) return null;
+  if (carriedSourceTotal !== undefined) fields.carriedPriorFindingsSourceTotal = carriedSourceTotal;
   if (value.carried_prior_evidence_unavailable !== undefined) {
     if (typeof value.carried_prior_evidence_unavailable !== "boolean") return null;
     fields.carriedPriorEvidenceUnavailable = value.carried_prior_evidence_unavailable;
@@ -781,6 +792,8 @@ export function buildVerdictPublishInput(
       ? { unresolvedRequiredChecksSourceTotal: fields.unresolvedRequiredChecksSourceTotal } : {}),
     ...(fields.carriedPriorFindings !== undefined
       ? { carriedPriorFindings: fields.carriedPriorFindings } : {}),
+    ...(fields.carriedPriorFindingsSourceTotal !== undefined
+      ? { carriedPriorFindingsSourceTotal: fields.carriedPriorFindingsSourceTotal } : {}),
     ...(fields.carriedPriorEvidenceUnavailable !== undefined
       ? { carriedPriorEvidenceUnavailable: fields.carriedPriorEvidenceUnavailable } : {}),
     ...(envelope.finalDisposition !== null

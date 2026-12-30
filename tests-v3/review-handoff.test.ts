@@ -591,6 +591,32 @@ test("#2068: carried items are admitted before new items under the shared byte b
   assert.ok(doc.carried_items.length + doc.items.length <= REVIEW_HANDOFF_MAX_ITEMS);
 });
 
+test("#2068: a producer-dropped carried count joins the total and discloses truncation", () => {
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 3,
+  })));
+  assert.ok(doc !== null, "parseReviewHandoff accepts total > listLength with truncated=true");
+  assert.equal(doc.carried_items.length, 1);
+  assert.equal(doc.carried_items_total, 3, "total includes the producer-dropped records");
+  assert.equal(doc.carried_items_truncated, true);
+  // A superseding admitted item drops only the candidate, not the dropped count.
+  const superseded = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 3,
+  })))!;
+  assert.deepEqual(superseded.carried_items, []);
+  assert.equal(superseded.carried_items_total, 2, "producer-dropped records stay in the total");
+  assert.equal(superseded.carried_items_truncated, true);
+  // An invalid source count is UNKNOWN (same rule as sourceIdCount): it
+  // discloses nothing instead of emitting a non-integer total the parser
+  // would refuse.
+  const invalid = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [CARRIED], carriedPriorFindingsSourceTotal: 2.5,
+  })))!;
+  assert.equal(invalid.carried_items_total, 1, "invalid count discloses nothing");
+  assert.equal(invalid.carried_items_truncated, false);
+});
+
 test("#2068: the evidence-unavailable flag is disclosed, and omitted input is unknown", () => {
   assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
     carriedPriorFindings: [CARRIED], carriedPriorEvidenceUnavailable: true,

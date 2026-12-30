@@ -285,6 +285,10 @@ export interface ReviewHandoffInput {
   /** #2068: carried prior findings from the engine artifact. Absent means
    * unknown (no boundary decision), never an empty carried set. */
   carriedPriorFindings?: readonly CarriedPriorFindingInput[] | undefined;
+  /** #2068: number of carried records the engine artifact held before its
+   * 64 KiB bound dropped any; absent means unknown. Only read when
+   * `carriedPriorFindings` is provided. */
+  carriedPriorFindingsSourceTotal?: number | undefined;
   /** #2068: whether prior-thread evidence was unavailable for the carried
    * set. Only read when `carriedPriorFindings` is provided. */
   carriedPriorEvidenceUnavailable?: boolean | undefined;
@@ -514,11 +518,24 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
           ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
         }))
     : [];
+  // Producer-dropped records (the engine's 64 KiB bound) are counted in the
+  // total but have no identity here, so no admitted item can supersede them.
+  // An invalid count is UNKNOWN (same rule as sourceIdCount): it discloses
+  // nothing, and a count below the candidate list clamps to zero dropped —
+  // the conservative truth, since the bound can only drop records.
+  const carriedSourceTotal = typeof input.carriedPriorFindingsSourceTotal === "number"
+    && Number.isSafeInteger(input.carriedPriorFindingsSourceTotal)
+    && input.carriedPriorFindingsSourceTotal >= 0
+    ? input.carriedPriorFindingsSourceTotal
+    : undefined;
+  const producerDropped = carriedProvided && carriedSourceTotal !== undefined
+    ? Math.max(0, carriedSourceTotal - carriedCandidates.length)
+    : 0;
   // Absent input is UNKNOWN, never a proven empty set (same rule as the
   // other disclosure counters): the builder publishes null, not 0/false.
   // Provisional until admission settles which carried records an admitted
   // new item supersedes; the final serialize below re-reads this binding.
-  let carriedTotal: number | null = carriedProvided ? carriedCandidates.length : null;
+  let carriedTotal: number | null = carriedProvided ? carriedCandidates.length + producerDropped : null;
   const carriedUnavailable: boolean | null = carriedProvided ? (input.carriedPriorEvidenceUnavailable ?? false) : null;
   const serialize = (
     items: ReviewHandoffItem[],
@@ -602,8 +619,10 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
       }
     }
   }
-  // The honest carried count is the candidates no admitted item superseded;
-  // superseded records (and only those) drop out of the total.
+  // The honest carried count is the candidates no admitted item superseded,
+  // plus the producer-dropped records (their identity is unknown, so they
+  // can never be superseded); superseded candidates (and only those) drop
+  // out of the total.
   if (carriedProvided) {
     const superseded = new Set(
       included.map((item) => projectedFindingIdentity(item)).filter((identity): identity is string => identity !== null),
@@ -611,7 +630,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     carriedTotal = carriedCandidates.filter((item) => {
       const identity = projectedFindingIdentity(item);
       return identity === null || !superseded.has(identity);
-    }).length;
+    }).length + producerDropped;
   }
   let final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
   // Admission measured the provisional total; the settled total can only
