@@ -38,9 +38,10 @@ export interface BudgetInputs {
   /** FALLBACK_MODEL_CONTEXT_TOKENS (#922): the fallback reuses the primary
    * corpus, so a declared fallback window caps the primary budgets. */
   fallbackModelContextTokens?: string | undefined;
-  /** #2037: AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS — an eligible review
-   * reuses the primary corpus on the dependency primary, so a declared
-   * dependency window caps the primary budgets the same way. */
+  /** #2037: AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS — passed only once
+   * the dependency primary is the effective lane; an eligible review reuses
+   * the primary corpus on it, so its declared window caps the primary
+   * budgets the same way. */
   dependencyPrimaryModelContextTokens?: string | undefined;
   /** AI_MAX_TOKENS (contract default: 16384 — #1251 keeps the raw-env
    * fallback tied to the contract default, not a second literal). */

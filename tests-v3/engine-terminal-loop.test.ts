@@ -659,6 +659,62 @@ test("#2037: an ineligible change keeps the ordinary primary even when opted in"
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2037: a disabled dependency lane with a too-small window does not abort the ordinary primary", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: {
+        "ai-dependency-primary-enabled": "false",
+        "ai-dependency-primary-model": "dep",
+        // Too small for both resolveTierBudgets and loopContextLimits.
+        "ai-dependency-primary-model-context-tokens": "10000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an enabled but ineligible change with a too-small dependency window keeps the ordinary primary", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        "ai-dependency-primary-model-context-tokens": "10000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an eligible dependency update still uses the dependency primary with a usable smaller window", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        "ai-dependency-primary-model-context-tokens": "50000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2037: a dependency-primary failure falls back through the existing fallback lane only", async () => {
   const server = await responderServer((model) => {
     if (model === "dep") {

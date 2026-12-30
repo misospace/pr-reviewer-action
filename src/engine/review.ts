@@ -774,17 +774,21 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const missing = validateStageEnv(env);
   if (missing !== null) throw new RunReviewError(missing);
 
-  const budgets = resolveTierBudgets({
+  // #2037: the dependency primary's window is applied only after the
+  // effective-lane selection below. Pre-selection, the lane is unknown, so
+  // an inactive (disabled or ineligible) lane must not abort or shrink
+  // the ordinary primary's evidence.
+  const resolveBudgets = (includeDependencyPrimary: boolean) => resolveTierBudgets({
     modelContextTokens: env.MODEL_CONTEXT_TOKENS,
     primaryModelContextTokens: env.PRIMARY_MODEL_CONTEXT_TOKENS,
     // #922: only a configured fallback model can receive the shared corpus.
     fallbackModelContextTokens: (env.AI_FALLBACK_MODEL ?? "") !== "" ? env.FALLBACK_MODEL_CONTEXT_TOKENS : undefined,
-    // #2037: only a configured dependency primary can receive the shared
-    // corpus; its window caps the primary budgets the same way.
-    dependencyPrimaryModelContextTokens: (env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== "" ? env.AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS : undefined,
+    dependencyPrimaryModelContextTokens: includeDependencyPrimary && (env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== ""
+      ? env.AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS : undefined,
     aiMaxTokens: env.AI_MAX_TOKENS,
     contextLimitMode: env.CONTEXT_LIMIT_MODE,
   });
+  let budgets = resolveBudgets(false);
   // #922: a declared window too small for the native loop fails up front,
   // like a too-small corpus window, rather than overflowing every turn.
   const contextLimits = loopContextLimits(env, "primary");
@@ -793,7 +797,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // lane's own window, so a fallback window too small for the loop fails
   // up front too — before the failover would ever need it.
   if ((env.AI_FALLBACK_MODEL ?? "") !== "") loopContextLimits(env, "fallback");
-  if ((env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== "" && (env.AI_DEPENDENCY_PRIMARY_ENABLED ?? "").trim().toLowerCase() === "true") loopContextLimits(env, "dependency-primary");
 
   // Every ws.write below persists forge/model-read data as run artifacts —
   // untrusted data on disk is the pipeline's design (CodeQL
@@ -1160,6 +1163,17 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   if (effectivePrimary.lane === "dependency-primary") {
     log(`dependency primary selected: ${effectivePrimary.profile.model} (routine dependency update, #2037)`);
     primaryWindow = declaredWindowTokens(env, "dependency-primary") ?? primaryWindow;
+    // Only the effective lane's window caps the shared corpus: recompute
+    // and re-truncate the pre-selection artifacts when the cap binds.
+    const effectiveBudgets = resolveBudgets(true);
+    if (effectiveBudgets.primary.maxCorpus !== budgets.primary.maxCorpus
+      || effectiveBudgets.primary.maxDiff !== budgets.primary.maxDiff
+      || effectiveBudgets.primary.maxFiles !== budgets.primary.maxFiles) {
+      budgets = effectiveBudgets;
+      const generatedPaths = await generatedAttributePaths(workspace, diffText, budgets.primary.maxDiff);
+      ws.write("pr.diff.truncated", prioritizeDiff(Buffer.from(diffText, "utf8"), budgets.primary.maxDiff, { generated: generatedPaths }));
+      ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
+    }
   }
   const effectiveContextLimits = effectivePrimary.lane === "dependency-primary"
     ? loopContextLimits(env, "dependency-primary")
