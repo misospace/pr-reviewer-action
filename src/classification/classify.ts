@@ -4284,38 +4284,50 @@ function isForwardStablePatchOrMinor(oldVersion: string, newVersion: string): bo
  * own proof held. Returns null when the strict walk does not hold at all
  * (fail closed: the decision never reasons over an impure diff). */
 /** #2036: a digest-only transition still needs attribution evidence that
- * the changed line is an image reference, not a bare `tag:` value in
+ * the changed line is an image reference, not a digest-bearing value in
  * unrelated configuration. A full reference (a `/` in the ref before the
- * digest) proves the repository directly; otherwise the line must be
- * nested under a mapping (indent > 0), as in the `image:`/`chart:`
- * blocks Renovate bumps. A top-level `tag: latest@sha256:…` in an
- * arbitrary manifest fails closed. */
+ * digest) proves the repository directly. Otherwise the line must be
+ * nested under an image-related parent key (`image`, `ref`,
+ * `repository`, `chart`) visible in the hunk context — a bare `tag:`
+ * under `security:` or with no visible parent fails closed. */
+const DIGEST_TAG_PARENT_KEYS: ReadonlySet<string> = new Set(["image", "ref", "repository", "chart"]);
+
 function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
-  const walk = walkImageRefBlocks(
-    fullDiffText,
-    (content) => {
-      const parsed = parseImageDigestLine(content);
-      if (parsed === null) return null;
-      const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
-      const refPart = content.slice(0, content.indexOf("@sha256:"));
-      const ref = refPart.replace(/^\s*(?:FROM\s+(?:--platform=\S+\s+)?|(?:image|tag)\s*:\s*)/i, "");
-      return { ...parsed, attributed: indent > 0 || ref.includes("/") };
-    },
-    (removed, added) => {
-      if (removed.length === 0 || removed.length !== added.length) return null;
-      let digestChanged = false;
-      for (let index = 0; index < removed.length; index += 1) {
-        const before = removed[index]!;
-        const after = added[index]!;
-        if (!before.attributed || !after.attributed) return null;
-        if (before.normalized !== after.normalized) return null;
-        if (before.digest !== after.digest) digestChanged = true;
+  const walk = walkImageRefBlocks(fullDiffText, parseImageDigestLine, evaluateDigestBlock, { lenient: false });
+  if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return false;
+  const pathStack: YamlPathEntry[] = [];
+  for (const line of fullDiffText.split("\n")) {
+    if (
+      line.startsWith("diff --git ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("@@") ||
+      /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
+    ) {
+      pathStack.length = 0;
+      continue;
+    }
+    const isRemoved = line.startsWith("-") && !line.startsWith("---");
+    const isAdded = line.startsWith("+") && !line.startsWith("+++");
+    if (!isRemoved && !isAdded) {
+      const content = line.slice(1);
+      const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
+      if (keyMatch !== null) {
+        const indent = keyMatch[1]!.length;
+        while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
+        pathStack.push({ indent, key: keyMatch[2]! });
       }
-      return digestChanged;
-    },
-    { lenient: false },
-  );
-  return walk.ok && walk.sawBlock && walk.anyTrue;
+      continue;
+    }
+    const content = line.slice(1);
+    if (parseImageDigestLine(content) === null) return false;
+    const refPart = content.slice(0, content.indexOf("@sha256:"));
+    const ref = refPart.replace(/^\s*(?:FROM\s+(?:--platform=\S+\s+)?|(?:image|tag)\s*:\s*)/i, "");
+    const attributed =
+      ref.includes("/") || pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
+    if (!attributed) return false;
+  }
+  return true;
 }
 
 function collectImageTagTransitions(fullDiffText: string): Array<[string | null, string | null]> | null {

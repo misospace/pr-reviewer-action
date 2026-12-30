@@ -5980,7 +5980,10 @@ test("#2036: the same image digest update gets the same eligibility decision fro
   // Renovate and Courier may share one forge account, Dependabot is a third
   // source, and a human can open the same PR: the decision rides on the
   // pure-diff proof alone, so author, branch, and title change nothing.
-  const digestDiff = `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`;
+  const digestDiff =
+    " image:\n" +
+    "   repository: ghcr.io/o/lemonade\n" +
+    `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`;
   for (const meta of [
     { prAuthor: "renovate[bot]", headBranch: "renovate/lemonade-1.x" },
     { prAuthor: "dependabot[bot]", headBranch: "dependabot/lemonade" },
@@ -6017,13 +6020,27 @@ test("#2036: a top-level bare tag digest refresh is not image attribution", () =
   });
   assert.equal(fullRef.prKind, "image_digest_only");
   assert.equal(fullRef.lowerCostReviewerEligible, true);
+  // Indentation alone is not attribution: a digest-bearing `tag:` under
+  // an unrelated parent (`security:`) names no image and fails closed.
+  const securityParent = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " security:\n" +
+      `-   tag: latest@sha256:${DIGEST_A}\n+   tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(securityParent.prKind, "image_digest_only");
+  assert.equal(securityParent.lowerCostReviewerEligible, false);
 });
 
 test("#2036: the same author gets eligibility for the routine update, not for a code change", () => {
   const routine = classifyPr({
     prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`,
+    diffText:
+      " image:\n" +
+      "   repository: ghcr.io/o/lemonade\n" +
+      `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`,
     prAuthor: "some-human",
   });
   assert.equal(routine.prKind, "image_digest_only");
