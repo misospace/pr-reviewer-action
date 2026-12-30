@@ -125,6 +125,7 @@ import { isProvenHeadSha } from "../outcomes/schema.js";
 import { ThreadReconciliationInput } from "../enforcement/threads.js";
 import { enforcementView, listedThreadIds, prepareThreads, type ReviewThread } from "../context/review-threads.js";
 import { pyJsonDumps } from "../evidence/pyjson.js";
+import { pyCodepointSlice } from "../platform/py.js";
 import { buildRunMetadataMarker } from "../metadata/markers.js";
 import { ACTION_VERSION } from "../version.js";
 import { formatOutputAssignment, formatReviewStepOutputs, type ReviewStepOutputs } from "../publish/outputs.js";
@@ -498,6 +499,60 @@ export function renderSnapshotManifest(
   return { lines, omitted };
 }
 
+/** #2068: bound the carried-prior-findings artifact to the reader's ceiling
+ * (CARRIED_PRIOR_FINDINGS_MAX_BYTES in src/run/entrypoints.ts). Evidence is
+ * capped at the handoff's evidence bound (400 codepoints), then the
+ * serialized artifact is shrunk — halving every evidence field by codepoint
+ * count, dropping trailing records only once evidence is empty — until it
+ * fits. `truncated` discloses any shrink or drop. Every pass strictly
+ * shrinks a codepoint count or pops a record, so the loop always ends. */
+export function boundCarriedPriorFindingsArtifact(input: {
+  headSha: string;
+  carried: Array<Record<string, unknown>>;
+  priorEvidenceUnavailable: boolean;
+}): { serialized: string; truncated: boolean } {
+  const MAX_BYTES = 64 * 1024;
+  const EVIDENCE_MAX_CODEPOINTS = 400;
+  let truncated = false;
+  const carried = input.carried.map((record) => {
+    const evidence = record.evidence;
+    if (typeof evidence !== "string" || Array.from(evidence).length <= EVIDENCE_MAX_CODEPOINTS) {
+      return { ...record };
+    }
+    truncated = true;
+    return { ...record, evidence: `${pyCodepointSlice(evidence, EVIDENCE_MAX_CODEPOINTS - 1)}…` };
+  });
+  let artifact = {
+    version: 1,
+    head_sha: input.headSha,
+    carried,
+    prior_evidence_unavailable: input.priorEvidenceUnavailable,
+    truncated,
+  };
+  let serialized = `${pyJsonDumps(artifact)}\n`;
+  while (Buffer.byteLength(serialized, "utf8") > MAX_BYTES && carried.length > 0) {
+    // Halve every evidence field by codepoint count in one pass: each pass
+    // strictly shrinks every non-empty field (or drops trailing records
+    // once all evidence is empty), so the loop ends in O(log cap) passes.
+    let shrank = false;
+    for (const record of carried) {
+      if (typeof record.evidence !== "string") continue;
+      const codepoints = Array.from(record.evidence).length;
+      if (codepoints === 0) continue;
+      const shrunk = pyCodepointSlice(record.evidence, codepoints > 1 ? Math.floor(codepoints / 2) : 0);
+      if (shrunk !== record.evidence) {
+        record.evidence = shrunk;
+        shrank = true;
+      }
+    }
+    if (!shrank) carried.pop();
+    truncated = true;
+    artifact = { ...artifact, carried, truncated };
+    serialized = `${pyJsonDumps(artifact)}\n`;
+  }
+  return { serialized, truncated };
+}
+
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {
   if (request.signal !== undefined && request.signal.aborted) throw new RunReviewError("review request cancelled before start", 1);
   const cancellation = createRunCancellation(request);
@@ -737,6 +792,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // `pr.diff` reuse this retires was itself a stale-authority path: a shared
   // run dir could otherwise review one head's diff under another's identity.)
   ws.remove("final-disposition.json");
+  ws.remove("carried-prior-findings.json");
   ws.remove("pr.diff");
   ws.remove("pr-files.json");
   ws.remove("finding-outcomes.json");
@@ -2086,13 +2142,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         evidence: maskKnownSecrets(check.explanation ?? "", acceptedLaneSecrets),
       });
     }
-    ws.write("carried-prior-findings.json", Buffer.from(`${pyJsonDumps({
-      version: 1,
+    const { serialized } = boundCarriedPriorFindingsArtifact({
+      headSha,
       carried,
-      prior_evidence_unavailable: reviewEvidenceGaps.some(
+      priorEvidenceUnavailable: reviewEvidenceGaps.some(
         (gap) => gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
       ),
-    })}\n`, "utf8"));
+    });
+    ws.write("carried-prior-findings.json", Buffer.from(serialized, "utf8"));
   }
 
   // The disposition records incomplete or unavailable reviews. This artifact

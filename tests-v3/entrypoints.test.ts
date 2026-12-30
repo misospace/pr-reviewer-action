@@ -1278,9 +1278,10 @@ function writeEngineRecord(dir: string, engine: string = ENGINE_OK): void {
 }
 
 test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, dropping malformed records", () => {
+  const head = "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c";
   withRunDir((dir) => {
     writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
-      version: 1,
+      version: 1, head_sha: head,
       carried: [
         { id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" },
         { id: "PRRT_bad", severity: "blocker", message: "no path", line: 5 },
@@ -1288,24 +1289,31 @@ test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, drop
       ],
       prior_evidence_unavailable: true,
     }));
-    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
     assert.deepEqual(input.carriedPriorFindings, [
       { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
       { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, endLine: null },
     ]);
     assert.equal(input.carriedPriorEvidenceUnavailable, true);
     // Absent flag: records still ride, flag stays undefined.
-    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, carried: [] }));
-    const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: head, carried: [] }));
+    const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
     assert.deepEqual(noFlag.carriedPriorFindings, []);
     assert.equal(noFlag.carriedPriorEvidenceUnavailable, undefined);
+    // A stale artifact from a previous head reads as absent.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: "0".repeat(40), carried: [] }));
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    // Without HEAD_SHA in the environment, review-request.json binds it.
+    writeFileSync(join(dir, "review-request.json"), JSON.stringify({ head_sha: head }));
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: head, carried: [] }));
+    assert.deepEqual(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").carriedPriorFindings, []);
     // Top-level malformed: both fields omitted.
     writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 2, carried: [] }));
-    const bad = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github");
+    const bad = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
     assert.equal(bad.carriedPriorFindings, undefined);
     assert.equal(bad.carriedPriorEvidenceUnavailable, undefined);
     writeFileSync(join(dir, "carried-prior-findings.json"), "not json");
-    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment" } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
+    assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
   });
 });
 

@@ -42,7 +42,7 @@ import { redactText } from "../context/redact.js";
 import { fenceDelimiterFor } from "../context/fence.js";
 import { boundedIdList, boundedIdListWithTotal, sourceIdCount, MAX_ID_LIST_CHARS, MAX_ID_LIST_ENTRIES } from "../context/id-lists.js";
 import { pyCodepointSlice } from "../platform/py.js";
-import { findingIdentityFromRecord } from "../outcomes/identity.js";
+import { findingIdentity, findingIdentityFromRecord } from "../outcomes/identity.js";
 import { safePath } from "../findings/safe-path.js";
 import { RESERVED_MARKER_PATTERNS, REVIEW_HANDOFF_ANCHOR } from "../metadata/markers.js";
 
@@ -395,8 +395,18 @@ function carriedHandoffItem(input: CarriedPriorFindingInput): CarriedHandoffItem
   };
 }
 
-function anchorKey(path: string | null, line: number | null, endLine: number | null): string {
-  return `${path ?? ""}\0${line ?? ""}\0${endLine ?? ""}`;
+/** The #1027 identity of a projected handoff item, or null when it cannot
+ * prove one (no anchor, no message). Identity ignores the anchor line, so a
+ * re-anchored restatement of the same finding matches while a different
+ * defect at the same line does not. */
+function projectedFindingIdentity(item: {
+  path: string | null;
+  severity: string;
+  category: string;
+  message: string;
+}): string | null {
+  if (item.path === null || item.message.trim() === "") return null;
+  return findingIdentity({ path: item.path, severity: item.severity, category: item.category, message: item.message });
 }
 
 /**
@@ -477,18 +487,12 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // `incomplete`/`approve`/`unavailable` without them), so for those the raw
   // pair already agrees and is published unchanged.
   const blockerOwned = input.disposition?.blockerProven === true;
-  // #2068: carried prior findings, deduped against new-item candidates at
-  // the same current-head anchor (a new finding supersedes the carried one).
-  // Match on (path, start line) only: production findings carry no `end_line`,
-  // so a ranged carried citation would never match on the range end.
-  // Deduped records do not count in the carried total.
-  const candidateAnchors = new Set(candidates
-    .filter((candidate) => typeof candidate.file === "string" && safePath(candidate.file)
-      && typeof candidate.line === "number" && Number.isFinite(candidate.line))
-    .map((candidate) => anchorKey(
-      boundedPublishedText(candidate.file as string, REVIEW_HANDOFF_MAX_PATH_CHARS),
-      Math.trunc(candidate.line as number), null,
-    )));
+  // #2068: carried prior findings. Dedup against new items happens only
+  // AFTER admission, on the #1027 identity of the projected items: a new
+  // item supersedes a carried one only when it represents the same finding
+  // (same path/severity/category/message, line-independent) and is actually
+  // admitted. A different defect at the same line, or a duplicate that the
+  // byte budget refuses, leaves the carried record in place.
   const carriedProvided = Array.isArray(input.carriedPriorFindings);
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -509,11 +513,12 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
           ...(typeof value.endLine === "number" && Number.isFinite(value.endLine) ? { endLine: value.endLine } : value.endLine === null ? { endLine: null } : {}),
           ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
         }))
-        .filter((item) => item.path === null || !candidateAnchors.has(anchorKey(item.path, item.line, null)))
     : [];
   // Absent input is UNKNOWN, never a proven empty set (same rule as the
   // other disclosure counters): the builder publishes null, not 0/false.
-  const carriedTotal: number | null = carriedProvided ? carriedCandidates.length : null;
+  // Provisional until admission settles which carried records an admitted
+  // new item supersedes; the final serialize below re-reads this binding.
+  let carriedTotal: number | null = carriedProvided ? carriedCandidates.length : null;
   const carriedUnavailable: boolean | null = carriedProvided ? (input.carriedPriorEvidenceUnavailable ?? false) : null;
   const serialize = (
     items: ReviewHandoffItem[],
@@ -586,9 +591,37 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
       const next = serialize([...included, item], baseRequirementIds, baseCheckIds, carriedIncluded);
       if (Buffer.byteLength(next, "utf8") > REVIEW_HANDOFF_MAX_BYTES) break;
       included.push(item);
+      // Only an admitted item supersedes: drop carried records with the
+      // same #1027 identity from the admitted set. A refused candidate
+      // above leaves every carried record untouched.
+      const identity = projectedFindingIdentity(item);
+      if (identity !== null) {
+        for (let index = carriedIncluded.length - 1; index >= 0; index -= 1) {
+          if (projectedFindingIdentity(carriedIncluded[index]!) === identity) carriedIncluded.splice(index, 1);
+        }
+      }
     }
   }
-  return serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
+  // The honest carried count is the candidates no admitted item superseded;
+  // superseded records (and only those) drop out of the total.
+  if (carriedProvided) {
+    const superseded = new Set(
+      included.map((item) => projectedFindingIdentity(item)).filter((identity): identity is string => identity !== null),
+    );
+    carriedTotal = carriedCandidates.filter((item) => {
+      const identity = projectedFindingIdentity(item);
+      return identity === null || !superseded.has(identity);
+    }).length;
+  }
+  let final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
+  // Admission measured the provisional total; the settled total can only
+  // shrink, but `truncated` can flip to `false` (one byte longer). Pop
+  // trailing carried items until the settled document fits the cap.
+  while (Buffer.byteLength(final, "utf8") > REVIEW_HANDOFF_MAX_BYTES && carriedIncluded.length > 0) {
+    carriedIncluded.pop();
+    final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
+  }
+  return final;
 }
 
 function isStringArray(value: unknown): value is string[] {

@@ -483,8 +483,9 @@ test("#2068: compose carries carried prior findings and the evidence flag throug
   const runDir = makeRunDir({
     "analysis_engine.txt": "test-model\n",
     "final-disposition.json": JSON.stringify(APPROVE_DISPOSITION),
+    "review-request.json": JSON.stringify({ head_sha: "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c" }),
     "carried-prior-findings.json": JSON.stringify({
-      version: 1,
+      version: 1, head_sha: "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c",
       carried: [{ id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" }],
       prior_evidence_unavailable: true,
     }),

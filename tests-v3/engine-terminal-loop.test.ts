@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { runReviewEngine, RunReviewError } from "../src/engine/review.js";
+import { boundCarriedPriorFindingsArtifact, runReviewEngine, RunReviewError } from "../src/engine/review.js";
 import { acquireForkHeadStore } from "../src/engine/fork-acquisition.js";
 import type { ReviewDependencies, ReviewRequest } from "../src/engine/types.js";
 import type { PlatformReadAdapter, ExternalCheck } from "../src/platform/types.js";
@@ -1513,6 +1513,8 @@ test("#2068: a carried blocker writes carried-prior-findings.json with current-h
     if ("thrown" in result) assert.fail(result.thrown.message);
     const artifact = readRunJson(f, "carried-prior-findings.json");
     assert.equal(artifact.version, 1);
+    assert.equal(artifact.head_sha, f.headSha);
+    assert.equal(artifact.truncated, false);
     assert.equal(artifact.prior_evidence_unavailable, false);
     assert.deepEqual(artifact.carried, [{
       id: "PRRT_blocker_1", severity: "blocker", category: "bug",
@@ -1520,6 +1522,71 @@ test("#2068: a carried blocker writes carried-prior-findings.json with current-h
       prior_path: "app.py", prior_line: 5, path: "app.py", line: 4, end_line: 5,
       evidence: "The handler still evaluates request input.",
     }]);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: a carried recheck with an oversized explanation writes a bounded artifact disclosing truncation", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "request_changes",
+    summary: "The original blocker still applies.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:4-5", explanation: "x".repeat(10000) }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    const raw = readFileSync(join(f.root, "run", "carried-prior-findings.json"), "utf8");
+    assert.ok(Buffer.byteLength(raw, "utf8") <= 64 * 1024, "artifact fits the reader ceiling");
+    const artifact = JSON.parse(raw) as Record<string, unknown>;
+    assert.equal(artifact.truncated, true);
+    const carried = artifact.carried as Array<Record<string, unknown>>;
+    assert.ok(Array.from(carried[0]!.evidence as string).length <= 400, "evidence capped at the handoff bound");
+    assert.ok((carried[0]!.evidence as string).endsWith("…"), "truncation is marked in the evidence");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2068: boundCarriedPriorFindingsArtifact shrinks astral evidence by codepoint count until it fits", () => {
+  const head = "d1c006a2cf1bdb4d5ba62d22e0d67a2e1fdf508c";
+  const record = (index: number): Record<string, unknown> => ({
+    id: `PRRT_${index}`, severity: "blocker", category: "bug",
+    message: "eval on untrusted request input".padEnd(200, "m"),
+    prior_path: "app.py", prior_line: 5, path: "app.py", line: 4, end_line: 5,
+    evidence: "𝕏".repeat(400), // 400 codepoints, 800 UTF-16 units
+  });
+  const bounded = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 200 }, (_, i) => record(i)), priorEvidenceUnavailable: false });
+  assert.ok(Buffer.byteLength(bounded.serialized, "utf8") <= 64 * 1024, "serialized artifact fits the reader ceiling");
+  assert.equal(bounded.truncated, true);
+  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>> };
+  assert.ok(parsed.carried.length > 0);
+  for (const item of parsed.carried) {
+    assert.ok(Array.from(item.evidence as string).length <= 400, "no evidence exceeds the codepoint cap");
+  }
+  const short = boundCarriedPriorFindingsArtifact({ headSha: head, carried: [{ ...record(0), evidence: "still applies" }], priorEvidenceUnavailable: false });
+  assert.equal(short.truncated, false);
+  assert.equal(JSON.parse(short.serialized).carried[0].evidence, "still applies");
+});
+
+test("#2068: a reused run directory drops the previous run's carried-prior-findings artifact", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    mkdirSync(join(f.root, "run"), { recursive: true });
+    writeFileSync(join(f.root, "run", "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: "0".repeat(40), carried: [{ id: "stale" }] }));
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    // The stale file is cleared at run start; this run rewrites it only as
+    // its own head-bound empty artifact, never leaving the previous run's
+    // record readable.
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.equal(artifact.head_sha, f.headSha);
+    assert.deepEqual(artifact.carried, []);
   } finally { await server.close(); f.cleanup(); }
 });
 

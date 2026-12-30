@@ -525,24 +525,48 @@ test("#2068: a carried blocker survives alone, with current-head anchor, prior a
   assert.equal(doc.carried_prior_evidence_unavailable, false);
 });
 
-test("#2068: a new finding at the same anchor supersedes the carried record; a different one keeps both", () => {
-  // Production findings carry no end_line: a ranged carried citation
-  // dedups on the start line alone.
+test("#2068: only an admitted item with the same finding identity supersedes the carried record", () => {
+  // Same path/severity/category/message at a different line is the same
+  // finding (#1027 identity is line-independent): the admitted new item
+  // supersedes, and the carried record drops out of the total.
   const same = parseReviewHandoff(buildReviewHandoff(baseInput({
-    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 5, message: "new" }],
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
     carriedPriorFindings: [CARRIED],
   })))!;
   assert.equal(same.items.length, 1);
   assert.deepEqual(same.carried_items, []);
-  assert.equal(same.carried_items_total, 0, "deduped records do not count");
+  assert.equal(same.carried_items_total, 0, "superseded records do not count");
   assert.equal(same.carried_items_truncated, false);
+  // A different defect at the same anchor keeps both.
   const different = parseReviewHandoff(buildReviewHandoff(baseInput({
-    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 7, message: "new" }],
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 5, message: "a different defect" }],
     carriedPriorFindings: [CARRIED],
   })))!;
   assert.equal(different.items.length, 1);
   assert.equal(different.carried_items.length, 1);
   assert.equal(different.carried_items_total, 1);
+});
+
+test("#2068: a duplicate refused by the byte budget leaves the carried record in place", () => {
+  // Fill the budget with long new findings, then present the same finding
+  // as the carried record last: it is refused, so the carried record (with
+  // its prior anchor and evidence) must survive with a total of one.
+  const fillers = Array.from({ length: 16 }, (_, index) => ({
+    severity: "major" as const, category: "bug", file: `filler-${index}.py`, line: index + 1,
+    message: `filler ${index} ${"n".repeat(380)}`,
+  }));
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [
+      ...fillers,
+      { severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message },
+    ],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.carried_items.length, 1, "refused duplicate must not drop the carried record");
+  assert.equal(doc.carried_items[0]?.prior_path, "app.py");
+  assert.equal(doc.carried_items_total, 1);
+  assert.equal(doc.carried_items_truncated, false);
+  assert.ok(!doc.items.some((item) => item.message === CARRIED.message), "the duplicate itself was refused");
 });
 
 test("#2068: carried items are admitted before new items under the shared byte budget", () => {

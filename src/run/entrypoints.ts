@@ -712,10 +712,33 @@ export function runDirPublicationFields(
 
 /** #2068: the engine's carried-prior-findings artifact, read through the
  * same bounded no-follow reader as the disposition. A malformed record is
- * dropped; a malformed top level omits both fields (unknown, never guessed). */
+ * dropped; a malformed top level omits both fields (unknown, never guessed).
+ * The artifact is bound to the reviewed head: its `head_sha` must equal the
+ * proven head in the environment, or — when no head is in the environment —
+ * the head stamped in this run's `review-request.json`. An unbound or
+ * mismatched artifact reads as absent, so a reused run directory can never
+ * present a previous run's carried findings as current-head work. */
 function carriedPriorFindingsFromRunDir(env: NodeJS.ProcessEnv): Partial<PublishInput> {
   const runDir = nonEmpty(env.PR_REVIEWER_RUN_DIR);
   if (runDir === undefined) return {};
+  let expectedHeadSha: string | undefined;
+  if (isProvenHeadSha(env.HEAD_SHA)) {
+    expectedHeadSha = env.HEAD_SHA;
+  } else {
+    const requestText = readRunDirArtifactNoFollow(join(runDir, "review-request.json"), 64 * 1024);
+    if (requestText !== null) {
+      try {
+        const request: unknown = JSON.parse(requestText);
+        if (request !== null && typeof request === "object" && !Array.isArray(request)
+          && isProvenHeadSha((request as Record<string, unknown>).head_sha)) {
+          expectedHeadSha = (request as Record<string, unknown>).head_sha as string;
+        }
+      } catch {
+        // Unparseable provenance binds nothing: the artifact stays absent.
+      }
+    }
+  }
+  if (expectedHeadSha === undefined) return {};
   const text = readRunDirArtifactNoFollow(join(runDir, "carried-prior-findings.json"), CARRIED_PRIOR_FINDINGS_MAX_BYTES);
   if (text === null) return {};
   let parsed: unknown;
@@ -727,6 +750,8 @@ function carriedPriorFindingsFromRunDir(env: NodeJS.ProcessEnv): Partial<Publish
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
   const record = parsed as Record<string, unknown>;
   if (record.version !== 1 || !Array.isArray(record.carried)) return {};
+  if (record.head_sha !== expectedHeadSha) return {};
+  if (record.truncated !== undefined && typeof record.truncated !== "boolean") return {};
   if (record.prior_evidence_unavailable !== undefined && typeof record.prior_evidence_unavailable !== "boolean") return {};
   const carried: CarriedPriorFindingInput[] = [];
   for (const raw of record.carried) {
