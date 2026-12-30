@@ -27,6 +27,7 @@ import {
   readRepositorySkill,
   renderExplicitSkill,
   renderSkillCatalog,
+  RepositorySkillsError,
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
 import { declaredWindowTokens, envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
@@ -822,15 +823,41 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const skillsEnabled = repositorySkillsAllowed(config.repositorySkills === true, forkFlag);
   const explicitSkillPath = typeof config.repositorySkillPath === "string" ? config.repositorySkillPath : "";
   const canUseExplicitSkill = explicitSkillPath !== "" && forkFlag === "false";
-  skillCatalog = canUseExplicitSkill && baseRef !== ""
-    ? discoverRepositorySkills(baseRef, workspace)
-    : skillsEnabled && forkFlag === "false" && baseRef !== ""
-      ? discoverRepositorySkills(baseRef, workspace)
-      : { skills: [], warnings: [], contentFingerprint: "" };
+  // #2072: prefer the catalog the precheck fingerprinted, carried on the
+  // admission output, so the review consumes the SAME content the published
+  // fingerprint covers. Re-discovering independently could fail after the
+  // precheck succeeded and leave the review without skills under a
+  // skills-bearing fingerprint; a failed re-discovery blanks that fingerprint.
+  // The carried catalog is only reused when it was fingerprinted at the SAME
+  // ref this review runs at — an explicit request base-ref pin can diverge
+  // from the admission base the precheck fingerprinted.
+  let skillsLookupFailed = false;
+  const skillsDiscoveryNeeded = baseRef !== "" && (canUseExplicitSkill || (skillsEnabled && forkFlag === "false"));
+  const carriedCatalogMatchesRef = pre.skillsCatalog !== undefined && pre.base_sha === baseRef;
+  if (skillsDiscoveryNeeded && carriedCatalogMatchesRef) {
+    skillCatalog = pre.skillsCatalog!;
+  } else if (skillsDiscoveryNeeded) {
+    try {
+      skillCatalog = discoverRepositorySkills(baseRef, workspace);
+    } catch (cause) {
+      if (!(cause instanceof RepositorySkillsError)) throw cause;
+      skillsLookupFailed = true;
+      log(`WARNING: repository skills unavailable at trusted base (${cause.message}); continuing without skills`);
+      skillCatalog = { skills: [], warnings: [], contentFingerprint: "" };
+    }
+  } else {
+    skillCatalog = { skills: [], warnings: [], contentFingerprint: "" };
+  }
   for (const warning of skillCatalog.warnings) log(`WARNING: ${warning}`);
-  const explicitSkill = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath)
+  const explicitSkillInCatalog = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath);
+  const explicitSkill = explicitSkillInCatalog
     ? readRepositorySkill(baseRef, workspace, explicitSkillPath)
     : null;
+  // #2072: a skill the catalog proved present but whose body read came back
+  // unavailable is an infrastructure failure, not a deterministic absence —
+  // the fingerprint covers that body, so publishing it would skip a verdict
+  // made without the skill's content.
+  if (explicitSkillInCatalog && explicitSkill === null) skillsLookupFailed = true;
   if (canUseExplicitSkill && explicitSkill === null) log("WARNING: operator-selected repository skill unavailable at trusted base; no fallback to PR-head content");
   env.REPOSITORY_SKILLS = skillsEnabled ? "true" : "false";
   env.REPOSITORY_SKILLS_REF = skillsEnabled ? baseRef : "";
@@ -2178,7 +2205,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: finalDisposition.kind === "unavailable" ? "" : pre.diff_fingerprint,
+    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,

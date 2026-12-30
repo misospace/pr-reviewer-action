@@ -4,7 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
+import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, RepositorySkillsError, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
+import { runPrecheck } from "../src/precheck/decide.js";
+import { FixtureAdapter } from "../src/precheck/fixture.js";
 import { executeToolRequest, type ToolContext } from "../src/tools/executors.js";
 import { TOOL_SCHEMAS, Conversation } from "../src/model/conversation.js";
 import { collectConfigLines, computeConfigHash } from "../src/precheck/fingerprint.js";
@@ -267,6 +269,82 @@ test("#1043 review: an escape-dense skill fails the read explicitly instead of t
     const ok = await executeToolRequest("read_skill", { path: moderate }, context(root, ref, [moderate]));
     assert.equal(ok.status, "ok");
     assert.equal((ok.result as Record<string, unknown>).content_complete, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: infrastructure git failure throws RepositorySkillsError; deterministic absence does not", () => {
+  // A nonexistent workspace makes every git invocation fail with ENOENT.
+  assert.throws(
+    () => discoverRepositorySkills("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`)),
+    RepositorySkillsError,
+  );
+  const root = fixture();
+  try {
+    addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const oversized = addSkill(root, "oversized", metadata("Oversized") + "x".repeat(SKILL_LIMITS.bytesPerSkill + 1));
+    const base = commit(root);
+    // A missing ref is a numeric git exit status: deterministic, no throw.
+    assert.doesNotThrow(() => discoverRepositorySkills("f".repeat(40), root));
+    assert.equal(discoverRepositorySkills("f".repeat(40), root).skills.length, 0);
+    // Oversized content overflows the bounded `show` buffer: a deterministic skip.
+    assert.doesNotThrow(() => discoverRepositorySkills(base, root));
+    const catalog = discoverRepositorySkills(base, root);
+    assert.ok(catalog.warnings.some(warning => warning.includes("oversized") && warning.includes(oversized)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: precheck forces a fresh review and carries no catalog on skills infrastructure failure", async () => {
+  const output = await runPrecheck({
+    env: {
+      REPO: "o/r",
+      PR_NUMBER: "42",
+      REPOSITORY_SKILLS: "true",
+      GITHUB_WORKSPACE: join(tmpdir(), `repository-skills-absent-${process.pid}`),
+    },
+    adapter: new FixtureAdapter("github", {
+      diff: "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+      pr: { draft: false, state: "open", head: { sha: "head-abc" }, base: { sha: "a".repeat(40) } },
+      comments: [],
+      reviews: [],
+      identity: "pr-reviewer[bot]",
+    }),
+    diagnostics: () => {},
+  });
+  assert.equal(output.should_review, "true");
+  assert.equal(output.skillsCatalog, undefined);
+});
+
+test("#2072: readRepositorySkill degrades infrastructure failure to null instead of throwing", () => {
+  // A nonexistent workspace makes git fail with ENOENT; the single-body read
+  // degrades to null (its callers handle null) rather than throwing.
+  const result = readRepositorySkill("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`), ".agents/skills/normal/SKILL.md");
+  assert.equal(result, null);
+});
+
+test("#2072: precheck carries the fingerprinted skills catalog for the engine", async () => {
+  const root = fixture();
+  try {
+    addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const base = commit(root);
+    const output = await runPrecheck({
+      env: {
+        REPO: "o/r",
+        PR_NUMBER: "42",
+        REPOSITORY_SKILLS: "true",
+        GITHUB_WORKSPACE: root,
+      },
+      adapter: new FixtureAdapter("github", {
+        diff: "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+        pr: { draft: false, state: "open", head: { sha: "head-abc" }, base: { sha: base } },
+        comments: [],
+        reviews: [],
+        identity: "pr-reviewer[bot]",
+      }),
+      diagnostics: () => {},
+    });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.skillsCatalog?.skills.length, 1);
+    assert.equal(output.skillsCatalog?.contentFingerprint, discoverRepositorySkills(base, root).contentFingerprint);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

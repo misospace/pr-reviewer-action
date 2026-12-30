@@ -54,7 +54,14 @@ const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SKILL_PATH_RE = /^\.agents\/skills\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\/SKILL\.md$/u;
 const CATALOG_TAG_RE = /<\s*\/?\s*(?:repository_skill_catalog_untrusted|untrusted_tool_result)/giu;
 
-function runGit(args: string[], workspace: string, maxBuffer = 2_000_000): Buffer | null {
+/** #2072: a git failure that is infrastructure, not "not found" — the
+ * executable is missing, the call timed out/was killed, output overflowed
+ * an unbounded buffer, or git failed with a non-numeric code. Callers must
+ * not mistake this for a deterministic absence and publish under a
+ * fingerprint computed from different (or no) skill content. */
+export class RepositorySkillsError extends Error {}
+
+function runGit(args: string[], workspace: string, maxBuffer = 2_000_000, bounded = false): Buffer | null {
   try {
     return execFileSync("git", args, {
       cwd: workspace,
@@ -63,8 +70,17 @@ function runGit(args: string[], workspace: string, maxBuffer = 2_000_000): Buffe
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
-  } catch {
-    return null;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { code?: string | number | null; status?: number | null; killed?: boolean; signal?: string | null };
+    if (typeof err.code === "string" && err.code === "ENOENT") throw new RepositorySkillsError("git executable not found");
+    // Only a numeric git exit status is deterministic absence (path/ref missing).
+    if (typeof err.status === "number" && err.status !== 0) return null;
+    // A bounded `show` overflows on oversized content, a deterministic skip.
+    if (bounded && err.code === "ENOBUFS") return null;
+    // Node sets `signal` on ENOBUFS kills too, so string codes precede the signal check; ETIMEDOUT stays a timeout.
+    if (typeof err.code === "string" && err.code !== "ETIMEDOUT") throw new RepositorySkillsError(`git ${args[0] ?? ""} failed with code ${err.code}`);
+    if (err.killed || err.signal || err.code === "ETIMEDOUT") throw new RepositorySkillsError(`git ${args[0] ?? ""} timed out after 10s`);
+    throw new RepositorySkillsError(`git ${args[0] ?? ""} failed with unknown error code`);
   }
 }
 
@@ -121,7 +137,9 @@ function hashMaterial(material: string): string {
   // node crypto is more appropriate and keeps the git boundary narrow.
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
-/** Read the bounded generic catalog from a validated trusted base commit. */
+/** Read the bounded generic catalog from a validated trusted base commit.
+ * #2072: throws `RepositorySkillsError` on infrastructure git failures;
+ * deterministic absence and per-skill skips return a catalog with warnings. */
 export function discoverRepositorySkills(ref: string, workspace: string): SkillCatalog {
   const warnings: string[] = [];
   const empty = (warning: string): SkillCatalog => ({ skills: [], warnings: [warning], contentFingerprint: hashMaterial("") });
@@ -153,7 +171,7 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
       warnings.push(`skipped non-regular skill entry (symlink or other): ${entry.path}`);
       continue;
     }
-    const bytes = runGit(["show", `${ref}:${entry.path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1);
+    const bytes = runGit(["show", `${ref}:${entry.path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true);
     if (bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill) {
       warnings.push(`skipped oversized or unreadable skill: ${entry.path}`);
       continue;
@@ -177,9 +195,16 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
 
 /** Return full trusted-base body only for a discovered exact path. */
 export function readRepositorySkill(ref: string, workspace: string, path: string): string | null {
-  if (!regularBlobAtRef(ref, path, workspace)) return null;
-  const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1);
-  return bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill ? null : bytes.toString("utf8");
+  try {
+    if (!regularBlobAtRef(ref, path, workspace)) return null;
+    const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true);
+    return bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill ? null : bytes.toString("utf8");
+  } catch (error) {
+    // #2072: a single-body read degrades to "unavailable" (its callers
+    // already handle null); only catalog discovery throws.
+    if (error instanceof RepositorySkillsError) return null;
+    throw error;
+  }
 }
 
 function safeCatalogText(value: string): string {
