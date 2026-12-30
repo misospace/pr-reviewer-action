@@ -4321,6 +4321,11 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     }
     const content = line.slice(1);
     if (parseImageDigestLine(content) === null) return false;
+    // A changed line is checked against the ancestors strictly above it:
+    // pop deeper-or-equal entries first, or a same-indent sibling key
+    // (`image:` next to `tag:`) would masquerade as a parent.
+    const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+    while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
     const refPart = content.slice(0, content.indexOf("@sha256:"));
     const ref = refPart.replace(/^\s*(?:FROM\s+(?:--platform=\S+\s+)?|(?:image|tag)\s*:\s*)/i, "");
     const attributed =

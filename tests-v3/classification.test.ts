@@ -6031,6 +6031,17 @@ test("#2036: a top-level bare tag digest refresh is not image attribution", () =
   });
   assert.equal(securityParent.prKind, "image_digest_only");
   assert.equal(securityParent.lowerCostReviewerEligible, false);
+  // A same-indent sibling `image:` context line is not a parent: the
+  // changed `tag:` sits beside it, not under it.
+  const sibling = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " image: existing\n" +
+      `-tag: latest@sha256:${DIGEST_A}\n+tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(sibling.prKind, "image_digest_only");
+  assert.equal(sibling.lowerCostReviewerEligible, false);
 });
 
 test("#2036: the same author gets eligibility for the routine update, not for a code change", () => {
