@@ -6280,6 +6280,8 @@ test("#2036: a verified external HelmRelease chart bump is eligible, whoever aut
       prFiles: [digestFile("kubernetes/apps/observability/kube-prometheus-stack/helmrelease.yaml", 1, 1)],
       authoritativeChangedFiles: 1,
       diffText:
+        " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
+        " kind: HelmRelease\n" +
         " spec:\n" +
         "   chart:\n" +
         "     spec:\n" +
@@ -6299,7 +6301,7 @@ test("#2036: a verified external HelmRelease chart bump is eligible, whoever aut
   const v1 = classifyPr({
     prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: " spec:\n   chart:\n-    version: 62.7.0\n+    version: 62.8.0\n",
+    diffText: " apiVersion: helm.toolkit.fluxcd.io/v1\n kind: HelmRelease\n spec:\n   chart:\n-    version: 62.7.0\n+    version: 62.8.0\n",
   });
   assert.equal(v1.prKind, "chart_update");
   assert.equal(v1.lowerCostReviewerEligible, true);

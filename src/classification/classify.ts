@@ -4354,10 +4354,11 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
   let anyTrue = false;
   const pathStack: YamlPathEntry[] = [];
   // Document identity evidence visible in the current segment: a
-  // top-level `kind:`/`apiVersion:` context line proves whether the
-  // document holding the next `version:` is a HelmRelease. Resets with
-  // the path stack; absence of evidence keeps the file-level gate, but
-  // visible non-HelmRelease evidence fails closed.
+  // top-level `kind:`/`apiVersion:` context line proves the document
+  // holding the next `version:` is a HelmRelease. Resets with the path
+  // stack; a chart version transition requires HelmRelease evidence in
+  // its own segment — a filename blessing does not extend to a
+  // document whose kind the hunk does not show.
   let documentKindEvidence: "helmrelease" | "other" | null = null;
 
   const flush = (): boolean => {
@@ -4461,9 +4462,9 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         );
         // The outermost `spec` must sit at column zero: a hunk starting
         // at a nested `spec:` shares the ancestor names but is not a
-        // top-level document field. Visible non-HelmRelease document
-        // evidence in this segment likewise fails closed.
-        if (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence === "other") return null;
+        // top-level document field. The segment must also show
+        // HelmRelease document evidence.
+        if (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease") return null;
       }
     } else if (!isContext) {
       // A changed line that is not a `key:` line cannot be a chart-version
