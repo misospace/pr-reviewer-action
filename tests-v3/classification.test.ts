@@ -5973,3 +5973,956 @@ test("unavailable npm scope cannot certify low-risk churn", () => {
   assert.equal(result.lockfileOnlyRefresh, null);
   for (const check of DEPENDENCY_EVIDENCE_CHECKS) assert.ok(result.mustCheck.includes(check));
 });
+
+// ── Lower-cost reviewer eligibility (#2036) ────────────────────────────────
+
+test("#2036: the same image digest update gets the same eligibility decision from every author", () => {
+  // Renovate and Courier may share one forge account, Dependabot is a third
+  // source, and a human can open the same PR: the decision rides on the
+  // pure-diff proof alone, so author, branch, and title change nothing.
+  const digestDiff =
+    " image:\n" +
+    "   repository: ghcr.io/o/lemonade\n" +
+    `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`;
+  for (const meta of [
+    { prAuthor: "renovate[bot]", headBranch: "renovate/lemonade-1.x" },
+    { prAuthor: "dependabot[bot]", headBranch: "dependabot/lemonade" },
+    { prAuthor: "shared-automation[bot]", headBranch: "automation/lemonade" },
+    { prAuthor: "some-human", headBranch: "chore/lemonade-digest" },
+  ] as const) {
+    const result = classifyPr({
+      prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText: digestDiff,
+      ...meta,
+    });
+    assert.equal(result.prKind, "image_digest_only");
+    assert.equal(result.lowerCostReviewerEligible, true, JSON.stringify(meta));
+  }
+});
+
+test("#2036: a top-level bare tag digest refresh is not image attribution", () => {
+  // `tag: latest@sha256:…` at column zero in an arbitrary manifest names
+  // no repository and no parent mapping — the digest-only kind's proof
+  // alone cannot attribute it, so the ordinary primary stands.
+  const bare = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `-tag: latest@sha256:${DIGEST_A}\n+tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(bare.prKind, "image_digest_only");
+  assert.equal(bare.lowerCostReviewerEligible, false);
+  // A full reference behind `image:` names its repository and qualifies.
+  const fullRef = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: ` containers:\n- image: ghcr.io/o/app@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(fullRef.prKind, "image_digest_only");
+  assert.equal(fullRef.lowerCostReviewerEligible, true);
+  // Indentation alone is not attribution: a digest-bearing `tag:` under
+  // an unrelated parent (`security:`) names no image and fails closed.
+  const securityParent = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " security:\n" +
+      `-   tag: latest@sha256:${DIGEST_A}\n+   tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(securityParent.prKind, "image_digest_only");
+  assert.equal(securityParent.lowerCostReviewerEligible, false);
+  // A same-indent sibling `image:` context line is not a parent: the
+  // changed `tag:` sits beside it, not under it.
+  const sibling = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " image: existing\n" +
+      `-tag: latest@sha256:${DIGEST_A}\n+tag: latest@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(sibling.prKind, "image_digest_only");
+  assert.equal(sibling.lowerCostReviewerEligible, false);
+});
+
+test("#2036: the same author gets eligibility for the routine update, not for a code change", () => {
+  const routine = classifyPr({
+    prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " image:\n" +
+      "   repository: ghcr.io/o/lemonade\n" +
+      `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`,
+    prAuthor: "some-human",
+  });
+  assert.equal(routine.prKind, "image_digest_only");
+  assert.equal(routine.lowerCostReviewerEligible, true);
+
+  const code = classifyPr({
+    prFiles: files("src/handler.py"),
+    diffText: "+def handler():\n+    return 1\n",
+    prAuthor: "some-human",
+  });
+  assert.equal(code.prKind, "app_code");
+  assert.equal(code.lowerCostReviewerEligible, false);
+});
+
+test("#2036: authorship metadata never grants eligibility to a non-qualifying shape", () => {
+  const renovateCode = classifyPr({
+    prFiles: files("src/handler.py"),
+    diffText: "+def handler():\n+    return 1\n",
+    prAuthor: "renovate[bot]",
+    prTitle: "chore(deps): update everything",
+    headBranch: "renovate/all-the-things",
+  });
+  assert.equal(renovateCode.prKind, "app_code");
+  assert.equal(renovateCode.lowerCostReviewerEligible, false);
+
+  // renovate_digest_only: a lockfile-shape claim, not a reference-identity proof.
+  const lockDigest = classifyPr({
+    prFiles: files("package-lock.json", "yarn.lock"),
+    authoritativeChangedFiles: 2,
+    diffText: "- #68f3a9\n+ #9b384d\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(lockDigest.prKind, "renovate_digest_only");
+  assert.equal(lockDigest.lowerCostReviewerEligible, false);
+
+  // dependency_upgrade: the filename/lockfile lane.
+  const depUpgrade = classifyPr({
+    prFiles: files("package-lock.json"),
+    diffText: '+ "version": "4.18.0"',
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(depUpgrade.prKind, "dependency_upgrade");
+  assert.equal(depUpgrade.lowerCostReviewerEligible, false);
+});
+
+test("#2036: platform/runtime upgrades and action ref bumps keep the ordinary primary", () => {
+  const platform = classifyPr({
+    prFiles: [digestFile("kubernetes/menus/sushi.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/kubernetes/menus/sushi.yaml b/kubernetes/menus/sushi.yaml\n" +
+      "--- a/kubernetes/menus/sushi.yaml\n" +
+      "+++ b/kubernetes/menus/sushi.yaml\n" +
+      "@@ -16,5 +16,5 @@\n" +
+      " spec:\n" +
+      "   kubernetes:\n" +
+      "     kubernetes:\n" +
+      "-      version: v1.37.0\n" +
+      "+      version: v1.37.2\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(platform.prKind, "platform_version_update");
+  assert.equal(platform.lowerCostReviewerEligible, false);
+
+  const action = classifyPr({
+    prFiles: [digestFile(".github/workflows/ci.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml\n" +
+      "--- a/.github/workflows/ci.yaml\n" +
+      "+++ b/.github/workflows/ci.yaml\n" +
+      "@@ -10,2 +10,2 @@\n" +
+      "-        uses: actions/checkout@v3\n" +
+      "+        uses: actions/checkout@v4\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(action.prKind, "action_update");
+  assert.equal(action.lowerCostReviewerEligible, false);
+  // A control-plane image tag bump takes the image-update kind (the
+  // platform rule reads `version:` keys, not image tags), so the
+  // eligibility decision itself must veto platform/runtime images.
+  const controlPlane = classifyPr({
+    prFiles: [digestFile("kubernetes/menus/sushi.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " containers:\n" +
+      "- image: registry.k8s.io/kube-apiserver:1.29.1\n" +
+      "+ image: registry.k8s.io/kube-apiserver:1.30.0\n",
+  });
+  assert.equal(controlPlane.prKind, "image_update");
+  assert.equal(controlPlane.lowerCostReviewerEligible, false);
+  const kubelet = classifyPr({
+    prFiles: [digestFile("kubernetes/menus/sushi.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " containers:\n" +
+      "- image: registry.k8s.io/kubelet:1.29.1\n" +
+      "+ image: registry.k8s.io/kubelet:1.29.2\n",
+  });
+  assert.equal(kubelet.prKind, "image_update");
+  assert.equal(kubelet.lowerCostReviewerEligible, false);
+});
+
+test("#2036: a verified same-major image patch or minor tag bump is eligible, whoever authors it", () => {
+  const imageBump = (oldTag: string, newTag: string, meta: { prAuthor?: string } = {}) =>
+    classifyPr({
+      prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText: ` containers:\n- image: ghcr.io/o/app:${oldTag}\n+ image: ghcr.io/o/app:${newTag}\n`,
+      ...meta,
+    });
+  for (const [oldTag, newTag] of [["1.2.3", "1.2.4"], ["1.2.3", "1.3.0"], ["1.9.0", "1.10.0"], ["2.5.9", "2.6.0"]] as const) {
+    for (const meta of [{}, { prAuthor: "renovate[bot]" }, { prAuthor: "dependabot[bot]" }, { prAuthor: "some-human" }]) {
+      const result = imageBump(oldTag, newTag, meta);
+      assert.ok(
+        result.prKind === "image_update" || result.prKind === "renovate_image_update",
+        `${oldTag}->${newTag} ${JSON.stringify(meta)}`,
+      );
+      assert.equal(result.lowerCostReviewerEligible, true, `${oldTag}->${newTag} ${JSON.stringify(meta)}`);
+    }
+  }
+  // A tag and digest changing together stays eligible when the tag transition is routine.
+  const tagged = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: ` containers:\n- image: ghcr.io/o/app:1.2.3@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app:1.3.0@sha256:${DIGEST_B}\n`,
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(tagged.prKind, "renovate_image_update");
+  assert.equal(tagged.lowerCostReviewerEligible, true);
+  // A bare `tag:` value names no repository, so it cannot prove the
+  // field is an image reference — a non-dependency configuration
+  // change keeps the ordinary primary.
+  const bareTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- tag: 1.2.3\n+ tag: 1.3.0\n",
+  });
+  assert.equal(bareTag.prKind, "image_update");
+  assert.equal(bareTag.lowerCostReviewerEligible, false);
+  const bareTagDigest = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `- tag: 1.2.3@sha256:${DIGEST_A}\n+ tag: 1.3.0@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(bareTagDigest.prKind, "image_update");
+  assert.equal(bareTagDigest.lowerCostReviewerEligible, false);
+  // A full reference behind a `tag:` key names its repository and
+  // qualifies when nested under an image-related parent.
+  const fullRefTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " image:\n" +
+      "-  tag: ghcr.io/o/app:1.2.3\n+  tag: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(fullRefTag.prKind, "image_update");
+  assert.equal(fullRefTag.lowerCostReviewerEligible, true);
+  // The same full reference under an unrelated parent is configuration,
+  // not an image dependency.
+  const securityTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " security:\n" +
+      "-  tag: ghcr.io/o/policy:1.2.3\n+  tag: ghcr.io/o/policy:1.3.0\n",
+  });
+  assert.equal(securityTag.prKind, "image_update");
+  assert.equal(securityTag.lowerCostReviewerEligible, false);
+  // An `image:` line inside a YAML block scalar is scalar text, not a
+  // field, even when its value is a routine-looking reference.
+  const blockScalar = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalar.prKind, "image_update");
+  assert.equal(blockScalar.lowerCostReviewerEligible, false);
+  const blockScalarDigest = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      `-   image: ghcr.io/o/app@sha256:${DIGEST_A}\n+   image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(blockScalarDigest.prKind, "image_digest_only");
+  assert.equal(blockScalarDigest.lowerCostReviewerEligible, false);
+  // The indent-indicator form (`data: |2`) is a block scalar too.
+  const blockScalarIndent = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |2\n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarIndent.prKind, "image_update");
+  assert.equal(blockScalarIndent.lowerCostReviewerEligible, false);
+  // The indent indicator may precede the chomping mark (`data: |2-`).
+  const blockScalarIndentFirst = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |2-\n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarIndentFirst.prKind, "image_update");
+  assert.equal(blockScalarIndentFirst.lowerCostReviewerEligible, false);
+  // Block-scalar state persists across hunk headers within a file: a
+  // second hunk whose context is still indented scalar content stays
+  // unattributed even though the `data: |` header is in an earlier hunk.
+  const blockScalarAcrossHunks = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/deploy/app.yaml b/deploy/app.yaml\n" +
+      "--- a/deploy/app.yaml\n" +
+      "+++ b/deploy/app.yaml\n" +
+      "@@ -1,3 +1,3 @@\n" +
+      " data: |\n" +
+      "   some text\n" +
+      "   more text\n" +
+      "@@ -10,1 +10,1 @@\n" +
+      "-  image: ghcr.io/o/app:1.2.3\n+  image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarAcrossHunks.prKind, "image_update");
+  assert.equal(blockScalarAcrossHunks.lowerCostReviewerEligible, false);
+  // A blank line inside a block scalar is scalar content: it neither
+  // ends the scalar nor serves as a dedent anchor.
+  const blockScalarBlank = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      " \n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarBlank.prKind, "image_update");
+  assert.equal(blockScalarBlank.lowerCostReviewerEligible, false);
+  // A lower-indent line of plain text is not a dedent anchor: scalar
+  // text at two spaces followed by an `image:` line at four satisfies
+  // indent ordering alone, but no mapping key anchors the field.
+  const scalarTextAnchor = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   some text\n" +
+      "-    image: ghcr.io/o/app:1.2.3\n+    image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(scalarTextAnchor.prKind, "image_update");
+  assert.equal(scalarTextAnchor.lowerCostReviewerEligible, false);
+  // A key-shaped line of scalar text (`  security:`) does not anchor
+  // either: only a column-zero key proves the hunk dedented.
+  const scalarKeyAnchor = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "  security:\n" +
+      "-    image: ghcr.io/o/app:1.2.3\n+    image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(scalarKeyAnchor.prKind, "image_update");
+  assert.equal(scalarKeyAnchor.lowerCostReviewerEligible, false);
+  // A `tag:` under an indented `image:` with no column-zero key in the
+  // hunk may be scalar text: the parent alone does not anchor it.
+  const tagUnderIndentedImage = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "  image:\n" +
+      "-   tag: ghcr.io/o/app:1.2.3\n+   tag: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(tagUnderIndentedImage.prKind, "image_update");
+  assert.equal(tagUnderIndentedImage.lowerCostReviewerEligible, false);
+  // Ancestor attribution does not carry across hunk boundaries: an
+  // `image:` parent shown in an earlier hunk does not bless a `tag:`
+  // in a later, noncontiguous hunk under an unrelated parent.
+  const staleParentAcrossHunks = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/deploy/app.yaml b/deploy/app.yaml\n" +
+      "--- a/deploy/app.yaml\n" +
+      "+++ b/deploy/app.yaml\n" +
+      "@@ -1,2 +1,2 @@\n" +
+      " image:\n" +
+      "   repository: ghcr.io/o/app\n" +
+      "@@ -10,2 +10,2 @@\n" +
+      " security:\n" +
+      "-  tag: ghcr.io/o/policy:1.2.3\n+  tag: ghcr.io/o/policy:1.3.0\n",
+  });
+  assert.equal(staleParentAcrossHunks.prKind, "image_update");
+  assert.equal(staleParentAcrossHunks.lowerCostReviewerEligible, false);
+});
+
+test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {
+  const imageBump = (oldTag: string, newTag: string) =>
+    classifyPr({
+      prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText: `- image: ghcr.io/o/app:${oldTag}\n+ image: ghcr.io/o/app:${newTag}\n`,
+      prAuthor: "some-human",
+    });
+  const ineligible: Array<[string, string]> = [
+    ["1.2.3", "2.0.0"],     // major jump
+    ["1.2.3", "1.3.0-rc1"], // prerelease
+    ["0.1.0", "0.2.0"],     // unstable 0. major
+    ["1.3.0", "1.2.0"],     // backward
+    ["latest", "1.2.3"],    // moving tag -> pin: ambiguous
+    ["v1.2.3", "v1.2.4"],   // v-prefixed pin: the existing rule cannot vouch for it
+    ["1.2", "1.3"],         // two-component: not a pinned semver
+    ["main", "stable"],     // moving tags
+  ];
+  for (const [oldTag, newTag] of ineligible) {
+    const result = imageBump(oldTag, newTag);
+    assert.equal(result.prKind, "image_update", `${oldTag}->${newTag}`);
+    assert.equal(result.lowerCostReviewerEligible, false, `${oldTag}->${newTag}`);
+  }
+  // A digest change does not launder a major tag bump travelling with it.
+  const taggedMajor = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `- image: ghcr.io/o/app:1.2.3@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app:2.0.0@sha256:${DIGEST_B}\n`,
+    prAuthor: "some-human",
+  });
+  assert.equal(taggedMajor.prKind, "image_update");
+  assert.equal(taggedMajor.lowerCostReviewerEligible, false);
+});
+
+test("#2036: every version transition in a multi-file update must be routine", () => {
+  const result = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1), digestFile("deploy/sidecar.yaml", 1, 1)],
+    authoritativeChangedFiles: 2,
+    diffText:
+      "diff --git a/deploy/app.yaml b/deploy/app.yaml\n" +
+      "--- a/deploy/app.yaml\n" +
+      "+++ b/deploy/app.yaml\n" +
+      "@@ -4,1 +4,1 @@\n" +
+      "-  image: ghcr.io/o/app:1.2.3\n" +
+      "+  image: ghcr.io/o/app:1.3.0\n" +
+      "diff --git a/deploy/sidecar.yaml b/deploy/sidecar.yaml\n" +
+      "--- a/deploy/sidecar.yaml\n" +
+      "+++ b/deploy/sidecar.yaml\n" +
+      "@@ -7,1 +7,1 @@\n" +
+      "-  image: ghcr.io/o/sidecar:2.0.0\n" +
+      "+  image: ghcr.io/o/sidecar:3.0.0\n",
+    prAuthor: "some-human",
+  });
+  assert.equal(result.prKind, "image_update");
+  assert.equal(result.lowerCostReviewerEligible, false);
+});
+
+test("#2036: the same update plus one unrelated changed line keeps the ordinary primary", () => {
+  const result = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 2, 2)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      `- image: ghcr.io/o/app:1.2.3\n+ image: ghcr.io/o/app:1.3.0\n` +
+      "- replicas: 3\n+ replicas: 5\n",
+    prAuthor: "some-human",
+  });
+  assert.notEqual(result.prKind, "image_update");
+  assert.equal(result.lowerCostReviewerEligible, false);
+});
+
+test("#2036: missing, mismatched, truncated, or binary evidence keeps the ordinary primary", () => {
+  const digestDiff = `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`;
+  // The authoritative changed-file count is missing: the listing may be a
+  // capped page, so no "only the digest changed" claim is safe.
+  const missingCount = classifyPr({
+    prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+    diffText: digestDiff,
+    prAuthor: "renovate[bot]",
+  });
+  assert.notEqual(missingCount.prKind, "image_digest_only");
+  assert.equal(missingCount.lowerCostReviewerEligible, false);
+  // The count disagrees with the supplied list.
+  const mismatchedCount = classifyPr({
+    prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+    authoritativeChangedFiles: 2,
+    diffText: digestDiff,
+    prAuthor: "renovate[bot]",
+  });
+  assert.notEqual(mismatchedCount.prKind, "image_digest_only");
+  assert.equal(mismatchedCount.lowerCostReviewerEligible, false);
+  // A truncation marker or a binary marker fails the complete-evidence walk.
+  for (const poisoned of [`…[diff truncated]\n${digestDiff}`, `Binary files a/x and b/x differ\n${digestDiff}`]) {
+    const result = classifyPr({
+      prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText: poisoned,
+      prAuthor: "renovate[bot]",
+    });
+    assert.notEqual(result.prKind, "image_digest_only");
+    assert.equal(result.lowerCostReviewerEligible, false);
+  }
+});
+
+test("#2036: risk flags veto the decision even on a qualifying shape", () => {
+  // A sensitive-component repository (authelia): the version transition is
+  // routine, but the #1336 escalation fact vetoes.
+  const sensitive = classifyPr({
+    prFiles: [digestFile("apps/iam/idp/deployment.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/apps/iam/idp/deployment.yaml b/apps/iam/idp/deployment.yaml\n" +
+      "+++ b/apps/iam/idp/deployment.yaml\n" +
+      "@@ -20,1 +20,1 @@\n" +
+      "- image: ghcr.io/authelia/authelia:1.2.3\n" +
+      "+ image: ghcr.io/authelia/authelia:1.3.0\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(sensitive.prKind, "renovate_image_update");
+  assert.ok(sensitive.riskFlags.includes("dependency_security_sensitive"));
+  assert.equal(sensitive.lowerCostReviewerEligible, false);
+
+  // A linked security issue vetoes a digest-only refresh too.
+  const linked = classifyPr({
+    prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`,
+    linkedIssues: normalizeLinkedIssues([{ labels: [{ name: "security" }] }]),
+  });
+  assert.equal(linked.prKind, "image_digest_only");
+  assert.ok(linked.riskFlags.includes("linked_security_issue"));
+  assert.equal(linked.lowerCostReviewerEligible, false);
+
+  // A publisher/repository change is a provenance fact: the kind does not
+  // fire and the risk flag vetoes anyway.
+  const repoSwap = classifyPr({
+    prFiles: [digestFile("docker-compose.yml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/docker-compose.yml b/docker-compose.yml\n" +
+      "+++ b/docker-compose.yml\n" +
+      "@@ -12,1 +12,1 @@\n" +
+      "- image: ghcr.io/o/old:1.2.3\n" +
+      "+ image: ghcr.io/o/new:1.2.3\n",
+    prAuthor: "some-human",
+  });
+  assert.notEqual(repoSwap.prKind, "image_update");
+  assert.ok(repoSwap.riskFlags.includes("dependency_security_sensitive"));
+  assert.equal(repoSwap.lowerCostReviewerEligible, false);
+});
+
+test("#2036: unresolved selection-relevant linked metadata vetoes the decision", () => {
+  const result = classifyPr({
+    prFiles: [digestFile("k8s/lemonade.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `-    tag: latest@sha256:${DIGEST_A}\n+    tag: latest@sha256:${DIGEST_B}\n`,
+    metadataStatus: { github_fetch_failures: ["o/r#1"] },
+  });
+  assert.equal(result.prKind, "image_digest_only");
+  assert.equal(result.linkedMetadataUncertain, true);
+  assert.equal(result.lowerCostReviewerEligible, false);
+});
+
+test("#2036: a verified external HelmRelease chart bump is eligible, whoever authors it", () => {
+  const helmReleaseBump = (meta: { prAuthor?: string } = {}) =>
+    classifyPr({
+      prFiles: [digestFile("kubernetes/apps/observability/kube-prometheus-stack/helmrelease.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText:
+        " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
+        " kind: HelmRelease\n" +
+        " spec:\n" +
+        "   chart:\n" +
+        "     spec:\n" +
+        "       chart: kube-prometheus-stack\n" +
+        "-      version: 62.7.0\n" +
+        "+      version: 62.8.0\n" +
+        "       sourceRef:\n",
+      ...meta,
+    });
+  const human = helmReleaseBump();
+  assert.equal(human.prKind, "chart_update");
+  assert.equal(human.lowerCostReviewerEligible, true);
+  const renovate = helmReleaseBump({ prAuthor: "renovate[bot]" });
+  assert.equal(renovate.prKind, "renovate_chart_update");
+  assert.equal(renovate.lowerCostReviewerEligible, true);
+  // The legacy v1 path `spec.chart.version` is the same dependency field.
+  const v1 = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: " apiVersion: helm.toolkit.fluxcd.io/v1\n kind: HelmRelease\n spec:\n   chart:\n-    version: 62.7.0\n+    version: 62.8.0\n",
+  });
+  assert.equal(v1.prKind, "chart_update");
+  assert.equal(v1.lowerCostReviewerEligible, true);
+  // A HelmRelease-attributed file by marker alone (no chart-shaped name).
+  const marker = classifyPr({
+    prFiles: [digestFile("apps/app/helm.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
+      " kind: HelmRelease\n" +
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(marker.prKind, "chart_update");
+  assert.equal(marker.lowerCostReviewerEligible, true);
+});
+
+test("#2036: a version transition not attributable to the chart dependency fails closed", () => {
+  // A second YAML document in a helmrelease-named file: the filename blesses
+  // the file, but the second document's `version:` has no chart ancestry —
+  // the `---` separator resets path attribution, so ownership is ambiguous
+  // and the ordinary primary stands.
+  const multiDoc = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "       version: 62.7.0\n" +
+      " ---\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " data:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(multiDoc.prKind, "chart_update");
+  assert.equal(multiDoc.lowerCostReviewerEligible, false);
+  // The same second-document change in a separate hunk: the hunk header
+  // resets path attribution just the same.
+  const multiDocHunk = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/apps/app/helmrelease.yaml b/apps/app/helmrelease.yaml\n" +
+      "--- a/apps/app/helmrelease.yaml\n" +
+      "+++ b/apps/app/helmrelease.yaml\n" +
+      "@@ -20,4 +20,4 @@\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " data:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(multiDocHunk.prKind, "chart_update");
+  assert.equal(multiDocHunk.lowerCostReviewerEligible, false);
+  // A document separator with a trailing comment still resets attribution.
+  const multiDocComment = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     version: 62.7.0\n" +
+      " --- # second document\n" +
+      "-    version: 1.2.3\n" +
+      "+    version: 1.2.4\n",
+  });
+  assert.equal(multiDocComment.prKind, "chart_update");
+  assert.equal(multiDocComment.lowerCostReviewerEligible, false);
+  // An unrelated nested `version` under HelmRelease `values`: the `values`
+  // key is on the tracked path, so the transition is not the chart
+  // dependency's version.
+  const valuesNested = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "   values:\n" +
+      "     image:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(valuesNested.prKind, "chart_update");
+  assert.equal(valuesNested.lowerCostReviewerEligible, false);
+  // `appVersion` is never a chart-dependency field in a HelmRelease.
+  const appVersion = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      appVersion: 1.2.3\n" +
+      "+      appVersion: 1.2.4\n",
+  });
+  assert.equal(appVersion.prKind, "chart_update");
+  assert.equal(appVersion.lowerCostReviewerEligible, false);
+  // A bare `version:` with no visible `chart` ancestor proves nothing about
+  // ownership — fail closed even though the filename says helmrelease.
+  const bare = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "-   version: 62.7.0\n+   version: 62.8.0\n",
+  });
+  assert.equal(bare.prKind, "chart_update");
+  assert.equal(bare.lowerCostReviewerEligible, false);
+  // A `version:` under a NON-dependency `chart:` key — an annotation mapping,
+  // not `spec.chart` — does not match the chart-dependency ancestor paths.
+  const annotationChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " metadata:\n" +
+      "   annotations:\n" +
+      "     chart:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(annotationChart.prKind, "chart_update");
+  assert.equal(annotationChart.lowerCostReviewerEligible, false);
+  // A `version:` nested inside a list element under `spec.chart`: the list
+  // entry disrupts the mapping path, so ownership is not provable.
+  const listNested = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     - name: podinfo\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(listNested.prKind, "chart_update");
+  assert.equal(listNested.lowerCostReviewerEligible, false);
+  // A legitimate v2 bump whose hunk context does not reach the outermost
+  // `spec:`: the tracked path cannot be anchored, so the decision fails
+  // closed rather than guessing at ownership (the ordinary primary stands).
+  const unanchored = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(unanchored.prKind, "chart_update");
+  assert.equal(unanchored.lowerCostReviewerEligible, false);
+  // A hunk that starts at a NESTED `spec:` (indented, e.g. under a
+  // template) has the same ancestor names as `spec.chart`, but the
+  // outermost `spec` is not at column zero, so it is not anchored to a
+  // top-level document field and fails closed.
+  const nestedSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   spec:\n" +
+      "     chart:\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(nestedSpec.prKind, "chart_update");
+  assert.equal(nestedSpec.lowerCostReviewerEligible, false);
+  // A second document whose kind is visible in the hunk is not a
+  // HelmRelease, even when its shape coincidentally matches
+  // `spec.chart.version` — the filename blessing does not extend to it.
+  const secondDocConfigMap = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "       version: 62.7.0\n" +
+      " ---\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " spec:\n" +
+      "   chart:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(secondDocConfigMap.prKind, "chart_update");
+  assert.equal(secondDocConfigMap.lowerCostReviewerEligible, false);
+  // A second document that IS a HelmRelease (kind visible in context)
+  // keeps its chart-dependency proof.
+  const secondDocHelmRelease = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " ---\n" +
+      " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
+      " kind: HelmRelease\n" +
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(secondDocHelmRelease.prKind, "chart_update");
+  assert.equal(secondDocHelmRelease.lowerCostReviewerEligible, true);
+  // A v2 hunk starting at the inner `chart:` (no `spec:` or `kind:` in
+  // the hunk) proves only a `chart.spec` tail: it cannot show the
+  // outermost `spec` or HelmRelease evidence, so it fails closed.
+  const v2MidHunk = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(v2MidHunk.prKind, "chart_update");
+  assert.equal(v2MidHunk.lowerCostReviewerEligible, false);
+  // A `version:` that is a direct child of `chart:` — at an indent
+  // shallower than a `spec:` seen under that same `chart:` — is not
+  // `chart.spec.version` and fails closed.
+  const directChildAfterSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-    version: 62.7.0\n" +
+      "+    version: 62.8.0\n",
+  });
+  assert.equal(directChildAfterSpec.prKind, "chart_update");
+  assert.equal(directChildAfterSpec.lowerCostReviewerEligible, false);
+  // A `chart.spec` seen under an earlier `chart:` does not bless a
+  // direct-child `version:` under a later sibling `chart:`.
+  const siblingChartAfterSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "   chart:\n" +
+      "-    version: 1.2.3\n" +
+      "+    version: 1.2.4\n",
+  });
+  assert.equal(siblingChartAfterSpec.prKind, "chart_update");
+  assert.equal(siblingChartAfterSpec.lowerCostReviewerEligible, false);
+  // A hunk starting at a lone `chart:` with no `spec:` key in the
+  // segment (e.g. `metadata.annotations.chart:`) is not the
+  // dependency subtree and fails closed.
+  const annotationChartTail = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "     chart: podinfo\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(annotationChartTail.prKind, "chart_update");
+  assert.equal(annotationChartTail.lowerCostReviewerEligible, false);
+  // A `spec:` sibling (same indent) does not make a `chart:` the
+  // dependency subtree: only `spec:` nested under `chart:` qualifies.
+  const siblingSpecChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      " chart:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(siblingSpecChart.prKind, "chart_update");
+  assert.equal(siblingSpecChart.lowerCostReviewerEligible, false);
+  // A column-zero `chart:` in a second document is not nested under
+  // `spec:` and does not qualify on the file-level gate alone.
+  const topLevelChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " ---\n" +
+      " chart:\n" +
+      "- version: 1.2.3\n" +
+      "+ version: 1.2.4\n",
+  });
+  assert.equal(topLevelChart.prKind, "chart_update");
+  assert.equal(topLevelChart.lowerCostReviewerEligible, false);
+});
+
+test("#2036: the chart's own manifest version is its own release metadata, never an external dependency", () => {
+  // A Chart.yaml `version:` bump is the project's own chart release — the
+  // kind fires, but the decision keeps the ordinary primary.
+  const ownVersion = classifyPr({
+    prFiles: [digestFile("charts/myapp/Chart.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- version: 1.2.3\n+ version: 1.2.4\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(ownVersion.prKind, "renovate_chart_update");
+  assert.equal(ownVersion.lowerCostReviewerEligible, false);
+  // The appVersion of the chart's own manifest, `v`-prefixed on top of it.
+  const ownAppVersion = classifyPr({
+    prFiles: [digestFile("charts/myapp/Chart.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- appVersion: v1.4.2\n+ appVersion: v1.4.3\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(ownAppVersion.prKind, "renovate_chart_update");
+  assert.equal(ownAppVersion.lowerCostReviewerEligible, false);
+  // A mixed set (HelmRelease + the chart's own manifest) proves nothing: the
+  // ordinary primary stands.
+  const mixed = classifyPr({
+    prFiles: [
+      digestFile("apps/app/helmrelease.yaml", 1, 1),
+      digestFile("charts/myapp/Chart.yaml", 1, 1),
+    ],
+    authoritativeChangedFiles: 2,
+    diffText:
+      "diff --git a/apps/app/helmrelease.yaml b/apps/app/helmrelease.yaml\n" +
+      "--- a/apps/app/helmrelease.yaml\n" +
+      "+++ b/apps/app/helmrelease.yaml\n" +
+      "@@ -8,1 +8,1 @@\n" +
+      "-   version: 62.7.0\n" +
+      "+   version: 62.8.0\n" +
+      "diff --git a/charts/myapp/Chart.yaml b/charts/myapp/Chart.yaml\n" +
+      "--- a/charts/myapp/Chart.yaml\n" +
+      "+++ b/charts/myapp/Chart.yaml\n" +
+      "@@ -3,1 +3,1 @@\n" +
+      "-version: 1.2.3\n" +
+      "+version: 1.2.4\n",
+    prAuthor: "renovate[bot]",
+  });
+  assert.equal(mixed.prKind, "renovate_chart_update");
+  assert.equal(mixed.lowerCostReviewerEligible, false);
+});
+
+test("#2036: chart major, backward, prerelease, and unstable bumps keep the ordinary primary", () => {
+  const helmBump = (oldVersion: string, newVersion: string) =>
+    classifyPr({
+      prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+      authoritativeChangedFiles: 1,
+      diffText:
+        " spec:\n" +
+        "   chart:\n" +
+        "     spec:\n" +
+        "       chart: podinfo\n" +
+        `-      version: ${oldVersion}\n` +
+        `+      version: ${newVersion}\n`,
+    });
+  for (const [oldVersion, newVersion] of [["62.7.0", "63.0.0"], ["62.8.0", "62.7.0"], ["1.0.0", "1.1.0-rc1"], ["0.9.0", "0.10.0"]] as const) {
+    const result = helmBump(oldVersion, newVersion);
+    assert.equal(result.prKind, "chart_update", `${oldVersion}->${newVersion}`);
+    assert.equal(result.lowerCostReviewerEligible, false, `${oldVersion}->${newVersion}`);
+  }
+});
+
+test("#2036: the decision changes only reviewer selection — evidence obligations, flags, and the artifact are untouched", () => {
+  const eligible = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: " containers:\n- image: ghcr.io/o/app:1.2.3\n+ image: ghcr.io/o/app:1.3.0\n",
+    prAuthor: "some-human",
+  });
+  const major = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- image: ghcr.io/o/app:1.2.3\n+ image: ghcr.io/o/app:2.0.0\n",
+    prAuthor: "some-human",
+  });
+  assert.equal(eligible.prKind, "image_update");
+  assert.equal(major.prKind, "image_update");
+  assert.equal(eligible.lowerCostReviewerEligible, true);
+  assert.equal(major.lowerCostReviewerEligible, false);
+  assert.deepEqual(major.riskFlags, eligible.riskFlags);
+  assert.deepEqual(major.mustCheck, eligible.mustCheck);
+  // The persisted artifact shape is untouched by the new in-process field.
+  assert.ok(!("lower_cost_reviewer_eligible" in classificationToArtifact(eligible)));
+});
