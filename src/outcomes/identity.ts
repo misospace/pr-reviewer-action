@@ -36,21 +36,36 @@ export interface FindingIdentityInput {
   message: string;
 }
 
+/** The category publication renders without a suffix (`findingToBody`), so
+ * the thread it leaves behind reads back with no category at all. */
+const UNSPECIFIED_CATEGORY = "other";
+
+function normalizeCategory(category: string | null | undefined): string {
+  const normalized = (category ?? "").trim().toLowerCase();
+  return normalized === UNSPECIFIED_CATEGORY ? "" : normalized;
+}
+
 /** The stable identity digest for one finding. Fields are normalized the
- * same way every time (trim, lowercase severity/category, redact → collapse
- * → bound the message) and serialized as a JSON array, so no field value can
- * arrange a collision with another tuple: the encoding is injective even for
- * fields that themselves contain NUL — a bare NUL join is not, because a
- * model-authored path, severity, category, or message may carry `\u0000`
- * (`\s` does not match it), which would let one tuple's field boundary be
- * forged inside another field. Digests are low-cardinality by construction
- * and carry no secret material: the message is redacted before hashing. */
+ * same way every time (trim, lowercase severity/category, `other` as the
+ * empty category, redact → collapse → bound the message) and serialized as
+ * a JSON array, so no field value can arrange a collision with another
+ * tuple: the encoding is injective even for fields that themselves contain
+ * NUL — a bare NUL join is not, because a model-authored path, severity,
+ * category, or message may carry `\u0000` (`\s` does not match it), which
+ * would let one tuple's field boundary be forged inside another field.
+ * Digests are low-cardinality by construction and carry no secret material:
+ * the message is redacted before hashing.
+ *
+ * `other` is the unspecified category. Publication renders it without a
+ * suffix, so a published thread reads back none, and one path spells the
+ * absence `other` where another omits the field. Hashing both as empty keeps
+ * one finding's identity equal on every side of that round trip. */
 export function findingIdentity(input: FindingIdentityInput): string {
   const message = pyCodepointSlice(collapseWhitespace(redactText(input.message)), MAX_IDENTITY_MESSAGE_CODEPOINTS);
   const key = JSON.stringify([
     input.path.trim(),
     input.severity.trim().toLowerCase(),
-    (input.category ?? "").trim().toLowerCase(),
+    normalizeCategory(input.category),
     message,
   ]);
   return createHash("sha256").update(key, "utf8").digest("hex");

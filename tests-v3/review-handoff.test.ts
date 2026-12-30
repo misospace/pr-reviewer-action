@@ -64,7 +64,8 @@ REVIEW_HANDOFF_MAX_IDS,
 import { actionMain } from "../src/run/action.js";
 import { gitEnv } from "../src/acquisition/git-env.js";
 import { buildPublishApi } from "../src/run/entrypoints.js";
-import { buildComments, prescriptionKey, prescriptionKeyDigest } from "../src/publish/inline-findings.js";
+import { buildComments, findingToBody, prescriptionKey, prescriptionKeyDigest } from "../src/publish/inline-findings.js";
+import { enforcementView, normalizeThread } from "../src/context/review-threads.js";
 import { computeReviewDisposition } from "../src/publish/disposition.js";
 import { publishReview, renderOutsideDiffSection } from "../src/publish/publish.js";
 import { redactText } from "../src/context/redact.js";
@@ -740,6 +741,43 @@ test("#2069: the recheck anchor survives when the new finding is anchored elsewh
   assert.deepEqual(doc.items[0]!.carried_from, [{
     id: "PRRT_moved", path: "app.py", line: 4451, end_line: 4460, prior_path: "legacy/app.py", prior_line: 41,
   }], "the entry locates the evidence (recheck anchor) and the thread (prior anchor)");
+});
+
+test("#2069: an `other` finding survives the published-thread round trip and still dedups", () => {
+  // Publication renders `other` without a category suffix, so the thread it
+  // leaves behind reads back with no category. The carried record is built
+  // from that view field for field, as the engine builds it; the new finding
+  // spells the same absence `other`. It is one finding and must report once.
+  const record = { severity: "blocker", category: "other", file: "app.py", line: 5, message: CARRIED.message };
+  const body = findingToBody(record, "inert");
+  assert.doesNotMatch(body, /\(other\)/, "publication omits the unspecified category");
+  const thread = normalizeThread({
+    thread_id: "PRRT_other", path: "app.py", line: 5, resolved: false, outdated: false,
+    comments: [{
+      id: "comment-1", user: "fixture-bot", user_type: "Bot",
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", body,
+    }],
+  })!;
+  const view = enforcementView([thread])[0]!;
+  assert.equal(view.category, null, "the published thread reads back with no category");
+  assert.equal(view.message, CARRIED.message);
+  const carried = {
+    id: view.thread_id, severity: view.severity, category: view.category ?? "",
+    message: view.message,
+    ...(view.path !== null ? { priorPath: view.path } : {}),
+    ...(view.line !== null ? { priorLine: view.line } : {}),
+    path: "app.py", line: 5, endLine: 6, evidence: CARRIED.evidence,
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ ...record, line: 9 }],
+    carriedPriorFindings: [carried],
+  })))!;
+  assert.equal(doc.items.length, 1, "the same finding reports once");
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.carried_items_total, 0);
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_other", path: "app.py", line: 5, end_line: 6, prior_path: "app.py", prior_line: 5 },
+  ]);
 });
 
 test("#2069: superseding a record without evidence still preserves its prior identity", () => {

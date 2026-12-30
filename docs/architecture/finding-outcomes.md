@@ -23,6 +23,12 @@ reworded findings is future work (a similarity key would be exactly the
 non-determinism this contract forbids). The digest also depends on the
 current secret-redaction pattern set: a future redaction change re-keys
 every finding (a one-time ledger discontinuity, not a correctness failure).
+`other` is the unspecified category. Publication renders it without a
+suffix, so a published thread reads back none. One path spells the absence
+`other` where another omits the field. The digest therefore hashes `other`
+as the empty category, and identity stays equal on both sides of the
+publish-and-read round trip. A finding that carried exactly `other` re-keys
+once at that change (the same one-time ledger discontinuity).
 
 The identity travels between runs inside the published inline finding comment
 as a hidden, action-owned marker (`pr-reviewer:finding-id:v1:<64 hex>`), with

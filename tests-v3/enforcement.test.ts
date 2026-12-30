@@ -529,6 +529,34 @@ test("#1663: the same blocker claimed fixed WITHOUT code evidence is withheld, n
   assert.equal(a.verdict, "approve", "the historical severity no longer forces the verdict");
 });
 
+test("#1663: a fresh `other` finding vouches the historical bot blocker it restates", () => {
+  // Publication omits the category `other`, so the published thread reads
+  // back with none. Its identity must still equal the fresh finding's, or the
+  // same concern is billed as an unverified gap beside its own current-head proof.
+  const historical = (category: string | null): EnforcementThread[] => [
+    { thread_id: "t1", path: "src/a.py", line: 3, severity: "blocker", message: "handles leak", category, own_finding: true, authorship: "action", replies: 0 },
+  ];
+  const settle = (threads: EnforcementThread[]) => {
+    const a = artifact({ verdict: "approve", findings: [
+      { severity: "blocker", category: "other", file: "src/a.py", line: 3, message: "handles leak" },
+    ] });
+    a.thread_dispositions = [{ thread_id: "t1", disposition: "fixed", evidence: "trust me it is fixed" }];
+    applyReviewThreadEnforcement(a, threads, "findings_severity_gated", {
+      available: true,
+      unresolvedIds: new Set(["t1"]),
+      resolvedIds: new Set(),
+      headSha: "a".repeat(40),
+    });
+    return a;
+  };
+  const vouched = settle(historical(null));
+  assert.equal(vouched.thread_reconciliation?.unreassessed ?? 0, 0, "the fresh finding is the same concern, not an unverified gap");
+  assert.equal(vouched.findings.length, 1, "the fresh blocker stays in the finding set on its own authority");
+  // Control: a thread that names a real category is a different finding.
+  const distinct = settle(historical("bug"));
+  assert.equal(distinct.thread_reconciliation?.unreassessed, 1, "a different-category thread stays an unverified gap");
+});
+
 test("#812: the #814 shape — nine Minor/Info threads plus one Major resolved with evidence — never requests changes", () => {
   // Thread roots exactly as the publish step's managed finding comments are
   // posted: the enforcement view parses the ORIGINAL severity from each.
