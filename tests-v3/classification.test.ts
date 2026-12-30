@@ -6757,6 +6757,19 @@ test("#2036: a version transition not attributable to the chart dependency fails
   });
   assert.equal(annotationChartTail.prKind, "chart_update");
   assert.equal(annotationChartTail.lowerCostReviewerEligible, false);
+  // A `spec:` sibling (same indent) does not make a `chart:` the
+  // dependency subtree: only `spec:` nested under `chart:` qualifies.
+  const siblingSpecChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      " chart:\n" +
+      "-  version: 1.2.3\n" +
+      "+  version: 1.2.4\n",
+  });
+  assert.equal(siblingSpecChart.prKind, "chart_update");
+  assert.equal(siblingSpecChart.lowerCostReviewerEligible, false);
   // A column-zero `chart:` in a second document is not nested under
   // `spec:` and does not qualify on the file-level gate alone.
   const topLevelChart = classifyPr({
