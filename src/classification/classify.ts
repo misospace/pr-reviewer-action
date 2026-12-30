@@ -4538,7 +4538,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
           const value = valueMatch?.[1] ?? "";
           const isHelmRelease =
             (key === "kind" && value === "HelmRelease") ||
-            (key === "apiVersion" && value.startsWith("helm.toolkit.fluxcd.io"));
+            (key === "apiVersion" && (value === "helm.toolkit.fluxcd.io" || value.startsWith("helm.toolkit.fluxcd.io/")));
           if (!isHelmRelease) {
             documentKindEvidence = "other";
           } else if (documentKindEvidence !== "other") {
