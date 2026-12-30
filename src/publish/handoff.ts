@@ -420,18 +420,15 @@ function carriedHandoffItem(input: CarriedPriorFindingInput): CarriedHandoffItem
   };
 }
 
-/** The #1027 identity of a projected handoff item, or null when it cannot
- * prove one (no anchor, no message). Identity ignores the anchor line, so a
- * re-anchored restatement of the same finding matches while a different
- * defect at the same line does not. */
-function projectedFindingIdentity(item: {
-  path: string | null;
-  severity: string;
-  category: string;
-  message: string;
-}): string | null {
-  if (item.path === null || item.message.trim() === "") return null;
-  return findingIdentity({ path: item.path, severity: item.severity, category: item.category, message: item.message });
+/** #2069: the #1027 identity of a carried record's RAW values — the same
+ * 500-codepoint bound and normalization the contract applies everywhere, not
+ * the published projection's shorter caps. Null when the record cannot prove
+ * an identity. */
+function rawCarriedIdentity(value: Record<string, unknown>): string | null {
+  if (!safePath(value.path) || typeof value.message !== "string" || value.message.trim() === "") return null;
+  const severity = typeof value.severity === "string" && value.severity.trim() !== "" ? value.severity : "info";
+  const category = typeof value.category === "string" ? value.category : "";
+  return findingIdentity({ path: value.path, severity, category, message: value.message });
 }
 
 /** #2069: an admitted item that supersedes carried record(s) inherits their
@@ -554,6 +551,9 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // `carriedHandoffItem` bounds evidence silently; record oversized
   // originals here so the bound is disclosed, not hidden.
   let carriedEvidenceOversized = false;
+  // #2069: dedup identity per projected record, computed from the RAW input
+  // (see `rawCarriedIdentity`) — never from the published projection.
+  const carriedIdentity = new Map<CarriedHandoffItem, string | null>();
   const carriedCandidates: CarriedHandoffItem[] = carriedProvided
     ? (input.carriedPriorFindings as readonly unknown[])
         .filter((value): value is Record<string, unknown> => isRecord(value)
@@ -564,7 +564,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
             && Array.from(value.evidence).length > REVIEW_HANDOFF_MAX_EVIDENCE_CHARS) {
             carriedEvidenceOversized = true;
           }
-          return carriedHandoffItem({
+          const item = carriedHandoffItem({
             id: value.id as string,
             severity: typeof value.severity === "string" ? value.severity : "info",
             ...(typeof value.category === "string" ? { category: value.category } : {}),
@@ -576,6 +576,8 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
             ...(typeof value.endLine === "number" && Number.isFinite(value.endLine) ? { endLine: value.endLine } : value.endLine === null ? { endLine: null } : {}),
             ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
           });
+          carriedIdentity.set(item, rawCarriedIdentity(value));
+          return item;
         })
     : [];
   // Producer-dropped records (the engine's 64 KiB bound) are counted in the
@@ -659,10 +661,13 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     }
   }
 
-  // #2068: carried items are admitted first; the shared item cap bounds
+  // #2069: carried items are admitted first; the shared item cap bounds
   // both lists together.
   const carriedIncluded: CarriedHandoffItem[] = [];
   const included: ReviewHandoffItem[] = [];
+  // Records actually removed from the published carried set — the ONLY
+  // candidates the final total may subtract.
+  const supersededRecords = new Set<CarriedHandoffItem>();
   if (Buffer.byteLength(serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded), "utf8") <= REVIEW_HANDOFF_MAX_BYTES) {
     for (const item of carriedCandidates) {
       if (carriedIncluded.length >= REVIEW_HANDOFF_MAX_ITEMS) break;
@@ -676,36 +681,37 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
       // Supersession is decided before the byte check so the carried
       // evidence rides INSIDE the measured item: a decorated item that no
       // longer fits is refused whole, and a refused candidate leaves every
-      // carried record untouched.
-      const identity = projectedFindingIdentity(item);
-      const superseded = identity !== null
-        ? carriedIncluded.filter((record) => projectedFindingIdentity(record) === identity)
+      // carried record untouched. Identity is the item's own #1027 digest
+      // (computed from the raw record) against the carried record's raw
+      // identity — never the 400-codepoint published projections.
+      const superseded = item.id !== null
+        ? carriedIncluded.filter((record) => carriedIdentity.get(record) === item.id)
         : [];
       const decorated = withCarriedProvenance(item, superseded);
       if (decorated.evidenceCut) carriedEvidenceTruncated = true;
       const next = serialize([...included, decorated.item], baseRequirementIds, baseCheckIds, carriedIncluded);
       if (Buffer.byteLength(next, "utf8") > REVIEW_HANDOFF_MAX_BYTES) break;
       included.push(decorated.item);
-      // Only an admitted item supersedes: drop the carried records it
-      // matched — their evidence and prior identity now ride the item.
-      const matched = new Set(superseded);
-      for (let index = carriedIncluded.length - 1; index >= 0; index -= 1) {
-        if (matched.has(carriedIncluded[index]!)) carriedIncluded.splice(index, 1);
+      // Only an admitted item superseding an ADMITTED carried record drops
+      // it: its evidence and prior identity ride the item. A record the
+      // budget never admitted cannot be superseded — it stays counted, and
+      // the list-length gap discloses it.
+      for (const record of superseded) {
+        const index = carriedIncluded.indexOf(record);
+        if (index >= 0) {
+          carriedIncluded.splice(index, 1);
+          supersededRecords.add(record);
+        }
       }
     }
   }
-  // The honest carried count is the candidates no admitted item superseded,
-  // plus the producer-dropped records (their identity is unknown, so they
-  // can never be superseded); superseded candidates (and only those) drop
-  // out of the total.
+  // The honest carried count is every candidate not actually dropped from
+  // the published set, plus the producer-dropped records (their identity is
+  // unknown, so they can never be superseded). A candidate the byte budget
+  // never admitted stays counted even when an admitted item shares its
+  // identity — it appears nowhere else, and the list-length gap discloses it.
   if (carriedProvided) {
-    const superseded = new Set(
-      included.map((item) => projectedFindingIdentity(item)).filter((identity): identity is string => identity !== null),
-    );
-    carriedTotal = carriedCandidates.filter((item) => {
-      const identity = projectedFindingIdentity(item);
-      return identity === null || !superseded.has(identity);
-    }).length + producerDropped;
+    carriedTotal = carriedCandidates.filter((item) => !supersededRecords.has(item)).length + producerDropped;
   }
   let final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
   // Admission measured the provisional total; the settled total can only

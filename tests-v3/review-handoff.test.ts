@@ -779,6 +779,74 @@ test("#2069: the parser carries the provenance fields and refuses malformed ones
   assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: null, prior_line: "5" }] }] })), null, "non-integer prior_line");
 });
 
+test("#2069: dedup identity follows the contract's 500-codepoint bound, not the 400 projection", () => {
+  const long = "x".repeat(450);
+  const carried = {
+    id: "PRRT_long", severity: "major", category: "bug", message: `${long}alpha tail`,
+    priorPath: "old.py", priorLine: 1, path: "long.py", line: 1, evidence: "carried evidence",
+  };
+  // A sibling differing only past codepoint 450 shares the whole 400-codepoint
+  // projection prefix but has a different contract identity: no merge.
+  const sibling = { severity: "major", category: "bug", file: "long.py", line: 9, message: `${long}beta tail` };
+  const kept = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [sibling], carriedPriorFindings: [carried],
+  })))!;
+  assert.equal(kept.items.length, 1);
+  assert.equal(kept.carried_items.length, 1, "a different finding sharing the 400-prefix does not supersede");
+  assert.equal(kept.carried_items_total, 1);
+  assert.equal(kept.items[0]!.carried_from, undefined);
+  // The same finding re-anchored still supersedes, evidence inherited.
+  const same = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "long.py", line: 9, message: carried.message }],
+    carriedPriorFindings: [carried],
+  })))!;
+  assert.deepEqual(same.carried_items, []);
+  assert.equal(same.carried_items_total, 0);
+  assert.equal(same.items[0]!.evidence, "carried evidence");
+  assert.deepEqual(same.items[0]!.carried_from, [{ id: "PRRT_long", prior_path: "old.py", prior_line: 1 }]);
+});
+
+test("#2069: a budget-refused carried record is counted and disclosed, never silently superseded", () => {
+  const message = `refused ${"r".repeat(370)}`;
+  // The refused record is LARGER than its twin finding (evidence + prior
+  // anchor ride only the carried record), so a budget can refuse the record
+  // while still admitting the smaller twin that shares its identity.
+  const refused = {
+    id: "PRRT_refused", severity: "blocker", category: "bug", message,
+    priorPath: "old.py", priorLine: 1, path: "refused.py", line: 1,
+    evidence: `still applies ${"e".repeat(370)}`,
+  };
+  const twin = { severity: "blocker", category: "bug", file: "refused.py", line: 5, message };
+  const carried = (i: number, len: number) => ({
+    id: `PRRT_fill_${i}`, severity: "major", category: "bug", message: `filler ${i} ${"f".repeat(len)}`,
+    priorPath: "old.py", priorLine: i, path: `filler-${i}.py`, line: i,
+  });
+  // Search for a byte-budget position where every filler is admitted, the
+  // refused record is not, and the twin still fits.
+  let doc: ReturnType<typeof parseReviewHandoff> = null;
+  let fillers = 0;
+  outer:
+  for (let n = 10; n <= 24; n++) {
+    for (let lastLen = 1; lastLen <= 400; lastLen += 3) {
+      const list = Array.from({ length: n }, (_, i) => carried(i, i === n - 1 ? lastLen : 380));
+      const built = parseReviewHandoff(buildReviewHandoff(baseInput({
+        findings: [twin], carriedPriorFindings: [...list, refused],
+      })));
+      if (built === null) continue;
+      if (built.carried_items.length === n && built.items.length === 1
+        && built.items[0]!.carried_from === undefined) {
+        doc = built;
+        fillers = n;
+        break outer;
+      }
+    }
+  }
+  assert.ok(doc !== null, "scenario reachable: fillers admitted, the refused record refused, the twin admitted");
+  assert.equal(doc!.carried_items_total, fillers + 1, "the refused record stays counted, not subtracted");
+  assert.equal(doc!.carried_items_truncated, true, "the unlisted record is disclosed as truncation");
+  assert.equal(doc!.items[0]!.carried_from, undefined, "an unadmitted record cannot be superseded");
+});
+
 test("#1518: a suggestion rides the handoff only when THIS run published that replacement", () => {
   const finding = {
     severity: "major", category: "bug", file: "src/a.ts", line: 2,
