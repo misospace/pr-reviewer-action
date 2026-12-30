@@ -6729,21 +6729,50 @@ test("#2036: a version transition not attributable to the chart dependency fails
   });
   assert.equal(secondDocHelmRelease.prKind, "chart_update");
   assert.equal(secondDocHelmRelease.lowerCostReviewerEligible, true);
-  // A standard three-context-line v2 hunk starting at the inner
-  // `chart:` (no `spec:` or `kind:` in the hunk) still qualifies: the
-  // file-level HelmRelease gate proves the document, and the
-  // `chart.spec` tail is the dependency's own subtree.
+  // A v2 hunk starting at the inner `chart:` (no `spec:` or `kind:` in
+  // the hunk) proves only a `chart.spec` tail: it cannot show the
+  // outermost `spec` or HelmRelease evidence, so it fails closed.
   const v2MidHunk = classifyPr({
     prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
     diffText:
-      "     chart: podinfo\n" +
-      "       spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
       "-      version: 62.7.0\n" +
       "+      version: 62.8.0\n",
   });
   assert.equal(v2MidHunk.prKind, "chart_update");
-  assert.equal(v2MidHunk.lowerCostReviewerEligible, true);
+  assert.equal(v2MidHunk.lowerCostReviewerEligible, false);
+  // A `version:` that is a direct child of `chart:` — at an indent
+  // shallower than a `spec:` seen under that same `chart:` — is not
+  // `chart.spec.version` and fails closed.
+  const directChildAfterSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-    version: 62.7.0\n" +
+      "+    version: 62.8.0\n",
+  });
+  assert.equal(directChildAfterSpec.prKind, "chart_update");
+  assert.equal(directChildAfterSpec.lowerCostReviewerEligible, false);
+  // A `chart.spec` seen under an earlier `chart:` does not bless a
+  // direct-child `version:` under a later sibling `chart:`.
+  const siblingChartAfterSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "   chart:\n" +
+      "-    version: 1.2.3\n" +
+      "+    version: 1.2.4\n",
+  });
+  assert.equal(siblingChartAfterSpec.prKind, "chart_update");
+  assert.equal(siblingChartAfterSpec.lowerCostReviewerEligible, false);
   // A hunk starting at a lone `chart:` with no `spec:` key in the
   // segment (e.g. `metadata.annotations.chart:`) is not the
   // dependency subtree and fails closed.

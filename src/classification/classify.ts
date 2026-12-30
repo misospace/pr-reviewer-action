@@ -4526,7 +4526,6 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
   // its own segment — a filename blessing does not extend to a
   // document whose kind the hunk does not show.
   let documentKindEvidence: "helmrelease" | "other" | null = null;
-  let sawChartSpecInSegment = false;
 
   const flush = (): boolean => {
     if (removed.length === 0 && added.length === 0) return true;
@@ -4568,7 +4567,6 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
       if (!flush()) return null;
       pathStack.length = 0;
       documentKindEvidence = null;
-      sawChartSpecInSegment = false;
       continue;
     }
     if (
@@ -4608,9 +4606,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         pathStack.pop();
       }
       if (isContext) {
-        const parentKey = pathStack[pathStack.length - 1]?.key;
         pathStack.push({ indent, key });
-        if (key === "spec" && parentKey === "chart") sawChartSpecInSegment = true;
         if (indent === 0 && (key === "kind" || key === "apiVersion")) {
           const valueMatch = /^\s*(?:kind|apiVersion)\s*:\s*["']?([^\s"']+)/.exec(content);
           const value = valueMatch?.[1] ?? "";
@@ -4633,14 +4629,11 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         // The outermost `spec` must sit at column zero: a hunk starting
         // at a nested `spec:` shares the ancestor names but is not a
         // top-level document field. The segment must also show
-        // HelmRelease document evidence. A hunk starting at a nested
-        // `chart:` key (the standard three-context-line shape) needs
-        // neither: the file-level HelmRelease gate already ran before
-        // this walk, and a nested `chart` tail is the dependency's own
-        // subtree. A column-zero `chart:` in a second document is not
-        // nested under `spec:` and does not qualify.
-        const chartTail = ancestors.length === 1 && ancestors[0] === "chart" && pathStack[0]!.indent > 0 && sawChartSpecInSegment;
-        if (!chartTail && (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease")) return null;
+        // HelmRelease document evidence. A hunk that shows only a
+        // `chart.spec` tail proves neither, so it fails closed — the
+        // file-level HelmRelease gate does not establish which
+        // document or `chart:` the `version:` belongs to.
+        if (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease") return null;
       }
     } else if (!isContext) {
       // A changed line that is not a `key:` line cannot be a chart-version
