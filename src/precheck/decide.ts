@@ -388,6 +388,106 @@ function platformOutputs(base: Partial<PrecheckOutput>, resolvedPlatform: string
   } as PrecheckOutput;
 }
 
+interface BaseFingerprintResolution {
+  standardsResolution: StandardsRefResolution | undefined;
+  /** The base-derived selection is unknown (a read failed); no reusable
+   * fingerprint may be emitted for this ref. */
+  selectionUnknown: boolean;
+}
+
+type FingerprintRebind = (effectiveBase: string) =>
+  { broadFingerprint: string; standardsResolution: StandardsRefResolution | undefined } | null;
+
+/** Fingerprint base-derived content (skills + standards) at `baseRef`,
+ * mutating `configEnv` with the corresponding fingerprint lines. Returns
+ * `selectionUnknown` instead of forcing a review so callers log the
+ * consequence (#2071). */
+function resolveBaseFingerprints(
+  env: Record<string, string>,
+  configEnv: Record<string, string>,
+  baseRef: string,
+  workspace: string,
+  skillsNeeded: boolean,
+  diagnostics: (line: string) => void,
+): BaseFingerprintResolution {
+  let standardsResolution: StandardsRefResolution | undefined;
+  let selectionUnknown = false;
+  if (skillsNeeded) {
+    const skills = baseRef !== ""
+      ? discoverRepositorySkills(baseRef, workspace || process.cwd())
+      : { contentFingerprint: "", warnings: ["trusted base revision unavailable; repository skills disabled"] };
+    configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
+    if (skills.warnings.length > 0) {
+      diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
+    }
+  }
+  // #2051: the standards section rides the first user message, so a
+  // base-only standards change with an unchanged diff must invalidate the
+  // cached review. Fingerprint the base-ref resolution (resolved path +
+  // content), never the head checkout. `standards-file` is repo-configurable
+  // and only narrows when the operator did not explicitly set it, so apply
+  // the same narrowing the review engine applies at the same ref.
+  //
+  // A repo-config or standards read failure means the selection is unknown:
+  // the engine may succeed where the precheck failed and select a different
+  // file. No fingerprint or resolution is emitted for that ref (see the
+  // callers' consequence), so no stored marker can match a verdict made
+  // under the wrong rules. Absent or malformed config is deterministic at
+  // a given ref and both sides ignore it identically.
+  if (workspace !== "" && baseRef !== "") {
+    let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
+    let repoConfigUnknown = false;
+    if (effectiveStandardsFile === "") {
+      try {
+        const repoConfigFile = readRepositoryConfigFromRef(baseRef, workspace);
+        if (repoConfigFile !== undefined) {
+          const parsed = parseRepositoryConfigText(repoConfigFile.text, repoConfigFile.path);
+          if (!("malformed" in parsed)) {
+            const candidate = parsed.values["standards-file"];
+            if (typeof candidate === "string" && candidate !== ""
+              && Buffer.byteLength(candidate, "utf8") <= MAX_REPOSITORY_CONFIG_STRING_LENGTH) {
+              effectiveStandardsFile = candidate;
+            }
+          }
+        }
+      } catch {
+        repoConfigUnknown = true;
+      }
+    }
+    if (repoConfigUnknown) {
+      selectionUnknown = true;
+      diagnostics(`[precheck] WARNING: repository config unreadable at the trusted base ref; standards selection unknown\n`);
+    } else {
+      try {
+        const standards = readStandardsFileAtRef({
+          standardsFile: effectiveStandardsFile,
+          candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+          ref: baseRef,
+          workspace,
+        });
+        if (standards.resolved !== null && standards.content !== null) {
+          const digest = createHash("sha256")
+            .update(standards.resolved)
+            .update("\0")
+            .update(standards.content)
+            .digest("hex");
+          configEnv.STANDARDS_FINGERPRINT = digest;
+          // #2051: carry the resolution so both sides consume the SAME
+          // content the fingerprint covers instead of re-reading independently.
+          standardsResolution = standards;
+        } else if (standards.resolved !== null) {
+          selectionUnknown = true;
+          diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}\n`);
+        }
+      } catch (cause) {
+        selectionUnknown = true;
+        diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)})\n`);
+      }
+    }
+  }
+  return { standardsResolution, selectionUnknown };
+}
+
 /** Run the full precheck decision path. Returns the GITHUB_OUTPUT key/value
  * surface, or throws where the v2 shell exits nonzero (missing inputs,
  * unsupported platform, Forgejo permission refusal). */
@@ -641,122 +741,13 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // ambient), else the PR base — or a verdict made under one ref's rules
   // could be skipped against the other ref's fingerprint.
   const standardsBaseRef = (env.PR_REVIEWER_BASE_REF ?? "") || baseRef;
-  if (skillsNeeded) {
-    const skills = standardsBaseRef !== ""
-      ? discoverRepositorySkills(standardsBaseRef, workspace || process.cwd())
-      : { contentFingerprint: "", warnings: ["trusted base revision unavailable; repository skills disabled"] };
-    configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
-    if (skills.warnings.length > 0) {
-      diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
-    }
+  const baseFingerprint = resolveBaseFingerprints(env, configEnv, standardsBaseRef, workspace, skillsNeeded, diagnostics);
+  const standardsResolution = baseFingerprint.standardsResolution;
+  if (baseFingerprint.selectionUnknown) {
+    forceReview = true;
+    diagnostics(`[precheck] WARNING: base-derived fingerprint selection unknown at ${standardsBaseRef}; forcing a fresh review\n`);
   }
-  // #2051: the standards section now rides the first user message, so a
-  // base-only standards change with an unchanged diff must invalidate the
-  // cached review. Fingerprint the base-ref resolution (resolved path +
-  // content), never the head checkout.
-  //
-  // The review engine applies base-ref repository configuration before it
-  // reads the standards file, and `standards-file` is repo-configurable —
-  // so the precheck must fingerprint the SAME effective selection the
-  // review consumes, not the raw operator environment. The narrowing rule
-  // (repository-config.ts): the repository may set `standards-file` only
-  // when the operator did not explicitly set it, i.e. the staged value is
-  // the contract default (""). Both sides read the config at the same
-  // effective ref (standardsBaseRef) and apply the same narrowing, so a
-  // readable config selects identically on both sides.
-  //
-  // A repo-config READ failure is different from an absent or malformed
-  // file: the engine re-reads the config after admission and may succeed
-  // where the precheck failed, selecting a different file than the one
-  // fingerprinted here. The selection is therefore unknown — force a fresh
-  // review on every affected run and carry neither a fingerprint nor a
-  // resolution, so no stored marker can match and skip a verdict made
-  // under the wrong rules. (An absent or malformed file is deterministic at
-  // a given ref and both sides ignore it identically; only a thrown read
-  // failure takes this branch.)
-  //
-  // A standards read failure (thrown error, or a resolved path whose
-  // content cannot be read) means the selection is unknown too — force a
-  // fresh review on every affected run rather than emitting a stable
-  // fingerprint value that could match a previously stored one and skip.
-  // No candidate match emits no line (baseline stable) because the base ref
-  // is available and any later standards change alters the fingerprint. The
-  // same fail-closed rule covers the gate itself: an unavailable trusted
-  // base ref makes the selection unknown — the review engine may still
-  // resolve a base ref from another source and consume standards the
-  // fingerprint omits — so a missing base SHA forces a fresh review
-  // instead of letting a fingerprint without a standards line match a
-  // stored marker and skip.
-  // #2051: the standards-file resolution the precheck fingerprinted, carried
-  // to the review engine so both consume the SAME content. Undefined when the
-  // precheck did not resolve standards (no workspace, no base ref, or a read
-  // failure that already forced a fresh review). The engine reuses it only
-  // when the resolution's ref is the ref the review runs at (#2071).
-  let standardsResolution: StandardsRefResolution | undefined;
-  if (workspace !== "" && standardsBaseRef !== "") {
-    let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
-    let repoConfigUnknown = false;
-    if (effectiveStandardsFile === "") {
-      try {
-        const repoConfigFile = readRepositoryConfigFromRef(standardsBaseRef, workspace);
-        if (repoConfigFile !== undefined) {
-          const parsed = parseRepositoryConfigText(repoConfigFile.text, repoConfigFile.path);
-          if (!("malformed" in parsed)) {
-            const candidate = parsed.values["standards-file"];
-            if (typeof candidate === "string" && candidate !== ""
-              && Buffer.byteLength(candidate, "utf8") <= MAX_REPOSITORY_CONFIG_STRING_LENGTH) {
-              effectiveStandardsFile = candidate;
-            }
-          }
-        }
-      } catch {
-        repoConfigUnknown = true;
-      }
-    }
-    if (repoConfigUnknown) {
-      // #2071: the effective standards selection is unknown (see the rule
-      // above) — force a fresh review and carry no fingerprint or
-      // resolution, so a later unchanged-diff run can never match a stored
-      // marker and skip a verdict the repository-selected rules never
-      // governed.
-      forceReview = true;
-      diagnostics(`[precheck] WARNING: repository config unreadable at the trusted base ref; standards selection unknown; forcing a fresh review\n`);
-    } else {
-      try {
-        const standards = readStandardsFileAtRef({
-          standardsFile: effectiveStandardsFile,
-          candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
-          ref: standardsBaseRef,
-          workspace,
-        });
-        if (standards.resolved !== null && standards.content !== null) {
-          const digest = createHash("sha256")
-            .update(standards.resolved)
-            .update("\0")
-            .update(standards.content)
-            .digest("hex");
-          configEnv.STANDARDS_FINGERPRINT = digest;
-          // #2051: carry the resolution to the review engine so both consume
-          // the SAME content the fingerprint covers — the engine must not
-          // re-read independently and risk failing after this fingerprint was
-          // published.
-          standardsResolution = standards;
-        } else if (standards.resolved !== null) {
-          // A path resolved at the base ref but its content could not be
-          // read — the review cannot establish what standards it saw, so
-          // force a fresh review on every affected run.
-          forceReview = true;
-          diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}; forcing a fresh review\n`);
-        }
-      } catch (cause) {
-        // A base-ref read failure means the standards selection is unknown;
-        // force a fresh review instead of emitting a stable fingerprint that
-        // could match a previously stored one and skip.
-        forceReview = true;
-        diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)}); forcing a fresh review\n`);
-      }
-    }
-  } else if (standardsBaseRef === "" && precheckPr !== undefined) {
+  if (standardsBaseRef === "" && precheckPr !== undefined) {
     // No usable base ref at all — neither the caller's pin nor a PR read
     // that yielded one (the object lacks one or the lookup failed/null) —
     // so the trusted base is unavailable and the standards selection is
@@ -779,6 +770,19 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   });
   const { shouldReview, skipReason } = decisionToOutputs(result.decision);
   const broadFingerprint = result.broad_fingerprint;
+  // #2071: a re-entry re-fetch may report a different base than the one
+  // fingerprinted above; recompute the base-derived fingerprint there so
+  // the published marker covers the base the review actually runs at.
+  const rebindFingerprints: FingerprintRebind = (effectiveBase) => {
+    const nextConfigEnv: Record<string, string> = { ...configEnv };
+    delete nextConfigEnv.STANDARDS_FINGERPRINT;
+    delete nextConfigEnv.REPOSITORY_SKILLS_FINGERPRINT;
+    const rebound = resolveBaseFingerprints(env, nextConfigEnv, effectiveBase, workspace, skillsNeeded, diagnostics);
+    if (rebound.selectionUnknown) return null;
+    const markerFp = computeDiffFingerprint(diffContent) || "empty-diff";
+    const configHash = computeConfigHash(collectConfigLines(nextConfigEnv));
+    return { broadFingerprint: buildMarkerFingerprint(markerFp, configHash), standardsResolution: rebound.standardsResolution };
+  };
 
   if (!shouldReview) {
     if (skipReason === "diff-unchanged" && diffContent.trim() === "") {
@@ -802,7 +806,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
         diagnostics(
           "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
         );
-        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, standardsResolution);
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints);
       }
     }
     if (skipReason === "diff-unchanged") {
@@ -836,7 +840,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes marker lacks " + (headSha === "" ? "head_sha" : "ci_state") + "; forcing a fresh review (fail closed)\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints);
           }
           const checks = await readAdapter.externalChecks(headSha).catch(() => null);
           const live = checks === null ? null : externalChecksConclusion(checks);
@@ -847,7 +851,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes is CI-stale (stored: " + storedCiState + ", live: " + (live ?? "unknown") + "); forcing a fresh review\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints);
           }
         }
       }
@@ -887,7 +891,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha, standardsResolution);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints);
 }
 
 async function reviewPathOutputs(
@@ -901,7 +905,10 @@ async function reviewPathOutputs(
   commentCommandPath = false,
   priorHeadSha = "",
   standardsResolution?: StandardsRefResolution | undefined,
+  fingerprintBaseRef = "",
+  rebindFingerprints?: FingerprintRebind,
 ): Promise<PrecheckOutput> {
+  const diagnostics = spec.diagnostics ?? ((line: string): void => { process.stderr.write(line); });
   const repo = env.REPO ?? "";
   const prObject = preFetchedPr ?? await spec.adapter.getPr();
 
@@ -1028,6 +1035,28 @@ async function reviewPathOutputs(
       throw new Error(
         `ERROR: Review token lacks Forgejo write permission for ${repo} (got '${permission ?? "none"}'); refusing to invoke a model whose review could not be published.`,
       );
+    }
+  }
+
+  // #2071: mirror the engine's effective-base fold (pin over the
+  // re-fetched PR base). A moved base must rebind the fingerprint to
+  // the reviewed base, or a verdict made under the new base's rules
+  // could be skipped against the old base's published marker.
+  const pinRef = (env.PR_REVIEWER_BASE_REF ?? "");
+  const effectiveBase = pinRef !== "" ? pinRef : identity.baseSha;
+  if (rebindFingerprints !== undefined && effectiveBase !== fingerprintBaseRef) {
+    const rebound = rebindFingerprints(effectiveBase);
+    if (rebound === null) {
+      // Selection unknown at the effective base: publish no reusable
+      // fingerprint (falsy values suppress the marker line) so no
+      // later run can match and skip this verdict.
+      broadFingerprint = "";
+      standardsResolution = undefined;
+      diagnostics(`[precheck] WARNING: PR base ${effectiveBase} differs from the fingerprinted base ${fingerprintBaseRef} and the standards selection there is unknown; publishing no reusable fingerprint\n`);
+    } else {
+      broadFingerprint = rebound.broadFingerprint;
+      standardsResolution = rebound.standardsResolution;
+      diagnostics(`[precheck] PR base ${effectiveBase} differs from the fingerprinted base ${fingerprintBaseRef}; rebinding the fingerprint to the reviewed base\n`);
     }
   }
 

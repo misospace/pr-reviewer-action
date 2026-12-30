@@ -956,6 +956,82 @@ test("#2071 finding: an explicit base-ref pin shifts the standards fingerprint t
   }
 });
 
+test("#2071: a base move to an unreadable ref blanks the published fingerprint instead of reusing the old one", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, "AGENTS.md", "STANDARD-RULES\n");
+    const goodBaseSha = standardsTestCommit(root, "base with standards");
+    const badBaseSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+    // Stateful PR read: the fingerprinting read and the empty-diff guard's
+    // re-read report the resolvable base; the review path's re-fetch reports
+    // an unresolvable ref, where the standards selection is unknown.
+    class MovingBaseAdapter extends FixtureAdapter {
+      reads = 0;
+      override async getPr(): Promise<unknown | null> {
+        this.reads += 1;
+        const pr = await super.getPr();
+        const sha = this.reads <= 2 ? goodBaseSha : badBaseSha;
+        return { ...(pr as Record<string, unknown>), base: { sha, repo: { full_name: "misospace/demo" } } };
+      }
+    }
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: "", // empty diff: an unchanged-diff skip candidate
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: goodBaseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+
+    // Run 1 establishes the stored fingerprint at the resolvable base.
+    const run1 = await runPrecheck({ env: fx.env, adapter: new MovingBaseAdapter("github", fx.platform) });
+    assert.equal(run1.should_review, "true");
+    assert.notEqual(run1.diff_fingerprint, "");
+
+    // Run 2: the stored marker matches, but the empty diff is not trusted
+    // (the PR reports no changed_files count), so the run re-enters the
+    // review path and the re-fetch reports the unresolvable base. The
+    // selection there is unknown — the published fingerprint must be
+    // blanked, never the old base's reusable one.
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        comments: [{
+          id: 1,
+          body: `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${run1.diff_fingerprint} -->\n`,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-01T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    const run2 = await runPrecheck({ env: fx2.env, adapter: new MovingBaseAdapter("github", fx2.platform) });
+    assert.equal(run2.should_review, "true");
+    assert.equal(run2.diff_fingerprint, "",
+      "a base move to an unreadable ref must publish no reusable fingerprint");
+    assert.equal(run2.standardsResolution, undefined,
+      "no resolution fingerprinted at a different ref may be carried");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

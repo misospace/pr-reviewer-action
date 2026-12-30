@@ -515,6 +515,33 @@ test("#2071 finding: a base re-fetch race never reuses a resolution fingerprinte
       "the review runs at the re-fetched base and must read standards there");
     assert.doesNotMatch(standardsBlock, /ALPHA-RULES-SENTINEL/,
       "a resolution fingerprinted at a different ref must never be carried into this review");
+    // The fingerprint run 2 PUBLISHES must cover the base the review actually
+    // ran at (the re-fetched OTHER base) — not the base the fingerprinting
+    // read saw — or a later run at the original base could match it and skip
+    // a verdict made under the other base's rules.
+    assert.notEqual(run2.admission.diff_fingerprint, stored,
+      "run 2 reviewed at the re-fetched base; its published fingerprint must cover that base's standards");
+
+    // Run 3: the PR base is back at the fixture base, the diff is unchanged
+    // (empty, and the PR reports zero changed files so an unchanged-diff skip
+    // is trusted), and the stored marker is the fingerprint run 2 published.
+    // Run 2's verdict was made under the OTHER base's rules, so this run must
+    // NOT match and skip.
+    reviews = [{ body: `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${run2.admission.diff_fingerprint} -->\n`, author: "pr-reviewer[bot]" }];
+    const run3Adapter = {
+      ...base,
+      getPrDiff: async () => "",
+      getPr: async () => {
+        const pr = await base.getPr();
+        return { ...(pr as Record<string, unknown>), changed_files: 0 };
+      },
+      listPrReviews: async () => reviews,
+      authenticatedIdentity: async () => "pr-reviewer[bot]",
+    } as unknown as PlatformReadAdapter;
+    const run3 = await runEngine(f, server.url, { adapter: run3Adapter });
+    if ("thrown" in run3) assert.fail(run3.thrown.message);
+    assert.equal(run3.shouldReview, true,
+      "a verdict made under the re-fetched base's rules must never be skipped against the original base's fingerprint");
   } finally { await server.close(); cleanup(); }
 });
 
