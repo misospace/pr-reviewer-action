@@ -4295,15 +4295,17 @@ const DIGEST_TAG_PARENT_KEYS: ReadonlySet<string> = new Set(["image", "ref", "re
 function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
   const walk = walkImageRefBlocks(fullDiffText, parseImageDigestLine, evaluateDigestBlock, { lenient: false });
   if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return false;
-  const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, hunkMinContextIndent: null };
   for (const line of fullDiffText.split("\n")) {
     if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
+      state.hunkMinContextIndent = null;
       continue;
     }
     if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
       state.pathStack.length = 0;
+      state.hunkMinContextIndent = null;
       continue;
     }
     if (line.startsWith("@@")) {
@@ -4311,11 +4313,15 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
       // hunk's context may sit under a different parent), but block
       // scalar containment is sticky: the scalar may span hunks.
       state.pathStack.length = 0;
+      state.hunkMinContextIndent = null;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
+      const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+      state.hunkMinContextIndent =
+        state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
       updateYamlContext(state, line.slice(1));
       continue;
     }
@@ -4327,11 +4333,16 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     // inside a block scalar are text, not fields.
     if (changedLineInBlockScalar(state, content)) return false;
     popYamlAncestors(state, content);
-    // An `image:` key (or a Dockerfile FROM) names an image by itself.
-    // A `tag:` key needs an image-related parent in context: a slash in
-    // the value alone does not prove the field is a dependency.
+    const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+    // An `image:` key (or a Dockerfile FROM) names an image by itself,
+    // but only with a dedent anchor: an indented `image:` line with no
+    // lower-indent context line in the hunk may be scalar text whose
+    // header sits outside the hunk. A `tag:` key needs an image-related
+    // parent in context: a slash in the value alone does not prove the
+    // field is a dependency.
     const isImageKey = /^\s*image\s*:/i.test(content) || /^\s*FROM\b/i.test(content);
-    const attributed = isImageKey || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
+    const hasDedentAnchor = indent === 0 || (state.hunkMinContextIndent !== null && state.hunkMinContextIndent < indent);
+    const attributed = (isImageKey && hasDedentAnchor) || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
     if (!attributed) return false;
   }
   return true;
@@ -4367,15 +4378,17 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
   // (e.g. `security: { tag: ghcr.io/o/policy:1.2.3 }`). It must sit
   // under an image-related parent key visible in the hunk context;
   // `image:`-keyed lines and Dockerfile FROM name an image by themselves.
-  const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, hunkMinContextIndent: null };
   for (const line of fullDiffText.split("\n")) {
     if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
+      state.hunkMinContextIndent = null;
       continue;
     }
     if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
       state.pathStack.length = 0;
+      state.hunkMinContextIndent = null;
       continue;
     }
     if (line.startsWith("@@")) {
@@ -4383,11 +4396,15 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
       // hunk's context may sit under a different parent), but block
       // scalar containment is sticky: the scalar may span hunks.
       state.pathStack.length = 0;
+      state.hunkMinContextIndent = null;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
+      const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+      state.hunkMinContextIndent =
+        state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
       updateYamlContext(state, line.slice(1));
       continue;
     }
@@ -4395,8 +4412,15 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
     if (parseImageRefLine(content) === null) return null;
     if (changedLineInBlockScalar(state, content)) return null;
     popYamlAncestors(state, content);
-    if (!/^\s*tag\s*:/i.test(content)) continue;
-    if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
+    if (/^\s*tag\s*:/i.test(content)) {
+      if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
+    } else {
+      // `image:`/FROM lines self-attribute by key, but an indented one
+      // needs a dedent anchor in the hunk: without lower-indent context
+      // it may be scalar text whose header sits outside the hunk.
+      const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+      if (indent !== 0 && !(state.hunkMinContextIndent !== null && state.hunkMinContextIndent < indent)) return null;
+    }
   }
   return transitions;
 }
@@ -4417,6 +4441,8 @@ interface YamlPathEntry {
 interface YamlContextState {
   pathStack: YamlPathEntry[];
   blockScalarIndent: number | null;
+  /** Lowest content indent seen among this hunk's context lines. */
+  hunkMinContextIndent: number | null;
 }
 
 function updateYamlContext(state: YamlContextState, content: string): boolean {

@@ -6016,7 +6016,7 @@ test("#2036: a top-level bare tag digest refresh is not image attribution", () =
   const fullRef = classifyPr({
     prFiles: [digestFile("deploy/app.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: `- image: ghcr.io/o/app@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
+    diffText: ` containers:\n- image: ghcr.io/o/app@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
   });
   assert.equal(fullRef.prKind, "image_digest_only");
   assert.equal(fullRef.lowerCostReviewerEligible, true);
@@ -6137,7 +6137,7 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
     classifyPr({
       prFiles: [digestFile("deploy/app.yaml", 1, 1)],
       authoritativeChangedFiles: 1,
-      diffText: `- image: ghcr.io/o/app:${oldTag}\n+ image: ghcr.io/o/app:${newTag}\n`,
+      diffText: ` containers:\n- image: ghcr.io/o/app:${oldTag}\n+ image: ghcr.io/o/app:${newTag}\n`,
       ...meta,
     });
   for (const [oldTag, newTag] of [["1.2.3", "1.2.4"], ["1.2.3", "1.3.0"], ["1.9.0", "1.10.0"], ["2.5.9", "2.6.0"]] as const) {
@@ -6154,7 +6154,7 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   const tagged = classifyPr({
     prFiles: [digestFile("deploy/app.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: `- image: ghcr.io/o/app:1.2.3@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app:1.3.0@sha256:${DIGEST_B}\n`,
+    diffText: ` containers:\n- image: ghcr.io/o/app:1.2.3@sha256:${DIGEST_A}\n+ image: ghcr.io/o/app:1.3.0@sha256:${DIGEST_B}\n`,
     prAuthor: "renovate[bot]",
   });
   assert.equal(tagged.prKind, "renovate_image_update");
@@ -6746,7 +6746,7 @@ test("#2036: the decision changes only reviewer selection — evidence obligatio
   const eligible = classifyPr({
     prFiles: [digestFile("deploy/app.yaml", 1, 1)],
     authoritativeChangedFiles: 1,
-    diffText: "- image: ghcr.io/o/app:1.2.3\n+ image: ghcr.io/o/app:1.3.0\n",
+    diffText: " containers:\n- image: ghcr.io/o/app:1.2.3\n+ image: ghcr.io/o/app:1.3.0\n",
     prAuthor: "some-human",
   });
   const major = classifyPr({
