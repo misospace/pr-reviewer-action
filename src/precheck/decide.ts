@@ -632,9 +632,18 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
     && typeof (rawBase as { sha?: unknown }).sha === "string"
     ? String((rawBase as { sha: string }).sha)
     : "";
+  // #2071: the review engine folds an explicit request base ref over the
+  // admission-resolved PR base (src/engine/review.ts) and consumes repository
+  // config, repository skills and the standards file from THAT ref. The
+  // precheck must fingerprint the same effective ref — the caller's pin when
+  // present (the engine's admission stage projects it into this env as
+  // PR_REVIEWER_BASE_REF; the Action path already carries it through the
+  // ambient), else the PR base — or a verdict made under one ref's rules
+  // could be skipped against the other ref's fingerprint.
+  const standardsBaseRef = (env.PR_REVIEWER_BASE_REF ?? "") || baseRef;
   if (skillsNeeded) {
-    const skills = baseRef !== ""
-      ? discoverRepositorySkills(baseRef, workspace || process.cwd())
+    const skills = standardsBaseRef !== ""
+      ? discoverRepositorySkills(standardsBaseRef, workspace || process.cwd())
       : { contentFingerprint: "", warnings: ["trusted base revision unavailable; repository skills disabled"] };
     configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
     if (skills.warnings.length > 0) {
@@ -652,16 +661,26 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // review consumes, not the raw operator environment. The narrowing rule
   // (repository-config.ts): the repository may set `standards-file` only
   // when the operator did not explicitly set it, i.e. the staged value is
-  // the contract default (""). A repo-config read or parse failure means
-  // the review falls back to the operator's inputs, so the precheck does
-  // the same.
+  // the contract default (""). Both sides read the config at the same
+  // effective ref (standardsBaseRef) and apply the same narrowing, so a
+  // readable config selects identically on both sides.
   //
-  // A read failure (thrown error, or a resolved path whose content cannot
-  // be read) means the standards selection is unknown — force a fresh
-  // review on every affected run rather than emitting a stable fingerprint
-  // value that could match a previously stored one and skip. No candidate
-  // match emits no line (baseline stable) because the base ref is
-  // available and any later standards change alters the fingerprint. The
+  // A repo-config READ failure is different from an absent or malformed
+  // file: the engine re-reads the config after admission and may succeed
+  // where the precheck failed, selecting a different file than the one
+  // fingerprinted here. The selection is therefore unknown — force a fresh
+  // review on every affected run and carry neither a fingerprint nor a
+  // resolution, so no stored marker can match and skip a verdict made
+  // under the wrong rules. (An absent or malformed file is deterministic at
+  // a given ref and both sides ignore it identically; only a thrown read
+  // failure takes this branch.)
+  //
+  // A standards read failure (thrown error, or a resolved path whose
+  // content cannot be read) means the selection is unknown too — force a
+  // fresh review on every affected run rather than emitting a stable
+  // fingerprint value that could match a previously stored one and skip.
+  // No candidate match emits no line (baseline stable) because the base ref
+  // is available and any later standards change alters the fingerprint. The
   // same fail-closed rule covers the gate itself: an unavailable trusted
   // base ref makes the selection unknown — the review engine may still
   // resolve a base ref from another source and consume standards the
@@ -671,13 +690,15 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // #2051: the standards-file resolution the precheck fingerprinted, carried
   // to the review engine so both consume the SAME content. Undefined when the
   // precheck did not resolve standards (no workspace, no base ref, or a read
-  // failure that already forced a fresh review).
+  // failure that already forced a fresh review). The engine reuses it only
+  // when the resolution's ref is the ref the review runs at (#2071).
   let standardsResolution: StandardsRefResolution | undefined;
-  if (workspace !== "" && baseRef !== "") {
+  if (workspace !== "" && standardsBaseRef !== "") {
     let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
+    let repoConfigUnknown = false;
     if (effectiveStandardsFile === "") {
       try {
-        const repoConfigFile = readRepositoryConfigFromRef(baseRef, workspace);
+        const repoConfigFile = readRepositoryConfigFromRef(standardsBaseRef, workspace);
         if (repoConfigFile !== undefined) {
           const parsed = parseRepositoryConfigText(repoConfigFile.text, repoConfigFile.path);
           if (!("malformed" in parsed)) {
@@ -689,52 +710,62 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
           }
         }
       } catch {
-        // Repo-config read failure: the review ignores the config and uses
-        // the operator's raw inputs, so the precheck does the same.
+        repoConfigUnknown = true;
       }
     }
-    try {
-      const standards = readStandardsFileAtRef({
-        standardsFile: effectiveStandardsFile,
-        candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
-        ref: baseRef,
-        workspace,
-      });
-      if (standards.resolved !== null && standards.content !== null) {
-        const digest = createHash("sha256")
-          .update(standards.resolved)
-          .update("\0")
-          .update(standards.content)
-          .digest("hex");
-        configEnv.STANDARDS_FINGERPRINT = digest;
-        // #2051: carry the resolution to the review engine so both consume
-        // the SAME content the fingerprint covers — the engine must not
-        // re-read independently and risk failing after this fingerprint was
-        // published.
-        standardsResolution = standards;
-      } else if (standards.resolved !== null) {
-        // A path resolved at the base ref but its content could not be
-        // read — the review cannot establish what standards it saw, so
-        // force a fresh review on every affected run.
-        forceReview = true;
-        diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}; forcing a fresh review\n`);
-      }
-    } catch (cause) {
-      // A base-ref read failure means the standards selection is unknown;
-      // force a fresh review instead of emitting a stable fingerprint that
-      // could match a previously stored one and skip.
+    if (repoConfigUnknown) {
+      // #2071: the effective standards selection is unknown (see the rule
+      // above) — force a fresh review and carry no fingerprint or
+      // resolution, so a later unchanged-diff run can never match a stored
+      // marker and skip a verdict the repository-selected rules never
+      // governed.
       forceReview = true;
-      diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)}); forcing a fresh review\n`);
+      diagnostics(`[precheck] WARNING: repository config unreadable at the trusted base ref; standards selection unknown; forcing a fresh review\n`);
+    } else {
+      try {
+        const standards = readStandardsFileAtRef({
+          standardsFile: effectiveStandardsFile,
+          candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+          ref: standardsBaseRef,
+          workspace,
+        });
+        if (standards.resolved !== null && standards.content !== null) {
+          const digest = createHash("sha256")
+            .update(standards.resolved)
+            .update("\0")
+            .update(standards.content)
+            .digest("hex");
+          configEnv.STANDARDS_FINGERPRINT = digest;
+          // #2051: carry the resolution to the review engine so both consume
+          // the SAME content the fingerprint covers — the engine must not
+          // re-read independently and risk failing after this fingerprint was
+          // published.
+          standardsResolution = standards;
+        } else if (standards.resolved !== null) {
+          // A path resolved at the base ref but its content could not be
+          // read — the review cannot establish what standards it saw, so
+          // force a fresh review on every affected run.
+          forceReview = true;
+          diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}; forcing a fresh review\n`);
+        }
+      } catch (cause) {
+        // A base-ref read failure means the standards selection is unknown;
+        // force a fresh review instead of emitting a stable fingerprint that
+        // could match a previously stored one and skip.
+        forceReview = true;
+        diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)}); forcing a fresh review\n`);
+      }
     }
-  } else if (baseRef === "" && precheckPr !== undefined) {
-    // A PR read happened but yielded no usable base SHA — either the
-    // object lacks one or the lookup failed (null) — so the trusted base
-    // is unavailable and the standards selection is unknown: force a fresh
-    // review on every affected run rather than letting a fingerprint that
-    // omits the standards selection match a stored marker and skip. A null
-    // lookup then re-reads in the review path and fails closed there
-    // (#1312), never succeeding as a skip. (No PR read at all — the fetch
-    // condition above was false — keeps its established behavior.)
+  } else if (standardsBaseRef === "" && precheckPr !== undefined) {
+    // No usable base ref at all — neither the caller's pin nor a PR read
+    // that yielded one (the object lacks one or the lookup failed/null) —
+    // so the trusted base is unavailable and the standards selection is
+    // unknown: force a fresh review on every affected run rather than
+    // letting a fingerprint that omits the standards selection match a
+    // stored marker and skip. A null lookup then re-reads in the review
+    // path and fails closed there (#1312), never succeeding as a skip. (No
+    // PR read at all — the fetch condition above was false — keeps its
+    // established behavior.)
     forceReview = true;
     diagnostics(`[precheck] WARNING: trusted base revision unavailable; standards selection unknown; forcing a fresh review\n`);
   }

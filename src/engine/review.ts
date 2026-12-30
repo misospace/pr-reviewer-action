@@ -1325,8 +1325,13 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       // standards while the fingerprint still matches on a later run.
       // Falls back to an independent read only when the precheck did not
       // resolve standards (no workspace, no base ref, or a forced fresh
-      // review on read failure).
-      const standards = pre.standardsResolution !== undefined && pre.base_sha === baseRef
+      // review on read failure) or when the resolution was fingerprinted at
+      // a DIFFERENT ref than this review runs at — the engine folds an
+      // explicit request base ref over the admission base (#2071), and the
+      // precheck fingerprints at that same effective ref, so a ref mismatch
+      // means the carried content is not what this review's fingerprint
+      // would cover.
+      const standards = pre.standardsResolution !== undefined && pre.standardsResolution.ref === baseRef
         ? pre.standardsResolution
         : readStandardsFileAtRef({
           standardsFile: env.STANDARDS_FILE ?? "",

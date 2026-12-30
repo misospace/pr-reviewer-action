@@ -69,6 +69,12 @@ verdict alone.
   A base-ref read failure (unresolvable ref, git timeout) warns and the
   review continues without standards; the precheck fingerprint covers the
   base-ref resolution so a standards-only change forces a fresh review.
+  The fingerprint covers the SAME effective ref the review consumes — an
+  explicit request base-ref pin when present, else the PR base — and an
+  unknown selection (repository-config read failure, standards read
+  failure, unavailable base ref) forces a fresh review on every affected
+  run and carries no fingerprint or resolution, so a stored marker can
+  never match and skip a verdict made under different rules (#2071).
 - **Resource limits.** The single reviewer retains v3 investigation budget
   scaling, completion limits, and the wall-clock reserve for closing. The
   conversation keeps collected evidence unchanged. A provider context refusal

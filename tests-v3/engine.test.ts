@@ -1040,6 +1040,46 @@ test("admission stage env honors the GITEA_TOKEN alias like the action stage env
   assert.equal(actionStageEnv(integrationEnv).FORGEJO_TOKEN, "");
 });
 
+test("#2071: the admission stage env projects the request's base ref pin over any ambient value", () => {
+  const contract = validateContract(V3_CONTRACT);
+  const workspace = "/checkouts/pr";
+  const env: NodeJS.ProcessEnv = {
+    "INPUT_GITHUB-TOKEN": "tok",
+    "INPUT_REPO": "o/r",
+    "INPUT_PR-NUMBER": "7",
+    "INPUT_AI-BASE-URL": "https://model.invalid",
+    "INPUT_AI-MODEL": "m",
+    PR_REVIEWER_BASE_REF: "ambient-pin",
+  };
+  const request: ReviewRequest = {
+    repository: "o/r",
+    prNumber: "7",
+    headSha: "",
+    baseRef: "request-pin",
+    isForkPr: "",
+    platform: "github",
+    forgejoApiUrl: "",
+    ciChecksFile: "",
+    inputs: rawInputsFromEnv(contract, env),
+    ambient: env,
+    triggerReason: "push",
+    forceRereview: false,
+  };
+  const admission = admissionStageEnv(contract, request, workspace) as Record<string, string>;
+  assert.equal(admission.PR_REVIEWER_BASE_REF, "request-pin",
+    "the request's explicit pin wins over a contradictory ambient value, so the precheck fingerprints at the ref the engine folds");
+  const noPin = admissionStageEnv(contract, { ...request, baseRef: "" }, workspace) as Record<string, string>;
+  assert.equal(noPin.PR_REVIEWER_BASE_REF, "",
+    "with no request pin the projection clears the ambient value, so precheck and engine both fall back to the PR base");
+  // The projected key is not a fingerprint input: the config hash lines are
+  // identical with or without it.
+  assert.deepEqual(
+    collectConfigLines(admission),
+    collectConfigLines(noPin),
+    "PR_REVIEWER_BASE_REF must never shift the fingerprint config hash",
+  );
+});
+
 // #1683 review: the family chain has ONE definition (the seam's
 // `bindForgejoToken`, which both stage envs call), so the two lanes cannot
 // drift on the alias or on the precedence. This pins the observable property:

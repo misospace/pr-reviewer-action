@@ -58,6 +58,10 @@ export interface StandardsRefInput {
 }
 
 export interface StandardsRefResolution {
+  /** The trusted base ref the resolution was read at. Carried so a consumer
+   * can tell whether a resolution fingerprinted at one ref may be reused for
+   * a review running at another (#2071). */
+  ref: string;
   /** The resolved path (relative to the ref root, or an operator-owned
    * absolute path), or `null` when nothing matched. */
   resolved: string | null;
@@ -263,14 +267,14 @@ export function resolveStandardsFileAtRef(input: StandardsRefInput): string {
 export function readStandardsFileAtRef(input: StandardsRefInput): StandardsRefResolution {
   const timeoutSec = input.gitTimeoutSec ?? DEFAULT_GIT_TIMEOUT_SEC;
   const resolved = resolveStandardsFileAtRef(input);
-  if (resolved === "") return { resolved: null, content: null };
+  if (resolved === "") return { ref: input.ref, resolved: null, content: null };
   if (resolved.startsWith("/")) {
     try {
-      return { resolved, content: readFileSync(resolved) };
+      return { ref: input.ref, resolved, content: readFileSync(resolved) };
     } catch {
-      return { resolved, content: null };
+      return { ref: input.ref, resolved, content: null };
     }
   }
   const stdout = runGit(["show", `${input.ref}:${resolved}`], input.workspace, timeoutSec);
-  return { resolved, content: stdout };
+  return { ref: input.ref, resolved, content: stdout };
 }

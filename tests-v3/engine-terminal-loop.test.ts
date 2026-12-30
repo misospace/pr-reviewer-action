@@ -276,6 +276,8 @@ interface RunOptions {
   isForkPr?: string;
   /** The request's head pin (default: the fixture head). */
   headSha?: string;
+  /** The request's explicit base ref pin (default: "" — admission's PR base). */
+  baseRef?: string;
   /** #F2 TEST SEAM: the pinned head-listing result (tests only — the
    * production engine always runs the real `git ls-tree`). */
   pinnedListing?: { ok: boolean };
@@ -307,6 +309,7 @@ async function runEngine(f: GitFixture, serverUrl: string, options: RunOptions =
     ...(options.ambient !== undefined ? { ambient: options.ambient } : {}),
     ...(options.isForkPr !== undefined ? { isForkPr: options.isForkPr } : {}),
     ...(options.headSha !== undefined ? { headSha: options.headSha } : {}),
+    ...(options.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
   };
   try {
@@ -407,6 +410,112 @@ test("#2071 finding 3: the standards section is bounded by the corpus budget, pr
     // The manifest and diff evidence must still be present.
     assert.match(user, /Changed files|manifest/i);
   } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2071 finding: an explicit base-ref pin fingerprints standards at the pinned ref the review consumes", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture({ "AGENTS.md": "BASE-STANDARDS-SENTINEL\n" });
+  try {
+    // A second commit in the same object database carrying different
+    // standards at the same path — the caller's explicit base-ref pin. The
+    // PR's base stays the fixture's base commit.
+    gitIn(f.root, ["checkout", "-q", "-b", "pin"]);
+    writeFileSync(join(f.root, "AGENTS.md"), "PINNED-STANDARDS-SENTINEL\n");
+    gitIn(f.root, ["add", "-A"]);
+    gitIn(f.root, ["commit", "-qm", "pinned rules"]);
+    const pinSha = gitIn(f.root, ["rev-parse", "HEAD"]).trim();
+    gitIn(f.root, ["checkout", "-q", "main"]);
+
+    const pinned = await runEngine(f, server.url, { baseRef: pinSha });
+    if ("thrown" in pinned) assert.fail(pinned.thrown.message);
+    assert.equal(pinned.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    const first = JSON.parse(server.requests[0]!.body) as { messages: { role: string; content: string }[] };
+    const user = first.messages.find((message) => message.role === "user")!.content;
+    const standardsBlock = /Repository standards[^\n]*\n```+([\s\S]*?)```+/u.exec(user)?.[1] ?? "";
+    assert.match(standardsBlock, /PINNED-STANDARDS-SENTINEL/,
+      "the review must consume the standards at the pinned ref, not the PR base's");
+
+    // The admission fingerprint must cover the pinned ref's standards, not
+    // the PR base's: an unpinned run fingerprints the base content and must
+    // produce a different fingerprint.
+    const unpinned = await runEngine(f, server.url, {});
+    if ("thrown" in unpinned) assert.fail(unpinned.thrown.message);
+    assert.notEqual(pinned.admission.diff_fingerprint, unpinned.admission.diff_fingerprint,
+      "the pinned and unpinned runs must fingerprint different standards content");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2071 finding: a base re-fetch race never reuses a resolution fingerprinted at a different ref", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  // A three-commit fixture: C0 (the PR base the admission first reads,
+  // ALPHA-RULES-SENTINEL), C1 (the base a later PR read reports,
+  // OMEGA-RULES-SENTINEL), C2 (the reviewed head).
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "engine-")));
+  const cleanup = (): void => rmSync(root, { recursive: true, force: true });
+  try {
+    gitIn(root, ["init", "-q", "-b", "main", "."]);
+    writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+    writeFileSync(join(root, "AGENTS.md"), "ALPHA-RULES-SENTINEL\n");
+    gitIn(root, ["add", "-A"]);
+    gitIn(root, ["commit", "-qm", "c0"]);
+    const baseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+    writeFileSync(join(root, "AGENTS.md"), "OMEGA-RULES-SENTINEL\n");
+    gitIn(root, ["add", "-A"]);
+    gitIn(root, ["commit", "-qm", "c1"]);
+    const otherBaseSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+    writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return eval(req)\n");
+    gitIn(root, ["add", "-A"]);
+    gitIn(root, ["commit", "-qm", "c2"]);
+    const headSha = gitIn(root, ["rev-parse", "HEAD"]).trim();
+    const f: GitFixture = { root, baseSha, headSha, cleanup };
+
+    // Stateful PR read: the admission's first read and the empty-diff
+    // guard's re-read report the fixture base; the review path's re-fetch
+    // (after the diff-content-unavailable re-entry) reports the OTHER base
+    // — as if the base moved between the two reads.
+    let prReads = 0;
+    let reviews: Array<{ body: string; author: string }> = [];
+    const base = forgeAdapter(headSha, baseSha);
+    const adapter = {
+      ...base,
+      getPrDiff: async () => "",
+      getPr: async () => {
+        prReads += 1;
+        const pr = await base.getPr();
+        const sha = prReads <= 2 ? baseSha : otherBaseSha;
+        return { ...(pr as Record<string, unknown>), base: { sha, repo: { full_name: "o/r" } } };
+      },
+      listPrReviews: async () => reviews,
+      authenticatedIdentity: async () => "pr-reviewer[bot]",
+    } as unknown as PlatformReadAdapter;
+
+    const run1 = await runEngine(f, server.url, { adapter });
+    if ("thrown" in run1) assert.fail(run1.thrown.message);
+    const stored = run1.admission.diff_fingerprint;
+    assert.ok(stored.length > 0);
+
+    // Run 2: the stored marker matches the fingerprint computed at the
+    // fixture base, so admission tries to skip — but the empty diff is not
+    // trusted (the PR reports changed_files = 1), the run re-enters the
+    // review path, and the re-fetched PR reports the OTHER base. The
+    // carried resolution was fingerprinted at the fixture base and must
+    // NOT be reused for a review running at the other base.
+    reviews = [{ body: `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${stored} -->\n`, author: "pr-reviewer[bot]" }];
+    prReads = 0;
+    const run2 = await runEngine(f, server.url, { adapter });
+    if ("thrown" in run2) assert.fail(run2.thrown.message);
+    assert.equal(run2.shouldReview, true);
+    assert.equal(run2.admission.base_sha, otherBaseSha,
+      "the review path's re-fetch must supply the reviewed base");
+    const lastRequest = JSON.parse(server.requests[server.requests.length - 1]!.body) as { messages: { role: string; content: string }[] };
+    const user = lastRequest.messages.find((message) => message.role === "user")!.content;
+    const standardsBlock = /Repository standards[^\n]*\n```+([\s\S]*?)```+/u.exec(user)?.[1] ?? "";
+    assert.match(standardsBlock, /OMEGA-RULES-SENTINEL/,
+      "the review runs at the re-fetched base and must read standards there");
+    assert.doesNotMatch(standardsBlock, /ALPHA-RULES-SENTINEL/,
+      "a resolution fingerprinted at a different ref must never be carried into this review");
+  } finally { await server.close(); cleanup(); }
 });
 
 test("one literal search finds an unchanged consumer in the reviewed tree", async () => {

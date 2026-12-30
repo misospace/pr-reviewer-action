@@ -787,6 +787,175 @@ test("#2071 finding: a failed PR read forces the review path, which fails closed
   }
 });
 
+test("#2071 finding: a repository-config read failure forces a fresh review with no standards fingerprint or carry", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, "AGENTS.md", "STANDARD-RULES\n");
+    standardsTestWrite(root, ".github/pr-reviewer.yml", "standards-file: AGENTS.md\n");
+    standardsTestCommit(root, "base with config and standards");
+
+    // An unresolvable base ref makes the repository-config read throw. The
+    // effective standards selection is then unknown: the run must force a
+    // fresh review, carry no resolution, and never fall back to
+    // fingerprinting the operator-default standards file (the engine may
+    // read the config successfully on a later attempt and select a
+    // different file).
+    const badBaseSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    const diagnostics: string[] = [];
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: badBaseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output1 = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+      diagnostics: (line) => diagnostics.push(line),
+    });
+    assert.equal(output1.should_review, "true");
+    assert.ok(
+      diagnostics.some((line) => line.includes("repository config unreadable")),
+      `expected the repository-config warning, got: ${JSON.stringify(diagnostics)}`,
+    );
+    assert.ok(
+      !diagnostics.some((line) => line.includes("standards fingerprint unavailable")),
+      "the standards read must be skipped once the config read failed",
+    );
+    assert.equal(output1.standardsResolution, undefined, "no resolution may be carried when the selection is unknown");
+
+    // A second run with the SAME unresolvable ref and a stored marker that
+    // matches the first run's fingerprint exactly: only forceReview can
+    // prevent the skip, even though both runs compute the same config hash
+    // (neither emits a standards line).
+    const storedMarker = output1.diff_fingerprint;
+    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        comments: [{
+          id: 1,
+          body: commentBody,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-02T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output2.should_review, "true", "a repository-config read failure must force a fresh review, never skip");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071 finding: an explicit base-ref pin shifts the standards fingerprint to the pinned ref", async () => {
+  const root = standardsTestRepo();
+  try {
+    // The PR base carries BASE-RULES; a second commit (the caller's explicit
+    // base-ref pin) carries PINNED-RULES at the same path.
+    standardsTestWrite(root, "AGENTS.md", "BASE-RULES\n");
+    const baseSha = standardsTestCommit(root, "base with base rules");
+    execFileSync("git", ["-C", root, "checkout", "-q", "-b", "pin"], { env: STANDARDS_GIT_ENV });
+    standardsTestWrite(root, "AGENTS.md", "PINNED-RULES\n");
+    const pinSha = standardsTestCommit(root, "pinned rules");
+    execFileSync("git", ["-C", root, "checkout", "-q", "main"], { env: STANDARDS_GIT_ENV });
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        // The engine's admission stage projects the request's explicit base
+        // ref here; the Action path carries it through the ambient.
+        PR_REVIEWER_BASE_REF: pinSha,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const pinned = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(pinned.should_review, "true");
+
+    // Control: without the pin the fingerprint covers the PR base, whose
+    // standards differ from the pinned ref's — the fingerprints must differ.
+    const unpinned = await runPrecheck({
+      env: { ...fx.env, PR_REVIEWER_BASE_REF: "" },
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.notEqual(unpinned.diff_fingerprint, pinned.diff_fingerprint,
+      "the pin and the PR base carry different standards, so the fingerprints must differ");
+
+    // Changing only the PR BASE's standards must not move the pinned
+    // fingerprint — it covers the pinned ref the review consumes.
+    standardsTestWrite(root, "AGENTS.md", "BASE-RULES-CHANGED\n");
+    const baseSha2 = standardsTestCommit(root, "change base rules only");
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        pr: {
+          ...(fx.platform.pr as object),
+          base: { sha: baseSha2, repo: { full_name: "misospace/demo" } },
+        },
+      },
+    };
+    const pinned2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(pinned2.diff_fingerprint, pinned.diff_fingerprint,
+      "the pinned fingerprint must not move when only the PR base's standards change");
+
+    // Changing the PINNED ref's standards must move it.
+    execFileSync("git", ["-C", root, "checkout", "-q", "pin"], { env: STANDARDS_GIT_ENV });
+    standardsTestWrite(root, "AGENTS.md", "PINNED-RULES-CHANGED\n");
+    const pinSha2 = standardsTestCommit(root, "change pinned rules");
+    execFileSync("git", ["-C", root, "checkout", "-q", "main"], { env: STANDARDS_GIT_ENV });
+    const pinned3 = await runPrecheck({
+      env: { ...fx.env, PR_REVIEWER_BASE_REF: pinSha2 },
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.notEqual(pinned3.diff_fingerprint, pinned.diff_fingerprint,
+      "the pinned fingerprint must move when the pinned ref's standards change");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

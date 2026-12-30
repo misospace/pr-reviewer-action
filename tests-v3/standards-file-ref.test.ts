@@ -52,6 +52,7 @@ test("readStandardsFileAtRef reads AGENTS.md content at the base ref, ignoring t
     ref: baseSha,
     workspace: root,
   });
+  assert.equal(result.ref, baseSha, "the resolution records the ref it was read at (#2071: the engine reuses a carried resolution only when the refs match)");
   assert.equal(result.resolved, "AGENTS.md");
   assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "# Rules\n- no eval()\n");
 });
