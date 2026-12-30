@@ -1544,6 +1544,7 @@ test("#2068: a carried recheck with an oversized explanation writes a bounded ar
     assert.ok(Buffer.byteLength(raw, "utf8") <= 64 * 1024, "artifact fits the reader ceiling");
     const artifact = JSON.parse(raw) as Record<string, unknown>;
     assert.equal(artifact.truncated, true);
+    assert.equal(artifact.evidence_truncated, true);
     const carried = artifact.carried as Array<Record<string, unknown>>;
     assert.ok(Array.from(carried[0]!.evidence as string).length <= 400, "evidence capped at the handoff bound");
     assert.ok((carried[0]!.evidence as string).endsWith("…"), "truncation is marked in the evidence");
@@ -1561,17 +1562,34 @@ test("#2068: boundCarriedPriorFindingsArtifact shrinks astral evidence by codepo
   const bounded = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 200 }, (_, i) => record(i)), priorEvidenceUnavailable: false });
   assert.ok(Buffer.byteLength(bounded.serialized, "utf8") <= 64 * 1024, "serialized artifact fits the reader ceiling");
   assert.equal(bounded.truncated, true);
-  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number };
+  assert.equal(bounded.evidenceTruncated, true);
+  const parsed = JSON.parse(bounded.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number; evidence_truncated: boolean };
   assert.equal(parsed.carried_total, 200, "carried_total is the pre-drop source count even when records were dropped");
-  assert.ok(parsed.carried.length < 200, "the bound dropped trailing records");
+  assert.equal(parsed.evidence_truncated, true);
+  assert.ok(parsed.carried.length < 200, "the bound dropped trailing records once evidence hit the floor");
   assert.ok(parsed.carried.length > 0);
   for (const item of parsed.carried) {
-    assert.ok(Array.from(item.evidence as string).length <= 400, "no evidence exceeds the codepoint cap");
+    const length = Array.from(item.evidence as string).length;
+    assert.ok(length <= 400, "no evidence exceeds the codepoint cap");
+    assert.ok(length >= 40, "surviving evidence keeps at least the 40-codepoint floor");
   }
   const short = boundCarriedPriorFindingsArtifact({ headSha: head, carried: [{ ...record(0), evidence: "still applies" }], priorEvidenceUnavailable: false });
   assert.equal(short.truncated, false);
+  assert.equal(short.evidenceTruncated, false);
   assert.equal(JSON.parse(short.serialized).carried_total, 1);
+  assert.equal(JSON.parse(short.serialized).evidence_truncated, false);
   assert.equal(JSON.parse(short.serialized).carried[0].evidence, "still applies");
+  // Drop-only: short evidence cannot shrink, so records drop while
+  // evidence_truncated stays false (truncated discloses the drop alone).
+  const dropOnly = boundCarriedPriorFindingsArtifact({ headSha: head, carried: Array.from({ length: 500 }, (_, i) => ({ ...record(i), evidence: "still applies" })), priorEvidenceUnavailable: false });
+  const dropParsed = JSON.parse(dropOnly.serialized) as { carried: Array<Record<string, unknown>>; carried_total: number; evidence_truncated: boolean };
+  assert.ok(Buffer.byteLength(dropOnly.serialized, "utf8") <= 64 * 1024);
+  assert.equal(dropOnly.truncated, true);
+  assert.equal(dropOnly.evidenceTruncated, false);
+  assert.equal(dropParsed.evidence_truncated, false);
+  assert.equal(dropParsed.carried_total, 500);
+  assert.ok(dropParsed.carried.length < 500 && dropParsed.carried.length > 0);
+  assert.ok(dropParsed.carried.every((item) => item.evidence === "still applies"));
 });
 
 test("#2068: a reused run directory drops the previous run's carried-prior-findings artifact", async () => {

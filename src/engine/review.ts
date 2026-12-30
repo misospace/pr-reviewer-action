@@ -502,26 +502,30 @@ export function renderSnapshotManifest(
 /** #2068: bound the carried-prior-findings artifact to the reader's ceiling
  * (CARRIED_PRIOR_FINDINGS_MAX_BYTES in src/run/entrypoints.ts). Evidence is
  * capped at the handoff's evidence bound (400 codepoints), then the
- * serialized artifact is shrunk — halving every evidence field by codepoint
- * count, dropping trailing records only once evidence is empty — until it
- * fits. `truncated` discloses any shrink or drop. `carried_total` is the
- * pre-drop source count (evidence shrinking does not change it). Every pass
- * strictly shrinks a codepoint count or pops a record, so the loop always
- * ends. */
+ * serialized artifact is shrunk — halving every evidence field above a
+ * 40-codepoint floor, dropping trailing records only once no field can
+ * shrink — until it fits. `truncated` discloses any shrink or drop;
+ * `evidence_truncated` discloses evidence shortening alone. `carried_total`
+ * is the pre-drop source count (evidence shrinking does not change it).
+ * Every pass strictly shrinks a codepoint count or pops a record, so the
+ * loop always ends. */
 export function boundCarriedPriorFindingsArtifact(input: {
   headSha: string;
   carried: Array<Record<string, unknown>>;
   priorEvidenceUnavailable: boolean;
-}): { serialized: string; truncated: boolean } {
+}): { serialized: string; truncated: boolean; evidenceTruncated: boolean } {
   const MAX_BYTES = 64 * 1024;
   const EVIDENCE_MAX_CODEPOINTS = 400;
+  const EVIDENCE_MIN_CODEPOINTS = 40;
   let truncated = false;
+  let evidenceTruncated = false;
   const carried = input.carried.map((record) => {
     const evidence = record.evidence;
     if (typeof evidence !== "string" || Array.from(evidence).length <= EVIDENCE_MAX_CODEPOINTS) {
       return { ...record };
     }
     truncated = true;
+    evidenceTruncated = true;
     return { ...record, evidence: `${pyCodepointSlice(evidence, EVIDENCE_MAX_CODEPOINTS - 1)}…` };
   });
   let artifact = {
@@ -531,29 +535,31 @@ export function boundCarriedPriorFindingsArtifact(input: {
     carried_total: input.carried.length,
     prior_evidence_unavailable: input.priorEvidenceUnavailable,
     truncated,
+    evidence_truncated: evidenceTruncated,
   };
   let serialized = `${pyJsonDumps(artifact)}\n`;
   while (Buffer.byteLength(serialized, "utf8") > MAX_BYTES && carried.length > 0) {
-    // Halve every evidence field by codepoint count in one pass: each pass
-    // strictly shrinks every non-empty field (or drops trailing records
-    // once all evidence is empty), so the loop ends in O(log cap) passes.
+    // Halve every evidence field above the floor by codepoint count in one
+    // pass, never below the floor: each pass strictly shrinks a field or
+    // pops a record once all fields sit at or below the floor.
     let shrank = false;
     for (const record of carried) {
       if (typeof record.evidence !== "string") continue;
       const codepoints = Array.from(record.evidence).length;
-      if (codepoints === 0) continue;
-      const shrunk = pyCodepointSlice(record.evidence, codepoints > 1 ? Math.floor(codepoints / 2) : 0);
+      if (codepoints <= EVIDENCE_MIN_CODEPOINTS) continue;
+      const shrunk = pyCodepointSlice(record.evidence, Math.max(EVIDENCE_MIN_CODEPOINTS, Math.floor(codepoints / 2)));
       if (shrunk !== record.evidence) {
         record.evidence = shrunk;
         shrank = true;
+        evidenceTruncated = true;
       }
     }
     if (!shrank) carried.pop();
     truncated = true;
-    artifact = { ...artifact, carried, truncated };
+    artifact = { ...artifact, carried, truncated, evidence_truncated: evidenceTruncated };
     serialized = `${pyJsonDumps(artifact)}\n`;
   }
-  return { serialized, truncated };
+  return { serialized, truncated, evidenceTruncated };
 }
 
 export async function runReviewEngine(request: ReviewRequest, dependencies: ReviewDependencies): Promise<RunReviewResult> {

@@ -211,6 +211,10 @@ export interface ReviewHandoff {
    * `null` when the document discloses nothing (pre-#2068, or no carried
    * input was supplied). */
   carried_prior_evidence_unavailable: boolean | null;
+  /** #2068: whether carried evidence was shortened (producer cap or shrink,
+   * or a candidate over the evidence bound); `null` when unknown, never
+   * read as `false`. Present in every built document. */
+  carried_prior_evidence_truncated: boolean | null;
   unresolved_requirement_ids: string[];
   /** #1538: the number of merge-gating requirement ids this document could
    * carry BEFORE the byte budget shortened the list. `null` when the
@@ -292,6 +296,9 @@ export interface ReviewHandoffInput {
   /** #2068: whether prior-thread evidence was unavailable for the carried
    * set. Only read when `carriedPriorFindings` is provided. */
   carriedPriorEvidenceUnavailable?: boolean | undefined;
+  /** #2068: whether the producer shortened carried evidence. Only read
+   * when `carriedPriorFindings` is provided; absent/non-boolean is unknown. */
+  carriedPriorEvidenceTruncated?: boolean | undefined;
 }
 
 function findingsArray(value: unknown): unknown[] {
@@ -500,23 +507,32 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   const carriedProvided = Array.isArray(input.carriedPriorFindings);
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
+  // `carriedHandoffItem` bounds evidence silently; record oversized
+  // originals here so the bound is disclosed, not hidden.
+  let carriedEvidenceOversized = false;
   const carriedCandidates: CarriedHandoffItem[] = carriedProvided
     ? (input.carriedPriorFindings as readonly unknown[])
         .filter((value): value is Record<string, unknown> => isRecord(value)
           && typeof value.id === "string" && typeof value.path === "string" && typeof value.message === "string"
           && typeof value.line === "number" && Number.isFinite(value.line))
-        .map((value) => carriedHandoffItem({
-          id: value.id as string,
-          severity: typeof value.severity === "string" ? value.severity : "info",
-          ...(typeof value.category === "string" ? { category: value.category } : {}),
-          message: value.message as string,
-          ...(typeof value.priorPath === "string" ? { priorPath: value.priorPath } : {}),
-          ...(typeof value.priorLine === "number" && Number.isFinite(value.priorLine) ? { priorLine: value.priorLine } : {}),
-          path: value.path as string,
-          line: value.line as number,
-          ...(typeof value.endLine === "number" && Number.isFinite(value.endLine) ? { endLine: value.endLine } : value.endLine === null ? { endLine: null } : {}),
-          ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
-        }))
+        .map((value) => {
+          if (typeof value.evidence === "string"
+            && Array.from(value.evidence).length > REVIEW_HANDOFF_MAX_EVIDENCE_CHARS) {
+            carriedEvidenceOversized = true;
+          }
+          return carriedHandoffItem({
+            id: value.id as string,
+            severity: typeof value.severity === "string" ? value.severity : "info",
+            ...(typeof value.category === "string" ? { category: value.category } : {}),
+            message: value.message as string,
+            ...(typeof value.priorPath === "string" ? { priorPath: value.priorPath } : {}),
+            ...(typeof value.priorLine === "number" && Number.isFinite(value.priorLine) ? { priorLine: value.priorLine } : {}),
+            path: value.path as string,
+            line: value.line as number,
+            ...(typeof value.endLine === "number" && Number.isFinite(value.endLine) ? { endLine: value.endLine } : value.endLine === null ? { endLine: null } : {}),
+            ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
+          });
+        })
     : [];
   // Producer-dropped records (the engine's 64 KiB bound) are counted in the
   // total but have no identity here, so no admitted item can supersede them.
@@ -537,6 +553,12 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // new item supersedes; the final serialize below re-reads this binding.
   let carriedTotal: number | null = carriedProvided ? carriedCandidates.length + producerDropped : null;
   const carriedUnavailable: boolean | null = carriedProvided ? (input.carriedPriorEvidenceUnavailable ?? false) : null;
+  // Absent/non-boolean input is unknown (null), never false; an oversized
+  // candidate proves shortening even without a producer flag.
+  const carriedEvidenceTruncated: boolean | null = !carriedProvided ? null
+    : typeof input.carriedPriorEvidenceTruncated === "boolean"
+      ? input.carriedPriorEvidenceTruncated || carriedEvidenceOversized
+      : carriedEvidenceOversized ? true : null;
   const serialize = (
     items: ReviewHandoffItem[],
     reqIds: string[],
@@ -556,6 +578,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     carried_items_total: carriedTotal,
     carried_items_truncated: carriedTotal === null ? null : carriedItems.length < carriedTotal,
     carried_prior_evidence_unavailable: carriedUnavailable,
+    carried_prior_evidence_truncated: carriedEvidenceTruncated,
     unresolved_requirement_ids: reqIds,
     unresolved_requirement_ids_total: requirementTotal,
     unresolved_requirement_ids_truncated: reqIds.length < requirementTotal,
@@ -829,6 +852,10 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
     ? null
     : record.carried_prior_evidence_unavailable;
   if (!(carriedUnavailable === null || typeof carriedUnavailable === "boolean")) return null;
+  const carriedEvidenceTruncated = record.carried_prior_evidence_truncated === undefined
+    ? null
+    : record.carried_prior_evidence_truncated;
+  if (!(carriedEvidenceTruncated === null || typeof carriedEvidenceTruncated === "boolean")) return null;
   // The counters must agree with the list. A document that lists more items
   // than it counts, or that claims no truncation while its total disagrees
   // with the list, contradicts itself — and so does one that claims a
@@ -862,6 +889,7 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
     carried_items_total: carriedTotal,
     carried_items_truncated: carriedTruncated,
     carried_prior_evidence_unavailable: carriedUnavailable,
+    carried_prior_evidence_truncated: carriedEvidenceTruncated,
     unresolved_requirement_ids: [...record.unresolved_requirement_ids],
     unresolved_requirement_ids_total: requirementTotal,
     unresolved_requirement_ids_truncated: requirementTruncated,

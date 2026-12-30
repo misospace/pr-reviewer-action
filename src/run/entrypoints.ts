@@ -716,7 +716,8 @@ export function runDirPublicationFields(
  * `carried_total` is the pre-drop source count: when present it must be a
  * non-negative integer at least the raw array length, and a truncated
  * artifact without a valid one omits the carried input entirely, so dropped
- * records can never be disclosed as absent.
+ * records can never be disclosed as absent. `evidence_truncated`, when
+ * present, must be a boolean; absent stays undefined (unknown, never false).
  * The artifact is bound to the reviewed head: its `head_sha` must equal the
  * proven head in the environment, or — when no head is in the environment —
  * the head stamped in this run's `review-request.json`. An unbound or
@@ -756,6 +757,7 @@ function carriedPriorFindingsFromRunDir(env: NodeJS.ProcessEnv): Partial<Publish
   if (record.version !== 1 || !Array.isArray(record.carried)) return {};
   if (record.head_sha !== expectedHeadSha) return {};
   if (record.truncated !== undefined && typeof record.truncated !== "boolean") return {};
+  if (record.evidence_truncated !== undefined && typeof record.evidence_truncated !== "boolean") return {};
   if (record.prior_evidence_unavailable !== undefined && typeof record.prior_evidence_unavailable !== "boolean") return {};
   let carriedTotal: number | undefined;
   if (record.carried_total !== undefined) {
@@ -791,6 +793,9 @@ function carriedPriorFindingsFromRunDir(env: NodeJS.ProcessEnv): Partial<Publish
   return {
     carriedPriorFindings: carried,
     ...(carriedTotal !== undefined ? { carriedPriorFindingsSourceTotal: carriedTotal } : {}),
+    ...(typeof record.evidence_truncated === "boolean"
+      ? { carriedPriorEvidenceTruncated: record.evidence_truncated }
+      : {}),
     ...(typeof record.prior_evidence_unavailable === "boolean"
       ? { carriedPriorEvidenceUnavailable: record.prior_evidence_unavailable }
       : {}),

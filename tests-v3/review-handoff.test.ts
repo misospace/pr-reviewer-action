@@ -631,6 +631,28 @@ test("#2068: the evidence-unavailable flag is disclosed, and omitted input is un
   assert.equal(omitted.carried_prior_evidence_unavailable, null);
 });
 
+test("#2068: the evidence-truncated flag is disclosed, unknown when omitted, and proven by oversized evidence", () => {
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED], carriedPriorEvidenceTruncated: true,
+  })))!.carried_prior_evidence_truncated, true);
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED],
+  })))!.carried_prior_evidence_truncated, null, "provided input without a flag is unknown, never false");
+  const oversized = parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [{ ...CARRIED, evidence: "x".repeat(401) }],
+  })))!;
+  assert.equal(oversized.carried_prior_evidence_truncated, true, "a >400-codepoint candidate proves shortening without a flag");
+  assert.ok(Array.from(oversized.carried_items[0]!.evidence!).length <= 400, "evidence is still bounded");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput()))!.carried_prior_evidence_truncated, null,
+    "omitted input is unknown");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [CARRIED], carriedPriorEvidenceTruncated: false,
+  })))!.carried_prior_evidence_truncated, false, "an explicit false is disclosed as false");
+  assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
+    carriedPriorFindings: [{ ...CARRIED, evidence: "x".repeat(401) }], carriedPriorEvidenceTruncated: false,
+  })))!.carried_prior_evidence_truncated, true, "oversized evidence overrides an explicit false");
+});
+
 test("#2068: the parser refuses contradictory carried counters and malformed carried items", () => {
   const disclosed = JSON.parse(buildReviewHandoff(baseInput({ carriedPriorFindings: [CARRIED] }))) as Record<string, unknown>;
   assert.ok(parseReviewHandoff(JSON.stringify(disclosed)) !== null);
@@ -638,6 +660,7 @@ test("#2068: the parser refuses contradictory carried counters and malformed car
   assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items_total: 2 })), null, "count disagrees while not truncated");
   assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items_truncated: true })), null, "truncation with matching count");
   assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_prior_evidence_unavailable: "yes" })), null);
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_prior_evidence_truncated: "yes" })), null);
   const badItem = [...(disclosed.carried_items as unknown[]), { id: 1, severity: "blocker" }];
   assert.equal(parseReviewHandoff(JSON.stringify({ ...disclosed, carried_items: badItem, carried_items_total: 2 })), null);
   const legacy = {
@@ -652,6 +675,7 @@ test("#2068: the parser refuses contradictory carried counters and malformed car
   assert.equal(parsed!.carried_items_total, null);
   assert.equal(parsed!.carried_items_truncated, null);
   assert.equal(parsed!.carried_prior_evidence_unavailable, null);
+  assert.equal(parsed!.carried_prior_evidence_truncated, null);
 });
 
 test("#1518: a suggestion rides the handoff only when THIS run published that replacement", () => {

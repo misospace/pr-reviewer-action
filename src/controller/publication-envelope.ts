@@ -90,6 +90,7 @@ export interface EnvelopePublicationFields {
   readonly carriedPriorFindings?: readonly CarriedPriorFindingInput[];
   readonly carriedPriorFindingsSourceTotal?: number;
   readonly carriedPriorEvidenceUnavailable?: boolean;
+  readonly carriedPriorEvidenceTruncated?: boolean;
 }
 
 /** #1926: the reviewed diff's anchor projection — only the final-file lines
@@ -299,6 +300,9 @@ export async function composePublicationEnvelope(input: {
   if (fields.carriedPriorEvidenceUnavailable !== undefined) {
     carriedFields.carriedPriorEvidenceUnavailable = fields.carriedPriorEvidenceUnavailable;
   }
+  if (fields.carriedPriorEvidenceTruncated !== undefined) {
+    carriedFields.carriedPriorEvidenceTruncated = fields.carriedPriorEvidenceTruncated;
+  }
 
   // The disposition comes from `derived` — the Action's OWN merge-gating
   // read already decided it: parsed object (authoritative), `refused: true`
@@ -450,6 +454,8 @@ function envelopeFieldsToWire(fields: EnvelopePublicationFields): Record<string,
       ? { carried_prior_findings_source_total: fields.carriedPriorFindingsSourceTotal } : {}),
     ...(fields.carriedPriorEvidenceUnavailable !== undefined
       ? { carried_prior_evidence_unavailable: fields.carriedPriorEvidenceUnavailable } : {}),
+    ...(fields.carriedPriorEvidenceTruncated !== undefined
+      ? { carried_prior_evidence_truncated: fields.carriedPriorEvidenceTruncated } : {}),
   };
 }
 
@@ -618,6 +624,7 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
       "unresolved_requirement_ids", "unresolved_requirement_ids_source_total",
       "unresolved_required_checks", "unresolved_required_checks_source_total",
       "carried_prior_findings", "carried_prior_findings_source_total", "carried_prior_evidence_unavailable",
+      "carried_prior_evidence_truncated",
     ].includes(key)) return null;
   }
   if (typeof value.required_checks !== "string") return null;
@@ -680,6 +687,10 @@ function parseEnvelopeFields(value: Record<string, unknown>): EnvelopePublicatio
   if (value.carried_prior_evidence_unavailable !== undefined) {
     if (typeof value.carried_prior_evidence_unavailable !== "boolean") return null;
     fields.carriedPriorEvidenceUnavailable = value.carried_prior_evidence_unavailable;
+  }
+  if (value.carried_prior_evidence_truncated !== undefined) {
+    if (typeof value.carried_prior_evidence_truncated !== "boolean") return null;
+    fields.carriedPriorEvidenceTruncated = value.carried_prior_evidence_truncated;
   }
   return fields;
 }
@@ -796,6 +807,8 @@ export function buildVerdictPublishInput(
       ? { carriedPriorFindingsSourceTotal: fields.carriedPriorFindingsSourceTotal } : {}),
     ...(fields.carriedPriorEvidenceUnavailable !== undefined
       ? { carriedPriorEvidenceUnavailable: fields.carriedPriorEvidenceUnavailable } : {}),
+    ...(fields.carriedPriorEvidenceTruncated !== undefined
+      ? { carriedPriorEvidenceTruncated: fields.carriedPriorEvidenceTruncated } : {}),
     ...(envelope.finalDisposition !== null
       ? { finalDisposition: envelope.finalDisposition }
       : {}),

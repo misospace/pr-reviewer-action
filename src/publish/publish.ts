@@ -113,6 +113,7 @@ export interface PublishInput {
    * 64 KiB bound dropped any; absent means unknown. */
   carriedPriorFindingsSourceTotal?: number;
   carriedPriorEvidenceUnavailable?: boolean;
+  carriedPriorEvidenceTruncated?: boolean;
   cleanupPreviousNativeReviews: string;
   /** #1161: DEPRECATED and inert. The input stays accepted for backward
    * compatibility, but it gates nothing and changes no published event —
@@ -2278,6 +2279,7 @@ export async function publishReview(
     carriedPriorFindings: input.carriedPriorFindings,
     carriedPriorFindingsSourceTotal: input.carriedPriorFindingsSourceTotal,
     carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
+    carriedPriorEvidenceTruncated: input.carriedPriorEvidenceTruncated,
     publishedPrescriptions,
   }));
   // #1518: a suggestion may ride the handoff ONLY after the inline review
@@ -2310,6 +2312,7 @@ export async function publishReview(
     carriedPriorFindings: input.carriedPriorFindings,
     carriedPriorFindingsSourceTotal: input.carriedPriorFindingsSourceTotal,
     carriedPriorEvidenceUnavailable: input.carriedPriorEvidenceUnavailable,
+    carriedPriorEvidenceTruncated: input.carriedPriorEvidenceTruncated,
     publishedPrescriptions: new Map(),
   }));
 

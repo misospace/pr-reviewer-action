@@ -489,6 +489,7 @@ test("#2068: compose carries carried prior findings and the evidence flag throug
       carried: [{ id: "PRRT_1", severity: "blocker", category: "bug", message: "still applies", prior_path: "app.py", prior_line: 5, path: "app.py", line: 5, end_line: 6, evidence: "eval persists" }],
       carried_total: 3, truncated: true,
       prior_evidence_unavailable: true,
+      evidence_truncated: true,
     }),
   });
   try {
@@ -498,13 +499,16 @@ test("#2068: compose carries carried prior findings and the evidence flag throug
       { id: "PRRT_1", severity: "blocker", message: "still applies", category: "bug", priorPath: "app.py", priorLine: 5, path: "app.py", line: 5, endLine: 6, evidence: "eval persists" },
     ]);
     assert.equal(composed.envelope.fields.carriedPriorEvidenceUnavailable, true);
+    assert.equal(composed.envelope.fields.carriedPriorEvidenceTruncated, true);
     assert.equal(composed.envelope.fields.carriedPriorFindingsSourceTotal, 3);
     assert.deepEqual(buildVerdictPublishInput(composed.envelope, target()).carriedPriorFindings, composed.envelope.fields.carriedPriorFindings);
     assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorEvidenceUnavailable, true);
+    assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorEvidenceTruncated, true);
     assert.equal(buildVerdictPublishInput(composed.envelope, target()).carriedPriorFindingsSourceTotal, 3);
     const replay = classifyPublicationPayload(composed.payload);
     if (replay.kind !== "envelope") assert.fail("expected envelope");
     assert.equal(replay.envelope.fields.carriedPriorFindingsSourceTotal, 3);
+    assert.equal(replay.envelope.fields.carriedPriorEvidenceTruncated, true);
     assert.equal(serializePublicationEnvelope(replay.envelope), composed.payload);
     // An incoherent source total below the carried array length is refused.
     const incoherent = JSON.parse(composed.payload) as Record<string, Record<string, unknown>>;
@@ -516,6 +520,11 @@ test("#2068: compose carries carried prior findings and the evidence flag throug
     wrongType.fields!.carried_prior_findings_source_total = "3";
     assert.equal(classifyPublicationPayload(JSON.stringify(wrongType)).kind, "invalid");
     assert.equal(parsePublicationEnvelope(JSON.parse(JSON.stringify(wrongType))), null);
+    // A non-boolean evidence_truncated is refused like every incoherent member.
+    const wrongEvidenceFlag = JSON.parse(composed.payload) as Record<string, Record<string, unknown>>;
+    wrongEvidenceFlag.fields!.carried_prior_evidence_truncated = "yes";
+    assert.equal(classifyPublicationPayload(JSON.stringify(wrongEvidenceFlag)).kind, "invalid");
+    assert.equal(parsePublicationEnvelope(JSON.parse(JSON.stringify(wrongEvidenceFlag))), null);
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }

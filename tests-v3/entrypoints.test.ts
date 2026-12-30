@@ -1288,6 +1288,7 @@ test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, drop
         { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, prior_path: null, prior_line: null, end_line: null },
       ],
       prior_evidence_unavailable: true,
+      evidence_truncated: true,
     }));
     const input = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
     assert.deepEqual(input.carriedPriorFindings, [
@@ -1295,6 +1296,7 @@ test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, drop
       { id: "PRRT_2", severity: "major", message: "second", path: "b.py", line: 2, endLine: null },
     ]);
     assert.equal(input.carriedPriorEvidenceUnavailable, true);
+    assert.equal(input.carriedPriorEvidenceTruncated, true);
     // A valid carried_total is forwarded as the pre-drop source count.
     const validRecord = { id: "PRRT_1", severity: "blocker", message: "still applies", path: "app.py", line: 5 };
     writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
@@ -1323,6 +1325,14 @@ test("#2068: publishInputFromEnv reads the carried-prior-findings artifact, drop
     const noFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
     assert.deepEqual(noFlag.carriedPriorFindings, []);
     assert.equal(noFlag.carriedPriorEvidenceUnavailable, undefined);
+    assert.equal(noFlag.carriedPriorEvidenceTruncated, undefined, "absent evidence_truncated is unknown, never false");
+    // A non-boolean evidence_truncated omits the carried input entirely.
+    writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({
+      version: 1, head_sha: head, carried: [validRecord], evidence_truncated: "yes",
+    }));
+    const badEvidenceFlag = publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github");
+    assert.equal(badEvidenceFlag.carriedPriorFindings, undefined);
+    assert.equal(badEvidenceFlag.carriedPriorEvidenceTruncated, undefined);
     // A stale artifact from a previous head reads as absent.
     writeFileSync(join(dir, "carried-prior-findings.json"), JSON.stringify({ version: 1, head_sha: "0".repeat(40), carried: [] }));
     assert.equal(publishInputFromEnv({ PR_REVIEWER_RUN_DIR: dir, PUBLISH_MODE: "comment", HEAD_SHA: head } as NodeJS.ProcessEnv, "github").carriedPriorFindings, undefined);
