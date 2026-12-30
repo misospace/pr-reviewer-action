@@ -1211,6 +1211,88 @@ test("#2071: a base move to an unreadable ref blanks the published fingerprint i
   }
 });
 
+test("#2071 same-class: precheck carries the fingerprinted skills catalog to the engine", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, ".agents/skills/example/SKILL.md",
+      "---\nname: example\ndescription: Example review\n---\nReview examples.\n");
+    const baseSha = standardsTestCommit(root, "base with skill");
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        REPOSITORY_SKILLS: "true",
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
+    assert.equal(output.should_review, "true");
+    assert.ok(output.diff_fingerprint.length > 0);
+    assert.equal(output.skillsResolution?.ref, baseSha);
+    assert.deepEqual(
+      output.skillsResolution?.catalog.skills.map((skill) => skill.path),
+      [".agents/skills/example/SKILL.md"],
+    );
+    assert.equal(output.skillsResolution?.catalog.unavailable, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071 same-class: a skills discovery failure publishes no reusable fingerprint", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, ".agents/skills/example/SKILL.md",
+      "---\nname: example\ndescription: Example review\n---\nReview examples.\n");
+    standardsTestCommit(root, "base with skill");
+    // A syntactically valid but unresolvable base ref: discovery fails
+    // (unavailable), so no fingerprint may be published that a later
+    // successful discovery could match and skip against.
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        REPOSITORY_SKILLS: "true",
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.diff_fingerprint, "");
+    assert.equal(output.skillsResolution, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

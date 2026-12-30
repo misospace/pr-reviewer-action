@@ -86,7 +86,19 @@ test("symlink, traversal, absolute paths, and unresolved refs fail closed", () =
     const missing = discoverRepositorySkills("f".repeat(40), root);
     assert.equal(missing.skills.length, 0);
     assert.match(missing.warnings.join(" "), /disabled/);
+    assert.equal(missing.unavailable, true, "an unusable ref is a discovery failure, not a proven absence");
     assert.equal(readRepositorySkill("f".repeat(40), root, normal), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a clean empty tree is a proven absence, not unavailable", () => {
+  const root = fixture();
+  try {
+    writeFileSync(join(root, "README.md"), "# fixture\n");
+    const catalog = discoverRepositorySkills(commit(root), root);
+    assert.deepEqual(catalog.skills, []);
+    assert.equal(catalog.unavailable, false);
+    assert.notEqual(catalog.contentFingerprint, "");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

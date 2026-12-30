@@ -48,6 +48,10 @@ export interface SkillCatalog {
   skills: RepositorySkill[];
   warnings: string[];
   contentFingerprint: string;
+  /** True only when discovery itself failed (unusable ref, unreadable
+   * tree): the empty catalog is then an unknown selection, not a proven
+   * absence — a fingerprint built from it must not be reusable. */
+  unavailable: boolean;
 }
 
 const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -124,7 +128,7 @@ function hashMaterial(material: string): string {
 /** Read the bounded generic catalog from a validated trusted base commit. */
 export function discoverRepositorySkills(ref: string, workspace: string): SkillCatalog {
   const warnings: string[] = [];
-  const empty = (warning: string): SkillCatalog => ({ skills: [], warnings: [warning], contentFingerprint: hashMaterial("") });
+  const empty = (warning: string): SkillCatalog => ({ skills: [], warnings: [warning], contentFingerprint: hashMaterial(""), unavailable: true });
   if (!FULL_SHA_RE.test(ref) || runGit(["cat-file", "-e", `${ref}^{commit}`], workspace) === null) {
     return empty("trusted base revision unavailable; repository skills disabled");
   }
@@ -172,7 +176,7 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
     skills.push({ ...metadata, path: entry.path });
     contents.push(`${entry.path}\0${content}`);
   }
-  return { skills, warnings, contentFingerprint: hashMaterial(contents.join("\0")) };
+  return { skills, warnings, contentFingerprint: hashMaterial(contents.join("\0")), unavailable: false };
 }
 
 /** Return full trusted-base body only for a discovered exact path. */

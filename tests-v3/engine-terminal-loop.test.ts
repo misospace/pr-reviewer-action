@@ -393,6 +393,25 @@ test("publishEnvFromReview publishes the review's diffFingerprint, not admission
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2071 same-class: admission carries the fingerprinted skills catalog for the engine to consume", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture({ ".agents/skills/example/SKILL.md": "---\nname: example\ndescription: Example review\n---\nReview examples." });
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "repository-skills": "true" },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(result.admission.skillsResolution?.ref, f.baseSha);
+    assert.deepEqual(
+      result.admission.skillsResolution?.catalog.skills.map((skill) => skill.path),
+      [".agents/skills/example/SKILL.md"],
+    );
+    assert.ok(result.diffFingerprint.length > 0, "the carried catalog keeps the reusable fingerprint");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2071 finding 3: the standards section is bounded by the corpus budget, preserving evidence room", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   // A standards file larger than the small corpus budget we will set.

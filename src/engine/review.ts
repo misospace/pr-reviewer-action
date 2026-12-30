@@ -823,15 +823,40 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const skillsEnabled = repositorySkillsAllowed(config.repositorySkills === true, forkFlag);
   const explicitSkillPath = typeof config.repositorySkillPath === "string" ? config.repositorySkillPath : "";
   const canUseExplicitSkill = explicitSkillPath !== "" && forkFlag === "false";
-  skillCatalog = canUseExplicitSkill && baseRef !== ""
-    ? discoverRepositorySkills(baseRef, workspace)
-    : skillsEnabled && forkFlag === "false" && baseRef !== ""
+  // Prefer the catalog the precheck fingerprinted, carried on admission,
+  // so the review consumes the SAME catalog the published fingerprint
+  // covers — re-discovering independently could fail after the precheck
+  // succeeded and leave the review without the catalog. Falls back to an
+  // independent discovery only when the precheck did not carry one (skills
+  // not needed there, or a forced fresh review on a discovery failure that
+  // already published no reusable fingerprint).
+  const carriedSkills = pre.skillsResolution !== undefined && pre.skillsResolution.ref === baseRef
+    ? pre.skillsResolution.catalog
+    : undefined;
+  let skillsLookupFailed = false;
+  skillCatalog = carriedSkills !== undefined
+    ? carriedSkills
+    : canUseExplicitSkill && baseRef !== ""
       ? discoverRepositorySkills(baseRef, workspace)
-      : { skills: [], warnings: [], contentFingerprint: "" };
+      : skillsEnabled && forkFlag === "false" && baseRef !== ""
+        ? discoverRepositorySkills(baseRef, workspace)
+        : { skills: [], warnings: [], contentFingerprint: "", unavailable: false };
+  if (carriedSkills === undefined && skillCatalog.unavailable
+    && (canUseExplicitSkill || (skillsEnabled && forkFlag === "false" && baseRef !== ""))) {
+    skillsLookupFailed = true;
+  }
   for (const warning of skillCatalog.warnings) log(`WARNING: ${warning}`);
   const explicitSkill = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath)
     ? readRepositorySkill(baseRef, workspace, explicitSkillPath)
     : null;
+  if (canUseExplicitSkill && explicitSkill === null
+    && skillCatalog.skills.some(skill => skill.path === explicitSkillPath)) {
+    // Discovery listed the operator-selected skill, so its body was
+    // readable moments ago; a failed re-read is a lookup failure, not an
+    // absence — the verdict would run without the addendum the selection
+    // implies.
+    skillsLookupFailed = true;
+  }
   if (canUseExplicitSkill && explicitSkill === null) log("WARNING: operator-selected repository skill unavailable at trusted base; no fallback to PR-head content");
   env.REPOSITORY_SKILLS = skillsEnabled ? "true" : "false";
   env.REPOSITORY_SKILLS_REF = skillsEnabled ? baseRef : "";
@@ -2236,7 +2261,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed ? "" : pre.diff_fingerprint,
+    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed || skillsLookupFailed ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,
