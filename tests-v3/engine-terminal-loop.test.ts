@@ -403,9 +403,9 @@ test("#2071 same-class: admission carries the fingerprinted skills catalog for t
     });
     if ("thrown" in result) assert.fail(result.thrown.message);
     assert.equal(result.outputs.verdict, "approve");
-    assert.equal(result.admission.skillsResolution?.ref, f.baseSha);
+    assert.equal(result.admission.skillsCatalog?.ref, f.baseSha);
     assert.deepEqual(
-      result.admission.skillsResolution?.catalog.skills.map((skill) => skill.path),
+      result.admission.skillsCatalog?.skills.map((skill) => skill.path),
       [".agents/skills/example/SKILL.md"],
     );
     assert.ok(result.diffFingerprint.length > 0, "the carried catalog keeps the reusable fingerprint");

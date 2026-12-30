@@ -27,6 +27,7 @@ import {
   readRepositorySkill,
   renderExplicitSkill,
   renderSkillCatalog,
+  RepositorySkillsError,
   repositorySkillsAllowed,
 } from "../context/repository-skills.js";
 import { declaredWindowTokens, envIntBounded, investigationRounds, loopCompletionTokens, loopContextLimits, loopTurnTimeoutSec, resolveLoopLimits, verdictWallClockReserveSec } from "../tools/loop-limits.js";
@@ -823,40 +824,48 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const skillsEnabled = repositorySkillsAllowed(config.repositorySkills === true, forkFlag);
   const explicitSkillPath = typeof config.repositorySkillPath === "string" ? config.repositorySkillPath : "";
   const canUseExplicitSkill = explicitSkillPath !== "" && forkFlag === "false";
-  // Prefer the catalog the precheck fingerprinted, carried on admission,
-  // so the review consumes the SAME catalog the published fingerprint
-  // covers — re-discovering independently could fail after the precheck
-  // succeeded and leave the review without the catalog. Falls back to an
-  // independent discovery only when the precheck did not carry one (skills
-  // not needed there, or a forced fresh review on a discovery failure that
-  // already published no reusable fingerprint).
-  const carriedSkills = pre.skillsResolution !== undefined && pre.skillsResolution.ref === baseRef
-    ? pre.skillsResolution.catalog
-    : undefined;
+  // #2072: prefer the catalog the precheck fingerprinted, carried on the
+  // admission output, so the review consumes the SAME content the published
+  // fingerprint covers. Re-discovering independently could fail after the
+  // precheck succeeded and leave the review without skills under a
+  // skills-bearing fingerprint; a failed re-discovery blanks that fingerprint.
+  // The carried catalog is only reused when it was fingerprinted at the SAME
+  // ref this review runs at — an explicit request base-ref pin can diverge
+  // from the admission base the precheck fingerprinted.
   let skillsLookupFailed = false;
-  skillCatalog = carriedSkills !== undefined
-    ? carriedSkills
-    : canUseExplicitSkill && baseRef !== ""
-      ? discoverRepositorySkills(baseRef, workspace)
-      : skillsEnabled && forkFlag === "false" && baseRef !== ""
-        ? discoverRepositorySkills(baseRef, workspace)
-        : { skills: [], warnings: [], contentFingerprint: "", unavailable: false };
-  if (carriedSkills === undefined && skillCatalog.unavailable
-    && (canUseExplicitSkill || (skillsEnabled && forkFlag === "false" && baseRef !== ""))) {
-    skillsLookupFailed = true;
+  // A catalog fingerprinted by precheck at a different base than this review
+  // runs at must be re-discovered here, and `pre.diff_fingerprint` (computed
+  // from the other base's catalog) must not be published for this verdict.
+  let skillsCatalogRefMismatch = false;
+  const skillsDiscoveryNeeded = baseRef !== "" && (canUseExplicitSkill || (skillsEnabled && forkFlag === "false"));
+  const carriedCatalogMatchesRef = pre.skillsCatalog !== undefined && pre.skillsCatalog.ref === baseRef;
+  if (skillsDiscoveryNeeded && carriedCatalogMatchesRef) {
+    skillCatalog = pre.skillsCatalog!;
+  } else if (skillsDiscoveryNeeded) {
+    if (pre.skillsCatalog !== undefined && pre.skillsCatalog.ref !== "" && pre.skillsCatalog.ref !== baseRef) {
+      skillsCatalogRefMismatch = true;
+    }
+    try {
+      skillCatalog = discoverRepositorySkills(baseRef, workspace);
+    } catch (cause) {
+      if (!(cause instanceof RepositorySkillsError)) throw cause;
+      skillsLookupFailed = true;
+      log(`WARNING: repository skills unavailable at trusted base (${cause.message}); continuing without skills`);
+      skillCatalog = { ref: "", skills: [], warnings: [], contentFingerprint: "" };
+    }
+  } else {
+    skillCatalog = { ref: "", skills: [], warnings: [], contentFingerprint: "" };
   }
   for (const warning of skillCatalog.warnings) log(`WARNING: ${warning}`);
-  const explicitSkill = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath)
+  const explicitSkillInCatalog = canUseExplicitSkill && skillCatalog.skills.some(skill => skill.path === explicitSkillPath);
+  const explicitSkill = explicitSkillInCatalog
     ? readRepositorySkill(baseRef, workspace, explicitSkillPath)
     : null;
-  if (canUseExplicitSkill && explicitSkill === null
-    && skillCatalog.skills.some(skill => skill.path === explicitSkillPath)) {
-    // Discovery listed the operator-selected skill, so its body was
-    // readable moments ago; a failed re-read is a lookup failure, not an
-    // absence — the verdict would run without the addendum the selection
-    // implies.
-    skillsLookupFailed = true;
-  }
+  // #2072: a skill the catalog proved present but whose body read came back
+  // unavailable is an infrastructure failure, not a deterministic absence —
+  // the fingerprint covers that body, so publishing it would skip a verdict
+  // made without the skill's content.
+  if (explicitSkillInCatalog && explicitSkill === null) skillsLookupFailed = true;
   if (canUseExplicitSkill && explicitSkill === null) log("WARNING: operator-selected repository skill unavailable at trusted base; no fallback to PR-head content");
   env.REPOSITORY_SKILLS = skillsEnabled ? "true" : "false";
   env.REPOSITORY_SKILLS_REF = skillsEnabled ? baseRef : "";
@@ -1672,6 +1681,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       ...(env.REPOSITORY_SKILLS_REF ? { skillRef: env.REPOSITORY_SKILLS_REF } : {}),
       allowedSkills,
       skillsRead: new Set<string>(),
+      // #2072: a read_skill body read that fails for a catalogued skill means
+      // the verdict was reached without content the published fingerprint
+      // covers — blank it so a later unchanged-diff run cannot skip.
+      onSkillReadFailure: () => {
+        if (skillsLookupFailed) return;
+        skillsLookupFailed = true;
+        log("WARNING: a catalogued repository skill body could not be read during the review; the diff fingerprint is withheld");
+      },
       trackedIndex,
       allowedGhRepos: allowedGhRepos !== null ? [...allowedGhRepos] : [],
       currentRepo: repo,
@@ -2261,7 +2278,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed || skillsLookupFailed ? "" : pre.diff_fingerprint,
+    // #2072: the fingerprint is published only when it covers THIS review —
+    // pre.diff_fingerprint was computed by precheck at pre.base_sha, so an
+    // explicit request baseRef that diverges from it (the engine re-discovered
+    // skills at the request base) makes the marker non-reusable; a skills
+    // lookup/read failure or a carried catalog fingerprinted at another ref
+    // blanks it the same way.
+    // #2051: a standards lookup failure blanks it the same way.
+    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed || skillsLookupFailed || skillsCatalogRefMismatch || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,

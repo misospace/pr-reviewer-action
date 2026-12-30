@@ -1296,12 +1296,11 @@ test("#2071 same-class: precheck carries the fingerprinted skills catalog to the
     const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
     assert.equal(output.should_review, "true");
     assert.ok(output.diff_fingerprint.length > 0);
-    assert.equal(output.skillsResolution?.ref, baseSha);
+    assert.equal(output.skillsCatalog?.ref, baseSha);
     assert.deepEqual(
-      output.skillsResolution?.catalog.skills.map((skill) => skill.path),
+      output.skillsCatalog?.skills.map((skill) => skill.path),
       [".agents/skills/example/SKILL.md"],
     );
-    assert.equal(output.skillsResolution?.catalog.unavailable, false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1341,7 +1340,7 @@ test("#2071 same-class: a skills discovery failure publishes no reusable fingerp
     const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
     assert.equal(output.should_review, "true");
     assert.equal(output.diff_fingerprint, "");
-    assert.equal(output.skillsResolution, undefined);
+    assert.equal(output.skillsCatalog, undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

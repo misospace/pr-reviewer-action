@@ -17,7 +17,7 @@ import { decideAuthorityFromPayload } from "./comment-authority.js";
 import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
 import { createHash } from "node:crypto";
-import { discoverRepositorySkills, type SkillCatalog } from "../context/repository-skills.js";
+import { discoverRepositorySkills, RepositorySkillsError, type SkillCatalog } from "../context/repository-skills.js";
 import { readStandardsFileAtRef, type StandardsRefResolution } from "../context/standards-file-ref.js";
 import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import {
@@ -222,15 +222,13 @@ export interface PrecheckOutput {
    * base ref, or a read failure that already forced a fresh review with no
    * reusable fingerprint). */
   standardsResolution?: StandardsRefResolution | undefined;
-  /** The skills catalog fingerprinted at the trusted base ref, carried to
-   * the review engine so both consume the SAME catalog instead of
-   * re-discovering independently — a transient failure on the engine's
-   * second discovery would otherwise leave the review without the catalog
-   * the published fingerprint covers. Undefined when the precheck did not
-   * establish the catalog (skills not needed, no usable base ref, or a
-   * discovery failure that already forced a fresh review with no reusable
-   * fingerprint). */
-  skillsResolution?: { ref: string; catalog: SkillCatalog } | undefined;
+  /** #2072: the repository-skills catalog the precheck fingerprinted, carried
+   * to the review engine so both consume the SAME content. The catalog's
+   * `ref` is the base it was discovered at — the engine reuses the catalog
+   * only when `ref` matches its own base. Undefined when skills were not
+   * fingerprinted or discovery hit an infrastructure failure (which already
+   * forced a fresh review with an `unavailable` fingerprint). */
+  skillsCatalog?: SkillCatalog | undefined;
 }
 
 /** Extract the broad fingerprint from the last published comment body —
@@ -402,14 +400,14 @@ function platformOutputs(base: Partial<PrecheckOutput>, resolvedPlatform: string
 
 interface BaseFingerprintResolution {
   standardsResolution: StandardsRefResolution | undefined;
-  skillsResolution?: { ref: string; catalog: SkillCatalog } | undefined;
+  skillsCatalog?: SkillCatalog | undefined;
   /** The base-derived selection is unknown (a read failed); no reusable
    * fingerprint may be emitted for this ref. */
   selectionUnknown: boolean;
 }
 
 type FingerprintRebind = (effectiveBase: string) =>
-  { broadFingerprint: string; standardsResolution: StandardsRefResolution | undefined; skillsResolution?: { ref: string; catalog: SkillCatalog } | undefined } | null;
+  { broadFingerprint: string; standardsResolution: StandardsRefResolution | undefined; skillsCatalog?: SkillCatalog | undefined } | null;
 
 /** Fingerprint base-derived content (skills + standards) at `baseRef`,
  * mutating `configEnv` with the corresponding fingerprint lines. Returns
@@ -424,23 +422,29 @@ function resolveBaseFingerprints(
   diagnostics: (line: string) => void,
 ): BaseFingerprintResolution {
   let standardsResolution: StandardsRefResolution | undefined;
-  let skillsResolution: { ref: string; catalog: SkillCatalog } | undefined;
+  let skillsCatalog: SkillCatalog | undefined;
   let selectionUnknown = false;
   if (skillsNeeded) {
-    const skills = baseRef !== ""
-      ? discoverRepositorySkills(baseRef, workspace || process.cwd())
-      : { skills: [], warnings: ["trusted base revision unavailable; repository skills disabled"], contentFingerprint: "", unavailable: true };
-    configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
-    if (skills.warnings.length > 0) {
-      diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
-    }
-    if (skills.unavailable) {
-      // Discovery failure is an unknown selection, not a proven absence:
-      // the engine may succeed where the precheck failed and consume a
-      // catalog this fingerprint does not cover.
-      selectionUnknown = true;
+    if (baseRef === "") {
+      configEnv.REPOSITORY_SKILLS_FINGERPRINT = "unavailable";
+      diagnostics("[precheck] WARNING: trusted base revision unavailable; repository skills disabled\n");
     } else {
-      skillsResolution = { ref: baseRef, catalog: skills };
+      try {
+        const skills = discoverRepositorySkills(baseRef, workspace || process.cwd());
+        configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
+        if (skills.warnings.length > 0) {
+          diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
+        }
+        skillsCatalog = skills;
+      } catch (cause) {
+        if (!(cause instanceof RepositorySkillsError)) throw cause;
+        // #2072: an infrastructure discovery failure is an unknown selection,
+        // not a proven absence — force a fresh review and publish no reusable
+        // fingerprint for the skills selection.
+        selectionUnknown = true;
+        configEnv.REPOSITORY_SKILLS_FINGERPRINT = "unavailable";
+        diagnostics(`[precheck] WARNING: repository skills fingerprint unavailable (${cause.message}); forcing a fresh review\n`);
+      }
     }
   }
   // #2051: the standards section rides the first user message, so a
@@ -522,7 +526,7 @@ function resolveBaseFingerprints(
       }
     }
   }
-  return { standardsResolution, skillsResolution, selectionUnknown };
+  return { standardsResolution, skillsCatalog, selectionUnknown };
 }
 
 /** Run the full precheck decision path. Returns the GITHUB_OUTPUT key/value
@@ -780,7 +784,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const standardsBaseRef = (env.PR_REVIEWER_BASE_REF ?? "") || baseRef;
   const baseFingerprint = resolveBaseFingerprints(env, configEnv, standardsBaseRef, workspace, skillsNeeded, diagnostics);
   const standardsResolution = baseFingerprint.standardsResolution;
-  const skillsResolution = baseFingerprint.skillsResolution;
+  const skillsCatalog = baseFingerprint.skillsCatalog;
   if (baseFingerprint.selectionUnknown) {
     forceReview = true;
     diagnostics(`[precheck] WARNING: base-derived fingerprint selection unknown at ${standardsBaseRef}; forcing a fresh review\n`);
@@ -828,7 +832,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
     if (rebound.selectionUnknown) return null;
     const markerFp = computeDiffFingerprint(diffContent) || "empty-diff";
     const configHash = computeConfigHash(collectConfigLines(nextConfigEnv));
-    return { broadFingerprint: buildMarkerFingerprint(markerFp, configHash), standardsResolution: rebound.standardsResolution, skillsResolution: rebound.skillsResolution };
+    return { broadFingerprint: buildMarkerFingerprint(markerFp, configHash), standardsResolution: rebound.standardsResolution, skillsCatalog: rebound.skillsCatalog };
   };
 
   if (!shouldReview) {
@@ -853,7 +857,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
         diagnostics(
           "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
         );
-        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsResolution);
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsCatalog);
       }
     }
     if (skipReason === "diff-unchanged") {
@@ -887,7 +891,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes marker lacks " + (headSha === "" ? "head_sha" : "ci_state") + "; forcing a fresh review (fail closed)\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsResolution);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsCatalog);
           }
           const checks = await readAdapter.externalChecks(headSha).catch(() => null);
           const live = checks === null ? null : externalChecksConclusion(checks);
@@ -898,7 +902,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes is CI-stale (stored: " + storedCiState + ", live: " + (live ?? "unknown") + "); forcing a fresh review\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsResolution);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsCatalog);
           }
         }
       }
@@ -938,7 +942,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsResolution);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha, standardsResolution, standardsBaseRef, rebindFingerprints, skillsCatalog);
 }
 
 async function reviewPathOutputs(
@@ -954,7 +958,7 @@ async function reviewPathOutputs(
   standardsResolution?: StandardsRefResolution | undefined,
   fingerprintBaseRef = "",
   rebindFingerprints?: FingerprintRebind,
-  skillsResolution?: { ref: string; catalog: SkillCatalog } | undefined,
+  skillsCatalog?: SkillCatalog | undefined,
 ): Promise<PrecheckOutput> {
   const diagnostics = spec.diagnostics ?? ((line: string): void => { process.stderr.write(line); });
   const repo = env.REPO ?? "";
@@ -1100,12 +1104,12 @@ async function reviewPathOutputs(
       // later run can match and skip this verdict.
       broadFingerprint = "";
       standardsResolution = undefined;
-      skillsResolution = undefined;
+      skillsCatalog = undefined;
       diagnostics(`[precheck] WARNING: PR base ${effectiveBase} differs from the fingerprinted base ${fingerprintBaseRef} and the standards selection there is unknown; publishing no reusable fingerprint\n`);
     } else {
       broadFingerprint = rebound.broadFingerprint;
       standardsResolution = rebound.standardsResolution;
-      skillsResolution = rebound.skillsResolution;
+      skillsCatalog = rebound.skillsCatalog;
       diagnostics(`[precheck] PR base ${effectiveBase} differs from the fingerprinted base ${fingerprintBaseRef}; rebinding the fingerprint to the reviewed base\n`);
     }
   }
@@ -1124,8 +1128,11 @@ async function reviewPathOutputs(
       // #2051: carry the fingerprinted standards resolution so the review
       // engine consumes the SAME content instead of re-reading independently.
       standardsResolution,
-      // Same carry for the fingerprinted skills catalog.
-      skillsResolution,
+      // #2072: carry the fingerprinted skills catalog so the review engine
+      // consumes the SAME content instead of re-discovering independently.
+      // Its `ref` names the discovery base; the engine validates it against
+      // its own base and blanks the fingerprint on a mismatch.
+      skillsCatalog,
     },
     resolvedPlatform,
     effectiveForgejoApiUrl,
