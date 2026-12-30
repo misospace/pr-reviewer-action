@@ -4421,7 +4421,7 @@ function updateYamlContext(state: YamlContextState, content: string): boolean {
     state.pathStack.pop();
   }
   state.pathStack.push({ indent, key: keyMatch[2]! });
-  if (/^[|>][-+]?\s*(?:#.*)?$/.test(keyMatch[4]!.trim())) state.blockScalarIndent = indent;
+  if (/^[|>][-+]?[0-9]?\s*(?:#.*)?$/.test(keyMatch[4]!.trim())) state.blockScalarIndent = indent;
   return false;
 }
 
