@@ -22,7 +22,9 @@ interface OrganicCase {
   verification?: string;
   counterexample?: Record<string, string>;
   replay_fixture?: string;
+  replay_fixture_sha256?: string;
   corrected_control_fixture?: string;
+  corrected_control_fixture_sha256?: string;
 }
 
 const FIXTURE = "evals/organic-regressions.json";
@@ -116,9 +118,14 @@ test("1886 fixture claim is behavioral and partial fixtures stay provider-free c
   assert.equal(entry.corrected_parent_sha, entry.head_sha);
   assert.ok((entry.verification ?? "").toLowerCase().includes("execute"));
 
-  for (const ref of [entry.replay_fixture!, entry.corrected_control_fixture!]) {
+  for (const [ref, expectedSha] of [
+    [entry.replay_fixture!, entry.replay_fixture_sha256!],
+    [entry.corrected_control_fixture!, entry.corrected_control_fixture_sha256!],
+  ] as const) {
     const fixturePath = resolve("evals", ref);
-    const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
+    const raw = readFileSync(fixturePath);
+    assert.equal(createHash("sha256").update(raw).digest("hex"), expectedSha, `${ref} integrity`);
+    const fixture = JSON.parse(raw.toString("utf8"));
     validateSemanticFixtureIntegrity(fixture);
     assert.equal(fixture.provenance.review_base_sha, null);
   }

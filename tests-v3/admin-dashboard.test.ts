@@ -6,19 +6,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import vm from "node:vm";
 import { createAdminHost } from "../src/admin/server.js";
 import { ADMIN_ROUTE_TABLE } from "../src/admin/routes.js";
-import { DASHBOARD_HTML, DASHBOARD_JS, serveDashboard } from "../src/admin/dashboard.js";
+import { DASHBOARD_HTML, DASHBOARD_JS, MISOSPACE_UI_TOKENS_CSS, MISOSPACE_UI_PRIMITIVES_CSS, MISOSPACE_UI_THEME_JS, MISOSPACE_UI_MANIFEST, STYLE_HASH, THEME_JS_HASH, serveDashboard, verifyVendoredMisospaceUi } from "../src/admin/dashboard.js";
+import { verifyMisospaceUiArchiveDigest, extractMisospaceUiArchive, verifyMisospaceUiUpstreamManifest, verifyMisospaceUiRelease } from "../src/admin/misospace-ui-integrity.js";
 import type { ControllerAdminDeps } from "../src/admin/types.js";
 
 /**
  * Pins route/auth/CSP integrity, escaping/XSS fences, exact admin-API
  * compatibility, hostile EXECUTION boundaries, and operator UI states.
  */
-const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-4Brxc2ifc6C3EXO7KMXKzYrkjZBj/kwDpp9TUk1ierU='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'sha256-Hvb17l2MdSoB3hdL1AJf85N24DZCm5J4CEBvi+DYMzk='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const deps = {
   readiness: async () => ({ components: [{ name: "store", ok: true }] }),
   listRuns: async () => ({ runs: [] }),
@@ -41,7 +43,7 @@ async function listening(dashboard: boolean, token?: string, overrides?: Partial
 test("dashboard is optional and off by default", async (t) => {
   const f = await listening(false);
   t.after(() => f.server.close());
-  for (const path of ["/", "/dashboard", "/dashboard/app.js"]) {
+  for (const path of ["/", "/dashboard", "/dashboard/app.js", "/dashboard/theme.js"]) {
     const r = await fetch(f.base + path);
     assert.equal(r.status, 404, path);
     assert.match(await r.text(), /not found/);
@@ -67,7 +69,7 @@ test("service without the dashboard keeps every route unchanged", async (t) => {
 test("enabled dashboard serves shell and script with fixed security headers", async (t) => {
   const f = await listening(true);
   t.after(() => f.server.close());
-  for (const [path, type, body] of [["/dashboard", "text/html; charset=utf-8", DASHBOARD_HTML], ["/dashboard/app.js", "text/javascript; charset=utf-8", DASHBOARD_JS]]) {
+  for (const [path, type, body] of [["/dashboard", "text/html; charset=utf-8", DASHBOARD_HTML], ["/dashboard/app.js", "text/javascript; charset=utf-8", DASHBOARD_JS], ["/dashboard/theme.js", "text/javascript; charset=utf-8", MISOSPACE_UI_THEME_JS]]) {
     const r = await fetch(f.base + path);
     assert.equal(r.status, 200);
     assert.equal(r.headers.get("content-type"), type);
@@ -134,12 +136,557 @@ test("style-src pins exact served CSS and denies every other inline style", () =
   assert.doesNotMatch(DASHBOARD_JS, /\.style\b/);
   assert.equal(serveDashboard("/dashboard")?.headers["Content-Security-Policy"], CSP);
   assert.equal(serveDashboard("/dashboard/app.js")?.headers["Content-Security-Policy"], CSP);
+  assert.equal(serveDashboard("/dashboard/theme.js")?.headers["Content-Security-Policy"], CSP);
 });
 test("dashboard doc pins the served CSP", () => {
   const doc = readFileSync("docs/architecture/operations-dashboard.md", "utf8");
   const line = doc.split("\n").find((x) => x.startsWith("Content-Security-Policy:"));
   assert.ok(line);
   assert.equal(line.slice("Content-Security-Policy:".length).trim(), CSP);
+});
+test("#1977: the vendored Misospace UI assets are the pinned v0.1.0 design system", () => {
+  // tokens.css: the --ms-* custom-property surface, light in :root, dark
+  // through the ms-dark class, and no element selectors of its own.
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-background/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-foreground/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-card/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-primary/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-status-done/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-status-blocked/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /--ms-priority-p0/);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /^:root \{/m);
+  assert.match(MISOSPACE_UI_TOKENS_CSS, /^\.ms-dark \{/m);
+  // primitives.css: ms- prefixed component classes only.
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-btn \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-badge \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-card \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-input \{/);
+  assert.match(MISOSPACE_UI_PRIMITIVES_CSS, /\.ms-table \{/);
+  // theme.js: the shared preference controller the shell loads before paint.
+  assert.match(MISOSPACE_UI_THEME_JS, /window\.msTheme/);
+  assert.match(MISOSPACE_UI_THEME_JS, /misospace-ui-theme/);
+  assert.match(MISOSPACE_UI_THEME_JS, /ms-dark/);
+  // The served stylesheet is tokens + primitives + the dashboard's own
+  // token-consuming rules, and the shell loads the theme controller in head.
+  const style = servedStyleBlock();
+  assert.ok(style.includes("--ms-background"), "the served CSS carries the token surface");
+  assert.ok(style.includes(".ms-btn"), "the served CSS carries the primitives");
+  assert.ok(style.includes("var(--ms-background)"), "the dashboard rules consume the tokens");
+  assert.match(DASHBOARD_HTML, /<script src="dashboard\/theme\.js"><\/script>\s*<style>/);
+});
+test("#1977: the vendored assets are digest-pinned against silent drift", () => {
+  // The style block is hash-pinned through the CSP; theme.js is served
+  // outside it, so it carries its own digest. A re-vendor that changes
+  // either file without updating the pin fails here.
+  const styleDigest = createHash("sha256").update(servedStyleBlock(), "utf8").digest("base64");
+  assert.equal(STYLE_HASH, `sha256-${styleDigest}`);
+  // The theme pin is an independent manifest digest, not a recompute of the
+  // served bytes: THEME_JS_HASH and the manifest entry are fixed against
+  // each other, so editing the vendored script without re-pinning fails —
+  // the expected value cannot move with the bytes it guards.
+  assert.equal(THEME_JS_HASH, MISOSPACE_UI_MANIFEST.files["design/theme.js"]);
+  assert.match(THEME_JS_HASH, /^sha256-[A-Za-z0-9+/=]+$/);
+});
+test("#1977: the vendored assets verify against the integrity manifest", () => {
+  // The real vendored set matches the manifest: every file digest agrees,
+  // so the published misospace/ui v0.1.0 assets ship unmodified.
+  const manifest = verifyVendoredMisospaceUi({
+    tokens: MISOSPACE_UI_TOKENS_CSS,
+    primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+    theme: MISOSPACE_UI_THEME_JS
+  });
+  assert.equal(manifest, MISOSPACE_UI_MANIFEST);
+  assert.equal(manifest.source, "misospace/ui");
+  assert.equal(manifest.version, "v0.1.0");
+});
+test("#1977: integrity verification refuses a drifted or wrong-digest asset", () => {
+  // A one-byte drift in any vendored file is refused, not served. This is
+  // the property the recompute-from-self pin could not prove: the computed
+  // digest no longer matches the manifest, so verification throws.
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS, primitives: MISOSPACE_UI_PRIMITIVES_CSS, theme: MISOSPACE_UI_THEME_JS + "\n" }),
+    /design\/theme\.js/
+  );
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS + "\n", primitives: MISOSPACE_UI_PRIMITIVES_CSS, theme: MISOSPACE_UI_THEME_JS }),
+    /design\/tokens\.css/
+  );
+  assert.throws(
+    () => verifyVendoredMisospaceUi({ tokens: MISOSPACE_UI_TOKENS_CSS, primitives: MISOSPACE_UI_PRIMITIVES_CSS + "\n", theme: MISOSPACE_UI_THEME_JS }),
+    /design\/primitives\.css/
+  );
+});
+test("#1977: the manifest pins the validated misospace/ui v0.1.0 release", () => {
+  // Archive provenance: the manifest records the pinned v0.1.0 release
+  // archive digest, license, and the exact per-file digests, tying the
+  // vendored files to a verified release. These are independent literals;
+  // editing the manifest or any file digest fails here.
+  assert.equal(MISOSPACE_UI_MANIFEST.archiveDigest, "sha256-60750a10f8c28a197ac0a038c412ddee7c5aeafb0379a8cce577baa092c75347");
+  assert.equal(MISOSPACE_UI_MANIFEST.license, "AGPL-3.0-only");
+  assert.deepEqual(MISOSPACE_UI_MANIFEST.files, {
+    "design/tokens.css": "sha256-2kAdxA1CnRGYQ7W/daFmR8xXkxnR7+K6F+NgXdMDIlw=",
+    "design/primitives.css": "sha256-wcjbbQIB5y6d0MnUlcUomAt6lpcKE4wmRY0Mnca6Bg0=",
+    "design/theme.js": "sha256-Bn61KJ2HO20FwijODSUj5U52v6pKY2zrAg8dub+2YVE="
+  });
+});
+test("#1977: the pinned release archive digest is verified before extraction", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  assert.doesNotThrow(() => verifyMisospaceUiArchiveDigest(fixture));
+  assert.equal(
+    createHash("sha256").update(fixture).digest("hex"),
+    "60750a10f8c28a197ac0a038c412ddee7c5aeafb0379a8cce577baa092c75347"
+  );
+});
+test("#1977: the release archive verifies end to end against the vendored constants", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const manifest = verifyMisospaceUiRelease(fixture, {
+    tokens: MISOSPACE_UI_TOKENS_CSS,
+    primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+    theme: MISOSPACE_UI_THEME_JS
+  });
+  assert.equal(manifest, MISOSPACE_UI_MANIFEST);
+  const extracted = extractMisospaceUiArchive(fixture);
+  assert.equal(Buffer.from(extracted.get("design/tokens.css") as Uint8Array).toString("utf8"), MISOSPACE_UI_TOKENS_CSS);
+  assert.equal(Buffer.from(extracted.get("design/primitives.css") as Uint8Array).toString("utf8"), MISOSPACE_UI_PRIMITIVES_CSS);
+  assert.equal(Buffer.from(extracted.get("design/theme.js") as Uint8Array).toString("utf8"), MISOSPACE_UI_THEME_JS);
+  const upstream = JSON.parse(Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8")) as {
+    readonly files: Readonly<Record<string, { readonly sri: string }>>;
+  };
+  for (const [path, sri] of Object.entries(MISOSPACE_UI_MANIFEST.files)) {
+    assert.equal(upstream.files[path]?.sri, sri);
+  }
+});
+test("#1977: a wrong archive digest is refused before extraction", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const tampered = Uint8Array.from(fixture);
+  tampered[100] = (tampered[100] ?? 0) ^ 0xff;
+  assert.throws(() => verifyMisospaceUiArchiveDigest(tampered), /archive digest/i);
+  assert.throws(
+    () => verifyMisospaceUiRelease(tampered, {
+      tokens: MISOSPACE_UI_TOKENS_CSS,
+      primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+      theme: MISOSPACE_UI_THEME_JS
+    }),
+    /archive digest/i
+  );
+});
+test("#1977: upstream manifest tampering is refused", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const extracted = extractMisospaceUiArchive(fixture);
+  const manifestJson = Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8");
+  const parsed = JSON.parse(manifestJson) as {
+    readonly files: Record<string, { sha256: string; sri: string; size: number }>;
+  };
+  const themeEntry = parsed.files["design/theme.js"]!;
+  themeEntry.sha256 = (themeEntry.sha256.startsWith("0") ? "1" : "0") + themeEntry.sha256.slice(1);
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(JSON.stringify(parsed), extracted), /design\/theme\.js/);
+  const tamperedFiles = new Map(extracted);
+  const themeBytes = Uint8Array.from(extracted.get("design/theme.js") as Uint8Array);
+  themeBytes[0] = (themeBytes[0] ?? 0) ^ 0xff;
+  tamperedFiles.set("design/theme.js", themeBytes);
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(manifestJson, tamperedFiles), /design\/theme\.js/);
+});
+test("#1977: vendored drift against the archive is refused", () => {
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  assert.throws(
+    () => verifyMisospaceUiRelease(fixture, {
+      tokens: MISOSPACE_UI_TOKENS_CSS,
+      primitives: MISOSPACE_UI_PRIMITIVES_CSS,
+      theme: MISOSPACE_UI_THEME_JS + "\n"
+    }),
+    /design\/theme\.js/
+  );
+});
+test("#1977: malformed archives and manifests are refused by the reader", () => {
+  const tarHeader = (name: string, sizeField: string): Uint8Array => {
+    const header = new Uint8Array(512);
+    header.set(Buffer.from(name, "utf8"), 0);
+    header.set(Buffer.from(sizeField, "ascii"), 124);
+    header[156] = 0x30;
+    return header;
+  };
+  const gz = (tar: Uint8Array): Uint8Array => gzipSync(tar);
+  // Incomplete header.
+  assert.throws(() => extractMisospaceUiArchive(gz(new Uint8Array(100))), /truncated/);
+  // Non-octal size field.
+  const badSize = new Uint8Array(1024);
+  badSize.set(tarHeader("a.txt", "not-octal"), 0);
+  assert.throws(() => extractMisospaceUiArchive(gz(badSize)), /malformed/);
+  // Entry data beyond the tar length.
+  const shortData = new Uint8Array(512);
+  shortData.set(tarHeader("a.txt", "00000001000"), 0);
+  assert.throws(() => extractMisospaceUiArchive(gz(shortData)), /truncated/);
+  // Empty entry name (non-zero header, NUL name).
+  const emptyName = new Uint8Array(1024);
+  emptyName[156] = 0x30;
+  assert.throws(() => extractMisospaceUiArchive(gz(emptyName)), /malformed/);
+  // Duplicate entry names.
+  const duplicate = new Uint8Array(2048);
+  duplicate.set(tarHeader("a.txt", "00000000001"), 0);
+  duplicate[512] = 0x61;
+  duplicate.set(tarHeader("a.txt", "00000000001"), 1024);
+  duplicate[1536] = 0x62;
+  assert.throws(() => extractMisospaceUiArchive(gz(duplicate)), /duplicate/);
+  // Manifest-level refusals: invalid JSON, malformed entry, unnamed extra file.
+  const fixture = readFileSync("tests/fixtures/misospace-ui/v0.1.0/misospace-ui-0.1.0.tar.gz");
+  const extracted = extractMisospaceUiArchive(fixture);
+  const manifestJson = Buffer.from(extracted.get("manifest.json") as Uint8Array).toString("utf8");
+  assert.throws(() => verifyMisospaceUiUpstreamManifest("not json", extracted), /malformed: invalid JSON/);
+  const parsed = JSON.parse(manifestJson) as { files: Record<string, unknown> };
+  parsed.files["design/tokens.css"] = null;
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(JSON.stringify(parsed), extracted), /design\/tokens\.css/);
+  const extraFiles = new Map(extracted);
+  extraFiles.set("design/extra.css", new Uint8Array([0x61]));
+  assert.throws(() => verifyMisospaceUiUpstreamManifest(manifestJson, extraFiles), /design\/extra\.css/);
+});
+test("#1977: the layout is fluid with responsive gutters, no maximum-width cap", () => {
+  // The shell and dashboard must be fluid through 5120px: no max-width cap
+  // on main. Readable limits stay only on forms, dialogs, and prose.
+  assert.doesNotMatch(DASHBOARD_HTML, /main\s*\{[^}]*max-width/);
+  // Base gutter is 16px; the media queries widen it at 640px and 1024px,
+  // and the 640px rule must precede the 1024px rule for the cascade to hold.
+  assert.match(DASHBOARD_HTML, /main \{ padding:28px 16px 60px; \}/);
+  const g640 = DASHBOARD_HTML.indexOf("@media (min-width:640px)");
+  const g1024 = DASHBOARD_HTML.indexOf("@media (min-width:1024px)");
+  assert.ok(g640 > 0 && g1024 > g640, "the 640px gutter rule must precede the 1024px rule");
+  assert.match(DASHBOARD_HTML, /@media \(min-width:640px\)[^}]*padding-left:24px/);
+  assert.match(DASHBOARD_HTML, /@media \(min-width:1024px\)[^}]*padding-left:32px/);
+  // Form/dialog/prose limits are kept.
+  assert.match(DASHBOARD_HTML, /\.login-card\s*\{[^}]*width:min\(440px,100%\)/);
+  assert.match(DASHBOARD_HTML, /\.truncate\s*\{[^}]*max-width:170px/);
+});
+test("#1977: the authenticated shell carries a full-width footer aligned with the header and main", () => {
+  // The footer closes the shell: full width, no max-width cap, and its
+  // edges align with the header and main because it rides the same gutter
+  // rules (16px base, 24px from 640px, 32px from 1024px).
+  assert.match(DASHBOARD_HTML, /<\/main>\s*<footer class="foot">/);
+  assert.match(DASHBOARD_HTML, /<\/footer>\s*<\/div>\s*<script src="dashboard\/app\.js">/);
+  assert.match(DASHBOARD_HTML, /\.foot\s*\{[^}]*padding:14px 16px[^}]*border-top:1px solid var\(--ms-border\)/);
+  assert.doesNotMatch(DASHBOARD_HTML, /\.foot\s*\{[^}]*max-width/);
+  // The footer selector joins the header/main gutter rules at both
+  // breakpoints, so all three edges stay aligned at every width.
+  assert.match(DASHBOARD_HTML, /@media \(min-width:640px\)\s*\{[^}]*\.topbar, main, \.foot[^}]*padding-left:24px/);
+  assert.match(DASHBOARD_HTML, /@media \(min-width:1024px\)\s*\{[^}]*\.topbar, main, \.foot[^}]*padding-left:32px/);
+});
+test("#1977: long labels wrap on every surface that renders server-supplied text", () => {
+  // Executor identities, repository names, refusal reasons, and offer URLs
+  // can be long unbroken tokens. The surfaces that render them wrap or
+  // truncate instead of pushing the document wider than the viewport.
+  assert.match(DASHBOARD_HTML, /\.list-row\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.muted,\.caption\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /(^|\n)a \{ overflow-wrap:anywhere; \}/);
+  assert.match(DASHBOARD_HTML, /\.failure\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.definition dd\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(DASHBOARD_HTML, /\.truncate\s*\{[^}]*max-width:170px[^}]*overflow:hidden/);
+});
+test("#1977: keyboard focus shows the design ring on every focusable surface", () => {
+  // Buttons, inputs, summaries, links, and the keyboard-scrollable table
+  // wrapper all carry the same visible focus ring.
+  assert.match(DASHBOARD_HTML, /button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible,\.table-scroll:focus-visible\s*\{[^}]*outline:3px solid var\(--ms-ring\)/);
+});
+test("#1977: the active nav route uses aria-current=\"page\"", () => {
+  // The nav must expose the active route as aria-current="page", not "true".
+  assert.match(DASHBOARD_JS, /ariaCurrent = nav === name \? "page" : null/);
+  assert.doesNotMatch(DASHBOARD_JS, /ariaCurrent = nav === name \? "true"/);
+});
+test("#1977: horizontal table overflow stays inside keyboard-accessible containers", () => {
+  // The table-scroll wrapper is focusable so keyboard users can scroll it.
+  assert.match(DASHBOARD_JS, /wrap\.tabIndex = 0/);
+  assert.match(DASHBOARD_HTML, /\.table-scroll\s*\{[^}]*overflow-x:auto/);
+});
+// #1977 visual acceptance, established by computation. The issue compares the
+// views in both themes at seven widths and requires status contrast on real
+// surfaces, a visible focus ring, and fluid resizing. The repo carries no
+// browser and the issue forbids frontend tooling, so the rendered pass is a
+// reported live step (PR thread); these checks durably establish the same
+// properties from the served CSS and the vendored tokens, so a regression
+// fails the suite instead of depending on a screenshot.
+function cssBlock(css: string, selector: string): string {
+  const from = css.indexOf(selector);
+  assert.ok(from >= 0, selector);
+  const open = css.indexOf("{", from);
+  assert.ok(open > from, selector);
+  let depth = 0;
+  for (let i = open; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced CSS block: " + selector);
+}
+function cssCustomProps(css: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(--ms-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    out.set(m[1]!, m[2]!.trim());
+  }
+  return out;
+}
+function themeTokens(theme: "light" | "dark"): Map<string, string> {
+  return cssCustomProps(cssBlock(MISOSPACE_UI_TOKENS_CSS, theme === "light" ? ":root" : ".ms-dark"));
+}
+function parseCssColor(raw: string): [number, number, number] {
+  const color = raw.trim();
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(color);
+  if (hex) {
+    const n = parseInt(hex[1]!, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const hsl = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/.exec(color);
+  if (hsl) {
+    const h = Number(hsl[1]);
+    const s = Number(hsl[2]) / 100;
+    const l = Number(hsl[3]) / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+  throw new Error("unsupported CSS color: " + raw);
+}
+function tokenColor(tokens: Map<string, string>, name: string): [number, number, number] {
+  const raw = tokens.get(name);
+  assert.ok(raw !== undefined, "missing token " + name);
+  return parseCssColor(raw);
+}
+function relativeLuminance(rgb: [number, number, number]): number {
+  const channel = (v: number): number => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
+  const hi = Math.max(relativeLuminance(a), relativeLuminance(b));
+  const lo = Math.min(relativeLuminance(a), relativeLuminance(b));
+  return (hi + 0.05) / (lo + 0.05);
+}
+test("#1977: status chip text meets WCAG AA on every surface it renders on", () => {
+  // Chips carry no tint of their own: status-colored text sits directly on the
+  // surface behind it. The runs table, run-detail metadata/publication,
+  // diagnostics, adoption, and topbar status chips render on --ms-card; the
+  // readiness ok/degraded chips render on --ms-secondary. The run-detail
+  // heading chip renders on --ms-background, byte-identical to --ms-card in
+  // both themes, so the card rows cover it. Every pair must clear 4.5:1
+  // (WCAG AA for normal text) in both themes.
+  const rendered = [
+    ["--ms-status-done", "--ms-card"],
+    ["--ms-status-in-progress", "--ms-card"],
+    ["--ms-status-blocked", "--ms-card"],
+    ["--ms-muted-foreground", "--ms-card"],
+    ["--ms-priority-p1", "--ms-card"],
+    ["--ms-status-done", "--ms-secondary"],
+    ["--ms-priority-p1", "--ms-secondary"],
+  ] as const;
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    for (const [fg, bg] of rendered) {
+      const ratio = contrastRatio(tokenColor(tokens, fg), tokenColor(tokens, bg));
+      assert.ok(ratio >= 4.5, `${theme} ${fg} on ${bg}: ${ratio.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+});
+test("#1977: stat-tile text meets WCAG AA on the secondary tile", () => {
+  // The stat tile's label and caption are 12px text on a --ms-secondary
+  // surface, so both must clear WCAG AA 4.5:1 in each theme. The tile uses
+  // the secondary-foreground pairing buttons use; muted-foreground falls
+  // below 4.5:1 on the light secondary surface.
+  assert.match(DASHBOARD_HTML, /\.stat span \{ color:var\(--ms-secondary-foreground\)/);
+  assert.match(DASHBOARD_HTML, /\.stat \.caption \{ color:var\(--ms-secondary-foreground\)/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-secondary-foreground"), tokenColor(tokens, "--ms-secondary"));
+    assert.ok(ratio >= 4.5, `${theme} stat tile: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: readiness and error-state detail text meets WCAG AA on the secondary surfaces", () => {
+  // The readiness panel and the error/empty/loading boxes are tinted with
+  // --ms-secondary, so the detail text that renders inside them sits on the
+  // secondary surface, where muted-foreground computes 4.34:1 in the light
+  // theme — below AA 4.5:1. The detail takes the same secondary-foreground
+  // pairing the stat tile uses.
+  assert.match(DASHBOARD_HTML, /\.readiness \{[^}]*background:var\(--ms-secondary\)/);
+  assert.match(DASHBOARD_HTML, /\.empty,\.loading,\.error-state \{[^}]*background:var\(--ms-secondary\)/);
+  assert.match(DASHBOARD_HTML, /\.readiness \.muted,\.error-state \.muted \{ color:var\(--ms-secondary-foreground\); \}/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-secondary-foreground"), tokenColor(tokens, "--ms-secondary"));
+    assert.ok(ratio >= 4.5, `${theme} secondary-surface detail: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: the danger zone keeps every rendered pairing at WCAG AA in both themes", () => {
+  // The danger zone tints its surface with 8% status-blocked over the card,
+  // and the cancel button tints itself with 12% status-blocked. The button
+  // tint must stay card-based (opaque) so it cannot stack over the zone tint,
+  // and the mutation feedback must not use muted text on the zone tint — both
+  // would drop below AA 4.5:1 (the stacked button measured ~4.0:1 light and
+  // the muted feedback 4.18:1 light).
+  assert.match(DASHBOARD_HTML, /\.danger-zone \{[^}]*background:color-mix\(in srgb,var\(--ms-status-blocked\) 8%,var\(--ms-card\)\)/);
+  assert.match(DASHBOARD_HTML, /button\.danger \{[^}]*background:color-mix\(in srgb,var\(--ms-status-blocked\) 12%,var\(--ms-card\)\)/);
+  assert.match(DASHBOARD_HTML, /\.danger-zone \.feedback,\.danger-zone \.feedback \.muted \{ color:var\(--ms-card-foreground\); \}/);
+  const mixRgb = (a: [number, number, number], b: [number, number, number], p: number): [number, number, number] => [p * a[0] + (1 - p) * b[0], p * a[1] + (1 - p) * b[1], p * a[2] + (1 - p) * b[2]];
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const blocked = tokenColor(tokens, "--ms-status-blocked");
+    const card = tokenColor(tokens, "--ms-card");
+    const cardForeground = tokenColor(tokens, "--ms-card-foreground");
+    const buttonTint = mixRgb(blocked, card, 0.12);
+    const zoneTint = mixRgb(blocked, card, 0.08);
+    const buttonRatio = contrastRatio(blocked, buttonTint);
+    assert.ok(buttonRatio >= 4.5, `${theme} danger button on its card-based tint: ${buttonRatio.toFixed(2)}:1 < 4.5:1`);
+    const feedbackRatio = contrastRatio(cardForeground, zoneTint);
+    assert.ok(feedbackRatio >= 4.5, `${theme} danger-zone feedback on the zone tint: ${feedbackRatio.toFixed(2)}:1 < 4.5:1`);
+    // The refusal path renders an error-state box inside the feedback; its
+    // muted detail is caught by the more specific danger-zone feedback rule,
+    // so it renders the card foreground on the error box's own secondary surface.
+    const nestedRatio = contrastRatio(cardForeground, tokenColor(tokens, "--ms-secondary"));
+    assert.ok(nestedRatio >= 4.5, `${theme} nested refusal error-state detail: ${nestedRatio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: the focus ring clears non-text contrast in both themes", () => {
+  // The focus indicator is a 3px --ms-ring outline on --ms-background; WCAG
+  // 1.4.11 requires 3:1 for focus indicators.
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-ring"), tokenColor(tokens, "--ms-background"));
+    assert.ok(ratio >= 3, `${theme} focus ring: ${ratio.toFixed(2)}:1 < 3:1`);
+  }
+});
+test("#1977: the login card text meets WCAG AA in both themes", () => {
+  // The login card renders its heading and body in --ms-card-foreground on
+  // --ms-card; the pair must clear 4.5:1 in each theme so the login view is
+  // readable in both, matching the status-chip surface rule.
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-card-foreground"), tokenColor(tokens, "--ms-card"));
+    assert.ok(ratio >= 4.5, `${theme} login card: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: input placeholder text meets WCAG AA in both themes", () => {
+  // The UA placeholder gray (rgb(117,117,117)) lands 4.34:1 on the dark
+  // --ms-background input surface, below AA 4.5:1. The shell pins the
+  // placeholder to the muted-foreground pairing, which clears AA on the
+  // input surface in both themes.
+  assert.match(DASHBOARD_HTML, /input \{[^}]*background:var\(--ms-background\)/);
+  assert.match(DASHBOARD_HTML, /input::placeholder \{ color:var\(--ms-muted-foreground\); \}/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const ratio = contrastRatio(tokenColor(tokens, "--ms-muted-foreground"), tokenColor(tokens, "--ms-background"));
+    assert.ok(ratio >= 4.5, `${theme} placeholder: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+test("#1977: the shell resolves the issue's seven widths with aligned, fluid edges", () => {
+  // The issue compares the views at 390/768/1440/1920/2560/3440/5120 CSS px.
+  // The served media rules widen the shared header/main/footer gutter at 640
+  // and 1024px; resolve the gutter each issue width receives and confirm it
+  // follows the ladder, that all three edges share one rule (aligned), and
+  // that the layout stays fluid (no max-width cap on main).
+  const widths = [390, 768, 1440, 1920, 2560, 3440, 5120] as const;
+  const steps = [...DASHBOARD_HTML.matchAll(/@media \(min-width:(\d+)px\) \{ \.topbar, main, \.foot \{ padding-left:(\d+)px/g)]
+    .map((m) => ({ min: Number(m[1]), gutter: Number(m[2]) }));
+  assert.deepEqual(steps, [{ min: 640, gutter: 24 }, { min: 1024, gutter: 32 }]);
+  const expected: Readonly<Record<number, number>> = { 390: 16, 768: 24, 1440: 32, 1920: 32, 2560: 32, 3440: 32, 5120: 32 };
+  for (const width of widths) {
+    let gutter = 16; // base gutter, pinned by the fluid-layout test above
+    for (const step of steps) if (width >= step.min) gutter = step.gutter;
+    assert.equal(gutter, expected[width], `gutter at ${width}px`);
+  }
+  assert.doesNotMatch(DASHBOARD_HTML, /main\s*\{[^}]*max-width/);
+});
+test("#1977: the login view resolves fluidly at every issue width", () => {
+  // The issue compares the login view with the authenticated view at the
+  // seven widths. The login screen centers one card on a full-viewport
+  // screen: the screen padding is clamp(16px,6vw,64px) and the card is
+  // min(440px,100%) of what remains. Resolve the card width the browser
+  // derives it at each issue width and confirm it stays positive and inside
+  // the viewport, so the view cannot overflow horizontally at any of them.
+  const widths = [390, 768, 1440, 1920, 2560, 3440, 5120] as const;
+  assert.match(DASHBOARD_HTML, /\.screen \{[^}]*align-items:center; justify-content:center; padding:clamp\(16px,6vw,64px\)/);
+  assert.match(DASHBOARD_HTML, /\.login-card \{ width:min\(440px,100%\)/);
+  assert.match(DASHBOARD_HTML, /\.card \{[^}]*min-width:0/);
+  for (const width of widths) {
+    const padding = Math.min(64, Math.max(16, width * 0.06));
+    const card = Math.min(440, width - 2 * padding);
+    assert.ok(card > 0, `login card width at ${width}px`);
+    assert.ok(card <= width - 2 * padding, `login card fits at ${width}px`);
+  }
+  // The sign-in controls are fluid: the global input rule carries
+  // min-width:0 and no login control carries a fixed width.
+  assert.match(DASHBOARD_HTML, /input \{ min-width:0;/);
+});
+test("#1977: every fixed-width surface is contained, so continuous resizing cannot widen the document", () => {
+  // The rendered comparison swept continuous resizing for overflow. The
+  // durable invariant is that every fixed pixel width in the dashboard's own
+  // rules is contained: a scrollable wrapper, a media-query release, or a
+  // document floor below the issue's 390px minimum. A new uncontained fixed
+  // width fails this allowlist.
+  const own = servedStyleBlock().slice(MISOSPACE_UI_TOKENS_CSS.length + MISOSPACE_UI_PRIMITIVES_CSS.length + 2);
+  const fixed: string[] = [];
+  for (const rule of own.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = rule[1]!.trim();
+    for (const decl of rule[2]!.split(";")) {
+      const d = decl.trim();
+      if (/(?:^|\s)(?:min-)?width:\d+(?:\.\d+)?px$/.test(d)) fixed.push(`${selector} { ${d} }`);
+    }
+  }
+  assert.deepEqual(fixed, [
+    "body { min-width:320px }", // document floor, below the 390px issue minimum
+    ".brand { min-width:180px }", // topbar wraps; released to 0 by the ≤720px query
+    ".brand-mark { width:28px }", // fixed contract brand icon, below the 320px document floor
+    ".auth input { width:180px }", // flex:1 by the ≤720px query inside a 100%-wide row
+    "table { min-width:980px }", // inside .table-scroll { overflow-x:auto }
+  ]);
+  // The containment and release mechanisms the allowlist relies on.
+  assert.match(DASHBOARD_HTML, /\.table-scroll \{ overflow-x:auto; \}/);
+  assert.match(DASHBOARD_HTML, /@media \(max-width:720px\) \{ \.topbar \{ gap:10px; \}\s*\.brand \{ min-width:0; \}/);
+  assert.match(DASHBOARD_HTML, /\.auth \{ width:100%; \}\s*\.auth input \{ flex:1; \}/);
+});
+test("#1977: the theme control is available on the login screen and the shell", () => {
+  // Both the login screen and the authenticated shell carry a theme button.
+  // The button has no fixed aria-label: its visible text mirrors the
+  // preference (Theme: system/dark/light) and serves as the accessible name.
+  assert.match(DASHBOARD_HTML, /<button id="theme-login">Theme: system<\/button>/);
+  assert.match(DASHBOARD_HTML, /<button id="theme">Theme: system<\/button>/);
+  assert.doesNotMatch(DASHBOARD_HTML, /aria-label="Change color theme"/);
+  assert.match(DASHBOARD_JS, /THEME_BUTTON_IDS = \["theme", "theme-login"\]/);
+});
+test("#1977: the authenticated header implements the shared shell contract", () => {
+  // misospace/ui#42: the icon and the bold product name form one root link
+  // with 12px between them and 24px before the navigation, a muted 12px
+  // version follows the navigation, and the right-side actions end with the
+  // compact theme control. The GitHub repo action is unavailable here and
+  // stays omitted per the contract.
+  assert.match(DASHBOARD_HTML, /<a class="brand" href="\.\/">\s*<span class="brand-mark" aria-hidden="true">K<\/span>\s*<span class="brand-name">Kanmon<small>controller console<\/small><\/span>\s*<\/a>\s*<nav aria-label="Main navigation">/);
+  assert.match(DASHBOARD_HTML, /\.brand \{[^}]*display:flex;[^}]*gap:12px;[^}]*color:var\(--ms-foreground\);[^}]*text-decoration:none;/);
+  assert.match(DASHBOARD_HTML, /\.brand-mark \{[^}]*width:28px;[^}]*height:28px;[^}]*background:var\(--ms-primary\);[^}]*color:var\(--ms-primary-foreground\)/);
+  assert.match(DASHBOARD_HTML, /\.brand-name \{ font-size:var\(--ms-text-lg\); line-height:var\(--ms-leading-lg\); \}/);
+  assert.match(DASHBOARD_HTML, /\.topbar \{[^}]*gap:24px;/);
+  assert.match(DASHBOARD_HTML, /<\/nav>\s*<span class="version">/);
+  assert.match(DASHBOARD_HTML, /\.version \{ color:var\(--ms-muted-foreground\); font-size:var\(--ms-text-xs\); \}/);
+  assert.match(DASHBOARD_HTML, /\.version:empty \{ display:none; \}/);
+  // The unstamped test build cannot observe the stamp, so pin the source-level
+  // wiring: the version span interpolates the stamped ACTION_VERSION.
+  const source = readFileSync("src/admin/dashboard.ts", "utf8");
+  assert.match(source, /<span class="version">\$\{ACTION_VERSION\}<\/span>/);
+  assert.match(DASHBOARD_HTML, /<div class="auth" id="auth"><\/div>\s*<button id="theme">Theme: system<\/button>\s*<\/header>/);
+  for (const theme of ["light", "dark"] as const) {
+    const tokens = themeTokens(theme);
+    const nameRatio = contrastRatio(tokenColor(tokens, "--ms-foreground"), tokenColor(tokens, "--ms-card"));
+    assert.ok(nameRatio >= 4.5, `${theme} brand name on the topbar: ${nameRatio.toFixed(2)}:1 < 4.5:1`);
+    const markRatio = contrastRatio(tokenColor(tokens, "--ms-primary-foreground"), tokenColor(tokens, "--ms-primary"));
+    assert.ok(markRatio >= 4.5, `${theme} brand mark letter: ${markRatio.toFixed(2)}:1 < 4.5:1`);
+  }
 });
 test("method and path discipline: the shell is GET-only and exact-match", async (t) => {
   const f = await listening(true);
@@ -222,6 +769,11 @@ test("no direct db, cluster, or forge access from dashboard", () => {
   assert.match(CSP, /frame-ancestors 'none'/);
   assert.equal([...DASHBOARD_JS.matchAll(/fetch\(/g)].length, 1);
   for (const source of [DASHBOARD_HTML, DASHBOARD_JS]) assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/i);
+  // #1977: theme.js is the shared Misospace UI preference controller. It may
+  // use localStorage for the theme preference ONLY — never a credential — and
+  // it never touches session storage or indexed databases.
+  assert.doesNotMatch(MISOSPACE_UI_THEME_JS, /sessionStorage|indexedDB/i);
+  assert.match(MISOSPACE_UI_THEME_JS, /misospace-ui-theme/);
   for (const m of DASHBOARD_JS.matchAll(/[\"'](\/[^\"']*)[\"']/g)) {
     assert.ok(!m[1]!.startsWith("//"));
     assert.ok(!m[1]!.includes("://"));
@@ -268,6 +820,11 @@ test("#1892: the served script reference stays inside a deployment prefix", () =
   // the current URL and keeps it under whatever prefix a path-stripping
   // ingress hides from the listener. Both served spellings work.
   assert.match(DASHBOARD_HTML, /<script src="dashboard\/app\.js"><\/script>/);
+  // #1977: the theme controller rides the same document-relative prefix.
+  assert.match(DASHBOARD_HTML, /<script src="dashboard\/theme\.js"><\/script>/);
+  for (const doc of ["http://host/pr-reviewer/", "http://host/pr-reviewer/dashboard"]) {
+    assert.equal(new URL("dashboard/theme.js", doc).pathname, "/pr-reviewer/dashboard/theme.js");
+  }
   for (const doc of ["http://host/pr-reviewer/", "http://host/pr-reviewer/dashboard"]) {
     assert.equal(new URL("dashboard/app.js", doc).pathname, "/pr-reviewer/dashboard/app.js");
   }
@@ -375,6 +932,21 @@ interface HarnessOptions {
    *  every request path root-absolute, exactly as a bare-origin deployment. */
   pathname?: string;
 }
+/** The vendored misospace/ui theme controller (design/theme.js) is a separate
+ *  asset; the harness stands in for the `window.msTheme` it defines. The mock
+ *  tracks the preference the dashboard script writes through `set()`. */
+function msThemeMock(initial = "system") {
+  let preference = initial;
+  return {
+    getPreference: () => preference,
+    resolve: () => (preference === "system" ? "light" : preference),
+    set: (pref: string) => { preference = pref; },
+    toggle: () => { preference = preference === "dark" ? "light" : "dark"; return preference; },
+    STORAGE_KEY: "misospace-ui-theme",
+    DARK_CLASS: "ms-dark",
+    PREFERENCES: ["light", "dark", "system"],
+  };
+}
 function harness(options: HarnessOptions = {}) {
   const textData: string[] = [];
   const attributeCalls: Array<{ element: string; name: string; value: unknown }> = [];
@@ -446,7 +1018,8 @@ function harness(options: HarnessOptions = {}) {
     const status = forced?.status ?? 200;
     return { ok: status >= 200 && status < 300, status, text: async () => body };
   } });
-  sandbox.window = { location: { href: "", search: "", pathname: options.pathname ?? "/" } };
+  const msTheme = msThemeMock();
+  sandbox.window = { location: { href: "", search: "", pathname: options.pathname ?? "/" }, msTheme };
   sandbox.URLSearchParams = URLSearchParams;
   vm.runInContext(DASHBOARD_JS, sandbox);
   if (elements.has("token")) elements.get("token")!.raw.value = "token-user-input";
@@ -467,7 +1040,7 @@ function harness(options: HarnessOptions = {}) {
     walk(elements.get(id)?.raw);
     return out;
   }
-  return { textData, attributeCalls, propertyWrites, listeners, paths, requestBodies, elements, created, containerText, documentElement: document.documentElement, sandbox, responses: options.responses ?? {}, untilSettled, handlerForLabel };
+  return { textData, attributeCalls, propertyWrites, listeners, paths, requestBodies, elements, created, containerText, documentElement: document.documentElement, sandbox, msTheme, responses: options.responses ?? {}, untilSettled, handlerForLabel };
 }
 function uiStateOf(h: { sandbox: vm.Context }): string {
   return vm.runInContext("uiState", h.sandbox) as string;
@@ -601,9 +1174,17 @@ test("ui states: empty, auth, offline, pagination, and mutation feedback", async
   assert.ok(!cancelRefused.propertyWrites.some((write) => String(write.value).includes("cancel-refusal-sentinel")));
   assert.ok(cancelRefused.textData.includes("Cancellation was refused."));
   assert.ok(cancelRefused.textData.some((x) => x.includes("cancel-refusal-sentinel")));
+  // #1977: the theme button cycles the shared msTheme controller's
+  // preference (system -> dark -> light -> system) and mirrors it in the
+  // button label; the controller itself owns the DOM class and storage.
   const theme = h.listeners["#theme:click"]![0]!;
   await theme({ currentTarget: h.elements.get("theme")!.proxy });
-  assert.equal(h.documentElement?.dataset.theme, "dark");
+  assert.equal(h.msTheme.getPreference(), "dark", "the first click pins dark through the shared controller");
+  assert.ok(h.containerText("theme").includes("Theme: dark"), "the theme button mirrors the preference");
+  await theme({ currentTarget: h.elements.get("theme")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "light");
+  await theme({ currentTarget: h.elements.get("theme")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "system", "the cycle returns to system");
   await h.handlerForLabel("Back to runs")!();
   assert.equal(h.elements.get("view-runs")!.raw.className, "view view-active", "back must re-activate the runs view");
   assert.equal(h.elements.get("view-run")!.raw.className, "view", "back must deactivate the run view");
@@ -617,6 +1198,19 @@ test("ui states: empty, auth, offline, pagination, and mutation feedback", async
   await denied.listeners["#rereview:click"]![0]!();
   assert.ok(!denied.paths.some((path) => path.endsWith("/cancel") || path === "/admin/rereview"));
   assert.ok(!denied.textData.some((text) => ["Cancellation accepted.", "Rereview accepted.", "was not accepted", "was refused"].some((value) => text.includes(value))));
+});
+test("#1977: the login screen theme button cycles through the shared controller", async () => {
+  const h = harness();
+  await bootSettled(h);
+  const loginTheme = h.listeners["#theme-login:click"]![0]!;
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "dark", "the login theme button pins dark");
+  assert.ok(h.containerText("theme-login").includes("Theme: dark"), "the login button mirrors the preference");
+  assert.ok(h.containerText("theme").includes("Theme: dark"), "the shell button mirrors the same preference");
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "light");
+  await loginTheme({ currentTarget: h.elements.get("theme-login")!.proxy });
+  assert.equal(h.msTheme.getPreference(), "system", "the cycle returns to system");
 });
 test("the controller's refusal reason reaches the operator (409)", async () => {
   const h = harness({
