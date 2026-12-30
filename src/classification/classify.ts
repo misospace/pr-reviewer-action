@@ -4295,7 +4295,7 @@ const DIGEST_TAG_PARENT_KEYS: ReadonlySet<string> = new Set(["image", "ref", "re
 function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
   const walk = walkImageRefBlocks(fullDiffText, parseImageDigestLine, evaluateDigestBlock, { lenient: false });
   if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return false;
-  const pathStack: YamlPathEntry[] = [];
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
   for (const line of fullDiffText.split("\n")) {
     if (
       line.startsWith("diff --git ") ||
@@ -4304,33 +4304,29 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
       line.startsWith("@@") ||
       /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
     ) {
-      pathStack.length = 0;
+      state.pathStack.length = 0;
+      state.blockScalarIndent = null;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      const content = line.slice(1);
-      const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
-      if (keyMatch !== null) {
-        const indent = keyMatch[1]!.length;
-        while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
-        pathStack.push({ indent, key: keyMatch[2]! });
-      }
+      updateYamlContext(state, line.slice(1));
       continue;
     }
     const content = line.slice(1);
     if (parseImageDigestLine(content) === null) return false;
     // A changed line is checked against the ancestors strictly above it:
     // pop deeper-or-equal entries first, or a same-indent sibling key
-    // (`image:` next to `tag:`) would masquerade as a parent.
-    const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
-    while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
+    // (`image:` next to `tag:`) would masquerade as a parent. Lines
+    // inside a block scalar are text, not fields.
+    if (changedLineInBlockScalar(state, content)) return false;
+    popYamlAncestors(state, content);
     // An `image:` key (or a Dockerfile FROM) names an image by itself.
     // A `tag:` key needs an image-related parent in context: a slash in
     // the value alone does not prove the field is a dependency.
     const isImageKey = /^\s*image\s*:/i.test(content) || /^\s*FROM\b/i.test(content);
-    const attributed = isImageKey || pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
+    const attributed = isImageKey || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
     if (!attributed) return false;
   }
   return true;
@@ -4366,7 +4362,7 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
   // (e.g. `security: { tag: ghcr.io/o/policy:1.2.3 }`). It must sit
   // under an image-related parent key visible in the hunk context;
   // `image:`-keyed lines and Dockerfile FROM name an image by themselves.
-  const pathStack: YamlPathEntry[] = [];
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null };
   for (const line of fullDiffText.split("\n")) {
     if (
       line.startsWith("diff --git ") ||
@@ -4375,27 +4371,22 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
       line.startsWith("@@") ||
       /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)
     ) {
-      pathStack.length = 0;
+      state.pathStack.length = 0;
+      state.blockScalarIndent = null;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      const content = line.slice(1);
-      const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:)/.exec(content);
-      if (keyMatch !== null) {
-        const indent = keyMatch[1]!.length;
-        while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
-        pathStack.push({ indent, key: keyMatch[2]! });
-      }
+      updateYamlContext(state, line.slice(1));
       continue;
     }
     const content = line.slice(1);
     if (parseImageRefLine(content) === null) return null;
+    if (changedLineInBlockScalar(state, content)) return null;
+    popYamlAncestors(state, content);
     if (!/^\s*tag\s*:/i.test(content)) continue;
-    const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
-    while (pathStack.length > 0 && pathStack[pathStack.length - 1]!.indent >= indent) pathStack.pop();
-    if (!pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
+    if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
   }
   return transitions;
 }
@@ -4407,6 +4398,44 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
 interface YamlPathEntry {
   indent: number;
   key: string;
+}
+
+/** Shared YAML context tracking for the #2036 attribution passes:
+ * the ancestor path stack plus block-scalar containment. Returns true
+ * when the line is scalar content inside a `key: |` / `key: >` block,
+ * where `image:`/`tag:` lookalikes are text, not fields. */
+interface YamlContextState {
+  pathStack: YamlPathEntry[];
+  blockScalarIndent: number | null;
+}
+
+function updateYamlContext(state: YamlContextState, content: string): boolean {
+  const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+  if (state.blockScalarIndent !== null) {
+    if (indent > state.blockScalarIndent) return true;
+    state.blockScalarIndent = null;
+  }
+  const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:\s*)(.*)$/.exec(content);
+  if (keyMatch === null) return false;
+  while (state.pathStack.length > 0 && state.pathStack[state.pathStack.length - 1]!.indent >= indent) {
+    state.pathStack.pop();
+  }
+  state.pathStack.push({ indent, key: keyMatch[2]! });
+  if (/^[|>][-+]?\s*(?:#.*)?$/.test(keyMatch[4]!.trim())) state.blockScalarIndent = indent;
+  return false;
+}
+
+function changedLineInBlockScalar(state: YamlContextState, content: string): boolean {
+  if (state.blockScalarIndent === null) return false;
+  const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+  return indent > state.blockScalarIndent;
+}
+
+function popYamlAncestors(state: YamlContextState, content: string): void {
+  const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+  while (state.pathStack.length > 0 && state.pathStack[state.pathStack.length - 1]!.indent >= indent) {
+    state.pathStack.pop();
+  }
 }
 
 /** #2036: the exact ancestor key paths of the external chart dependency's

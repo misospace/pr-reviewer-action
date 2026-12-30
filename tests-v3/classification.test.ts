@@ -6198,6 +6198,26 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(securityTag.prKind, "image_update");
   assert.equal(securityTag.lowerCostReviewerEligible, false);
+  // An `image:` line inside a YAML block scalar is scalar text, not a
+  // field, even when its value is a routine-looking reference.
+  const blockScalar = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalar.prKind, "image_update");
+  assert.equal(blockScalar.lowerCostReviewerEligible, false);
+  const blockScalarDigest = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      `-   image: ghcr.io/o/app@sha256:${DIGEST_A}\n+   image: ghcr.io/o/app@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(blockScalarDigest.prKind, "image_digest_only");
+  assert.equal(blockScalarDigest.lowerCostReviewerEligible, false);
 });
 
 test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {
