@@ -6259,6 +6259,18 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(blockScalarBlank.prKind, "image_update");
   assert.equal(blockScalarBlank.lowerCostReviewerEligible, false);
+  // A lower-indent line of plain text is not a dedent anchor: scalar
+  // text at two spaces followed by an `image:` line at four satisfies
+  // indent ordering alone, but no mapping key anchors the field.
+  const scalarTextAnchor = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   some text\n" +
+      "-    image: ghcr.io/o/app:1.2.3\n+    image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(scalarTextAnchor.prKind, "image_update");
+  assert.equal(scalarTextAnchor.lowerCostReviewerEligible, false);
   // Ancestor attribution does not carry across hunk boundaries: an
   // `image:` parent shown in an earlier hunk does not bless a `tag:`
   // in a later, noncontiguous hunk under an unrelated parent.

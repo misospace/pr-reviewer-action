@@ -4319,14 +4319,13 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      // Blank lines are not dedent anchors: inside a block scalar they
-      // are scalar content, and elsewhere they carry no structure.
-      if (line.slice(1).trim() !== "") {
-        const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+      // Only a parsed mapping key counts as a dedent anchor: arbitrary
+      // lower-indent text (scalar content) does not prove field-ness.
+      const keyIndent = updateYamlContext(state, line.slice(1));
+      if (keyIndent !== null) {
         state.hunkMinContextIndent =
-          state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+          state.hunkMinContextIndent === null ? keyIndent : Math.min(state.hunkMinContextIndent, keyIndent);
       }
-      updateYamlContext(state, line.slice(1));
       continue;
     }
     const content = line.slice(1);
@@ -4406,14 +4405,13 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      // Blank lines are not dedent anchors: inside a block scalar they
-      // are scalar content, and elsewhere they carry no structure.
-      if (line.slice(1).trim() !== "") {
-        const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+      // Only a parsed mapping key counts as a dedent anchor: arbitrary
+      // lower-indent text (scalar content) does not prove field-ness.
+      const keyIndent = updateYamlContext(state, line.slice(1));
+      if (keyIndent !== null) {
         state.hunkMinContextIndent =
-          state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+          state.hunkMinContextIndent === null ? keyIndent : Math.min(state.hunkMinContextIndent, keyIndent);
       }
-      updateYamlContext(state, line.slice(1));
       continue;
     }
     const content = line.slice(1);
@@ -4443,33 +4441,34 @@ interface YamlPathEntry {
 }
 
 /** Shared YAML context tracking for the #2036 attribution passes:
- * the ancestor path stack plus block-scalar containment. Returns true
- * when the line is scalar content inside a `key: |` / `key: >` block,
- * where `image:`/`tag:` lookalikes are text, not fields. */
+ * the ancestor path stack plus block-scalar containment. Returns the
+ * indent of the mapping key this line pushes, or null when the line is
+ * scalar content inside a `key: |` / `key: >` block (where
+ * `image:`/`tag:` lookalikes are text, not fields) or carries no key. */
 interface YamlContextState {
   pathStack: YamlPathEntry[];
   blockScalarIndent: number | null;
-  /** Lowest content indent seen among this hunk's context lines. */
+  /** Lowest content indent seen among this hunk's context *key* lines. */
   hunkMinContextIndent: number | null;
 }
 
-function updateYamlContext(state: YamlContextState, content: string): boolean {
+function updateYamlContext(state: YamlContextState, content: string): number | null {
   // A blank line inside a block scalar is scalar content, not a dedent:
   // the scalar continues across it.
-  if (state.blockScalarIndent !== null && /^\s*$/.test(content)) return true;
+  if (state.blockScalarIndent !== null && /^\s*$/.test(content)) return null;
   const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
   if (state.blockScalarIndent !== null) {
-    if (indent > state.blockScalarIndent) return true;
+    if (indent > state.blockScalarIndent) return null;
     state.blockScalarIndent = null;
   }
   const keyMatch = /^(\s*)([A-Za-z][A-Za-z0-9_.-]*)(\s*:\s*)(.*)$/.exec(content);
-  if (keyMatch === null) return false;
+  if (keyMatch === null) return null;
   while (state.pathStack.length > 0 && state.pathStack[state.pathStack.length - 1]!.indent >= indent) {
     state.pathStack.pop();
   }
   state.pathStack.push({ indent, key: keyMatch[2]! });
   if (/^[|>][-+]?[0-9]?\s*(?:#.*)?$/.test(keyMatch[4]!.trim())) state.blockScalarIndent = indent;
-  return false;
+  return indent;
 }
 
 function changedLineInBlockScalar(state: YamlContextState, content: string): boolean {
