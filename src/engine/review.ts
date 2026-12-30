@@ -10,7 +10,7 @@ import { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES, resolveTierBudgets } from "../c
 import { prioritizeDiff } from "../corpus/diff-priority.js";
 import { truncateClean } from "../corpus/truncate.js";
 import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
 import { npmReviewInventory } from "../context/npm-review-inventory.js";
 import { fenced, MAX_FENCE_BYTES } from "../context/fence.js";
@@ -2353,11 +2353,18 @@ function cachedProjectNumber(bytes: Uint8Array): number | null {
 
 /** #904: `SYSTEM_PROMPT_FILE` is a repository path, read from the trusted base
  * ref like the standards file (#885) so a PR can't rewrite the prompt that
- * reviews it. An absolute operator path is read from disk; with no base ref
- * the checkout is used. Never the run's artifact directory. */
+ * reviews it. An absolute path inside the workspace goes through the same
+ * base-ref read (never the checkout); only an absolute path outside the
+ * workspace is operator-owned and read from disk. With no base ref the
+ * checkout is used. Never the run's artifact directory. */
 function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspace {
   const checkout = workspaceAt(workspace);
   if (baseRef === "") return checkout;
+  const isInsideWorkspace = (path: string): boolean => {
+    if (!isAbsolute(path)) return false;
+    const rel = relative(resolve(workspace), resolve(path));
+    return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+  };
   const cache = new Map<string, Buffer | null>();
   const read = (path: string): Buffer | null => {
     if (!cache.has(path)) {
@@ -2372,10 +2379,11 @@ function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspac
     }
     return cache.get(path) ?? null;
   };
+  const fromDisk = (path: string): boolean => isAbsolute(path) && !isInsideWorkspace(path);
   return {
-    isFile: (path) => (isAbsolute(path) ? checkout.isFile(path) : read(path) !== null),
-    isNonEmpty: (path) => (isAbsolute(path) ? checkout.isNonEmpty(path) : (read(path)?.length ?? 0) > 0),
-    readBytes: (path) => (isAbsolute(path) ? checkout.readBytes(path) : read(path)),
+    isFile: (path) => (fromDisk(path) ? checkout.isFile(path) : read(path) !== null),
+    isNonEmpty: (path) => (fromDisk(path) ? checkout.isNonEmpty(path) : (read(path)?.length ?? 0) > 0),
+    readBytes: (path) => (fromDisk(path) ? checkout.readBytes(path) : read(path)),
   };
 }
 

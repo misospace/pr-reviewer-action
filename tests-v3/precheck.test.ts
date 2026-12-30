@@ -571,6 +571,54 @@ test("#2071 finding 1: an operator-explicit standards-file is not overridden by 
   }
 });
 
+test("#2071 finding: a repo-config absolute standards-file is ignored, not fingerprinted from the runner disk", async () => {
+  const root = standardsTestRepo();
+  const outside = mkdtempSync(join(tmpdir(), "precheck-standards-outside-"));
+  try {
+    const outsidePath = join(outside, "SECRET.md");
+    writeFileSync(outsidePath, "OUTSIDE-SENTINEL\n");
+    standardsTestWrite(root, ".github/pr-reviewer.yml", `standards-file: ${outsidePath}\n`);
+    standardsTestWrite(root, "AGENTS.md", "AGENTS-SENTINEL\n");
+    const baseSha = standardsTestCommit(root, "base with absolute repo-config standards-file");
+    const makeFixture = (sha: string): PrecheckFixture => ({
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    });
+    const output = await runPrecheck({ env: makeFixture(baseSha).env, adapter: new FixtureAdapter("github", makeFixture(baseSha).platform) });
+    assert.equal(output.should_review, "true");
+    // Changing the outside-disk file must NOT change the fingerprint: the
+    // selection fell back to the base-ref AGENTS.md candidate.
+    writeFileSync(outsidePath, "OUTSIDE-CHANGED\n");
+    const output2 = await runPrecheck({ env: makeFixture(baseSha).env, adapter: new FixtureAdapter("github", makeFixture(baseSha).platform) });
+    assert.equal(output2.diff_fingerprint, output.diff_fingerprint);
+    // Changing the base-ref AGENTS.md MUST change the fingerprint.
+    standardsTestWrite(root, "AGENTS.md", "AGENTS-CHANGED\n");
+    const baseSha2 = standardsTestCommit(root, "change agents standards");
+    const output3 = await runPrecheck({ env: makeFixture(baseSha2).env, adapter: new FixtureAdapter("github", makeFixture(baseSha2).platform) });
+    assert.notEqual(output3.diff_fingerprint, output.diff_fingerprint);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test("#2071 finding 2: a base-ref read failure forces a fresh review instead of a stable 'unavailable' fingerprint", async () => {
   const root = standardsTestRepo();
   try {
@@ -723,6 +771,7 @@ test("#2071 finding: a missing base SHA forces a fresh review instead of skippin
 
 test("#2071 review: a clean absence (no candidate matched) is carried so the engine consumes the same absence", async () => {
   const root = standardsTestRepo();
+  const outside = mkdtempSync(join(tmpdir(), "precheck-standards-external-"));
   try {
     // The base carries no standards file and the only candidate is an
     // operator-owned absolute path that does not exist on disk: no
@@ -733,7 +782,11 @@ test("#2071 review: a clean absence (no candidate matched) is carried so the eng
     // between the two reads (#2071 review).
     standardsTestWrite(root, "src/x.txt", "content\n");
     const baseSha = standardsTestCommit(root, "base without standards file");
-    const operatorCandidate = join(root, "operator-standards.md");
+    // Outside the workspace: an absolute candidate inside the workspace
+    // resolves at the base ref (see the #2071 absolute-path findings), so
+    // this external operator file is the one whose appearance on disk is
+    // observable through the fingerprint.
+    const operatorCandidate = join(outside, "operator-standards.md");
     const fx: PrecheckFixture = {
       env: {
         REPO: "misospace/demo",
@@ -811,6 +864,7 @@ test("#2071 review: a clean absence (no candidate matched) is carried so the eng
     assert.equal(output3.standardsResolution?.resolved, operatorCandidate);
   } finally {
     rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

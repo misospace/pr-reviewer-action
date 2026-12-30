@@ -338,6 +338,13 @@ export function applyRepositoryConfigValues(
       warnings.push(`${sourceLabel} '${sourcePath}' sets '${key}' to an invalid value (${candidate.reason}); ignoring it.`);
       continue;
     }
+    // A repo-configured standards-file must name a trusted-base path:
+    // an absolute value would be read from the runner's disk (or, inside
+    // the checkout, from the PR head), never from the base ref.
+    if (key === "standards-file" && candidate.text.startsWith("/")) {
+      warnings.push(`${sourceLabel} '${sourcePath}' sets 'standards-file' to an absolute path; ignoring it (only trusted-base relative paths are allowed).`);
+      continue;
+    }
     raw[key] = candidate.text;
     appliedKeys.push(key);
   }

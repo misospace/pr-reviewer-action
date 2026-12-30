@@ -468,7 +468,14 @@ function resolveBaseFingerprints(
             const candidate = parsed.values["standards-file"];
             if (typeof candidate === "string" && candidate !== ""
               && Buffer.byteLength(candidate, "utf8") <= MAX_REPOSITORY_CONFIG_STRING_LENGTH) {
-              effectiveStandardsFile = candidate;
+              // Repo-configured paths must stay in the trusted base tree:
+              // an absolute value would be read from the runner's disk
+              // (or the PR head checkout), never from the base ref.
+              if (candidate.startsWith("/")) {
+                diagnostics(`[precheck] WARNING: repository config sets an absolute standards-file; ignoring it\n`);
+              } else {
+                effectiveStandardsFile = candidate;
+              }
             }
           }
         }

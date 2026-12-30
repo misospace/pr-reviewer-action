@@ -181,6 +181,13 @@ test("free-form string input (standards-file) follows the operator-explicit rule
   const rejected = applyRepositoryConfig(contract, operatorRaw, fileOf(`standards-file: "${tooLong}"\n`));
   assert.equal(rejected.appliedKeys.length, 0);
   assert.match(rejected.warnings[0]!, /must be at most/);
+
+  // An absolute standards-file would be read from the runner's disk, not
+  // the trusted base tree: repo config may only name a relative path.
+  const absolute = applyRepositoryConfig(contract, operatorRaw, fileOf('standards-file: "/etc/passwd"\n'));
+  assert.deepEqual(absolute.appliedKeys, []);
+  assert.equal(absolute.raw["standards-file"], baseOperatorRaw()["standards-file"]);
+  assert.match(absolute.warnings[0]!, /absolute path/);
 });
 
 test("malformed YAML is ignored in its entirety with a warning, not a crash", () => {
