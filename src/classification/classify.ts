@@ -4295,17 +4295,17 @@ const DIGEST_TAG_PARENT_KEYS: ReadonlySet<string> = new Set(["image", "ref", "re
 function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
   const walk = walkImageRefBlocks(fullDiffText, parseImageDigestLine, evaluateDigestBlock, { lenient: false });
   if (!walk.ok || !walk.sawBlock || !walk.anyTrue) return false;
-  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, hunkMinContextIndent: null };
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, sawTopLevelKey: false };
   for (const line of fullDiffText.split("\n")) {
     if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
       state.pathStack.length = 0;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     if (line.startsWith("@@")) {
@@ -4313,19 +4313,16 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
       // hunk's context may sit under a different parent), but block
       // scalar containment is sticky: the scalar may span hunks.
       state.pathStack.length = 0;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      // Only a parsed mapping key counts as a dedent anchor: arbitrary
-      // lower-indent text (scalar content) does not prove field-ness.
-      const keyIndent = updateYamlContext(state, line.slice(1));
-      if (keyIndent !== null) {
-        state.hunkMinContextIndent =
-          state.hunkMinContextIndent === null ? keyIndent : Math.min(state.hunkMinContextIndent, keyIndent);
-      }
+      // A column-zero mapping key proves the hunk has dedented to top
+      // level, so a following indented line is a field, not scalar
+      // text. Key-shaped scalar text at indent > 0 does not anchor.
+      if (updateYamlContext(state, line.slice(1)) === 0) state.sawTopLevelKey = true;
       continue;
     }
     const content = line.slice(1);
@@ -4344,7 +4341,7 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     // parent in context: a slash in the value alone does not prove the
     // field is a dependency.
     const isImageKey = /^\s*image\s*:/i.test(content) || /^\s*FROM\b/i.test(content);
-    const hasDedentAnchor = indent === 0 || (state.hunkMinContextIndent !== null && state.hunkMinContextIndent < indent);
+    const hasDedentAnchor = indent === 0 || state.sawTopLevelKey;
     const attributed = (isImageKey && hasDedentAnchor) || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
     if (!attributed) return false;
   }
@@ -4381,17 +4378,17 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
   // (e.g. `security: { tag: ghcr.io/o/policy:1.2.3 }`). It must sit
   // under an image-related parent key visible in the hunk context;
   // `image:`-keyed lines and Dockerfile FROM name an image by themselves.
-  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, hunkMinContextIndent: null };
+  const state: YamlContextState = { pathStack: [], blockScalarIndent: null, sawTopLevelKey: false };
   for (const line of fullDiffText.split("\n")) {
     if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
       state.pathStack.length = 0;
       state.blockScalarIndent = null;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     if (!changedLineInBlockScalar(state, line.slice(1)) && /^[-+ ]?(?:---|\.\.\.)(?:\s|$)/.test(line)) {
       state.pathStack.length = 0;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     if (line.startsWith("@@")) {
@@ -4399,19 +4396,16 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
       // hunk's context may sit under a different parent), but block
       // scalar containment is sticky: the scalar may span hunks.
       state.pathStack.length = 0;
-      state.hunkMinContextIndent = null;
+      state.sawTopLevelKey = false;
       continue;
     }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      // Only a parsed mapping key counts as a dedent anchor: arbitrary
-      // lower-indent text (scalar content) does not prove field-ness.
-      const keyIndent = updateYamlContext(state, line.slice(1));
-      if (keyIndent !== null) {
-        state.hunkMinContextIndent =
-          state.hunkMinContextIndent === null ? keyIndent : Math.min(state.hunkMinContextIndent, keyIndent);
-      }
+      // A column-zero mapping key proves the hunk has dedented to top
+      // level, so a following indented line is a field, not scalar
+      // text. Key-shaped scalar text at indent > 0 does not anchor.
+      if (updateYamlContext(state, line.slice(1)) === 0) state.sawTopLevelKey = true;
       continue;
     }
     const content = line.slice(1);
@@ -4422,10 +4416,10 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
       if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
     } else {
       // `image:`/FROM lines self-attribute by key, but an indented one
-      // needs a dedent anchor in the hunk: without lower-indent context
-      // it may be scalar text whose header sits outside the hunk.
+      // needs a column-zero key in the hunk: without a dedent to top
+      // level it may be scalar text whose header sits outside the hunk.
       const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
-      if (indent !== 0 && !(state.hunkMinContextIndent !== null && state.hunkMinContextIndent < indent)) return null;
+      if (indent !== 0 && !state.sawTopLevelKey) return null;
     }
   }
   return transitions;
@@ -4448,8 +4442,8 @@ interface YamlPathEntry {
 interface YamlContextState {
   pathStack: YamlPathEntry[];
   blockScalarIndent: number | null;
-  /** Lowest content indent seen among this hunk's context *key* lines. */
-  hunkMinContextIndent: number | null;
+  /** Whether this hunk has shown a mapping key at column zero. */
+  sawTopLevelKey: boolean;
 }
 
 function updateYamlContext(state: YamlContextState, content: string): number | null {
@@ -4630,8 +4624,13 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         // The outermost `spec` must sit at column zero: a hunk starting
         // at a nested `spec:` shares the ancestor names but is not a
         // top-level document field. The segment must also show
-        // HelmRelease document evidence.
-        if (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease") return null;
+        // HelmRelease document evidence. A hunk starting at a `chart:`
+        // key itself (the standard three-context-line shape) needs
+        // neither: the file-level HelmRelease gate already ran before
+        // this walk, and a bare `chart` tail is the dependency's own
+        // subtree.
+        const chartTail = ancestors.length === 1 && ancestors[0] === "chart";
+        if (!chartTail && (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease")) return null;
       }
     } else if (!isContext) {
       // A changed line that is not a `key:` line cannot be a chart-version

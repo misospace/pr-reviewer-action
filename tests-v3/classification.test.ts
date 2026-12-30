@@ -6271,6 +6271,17 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(scalarTextAnchor.prKind, "image_update");
   assert.equal(scalarTextAnchor.lowerCostReviewerEligible, false);
+  // A key-shaped line of scalar text (`  security:`) does not anchor
+  // either: only a column-zero key proves the hunk dedented.
+  const scalarKeyAnchor = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "  security:\n" +
+      "-    image: ghcr.io/o/app:1.2.3\n+    image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(scalarKeyAnchor.prKind, "image_update");
+  assert.equal(scalarKeyAnchor.lowerCostReviewerEligible, false);
   // Ancestor attribution does not carry across hunk boundaries: an
   // `image:` parent shown in an earlier hunk does not bless a `tag:`
   // in a later, noncontiguous hunk under an unrelated parent.
@@ -6697,6 +6708,20 @@ test("#2036: a version transition not attributable to the chart dependency fails
   });
   assert.equal(secondDocHelmRelease.prKind, "chart_update");
   assert.equal(secondDocHelmRelease.lowerCostReviewerEligible, true);
+  // A standard three-context-line v2 hunk starting at the inner
+  // `chart:` (no `spec:` or `kind:` in the hunk) still qualifies: the
+  // file-level HelmRelease gate proves the document, and the
+  // `chart.spec` tail is the dependency's own subtree.
+  const v2MidHunk = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "     chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(v2MidHunk.prKind, "chart_update");
+  assert.equal(v2MidHunk.lowerCostReviewerEligible, true);
 });
 
 test("#2036: the chart's own manifest version is its own release metadata, never an external dependency", () => {
