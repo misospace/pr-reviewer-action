@@ -376,6 +376,39 @@ test("the initial user message carries the base-ref standards file, not the head
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2071 finding 3: the standards section is bounded by the corpus budget, preserving evidence room", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  // A standards file larger than the small corpus budget we will set.
+  const largeStandards = "RULE-LINE: do not use eval()\n".repeat(400); // ~11,200 bytes
+  const f = gitFixture({ "AGENTS.md": largeStandards });
+  try {
+    const corpusMaxBytes = 4000;
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      extraInputs: { "tool-corpus-max-bytes": String(corpusMaxBytes) },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    const first = JSON.parse(server.requests[0]!.body) as { messages: { role: string; content: string }[] };
+    const user = first.messages.find((message) => message.role === "user")!.content;
+    const standardsBlock = /Repository standards[^\n]*\n```+([\s\S]*?)```+/u.exec(user)?.[1] ?? "";
+    // The standards section (label + fence + content) must not exceed half
+    // of the corpus budget. With corpusMaxBytes=4000, the bound is 2000
+    // bytes total for the section.
+    const sectionMatch = /Repository standards[\s\S]*?(?=\n\n|\nPull request|\nLinked issues|\nChanged files|\nDiff|$)/u.exec(user);
+    const sectionBytes = sectionMatch ? Buffer.byteLength(sectionMatch[0], "utf8") : 0;
+    assert.ok(
+      sectionBytes <= Math.floor(corpusMaxBytes * 0.5),
+      `standards section (${sectionBytes} bytes) must not exceed half the corpus budget (${Math.floor(corpusMaxBytes * 0.5)} bytes)`,
+    );
+    // The standards content itself must be truncated (the file is ~11KB).
+    assert.match(standardsBlock, /standards truncated/);
+    // The manifest and diff evidence must still be present.
+    assert.match(user, /Changed files|manifest/i);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("one literal search finds an unchanged consumer in the reviewed tree", async () => {
   const server = await responderServer((_model, index) => {
     if (index === 0) return { body: openAiBody("", [{

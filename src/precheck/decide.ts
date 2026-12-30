@@ -20,6 +20,11 @@ import { createHash } from "node:crypto";
 import { discoverRepositorySkills } from "../context/repository-skills.js";
 import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
 import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
+import {
+  MAX_REPOSITORY_CONFIG_STRING_LENGTH,
+  parseRepositoryConfigText,
+  readRepositoryConfigFromRef,
+} from "../config/repository-config.js";
 
 /** The action's precheck decision path (#674) — TS port of the decision
  * layers of `scripts/check_review_needed.sh` + `pr_reviewer/precheck.py`.
@@ -631,12 +636,46 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // #2051: the standards section now rides the first user message, so a
   // base-only standards change with an unchanged diff must invalidate the
   // cached review. Fingerprint the base-ref resolution (resolved path +
-  // content), never the head checkout; a read failure fails toward a fresh
-  // review ("unavailable"), and no match emits no line (baseline stable).
+  // content), never the head checkout.
+  //
+  // The review engine applies base-ref repository configuration before it
+  // reads the standards file, and `standards-file` is repo-configurable —
+  // so the precheck must fingerprint the SAME effective selection the
+  // review consumes, not the raw operator environment. The narrowing rule
+  // (repository-config.ts): the repository may set `standards-file` only
+  // when the operator did not explicitly set it, i.e. the staged value is
+  // the contract default (""). A repo-config read or parse failure means
+  // the review falls back to the operator's inputs, so the precheck does
+  // the same.
+  //
+  // A read failure (thrown error, or a resolved path whose content cannot
+  // be read) means the standards selection is unknown — force a fresh
+  // review on every affected run rather than emitting a stable fingerprint
+  // value that could match a previously stored one and skip. No candidate
+  // match emits no line (baseline stable).
   if (workspace !== "" && baseRef !== "") {
+    let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
+    if (effectiveStandardsFile === "") {
+      try {
+        const repoConfigFile = readRepositoryConfigFromRef(baseRef, workspace);
+        if (repoConfigFile !== undefined) {
+          const parsed = parseRepositoryConfigText(repoConfigFile.text, repoConfigFile.path);
+          if (!("malformed" in parsed)) {
+            const candidate = parsed.values["standards-file"];
+            if (typeof candidate === "string" && candidate !== ""
+              && Buffer.byteLength(candidate, "utf8") <= MAX_REPOSITORY_CONFIG_STRING_LENGTH) {
+              effectiveStandardsFile = candidate;
+            }
+          }
+        }
+      } catch {
+        // Repo-config read failure: the review ignores the config and uses
+        // the operator's raw inputs, so the precheck does the same.
+      }
+    }
     try {
       const standards = readStandardsFileAtRef({
-        standardsFile: env.STANDARDS_FILE ?? "",
+        standardsFile: effectiveStandardsFile,
         candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
         ref: baseRef,
         workspace,
@@ -648,10 +687,19 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
           .update(standards.content)
           .digest("hex");
         configEnv.STANDARDS_FINGERPRINT = digest;
+      } else if (standards.resolved !== null) {
+        // A path resolved at the base ref but its content could not be
+        // read — the review cannot establish what standards it saw, so
+        // force a fresh review on every affected run.
+        forceReview = true;
+        diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}; forcing a fresh review\n`);
       }
     } catch (cause) {
-      configEnv.STANDARDS_FINGERPRINT = "unavailable";
-      diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)})\n`);
+      // A base-ref read failure means the standards selection is unknown;
+      // force a fresh review instead of emitting a stable fingerprint that
+      // could match a previously stored one and skip.
+      forceReview = true;
+      diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)}); forcing a fresh review\n`);
     }
   }
   const configLines = collectConfigLines(configEnv);

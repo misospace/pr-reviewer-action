@@ -1302,8 +1302,19 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   // corpus budget is carved out. Base ref only — never the reviewed head, so
   // a PR cannot rewrite the rules its own review enforces. Errors warn and
   // continue without standards; a missing file is not an error.
+  //
+  // The content cap is bounded by the corpus budget: the standards section
+  // may consume at most half of `corpusMaxBytes` (label + fence overhead
+  // included), so a small explicit `tool-corpus-max-bytes` can never let the
+  // standards section alone exceed the budget and starve the manifest and
+  // diff of their evidence room.
   const STANDARDS_CAP_BYTES = 16_000;
   const standardsLabel = "Repository standards (trusted base):";
+  const standardsSectionBound = Math.max(0, Math.floor(contextLimits.corpusMaxBytes * 0.5));
+  const standardsContentCap = Math.min(
+    STANDARDS_CAP_BYTES,
+    Math.max(0, standardsSectionBound - bytes(standardsLabel) - 2 * MAX_FENCE_BYTES - 3),
+  );
   let standardsSection = "";
   if (baseRef !== "") {
     try {
@@ -1313,10 +1324,10 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         ref: baseRef,
         workspace,
       });
-      if (standards.resolved !== null && standards.content !== null && standards.content.length > 0) {
+      if (standards.resolved !== null && standards.content !== null && standards.content.length > 0 && standardsContentCap > 0) {
         const capped = truncateClean(
           Buffer.from(redactText(Buffer.from(standards.content).toString("utf8")), "utf8"),
-          STANDARDS_CAP_BYTES,
+          standardsContentCap,
           "…[standards truncated]",
         );
         standardsSection = fenced(standardsLabel, Buffer.from(capped).toString("utf8"));

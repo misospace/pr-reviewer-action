@@ -417,6 +417,232 @@ test("#2051: the base-ref standards fingerprint enters the config hash only when
   assert.notEqual(computeConfigHash(base), computeConfigHash(changed));
 });
 
+const STANDARDS_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+};
+
+function standardsTestRepo(): string {
+  const root = mkdtempSync(join(tmpdir(), "precheck-standards-test-"));
+  execFileSync("git", ["-c", "init.defaultBranch=main", "init", "-q", root], { env: STANDARDS_GIT_ENV });
+  return root;
+}
+
+function standardsTestCommit(root: string, message: string): string {
+  execFileSync("git", ["-C", root, "-c", "commit.gpgsign=false", "add", "-A"], { env: STANDARDS_GIT_ENV });
+  execFileSync("git", ["-C", root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { env: STANDARDS_GIT_ENV });
+  return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env: STANDARDS_GIT_ENV }).toString("utf8").trim();
+}
+
+function standardsTestWrite(root: string, path: string, text: string): void {
+  const target = join(root, path);
+  mkdirSync(join(target, ".."), { recursive: true });
+  writeFileSync(target, text);
+}
+
+test("#2071 finding 1: precheck fingerprints the repo-config-narrowed standards-file, not the raw env default", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, ".github/pr-reviewer.yml", "standards-file: .github/CUSTOM.md\n");
+    standardsTestWrite(root, ".github/CUSTOM.md", "CUSTOM-STANDARDS-SENTINEL\n");
+    standardsTestWrite(root, "AGENTS.md", "DEFAULT-AGENTS-SENTINEL\n");
+    const baseSha = standardsTestCommit(root, "base with repo config");
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output.should_review, "true");
+    // The fingerprint must come from .github/CUSTOM.md (the repo-config
+    // selection), not AGENTS.md (the default candidate). We verify this by
+    // checking that a second run with a changed CUSTOM.md produces a
+    // different fingerprint.
+    assert.ok(output.diff_fingerprint.length > 0);
+
+    // Change the repo-config-selected standards file at the base ref.
+    standardsTestWrite(root, ".github/CUSTOM.md", "CUSTOM-STANDARDS-CHANGED\n");
+    const baseSha2 = standardsTestCommit(root, "change custom standards");
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        pr: {
+          ...(fx.platform.pr as object),
+          base: { sha: baseSha2, repo: { full_name: "misospace/demo" } },
+        },
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output2.should_review, "true");
+    // The broad fingerprint (diffFp|cfg:configHash) must differ because
+    // the standards content changed.
+    assert.notEqual(output2.diff_fingerprint, output.diff_fingerprint);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071 finding 1: an operator-explicit standards-file is not overridden by repo config in the fingerprint", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, ".github/pr-reviewer.yml", "standards-file: .github/CUSTOM.md\n");
+    standardsTestWrite(root, ".github/CUSTOM.md", "CUSTOM-STANDARDS-SENTINEL\n");
+    standardsTestWrite(root, "OPERATOR.md", "OPERATOR-STANDARDS-SENTINEL\n");
+    const baseSha = standardsTestCommit(root, "base with repo config and operator file");
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        STANDARDS_FILE: "OPERATOR.md",
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output.should_review, "true");
+    // The fingerprint must come from OPERATOR.md (the operator-explicit
+    // value), not .github/CUSTOM.md (the repo-config value). Changing
+    // CUSTOM.md must NOT change the config hash.
+    standardsTestWrite(root, ".github/CUSTOM.md", "CUSTOM-STANDARDS-CHANGED\n");
+    const baseSha2 = standardsTestCommit(root, "change custom standards only");
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        pr: {
+          ...(fx.platform.pr as object),
+          base: { sha: baseSha2, repo: { full_name: "misospace/demo" } },
+        },
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    // The operator-explicit standards-file wins: changing the repo-config
+    // file must NOT change the broad fingerprint.
+    assert.equal(output2.diff_fingerprint, output.diff_fingerprint);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071 finding 2: a base-ref read failure forces a fresh review instead of a stable 'unavailable' fingerprint", async () => {
+  const root = standardsTestRepo();
+  try {
+    standardsTestWrite(root, "AGENTS.md", "STANDARD-RULES\n");
+    standardsTestCommit(root, "base");
+
+    // Both runs use the SAME invalid base ref (a nonexistent commit), so
+    // the standards read fails identically. The config hash is therefore
+    // identical across runs — the ONLY thing that can prevent a skip is
+    // forceReview. Under the old code the catch block emitted the stable
+    // value "unavailable", which would match the stored marker and skip.
+    const badBaseSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: badBaseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output1 = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output1.should_review, "true");
+
+    // Store the marker from the first run. Its diff_fingerprint is the
+    // broad fingerprint (diffFp|cfg:configHash) computed WITHOUT any
+    // standards fingerprint (the read failed).
+    const storedMarker = output1.diff_fingerprint;
+    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+
+    // Second run: same invalid base ref, same diff, marker present.
+    // The broad fingerprint matches the stored marker exactly. Without
+    // forceReview, this would skip. With the fix, forceReview=true on the
+    // read failure forces a fresh review.
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        comments: [{
+          id: 1,
+          body: commentBody,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-02T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output2.should_review, "true", "a base-ref read failure must force a fresh review, never skip");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);
