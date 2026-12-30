@@ -6228,6 +6228,16 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(blockScalarIndent.prKind, "image_update");
   assert.equal(blockScalarIndent.lowerCostReviewerEligible, false);
+  // The indent indicator may precede the chomping mark (`data: |2-`).
+  const blockScalarIndentFirst = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |2-\n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarIndentFirst.prKind, "image_update");
+  assert.equal(blockScalarIndentFirst.lowerCostReviewerEligible, false);
   // Block-scalar state persists across hunk headers within a file: a
   // second hunk whose context is still indented scalar content stays
   // unattributed even though the `data: |` header is in an earlier hunk.
