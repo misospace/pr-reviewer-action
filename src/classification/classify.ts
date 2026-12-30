@@ -4526,6 +4526,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
   // its own segment — a filename blessing does not extend to a
   // document whose kind the hunk does not show.
   let documentKindEvidence: "helmrelease" | "other" | null = null;
+  let sawSpecInSegment = false;
 
   const flush = (): boolean => {
     if (removed.length === 0 && added.length === 0) return true;
@@ -4567,6 +4568,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
       if (!flush()) return null;
       pathStack.length = 0;
       documentKindEvidence = null;
+      sawSpecInSegment = false;
       continue;
     }
     if (
@@ -4607,6 +4609,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
       }
       if (isContext) {
         pathStack.push({ indent, key });
+        if (key === "spec") sawSpecInSegment = true;
         if (indent === 0 && (key === "kind" || key === "apiVersion")) {
           const valueMatch = /^\s*(?:kind|apiVersion)\s*:\s*["']?([^\s"']+)/.exec(content);
           const value = valueMatch?.[1] ?? "";
@@ -4635,7 +4638,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         // this walk, and a nested `chart` tail is the dependency's own
         // subtree. A column-zero `chart:` in a second document is not
         // nested under `spec:` and does not qualify.
-        const chartTail = ancestors.length === 1 && ancestors[0] === "chart" && pathStack[0]!.indent > 0;
+        const chartTail = ancestors.length === 1 && ancestors[0] === "chart" && pathStack[0]!.indent > 0 && sawSpecInSegment;
         if (!chartTail && (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease")) return null;
       }
     } else if (!isContext) {

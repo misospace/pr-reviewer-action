@@ -6738,11 +6738,25 @@ test("#2036: a version transition not attributable to the chart dependency fails
     authoritativeChangedFiles: 1,
     diffText:
       "     chart: podinfo\n" +
+      "       spec:\n" +
       "-      version: 62.7.0\n" +
       "+      version: 62.8.0\n",
   });
   assert.equal(v2MidHunk.prKind, "chart_update");
   assert.equal(v2MidHunk.lowerCostReviewerEligible, true);
+  // A hunk starting at a lone `chart:` with no `spec:` key in the
+  // segment (e.g. `metadata.annotations.chart:`) is not the
+  // dependency subtree and fails closed.
+  const annotationChartTail = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "     chart: podinfo\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(annotationChartTail.prKind, "chart_update");
+  assert.equal(annotationChartTail.lowerCostReviewerEligible, false);
   // A column-zero `chart:` in a second document is not nested under
   // `spec:` and does not qualify on the file-level gate alone.
   const topLevelChart = classifyPr({
