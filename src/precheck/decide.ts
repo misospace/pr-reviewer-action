@@ -16,7 +16,10 @@ import { parseMetadata } from "./metadata.js";
 import { decideAuthorityFromPayload } from "./comment-authority.js";
 import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
+import { createHash } from "node:crypto";
 import { discoverRepositorySkills } from "../context/repository-skills.js";
+import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
+import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 
 /** The action's precheck decision path (#674) — TS port of the decision
  * layers of `scripts/check_review_needed.sh` + `pr_reviewer/precheck.py`.
@@ -601,21 +604,54 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const configEnv: Record<string, string> = { ...env };
 
   // ── The should-review decision ────────────────────────────────────────
-  if ((configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "") {
-    const precheckPr = commentPrObject ?? await spec.adapter.getPr();
-    const rawBase = precheckPr !== null && typeof precheckPr === "object"
-      ? (precheckPr as { base?: unknown }).base
-      : null;
-    const baseRef = rawBase !== null && typeof rawBase === "object"
-      && typeof (rawBase as { sha?: unknown }).sha === "string"
-      ? String((rawBase as { sha: string }).sha)
-      : "";
+  // One PR fetch supplies the trusted base ref for both the skills catalog
+  // and the base-ref standards fingerprint; the review path reuses it.
+  const skillsNeeded = (configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "";
+  const workspace = (env.GITHUB_WORKSPACE ?? "").trim();
+  let precheckPr: unknown | undefined = commentPrObject;
+  if (precheckPr === undefined && (skillsNeeded || workspace !== "")) {
+    precheckPr = await spec.adapter.getPr();
+  }
+  const rawBase = precheckPr !== null && typeof precheckPr === "object"
+    ? (precheckPr as { base?: unknown }).base
+    : null;
+  const baseRef = rawBase !== null && typeof rawBase === "object"
+    && typeof (rawBase as { sha?: unknown }).sha === "string"
+    ? String((rawBase as { sha: string }).sha)
+    : "";
+  if (skillsNeeded) {
     const skills = baseRef !== ""
-      ? discoverRepositorySkills(baseRef, env.GITHUB_WORKSPACE ?? process.cwd())
+      ? discoverRepositorySkills(baseRef, workspace || process.cwd())
       : { contentFingerprint: "", warnings: ["trusted base revision unavailable; repository skills disabled"] };
     configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
     if (skills.warnings.length > 0) {
       diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
+    }
+  }
+  // #2051: the standards section now rides the first user message, so a
+  // base-only standards change with an unchanged diff must invalidate the
+  // cached review. Fingerprint the base-ref resolution (resolved path +
+  // content), never the head checkout; a read failure fails toward a fresh
+  // review ("unavailable"), and no match emits no line (baseline stable).
+  if (workspace !== "" && baseRef !== "") {
+    try {
+      const standards = readStandardsFileAtRef({
+        standardsFile: env.STANDARDS_FILE ?? "",
+        candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+        ref: baseRef,
+        workspace,
+      });
+      if (standards.resolved !== null && standards.content !== null) {
+        const digest = createHash("sha256")
+          .update(standards.resolved)
+          .update("\0")
+          .update(standards.content)
+          .digest("hex");
+        configEnv.STANDARDS_FINGERPRINT = digest;
+      }
+    } catch (cause) {
+      configEnv.STANDARDS_FINGERPRINT = "unavailable";
+      diagnostics(`[precheck] WARNING: standards fingerprint unavailable (${cause instanceof Error ? cause.message : String(cause)})\n`);
     }
   }
   const configLines = collectConfigLines(configEnv);
@@ -736,7 +772,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", commentPrObject, commentCommandPath, priorHeadSha);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha);
 }
 
 async function reviewPathOutputs(

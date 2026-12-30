@@ -352,6 +352,30 @@ test("the review engine advertises only configured evidence tools per run", asyn
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("the initial user message carries the base-ref standards file, not the head replacement", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture(
+    { "AGENTS.md": "BASE-STANDARDS-SENTINEL: never use eval()\n" },
+    (root) => { writeFileSync(join(root, "AGENTS.md"), "HEAD-REPLACEMENT-SENTINEL: anything goes\n"); },
+  );
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    const first = JSON.parse(server.requests[0]!.body) as { messages: { role: string; content: string }[] };
+    const user = first.messages.find((message) => message.role === "user")!.content;
+    // Scope the head-replacement check to the standards block: the diff
+    // legitimately shows the head's replacement as a removed/added line.
+    const standardsBlock = /Repository standards[^\n]*\n```+([\s\S]*?)```+/u.exec(user)?.[1] ?? "";
+    assert.match(standardsBlock, /BASE-STANDARDS-SENTINEL: never use eval\(\)/);
+    assert.doesNotMatch(standardsBlock, /HEAD-REPLACEMENT-SENTINEL/);
+    assert.match(user, /return eval\(req\)/);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("one literal search finds an unchanged consumer in the reviewed tree", async () => {
   const server = await responderServer((_model, index) => {
     if (index === 0) return { body: openAiBody("", [{

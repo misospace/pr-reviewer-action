@@ -409,6 +409,14 @@ test("#2049: an upgrade-suggestions flip on an unchanged PR re-reviews instead o
   assert.equal(reReviewed.decision, "review_needed");
 });
 
+test("#2051: the base-ref standards fingerprint enters the config hash only when computed", () => {
+  const base = collectConfigLines({ AI_MODEL: "m" });
+  assert.deepEqual(collectConfigLines({ AI_MODEL: "m", STANDARDS_FINGERPRINT: "" }), base);
+  const changed = collectConfigLines({ AI_MODEL: "m", STANDARDS_FINGERPRINT: "deadbeef" });
+  assert.ok(changed.includes("STANDARDS_FINGERPRINT=deadbeef"));
+  assert.notEqual(computeConfigHash(base), computeConfigHash(changed));
+});
+
 test("marker fingerprints round-trip the empty-diff placeholder and first marker wins", () => {
   const marker = buildMarkerFingerprint("", "abc");
   assert.equal(marker, `${EMPTY_DIFF_FINGERPRINT}|cfg:abc`);

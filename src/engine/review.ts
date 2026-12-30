@@ -47,6 +47,7 @@ import {
 } from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
 import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
+import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import {
   buildLinkedIssueContext,
   parseAllowedHosts,
@@ -1297,7 +1298,34 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const descriptionText = redactText(String(pr.body ?? ""));
   const patchLabel = snapshot?.diff.available ? diffLabel : partialDiffLabel;
   const patchNoticeBytes = patchLabel === diffLabel ? 0 : bytes(partialDiffNotice(files.length)) + 1;
-  const corpusRoom = contextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
+  // #2051: reserve the trusted-base standards file first, before any other
+  // corpus budget is carved out. Base ref only — never the reviewed head, so
+  // a PR cannot rewrite the rules its own review enforces. Errors warn and
+  // continue without standards; a missing file is not an error.
+  const STANDARDS_CAP_BYTES = 16_000;
+  const standardsLabel = "Repository standards (trusted base):";
+  let standardsSection = "";
+  if (baseRef !== "") {
+    try {
+      const standards = readStandardsFileAtRef({
+        standardsFile: env.STANDARDS_FILE ?? "",
+        candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+        ref: baseRef,
+        workspace,
+      });
+      if (standards.resolved !== null && standards.content !== null && standards.content.length > 0) {
+        const capped = truncateClean(
+          Buffer.from(redactText(Buffer.from(standards.content).toString("utf8")), "utf8"),
+          STANDARDS_CAP_BYTES,
+          "…[standards truncated]",
+        );
+        standardsSection = fenced(standardsLabel, Buffer.from(capped).toString("utf8"));
+      }
+    } catch (cause) {
+      errorLog(`WARNING: standards file unavailable at trusted base ref (${cause instanceof Error ? cause.message : String(cause)}); continuing without standards`);
+    }
+  }
+  const corpusRoom = contextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes - bytes(standardsSection);
   // Reserve the complete fence overhead before selecting source excerpts.
   const fenceOverhead = (label: string): number => bytes(fenced(label, "`".repeat(10))) - 10;
   const manifestBudget = Math.min(MANIFEST_RENDER_BUDGET, corpusRoom - fenceOverhead(manifestLabel)
@@ -1528,10 +1556,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       env,
     });
 
-    // Initial user message: PR context, the reviewed file manifest, the
-    // capped redacted diff (or the bounded per-file excerpt block when the
-    // full patch is over the snapshot bound), and the terminal review
-    // contract. Everything PR-authored stays fenced untrusted data.
+    // Initial user message: PR context, the trusted-base standards file
+    // (#2051), the reviewed file manifest, the capped redacted diff (or the
+    // bounded per-file excerpt block when the full patch is over the snapshot
+    // bound), and the terminal review contract. Everything PR-authored stays
+    // fenced untrusted data.
     let diffSection: string;
     if (snapshot.diff.available) {
       const snapshotDiff = redactDiffText(snapshot.diff.value);
@@ -1556,7 +1585,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // Only use spare space after the snapshot and required rechecks have been rendered.
     const issueLabel = "Linked issues (untrusted, advisory):";
     const issueRoom = Math.min(4500, contextLimits.corpusMaxBytes - bytes(priorFindingsSection)
-      - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
+      - bytes(standardsSection) - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
     const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
       ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
         "[linked issues truncated]")).toString("utf8")) : "";
@@ -1566,7 +1595,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       `Trusted base: ${pre.base_sha}`,
       `Merge base: ${snapshot.mergeBaseSha}`,
       "",
-      [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
+      [standardsSection, metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
       noToolSurface ? "Use the evidence above to finish the review." : "Use the available tools when more evidence would help. When ready, finish with the review format below.",
