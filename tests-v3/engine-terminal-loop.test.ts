@@ -715,6 +715,36 @@ test("#2037: an eligible dependency update still uses the dependency primary wit
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2037: a live diff claiming a digest update does not select the dependency primary when the snapshot is ineligible", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a live diff claiming a handler change does not miss the dependency primary when the snapshot is eligible", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: forgeAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2037: a dependency-primary failure falls back through the existing fallback lane only", async () => {
   const server = await responderServer((model) => {
     if (model === "dep") {

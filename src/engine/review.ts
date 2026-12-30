@@ -1156,28 +1156,6 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     ? (classificationArtifact.risk_flags as string[]).join(",")
     : "none";
   log(`PR classification complete: ${String(classificationArtifact.pr_kind ?? "unknown")} (risk_flags=${classificationFlags})`);
-  // #2037: the one primary selection, before inference: trusted operator
-  // configuration plus the exact-head eligibility proof. The dependency
-  // primary is a primary variant — same loop, evidence, and fallback policy.
-  const effectivePrimary = selectEffectivePrimary(profiles, env, classification.lowerCostReviewerEligible);
-  if (effectivePrimary.lane === "dependency-primary") {
-    log(`dependency primary selected: ${effectivePrimary.profile.model} (routine dependency update, #2037)`);
-    primaryWindow = declaredWindowTokens(env, "dependency-primary") ?? primaryWindow;
-    // Only the effective lane's window caps the shared corpus: recompute
-    // and re-truncate the pre-selection artifacts when the cap binds.
-    const effectiveBudgets = resolveBudgets(true);
-    if (effectiveBudgets.primary.maxCorpus !== budgets.primary.maxCorpus
-      || effectiveBudgets.primary.maxDiff !== budgets.primary.maxDiff
-      || effectiveBudgets.primary.maxFiles !== budgets.primary.maxFiles) {
-      budgets = effectiveBudgets;
-      const generatedPaths = await generatedAttributePaths(workspace, diffText, budgets.primary.maxDiff);
-      ws.write("pr.diff.truncated", prioritizeDiff(Buffer.from(diffText, "utf8"), budgets.primary.maxDiff, { generated: generatedPaths }));
-      ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
-    }
-  }
-  const effectiveContextLimits = effectivePrimary.lane === "dependency-primary"
-    ? loopContextLimits(env, "dependency-primary")
-    : contextLimits;
 
   // System prompt: the fragments the retained context stages can set (the
   // PR-thread fragment has no producer on this path and stays unset).
@@ -1301,6 +1279,52 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       }
     }
   }
+  // #2037: primary selection, post-gate — before the corpus precalc below.
+  // Eligibility is re-derived over the verified snapshot only — a stale or
+  // incomplete live diff must neither select nor miss the dependency
+  // primary. An unavailable snapshot surface (too_large / read_failed /
+  // parse_failed) fails closed to the ordinary primary; the pre-gate
+  // classification is never consulted for selection.
+  let snapshotEligible = false;
+  if (snapshot !== null && snapshot.files.available && snapshot.diff.available) {
+    snapshotEligible = classifyPr({
+      prFiles: snapshot.files.value.map((file) => ({
+        filename: file.filename,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+        changes: file.additions !== null && file.deletions !== null ? file.additions + file.deletions : null,
+        patch: "",
+      })),
+      diffText: snapshot.diff.value,
+      fullDiffText: snapshot.diff.value,
+      authoritativeChangedFiles: snapshot.files.value.length,
+      linkedIssues: normalizeLinkedIssues(linked.linkedIssues, repo),
+      metadataStatus: safeJson(ws.read("linked-metadata-status.json")),
+      prAuthor: String((pr.author as { login?: unknown } | undefined)?.login ?? ""),
+      prTitle: String(pr.title ?? ""),
+      headBranch: String(pr.headRefName ?? ""),
+    }).lowerCostReviewerEligible;
+  }
+  const effectivePrimary = selectEffectivePrimary(profiles, env, snapshotEligible);
+  if (effectivePrimary.lane === "dependency-primary") {
+    log(`dependency primary selected: ${effectivePrimary.profile.model} (routine dependency update, #2037)`);
+    primaryWindow = declaredWindowTokens(env, "dependency-primary") ?? primaryWindow;
+    // Only the effective lane's window caps the shared corpus: recompute
+    // and re-truncate the pre-selection artifacts when the cap binds.
+    const effectiveBudgets = resolveBudgets(true);
+    if (effectiveBudgets.primary.maxCorpus !== budgets.primary.maxCorpus
+      || effectiveBudgets.primary.maxDiff !== budgets.primary.maxDiff
+      || effectiveBudgets.primary.maxFiles !== budgets.primary.maxFiles) {
+      budgets = effectiveBudgets;
+      const generatedPaths = await generatedAttributePaths(workspace, diffText, budgets.primary.maxDiff);
+      ws.write("pr.diff.truncated", prioritizeDiff(Buffer.from(diffText, "utf8"), budgets.primary.maxDiff, { generated: generatedPaths }));
+      ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
+    }
+  }
+  const effectiveContextLimits = effectivePrimary.lane === "dependency-primary"
+    ? loopContextLimits(env, "dependency-primary")
+    : contextLimits;
   // Committed files only, bound to the reviewed head pin: the snapshot
   // authority gate proved headSha exists in this object database, so the
   // file listing and the tools' revision binding read the PINNED tree —
