@@ -4353,6 +4353,12 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
   let sawBlock = false;
   let anyTrue = false;
   const pathStack: YamlPathEntry[] = [];
+  // Document identity evidence visible in the current segment: a
+  // top-level `kind:`/`apiVersion:` context line proves whether the
+  // document holding the next `version:` is a HelmRelease. Resets with
+  // the path stack; absence of evidence keeps the file-level gate, but
+  // visible non-HelmRelease evidence fails closed.
+  let documentKindEvidence: "helmrelease" | "other" | null = null;
 
   const flush = (): boolean => {
     if (removed.length === 0 && added.length === 0) return true;
@@ -4393,6 +4399,7 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
     ) {
       if (!flush()) return null;
       pathStack.length = 0;
+      documentKindEvidence = null;
       continue;
     }
     if (
@@ -4433,6 +4440,18 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
       }
       if (isContext) {
         pathStack.push({ indent, key });
+        if (indent === 0 && (key === "kind" || key === "apiVersion")) {
+          const valueMatch = /^\s*(?:kind|apiVersion)\s*:\s*["']?([^\s"']+)/.exec(content);
+          const value = valueMatch?.[1] ?? "";
+          const isHelmRelease =
+            (key === "kind" && value === "HelmRelease") ||
+            (key === "apiVersion" && value.startsWith("helm.toolkit.fluxcd.io"));
+          if (!isHelmRelease) {
+            documentKindEvidence = "other";
+          } else if (documentKindEvidence !== "other") {
+            documentKindEvidence = "helmrelease";
+          }
+        }
       } else if (key === "appVersion") {
         return null;
       } else if (key === "version") {
@@ -4440,7 +4459,11 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         const attributed = CHART_DEPENDENCY_ANCESTOR_PATHS.some(
           (path) => path.length === ancestors.length && path.every((segment, index) => segment === ancestors[index]),
         );
-        if (!attributed) return null;
+        // The outermost `spec` must sit at column zero: a hunk starting
+        // at a nested `spec:` shares the ancestor names but is not a
+        // top-level document field. Visible non-HelmRelease document
+        // evidence in this segment likewise fails closed.
+        if (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence === "other") return null;
       }
     } else if (!isContext) {
       // A changed line that is not a `key:` line cannot be a chart-version

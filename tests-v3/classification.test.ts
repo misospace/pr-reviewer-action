@@ -6460,6 +6460,61 @@ test("#2036: a version transition not attributable to the chart dependency fails
   });
   assert.equal(unanchored.prKind, "chart_update");
   assert.equal(unanchored.lowerCostReviewerEligible, false);
+  // A hunk that starts at a NESTED `spec:` (indented, e.g. under a
+  // template) has the same ancestor names as `spec.chart`, but the
+  // outermost `spec` is not at column zero, so it is not anchored to a
+  // top-level document field and fails closed.
+  const nestedSpec = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "   spec:\n" +
+      "     chart:\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(nestedSpec.prKind, "chart_update");
+  assert.equal(nestedSpec.lowerCostReviewerEligible, false);
+  // A second document whose kind is visible in the hunk is not a
+  // HelmRelease, even when its shape coincidentally matches
+  // `spec.chart.version` — the filename blessing does not extend to it.
+  const secondDocConfigMap = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "       version: 62.7.0\n" +
+      " ---\n" +
+      " apiVersion: v1\n" +
+      " kind: ConfigMap\n" +
+      " spec:\n" +
+      "   chart:\n" +
+      "-      version: 1.2.3\n" +
+      "+      version: 1.2.4\n",
+  });
+  assert.equal(secondDocConfigMap.prKind, "chart_update");
+  assert.equal(secondDocConfigMap.lowerCostReviewerEligible, false);
+  // A second document that IS a HelmRelease (kind visible in context)
+  // keeps its chart-dependency proof.
+  const secondDocHelmRelease = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " ---\n" +
+      " apiVersion: helm.toolkit.fluxcd.io/v2\n" +
+      " kind: HelmRelease\n" +
+      " spec:\n" +
+      "   chart:\n" +
+      "     spec:\n" +
+      "       chart: podinfo\n" +
+      "-      version: 62.7.0\n" +
+      "+      version: 62.8.0\n",
+  });
+  assert.equal(secondDocHelmRelease.prKind, "chart_update");
+  assert.equal(secondDocHelmRelease.lowerCostReviewerEligible, true);
 });
 
 test("#2036: the chart's own manifest version is its own release metadata, never an external dependency", () => {
