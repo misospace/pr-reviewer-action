@@ -721,6 +721,99 @@ test("#2071 finding: a missing base SHA forces a fresh review instead of skippin
   }
 });
 
+test("#2071 review: a clean absence (no candidate matched) is carried so the engine consumes the same absence", async () => {
+  const root = standardsTestRepo();
+  try {
+    // The base carries no standards file and the only candidate is an
+    // operator-owned absolute path that does not exist on disk: no
+    // candidate matches, so the selection is a clean absence — a known
+    // selection, not an unknown one. The precheck must CARRY that absence
+    // so the review engine consumes the same absence instead of re-resolving
+    // independently, where the absolute candidate could appear on disk
+    // between the two reads (#2071 review).
+    standardsTestWrite(root, "src/x.txt", "content\n");
+    const baseSha = standardsTestCommit(root, "base without standards file");
+    const operatorCandidate = join(root, "operator-standards.md");
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        STANDARDS_FILE_CANDIDATES: operatorCandidate,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output1 = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output1.should_review, "true");
+    const carried = output1.standardsResolution;
+    assert.ok(carried !== undefined, "a clean absence must be carried, not dropped");
+    assert.equal(carried.ref, baseSha);
+    assert.strictEqual(carried.resolved, null);
+    assert.strictEqual(carried.content, null);
+    assert.notEqual(output1.diff_fingerprint, "", "a known absence still publishes a reusable fingerprint");
+
+    // Store the marker from the first run. Its fingerprint carries no
+    // standards line, matching a verdict consumed with no standards.
+    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${output1.diff_fingerprint} -->\n`;
+
+    // Second run: the absence is unchanged and the stored marker matches —
+    // the unchanged-diff skip still works for the default no-standards
+    // configuration (suppressing the fingerprint here would disable the
+    // skip for every repository without a standards file).
+    const fx2: PrecheckFixture = {
+      ...fx,
+      platform: {
+        ...fx.platform,
+        comments: [{
+          id: 1,
+          body: commentBody,
+          created_at: "2024-01-01T00:00:00Z",
+          updated_at: "2024-01-02T00:00:00Z",
+          author: "pr-reviewer[bot]",
+        }],
+      },
+    };
+    const output2 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output2.should_review, "false");
+    assert.equal(output2.skip_reason, "diff-unchanged");
+
+    // Third run: the operator-owned absolute candidate appears on disk
+    // between runs. The precheck now RESOLVES it, so the fingerprint gains
+    // a standards line, no longer matches the stored marker, and the run
+    // re-reviews — a verdict made under the new rules can never be skipped
+    // against the earlier absence fingerprint.
+    writeFileSync(operatorCandidate, "OPERATOR-ABSOLUTE-RULES\n");
+    const output3 = await runPrecheck({
+      env: fx2.env,
+      adapter: new FixtureAdapter("github", fx2.platform),
+    });
+    assert.equal(output3.should_review, "true");
+    assert.notEqual(output3.diff_fingerprint, output1.diff_fingerprint);
+    assert.equal(output3.standardsResolution?.resolved, operatorCandidate);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("#2071 finding: a failed PR read forces the review path, which fails closed instead of skipping", async () => {
   const root = standardsTestRepo();
   try {

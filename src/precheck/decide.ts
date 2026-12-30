@@ -216,8 +216,11 @@ export interface PrecheckOutput {
    * uses this instead of re-reading the standards file independently, which
    * could fail after the precheck succeeded and leave the review without
    * standards while the published fingerprint still matches on a later run.
-   * Undefined when the precheck did not resolve standards (no workspace, no
-   * base ref, or a read failure that already forced a fresh review). */
+   * A clean absence (no candidate matched) is carried too, so the engine
+   * consumes the same absence the fingerprint describes. Undefined only
+   * when the precheck could not establish the selection (no workspace, no
+   * base ref, or a read failure that already forced a fresh review with no
+   * reusable fingerprint). */
   standardsResolution?: StandardsRefResolution | undefined;
 }
 
@@ -478,6 +481,14 @@ function resolveBaseFingerprints(
         } else if (standards.resolved !== null) {
           selectionUnknown = true;
           diagnostics(`[precheck] WARNING: standards content unreadable at ${standards.resolved}\n`);
+        } else {
+          // #2071 review: a clean absence (no candidate matched) is a known
+          // selection, not an unknown one — carry it so the engine consumes
+          // the SAME absence instead of re-resolving independently, where an
+          // operator-owned absolute candidate could appear on disk between
+          // the two reads. The fingerprint carries no standards line,
+          // exactly matching a verdict consumed with no standards.
+          standardsResolution = standards;
         }
       } catch (cause) {
         selectionUnknown = true;
