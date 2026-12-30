@@ -45,6 +45,8 @@ export function isRepositorySkillPath(path: string): boolean {
 }
 
 export interface SkillCatalog {
+  /** The trusted-base commit SHA this catalog was discovered at. */
+  ref: string;
   skills: RepositorySkill[];
   warnings: string[];
   contentFingerprint: string;
@@ -54,24 +56,55 @@ const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SKILL_PATH_RE = /^\.agents\/skills\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\/SKILL\.md$/u;
 const CATALOG_TAG_RE = /<\s*\/?\s*(?:repository_skill_catalog_untrusted|untrusted_tool_result)/giu;
 
-function runGit(args: string[], workspace: string, maxBuffer = 2_000_000): Buffer | null {
+/** #2072: a git failure that is infrastructure, not "not found" — the
+ * executable is missing, the call timed out/was killed, output overflowed
+ * an unbounded buffer, or git failed with a non-numeric code. Callers must
+ * not mistake this for a deterministic absence and publish under a
+ * fingerprint computed from different (or no) skill content. */
+export class RepositorySkillsError extends Error {}
+
+/** Confirmed-absence `stderr` for `git show <ref>:<path>`: the path is not
+ * in the tree at that ref. Other fatal output (bad/corrupt/missing object,
+ * invalid object name) is an execution failure, not an absence — git uses
+ * the same numeric exit (128) for both, so the exit status alone cannot
+ * distinguish them. */
+const SHOW_MISSING_PATH_RE = /^fatal: path .* does not exist in /mu;
+
+function runGit(args: string[], workspace: string, maxBuffer = 2_000_000, bounded = false, absencePattern?: RegExp): Buffer | null {
   try {
     return execFileSync("git", args, {
       cwd: workspace,
       timeout: 10_000,
       maxBuffer,
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-  } catch {
-    return null;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { code?: string | number | null; status?: number | null; killed?: boolean; signal?: string | null; stderr?: unknown };
+    if (typeof err.code === "string" && err.code === "ENOENT") throw new RepositorySkillsError("git executable not found");
+    // A bounded `show` overflows on oversized content, a deterministic skip.
+    if (bounded && err.code === "ENOBUFS") return null;
+    if (err.code === "ENOBUFS") throw new RepositorySkillsError(`git ${args[0] ?? ""} output exceeded ${maxBuffer} bytes`);
+    // Node sets `signal` on ENOBUFS kills too, so string codes precede the signal check; ETIMEDOUT stays a timeout.
+    if (typeof err.code === "string" && err.code !== "ETIMEDOUT") throw new RepositorySkillsError(`git ${args[0] ?? ""} failed with code ${err.code}`);
+    if (err.killed || err.signal || err.code === "ETIMEDOUT") throw new RepositorySkillsError(`git ${args[0] ?? ""} timed out after 10s`);
+    if (typeof err.status === "number" && err.status !== 0) {
+      const stderr = typeof err.stderr === "string" ? err.stderr : Buffer.isBuffer(err.stderr) ? err.stderr.toString("utf8") : "";
+      // Only a confirmed-absence diagnostic returns null; any other numeric
+      // exit (missing/corrupt object, unreadable ref, …) is infrastructure.
+      if (absencePattern !== undefined && absencePattern.test(stderr)) return null;
+      throw new RepositorySkillsError(`git ${args[0] ?? ""} failed with exit ${err.status}: ${stderr.trim().split("\n")[0] ?? ""}`.trim());
+    }
+    throw new RepositorySkillsError(`git ${args[0] ?? ""} failed with unknown error code`);
   }
 }
 
 function regularBlobAtRef(ref: string, path: string, workspace: string): boolean {
   if (!FULL_SHA_RE.test(ref) || !isRepositorySkillPath(path)) return false;
+  // `ls-tree` exits 0 with empty output for a missing path (confirmed
+  // absence); a nonzero exit is an execution failure and throws.
   const output = runGit(["ls-tree", "-z", ref, "--", path], workspace);
-  if (output === null) return false;
+  if (output === null) throw new RepositorySkillsError(`git ls-tree failed for ${path}`);
   const row = output.toString("utf8").split("\0").find(Boolean) ?? "";
   return /^100(?:644|755) blob [0-9a-f]+\t/u.test(row) && row.slice(row.indexOf("\t") + 1) === path;
 }
@@ -121,15 +154,22 @@ function hashMaterial(material: string): string {
   // node crypto is more appropriate and keeps the git boundary narrow.
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
-/** Read the bounded generic catalog from a validated trusted base commit. */
+/** Read the bounded generic catalog from a validated trusted base commit.
+ * #2072: throws `RepositorySkillsError` on infrastructure git failures;
+ * deterministic absence and per-skill skips return a catalog with warnings. */
 export function discoverRepositorySkills(ref: string, workspace: string): SkillCatalog {
   const warnings: string[] = [];
-  const empty = (warning: string): SkillCatalog => ({ skills: [], warnings: [warning], contentFingerprint: hashMaterial("") });
-  if (!FULL_SHA_RE.test(ref) || runGit(["cat-file", "-e", `${ref}^{commit}`], workspace) === null) {
+  const empty = (warning: string): SkillCatalog => ({ ref, skills: [], warnings: [warning], contentFingerprint: hashMaterial("") });
+  if (!FULL_SHA_RE.test(ref)) {
     return empty("trusted base revision unavailable; repository skills disabled");
   }
+  // A full SHA that `cat-file -e` cannot confirm is a missing or unreadable
+  // object, not "no skills": any failure here throws RepositorySkillsError.
+  runGit(["cat-file", "-e", `${ref}^{commit}`], workspace);
+  // `ls-tree` exits 0 with empty output when `.agents/skills` is absent
+  // (confirmed absence, empty catalog); a nonzero exit throws.
   const listing = runGit(["ls-tree", "-rz", "--full-tree", ref, ".agents/skills"], workspace);
-  if (listing === null) return empty("trusted-base skill catalog unavailable");
+  if (listing === null) throw new RepositorySkillsError("git ls-tree failed for the skills catalog");
 
   const skills: RepositorySkill[] = [];
   const contents: string[] = [];
@@ -153,7 +193,7 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
       warnings.push(`skipped non-regular skill entry (symlink or other): ${entry.path}`);
       continue;
     }
-    const bytes = runGit(["show", `${ref}:${entry.path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1);
+    const bytes = runGit(["show", `${ref}:${entry.path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true, SHOW_MISSING_PATH_RE);
     if (bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill) {
       warnings.push(`skipped oversized or unreadable skill: ${entry.path}`);
       continue;
@@ -172,14 +212,31 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
     skills.push({ ...metadata, path: entry.path });
     contents.push(`${entry.path}\0${content}`);
   }
-  return { skills, warnings, contentFingerprint: hashMaterial(contents.join("\0")) };
+  return { ref, skills, warnings, contentFingerprint: hashMaterial(contents.join("\0")) };
 }
 
-/** Return full trusted-base body only for a discovered exact path. */
-export function readRepositorySkill(ref: string, workspace: string, path: string): string | null {
+/** Return full trusted-base body only for a discovered exact path.
+ * #2072: strict variant — infrastructure git failures propagate as
+ * RepositorySkillsError instead of degrading to null, so callers that must
+ * tell "infrastructure failure" from "deterministic absence" (the read_skill
+ * executor, which blanks the published fingerprint on a failed catalogued
+ * read) can distinguish them. */
+export function readRepositorySkillStrict(ref: string, workspace: string, path: string): string | null {
   if (!regularBlobAtRef(ref, path, workspace)) return null;
-  const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1);
+  const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true, SHOW_MISSING_PATH_RE);
   return bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill ? null : bytes.toString("utf8");
+}
+
+/** Return full trusted-base body only for a discovered exact path.
+ * #2072: a single-body read degrades infrastructure failure to "unavailable"
+ * (its callers already handle null); only catalog discovery throws. */
+export function readRepositorySkill(ref: string, workspace: string, path: string): string | null {
+  try {
+    return readRepositorySkillStrict(ref, workspace, path);
+  } catch (error) {
+    if (error instanceof RepositorySkillsError) return null;
+    throw error;
+  }
 }
 
 function safeCatalogText(value: string): string {

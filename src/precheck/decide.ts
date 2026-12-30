@@ -16,7 +16,7 @@ import { parseMetadata } from "./metadata.js";
 import { decideAuthorityFromPayload } from "./comment-authority.js";
 import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
-import { discoverRepositorySkills } from "../context/repository-skills.js";
+import { discoverRepositorySkills, RepositorySkillsError, type SkillCatalog } from "../context/repository-skills.js";
 
 /** The action's precheck decision path (#674) — TS port of the decision
  * layers of `scripts/check_review_needed.sh` + `pr_reviewer/precheck.py`.
@@ -203,6 +203,13 @@ export interface PrecheckOutput {
    * diff-unchanged skip never carries it (its `head_sha` is the #975
    * carried-pointer semantics, a different field). */
   prior_head_sha?: string;
+  /** #2072: the repository-skills catalog the precheck fingerprinted, carried
+   * to the review engine so both consume the SAME content. The catalog's
+   * `ref` is the base it was discovered at — the engine reuses the catalog
+   * only when `ref` matches its own base. Undefined when skills were not
+   * fingerprinted or discovery hit an infrastructure failure (which already
+   * forced a fresh review with an `unavailable` fingerprint). */
+  skillsCatalog?: SkillCatalog | undefined;
 }
 
 /** Extract the broad fingerprint from the last published comment body —
@@ -601,8 +608,15 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   const configEnv: Record<string, string> = { ...env };
 
   // ── The should-review decision ────────────────────────────────────────
+  let skillsCatalog: SkillCatalog | undefined;
+  // The PR snapshot the skills catalog was discovered from. Threaded to the
+  // review path so `base_sha` and the fingerprinted catalog always describe
+  // the same snapshot — a second `getPr()` could observe an advanced base
+  // and pair a stale catalog with the new base's fingerprint.
+  let discoveryPrObject: unknown | undefined;
   if ((configEnv.REPOSITORY_SKILLS ?? "").toLowerCase() === "true" || (configEnv.REPOSITORY_SKILL_PATH ?? "") !== "") {
     const precheckPr = commentPrObject ?? await spec.adapter.getPr();
+    if (commentPrObject === undefined && precheckPr !== null) discoveryPrObject = precheckPr;
     const rawBase = precheckPr !== null && typeof precheckPr === "object"
       ? (precheckPr as { base?: unknown }).base
       : null;
@@ -610,12 +624,27 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
       && typeof (rawBase as { sha?: unknown }).sha === "string"
       ? String((rawBase as { sha: string }).sha)
       : "";
-    const skills = baseRef !== ""
-      ? discoverRepositorySkills(baseRef, env.GITHUB_WORKSPACE ?? process.cwd())
-      : { contentFingerprint: "", warnings: ["trusted base revision unavailable; repository skills disabled"] };
-    configEnv.REPOSITORY_SKILLS_FINGERPRINT = skills.contentFingerprint || "unavailable";
-    if (skills.warnings.length > 0) {
-      diagnostics(`[precheck] WARNING: ${skills.warnings.join("; ")}\n`);
+    if (baseRef !== "") {
+      try {
+        skillsCatalog = discoverRepositorySkills(baseRef, env.GITHUB_WORKSPACE ?? process.cwd());
+      } catch (cause) {
+        if (!(cause instanceof RepositorySkillsError)) throw cause;
+        // #2072: an infrastructure failure must not fingerprint as a clean
+        // catalog — force a fresh review and carry no reusable fingerprint
+        // for the skills selection.
+        forceReview = true;
+        configEnv.REPOSITORY_SKILLS_FINGERPRINT = "unavailable";
+        diagnostics(`[precheck] WARNING: repository skills fingerprint unavailable (${cause.message}); forcing a fresh review\n`);
+      }
+      if (skillsCatalog !== undefined) {
+        configEnv.REPOSITORY_SKILLS_FINGERPRINT = skillsCatalog.contentFingerprint || "unavailable";
+        if (skillsCatalog.warnings.length > 0) {
+          diagnostics(`[precheck] WARNING: ${skillsCatalog.warnings.join("; ")}\n`);
+        }
+      }
+    } else {
+      configEnv.REPOSITORY_SKILLS_FINGERPRINT = "unavailable";
+      diagnostics("[precheck] WARNING: trusted base revision unavailable; repository skills disabled\n");
     }
   }
   const configLines = collectConfigLines(configEnv);
@@ -628,6 +657,9 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   });
   const { shouldReview, skipReason } = decisionToOutputs(result.decision);
   const broadFingerprint = result.broad_fingerprint;
+  // One snapshot for the review path: the comment branch's PR object, or the
+  // PR object the skills catalog was fingerprinted from.
+  const reviewPrSnapshot = commentPrObject ?? discoveryPrObject;
 
   if (!shouldReview) {
     if (skipReason === "diff-unchanged" && diffContent.trim() === "") {
@@ -651,7 +683,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
         diagnostics(
           "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
         );
-        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha);
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
       }
     }
     if (skipReason === "diff-unchanged") {
@@ -685,7 +717,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes marker lacks " + (headSha === "" ? "head_sha" : "ci_state") + "; forcing a fresh review (fail closed)\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
           }
           const checks = await readAdapter.externalChecks(headSha).catch(() => null);
           const live = checks === null ? null : externalChecksConclusion(checks);
@@ -696,7 +728,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes is CI-stale (stored: " + storedCiState + ", live: " + (live ?? "unknown") + "); forcing a fresh review\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", reviewPrSnapshot, false, priorHeadSha, skillsCatalog);
           }
         }
       }
@@ -736,7 +768,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", commentPrObject, commentCommandPath, priorHeadSha);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", reviewPrSnapshot, commentCommandPath, priorHeadSha, skillsCatalog);
 }
 
 async function reviewPathOutputs(
@@ -749,6 +781,7 @@ async function reviewPathOutputs(
   preFetchedPr?: unknown,
   commentCommandPath = false,
   priorHeadSha = "",
+  skillsCatalog?: SkillCatalog | undefined,
 ): Promise<PrecheckOutput> {
   const repo = env.REPO ?? "";
   const prObject = preFetchedPr ?? await spec.adapter.getPr();
@@ -890,6 +923,11 @@ async function reviewPathOutputs(
       // #1426: the previous reviewed head, for the review context's explicit
       // full-PR vs delta scope split. Only the review path carries it.
       prior_head_sha: priorHeadSha,
+      // #2072: carry the fingerprinted skills catalog so the review engine
+      // consumes the SAME content instead of re-discovering independently.
+      // Its `ref` names the discovery base; the engine validates it against
+      // its own base and blanks the fingerprint on a mismatch.
+      skillsCatalog,
     },
     resolvedPlatform,
     effectiveForgejoApiUrl,

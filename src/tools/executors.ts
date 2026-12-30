@@ -30,7 +30,7 @@ import { gitEnv, gitInvocationEnv } from "../acquisition/git-env.js";
 import { COMPARISON_BYTES, compareMappingKeys } from "./key-comparison.js";
 import { maskAndTruncate, maskAndTruncateSource, maskAndTruncateSourceDetailed, redactSourceText, redactSourceTextDetailed, redactText } from "../context/redact.js";
 import { committedSourceProvenance, sanitizedSourceProvenance, untrustedTextProvenance, type EvidenceProvenance } from "../context/evidence-provenance.js";
-import { isRepositorySkillPath, readRepositorySkill, SKILL_LIMITS, SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
+import { isRepositorySkillPath, readRepositorySkillStrict, RepositorySkillsError, SKILL_LIMITS, SKILL_RESULT_MAX_BYTES } from "../context/repository-skills.js";
 import { USER_AGENT } from "../platform/user-agent.js";
 import { decodeEndpointPath } from "../platform/endpoint.js";
 import { createToolFetch, resolvePublicAddresses, systemResolver, type Resolver } from "../platform/safe-fetch.js";
@@ -160,6 +160,12 @@ export type ToolContext = {
    * Set per native loop, shared across every executor call so the
    * loaded-skills budget is enforced here instead of in diagnostics. */
   skillsRead?: Set<string>;
+  /** #2072: fired when a `read_skill` body read of a CATALOGUED path fails —
+   * an infrastructure git error or an unexpected absent body. The published
+   * diff fingerprint covers the catalogued skill bodies, so a verdict that
+   * never received one must not be published under it; the engine blanks the
+   * fingerprint through this callback. */
+  onSkillReadFailure?: () => void;
   trackedIndex?: TrackedIndex | null;
   allowedGhRepos?: readonly string[];
   currentRepo?: string;
@@ -1519,8 +1525,23 @@ export async function executeToolRequest(tool: string, args: Obj, ctx: ToolConte
         if (readSkills !== undefined && !readSkills.has(path) && readSkills.size >= SKILL_LIMITS.loadedSkills) {
           throw new Error(`Repository skill read limit reached (${SKILL_LIMITS.loadedSkills} distinct skills per review)`);
         }
-        const content = readRepositorySkill(ctx.skillRef, ctx.workspaceRoot, path);
-        if (content === null) throw new Error("Trusted-base skill could not be read");
+        let content: string | null;
+        try {
+          content = readRepositorySkillStrict(ctx.skillRef, ctx.workspaceRoot, path);
+        } catch (error) {
+          // #2072: an infrastructure git failure on a catalogued skill is not
+          // a deterministic absence — tell the engine so it blanks the
+          // fingerprint the catalog proved present.
+          if (error instanceof RepositorySkillsError) ctx.onSkillReadFailure?.();
+          throw error;
+        }
+        if (content === null) {
+          // The path passed the catalog allowlist at this exact ref, so a
+          // missing body is an anomaly, not a deterministic absence: fail
+          // closed the same way as an infrastructure error.
+          ctx.onSkillReadFailure?.();
+          throw new Error("Trusted-base skill could not be read");
+        }
         // #1043 (review, third pass): the slot is claimed only after EVERY
         // validation succeeds — a read that fails the serialized-size check
         // below must not consume one of the loadedSkills slots, or a

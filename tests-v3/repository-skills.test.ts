@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
+import { discoverRepositorySkills, readRepositorySkill, readRepositorySkillStrict, renderExplicitSkill, renderSkillCatalog, RepositorySkillsError, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
+import { runPrecheck } from "../src/precheck/decide.js";
+import { FixtureAdapter } from "../src/precheck/fixture.js";
 import { executeToolRequest, type ToolContext } from "../src/tools/executors.js";
 import { TOOL_SCHEMAS, Conversation } from "../src/model/conversation.js";
 import { collectConfigLines, computeConfigHash } from "../src/precheck/fingerprint.js";
@@ -83,9 +85,8 @@ test("symlink, traversal, absolute paths, and unresolved refs fail closed", () =
     for (const path of [".agents/skills/../normal/SKILL.md", "/tmp/SKILL.md", "../outside/SKILL.md"]) {
       assert.equal(readRepositorySkill(base, root, path), null);
     }
-    const missing = discoverRepositorySkills("f".repeat(40), root);
-    assert.equal(missing.skills.length, 0);
-    assert.match(missing.warnings.join(" "), /disabled/);
+    // A missing commit object is an execution failure, not an empty catalog.
+    assert.throws(() => discoverRepositorySkills("f".repeat(40), root), RepositorySkillsError);
     assert.equal(readRepositorySkill("f".repeat(40), root, normal), null);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -267,6 +268,214 @@ test("#1043 review: an escape-dense skill fails the read explicitly instead of t
     const ok = await executeToolRequest("read_skill", { path: moderate }, context(root, ref, [moderate]));
     assert.equal(ok.status, "ok");
     assert.equal((ok.result as Record<string, unknown>).content_complete, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: infrastructure git failure throws RepositorySkillsError; deterministic absence does not", () => {
+  // A nonexistent workspace makes every git invocation fail with ENOENT.
+  assert.throws(
+    () => discoverRepositorySkills("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`)),
+    RepositorySkillsError,
+  );
+  const root = fixture();
+  try {
+    addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const oversized = addSkill(root, "oversized", metadata("Oversized") + "x".repeat(SKILL_LIMITS.bytesPerSkill + 1));
+    const base = commit(root);
+    // A missing commit object is an execution failure (git reports it with
+    // the same numeric exit as a missing path), not "no skills": throw.
+    assert.throws(() => discoverRepositorySkills("f".repeat(40), root), RepositorySkillsError);
+    // A confirmed absence — a valid commit with no `.agents/skills` tree —
+    // returns an empty catalog without throwing.
+    const bareRoot = fixture();
+    try {
+      writeFileSync(join(bareRoot, "README.md"), "# no skills\n");
+      const bare = commit(bareRoot);
+      const absent = discoverRepositorySkills(bare, bareRoot);
+      assert.equal(absent.skills.length, 0);
+      assert.equal(absent.ref, bare);
+    } finally { rmSync(bareRoot, { recursive: true, force: true }); }
+    // Oversized content overflows the bounded `show` buffer: a deterministic skip.
+    assert.doesNotThrow(() => discoverRepositorySkills(base, root));
+    const catalog = discoverRepositorySkills(base, root);
+    assert.ok(catalog.warnings.some(warning => warning.includes("oversized") && warning.includes(oversized)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: a missing skill blob object is an execution failure, not a deterministic skip", () => {
+  const root = fixture();
+  try {
+    const path = addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const base = commit(root);
+    // Delete the loose blob object: `ls-tree` still lists the entry, but
+    // `git show` fails with `fatal: bad object` (exit 128).
+    const blob = git(root, "rev-parse", `${base}:${path}`);
+    unlinkSync(join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    assert.throws(() => discoverRepositorySkills(base, root), RepositorySkillsError);
+    assert.throws(() => readRepositorySkillStrict(base, root, path), RepositorySkillsError);
+    // The lenient single-body read still degrades to null.
+    assert.equal(readRepositorySkill(base, root, path), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: a `show` missing-path diagnostic is a deterministic skip, not an execution failure", () => {
+  const root = fixture();
+  try {
+    const path = addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const base = commit(root);
+    // Shim `git show` for skill paths to fail exactly the way real git does
+    // for a path absent from the tree: exit 128 with a "does not exist" fatal.
+    const bin = mkdtempSync(join(tmpdir(), "repo-skills-shim-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+if [ "$1" = "show" ]; then
+  case "$2" in
+    *":.agents/skills/"*) printf '%s\\n' "fatal: path '$2' does not exist in '${base}'" >&2; exit 128 ;;
+  esac
+fi
+exec "${realGit}" "$@"
+`);
+    chmodSync(join(bin, "git"), 0o755);
+    const originalPath = process.env.PATH ?? "";
+    process.env.PATH = bin + delimiter + originalPath;
+    try {
+      const catalog = discoverRepositorySkills(base, root);
+      assert.equal(catalog.skills.length, 0);
+      assert.ok(catalog.warnings.some(warning => warning.includes("unreadable") && warning.includes(path)));
+      assert.equal(readRepositorySkillStrict(base, root, path), null);
+    } finally {
+      process.env.PATH = originalPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: precheck forces a fresh review and carries no catalog on skills infrastructure failure", async () => {
+  const output = await runPrecheck({
+    env: {
+      REPO: "o/r",
+      PR_NUMBER: "42",
+      REPOSITORY_SKILLS: "true",
+      GITHUB_WORKSPACE: join(tmpdir(), `repository-skills-absent-${process.pid}`),
+    },
+    adapter: new FixtureAdapter("github", {
+      diff: "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+      pr: { draft: false, state: "open", head: { sha: "head-abc" }, base: { sha: "a".repeat(40) } },
+      comments: [],
+      reviews: [],
+      identity: "pr-reviewer[bot]",
+    }),
+    diagnostics: () => {},
+  });
+  assert.equal(output.should_review, "true");
+  assert.equal(output.skillsCatalog, undefined);
+});
+
+test("#2072: readRepositorySkill degrades infrastructure failure to null instead of throwing", () => {
+  // A nonexistent workspace makes git fail with ENOENT; the single-body read
+  // degrades to null (its callers handle null) rather than throwing.
+  const result = readRepositorySkill("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`), ".agents/skills/normal/SKILL.md");
+  assert.equal(result, null);
+  // The strict variant propagates the same failure so callers that must tell
+  // infrastructure failure from deterministic absence can distinguish them.
+  assert.throws(
+    () => readRepositorySkillStrict("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`), ".agents/skills/normal/SKILL.md"),
+    RepositorySkillsError,
+  );
+});
+
+test("#2072: a failed read_skill of a catalogued path fires onSkillReadFailure; a successful read does not", async () => {
+  const root = fixture();
+  try {
+    const path = addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const ref = commit(root);
+    let failures = 0;
+    const toolContext = { ...context(root, ref, [path]), onSkillReadFailure: () => { failures += 1; } };
+    // Infrastructure failure: a nonexistent workspace makes every git call fail.
+    const infra = await executeToolRequest("read_skill", { path }, { ...toolContext, workspaceRoot: join(tmpdir(), `repository-skills-absent-${process.pid}`) });
+    assert.equal(infra.status, "error");
+    assert.equal(failures, 1, "the infrastructure failure was reported to the engine");
+    // Unexpected absence: the path is allowlisted but is not a blob at the ref.
+    const missing = ".agents/skills/missing/SKILL.md";
+    const absent = await executeToolRequest("read_skill", { path: missing }, { ...toolContext, allowedSkills: [path, missing] });
+    assert.equal(absent.status, "error");
+    assert.match(String((absent.result as Record<string, unknown>).error), /could not be read/);
+    assert.equal(failures, 2, "the unexpected absence was reported to the engine too");
+    // A successful read never fires the callback.
+    assert.equal((await executeToolRequest("read_skill", { path }, toolContext)).status, "ok");
+    assert.equal(failures, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: precheck carries the fingerprinted skills catalog for the engine", async () => {
+  const root = fixture();
+  try {
+    addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const base = commit(root);
+    const output = await runPrecheck({
+      env: {
+        REPO: "o/r",
+        PR_NUMBER: "42",
+        REPOSITORY_SKILLS: "true",
+        GITHUB_WORKSPACE: root,
+      },
+      adapter: new FixtureAdapter("github", {
+        diff: "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+        pr: { draft: false, state: "open", head: { sha: "head-abc" }, base: { sha: base } },
+        comments: [],
+        reviews: [],
+        identity: "pr-reviewer[bot]",
+      }),
+      diagnostics: () => {},
+    });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.skillsCatalog?.skills.length, 1);
+    assert.equal(output.skillsCatalog?.ref, base);
+    assert.equal(output.skillsCatalog?.contentFingerprint, discoverRepositorySkills(base, root).contentFingerprint);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("#2072: precheck pairs the fingerprinted catalog with the same PR snapshot's base_sha", async () => {
+  const root = fixture();
+  try {
+    addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const base = commit(root);
+    // The first `getPr()` reports the fingerprinted base; a second fetch
+    // would observe an advanced base. The review path must use the first
+    // snapshot, not re-fetch and pair the stale catalog with the new base.
+    class AdvancingAdapter extends FixtureAdapter {
+      private calls = 0;
+      override async getPr(): Promise<unknown | null> {
+        this.calls += 1;
+        const pr = await super.getPr();
+        if (this.calls > 1 && pr !== null && typeof pr === "object") {
+          const record = pr as { base?: { sha?: unknown } };
+          return { ...pr, base: { ...(record.base ?? {}), sha: "b".repeat(40) } };
+        }
+        return pr;
+      }
+    }
+    const adapter = new AdvancingAdapter("github", {
+      diff: "diff --git a/x b/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+      pr: { draft: false, state: "open", head: { sha: "head-abc" }, base: { sha: base } },
+      comments: [],
+      reviews: [],
+      identity: "pr-reviewer[bot]",
+    });
+    const output = await runPrecheck({
+      env: {
+        REPO: "o/r",
+        PR_NUMBER: "42",
+        REPOSITORY_SKILLS: "true",
+        GITHUB_WORKSPACE: root,
+      },
+      adapter,
+      diagnostics: () => {},
+    });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.base_sha, base, "base_sha must come from the snapshot the catalog was fingerprinted from");
+    assert.equal(output.skillsCatalog?.ref, base);
+    assert.equal(output.skillsCatalog?.skills.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
