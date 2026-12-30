@@ -678,6 +678,107 @@ test("#2068: the parser refuses contradictory carried counters and malformed car
   assert.equal(parsed!.carried_prior_evidence_truncated, null);
 });
 
+// ── #2069: dedup inherits the superseded record's evidence and identity ──
+
+test("#2069: a superseding item inherits the carried record's evidence and prior identity", () => {
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, "handler still evaluates request input");
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", prior_path: "app.py", prior_line: 5 },
+  ]);
+  assert.equal(doc.carried_items_total, 0, "the superseded record still drops out of the total");
+});
+
+test("#2069: superseding a record without evidence still preserves its prior identity", () => {
+  const bare = {
+    id: "PRRT_2", severity: "major", category: "bug", message: "log it",
+    priorPath: "a.ts", priorLine: 1, path: "a.ts", line: 2,
+  };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "a.ts", line: 3, message: "log it" }],
+    carriedPriorFindings: [bare],
+  })))!;
+  assert.equal(doc.items.length, 1);
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, undefined, "no carried evidence, no inherited field");
+  assert.deepEqual(doc.items[0]!.carried_from, [{ id: "PRRT_2", prior_path: "a.ts", prior_line: 1 }]);
+});
+
+test("#2069: multiple matching carried records ride the item together, in carried order", () => {
+  const second = { ...CARRIED, id: "PRRT_blocker_2", priorPath: "old.py", priorLine: 7, evidence: "second recheck" };
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED, second],
+  })))!;
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.items[0]!.evidence, "handler still evaluates request input\n\nsecond recheck");
+  assert.deepEqual(doc.items[0]!.carried_from, [
+    { id: "PRRT_blocker_1", prior_path: "app.py", prior_line: 5 },
+    { id: "PRRT_blocker_2", prior_path: "old.py", prior_line: 7 },
+  ]);
+  assert.equal(doc.carried_items_total, 0);
+});
+
+test("#2069: a dedup join cut by the evidence bound is disclosed", () => {
+  // Both records fit the bound alone, so neither is oversized; the JOIN is
+  // what crosses it, and the cut must show in the document flag.
+  const long = "y".repeat(240);
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [
+      { ...CARRIED, evidence: long },
+      { ...CARRIED, id: "PRRT_blocker_2", priorPath: "old.py", priorLine: 7, evidence: long },
+    ],
+  })))!;
+  assert.deepEqual(doc.carried_items, []);
+  assert.equal(doc.carried_prior_evidence_truncated, true, "a cut join proves shortening without a producer flag");
+  assert.ok(Array.from(doc.items[0]!.evidence!).length <= 400, "the inherited evidence is still bounded");
+});
+
+test("#2069: a duplicate the budget refuses keeps the carried record and its evidence", () => {
+  const fillers = Array.from({ length: 16 }, (_, index) => ({
+    severity: "major" as const, category: "bug", file: `filler-${index}.py`, line: index + 1,
+    message: `filler ${index} ${"n".repeat(380)}`,
+  }));
+  const doc = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [
+      ...fillers,
+      { severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message },
+    ],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(doc.carried_items.length, 1, "the refused duplicate must not drop the carried record");
+  assert.equal(doc.carried_items[0]!.evidence, "handler still evaluates request input");
+  assert.equal(doc.carried_items_total, 1);
+  assert.ok(!doc.items.some((item) => item.message === CARRIED.message));
+});
+
+test("#2069: the parser carries the provenance fields and refuses malformed ones", () => {
+  const plain = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [{ severity: "major", category: "bug", file: "a.ts", line: 1, message: "unrelated" }],
+    carriedPriorFindings: [CARRIED],
+  })))!;
+  assert.equal(plain.items[0]!.evidence, undefined, "a non-superseding item stays clean");
+  assert.equal(plain.items[0]!.carried_from, undefined);
+
+  const doc = JSON.parse(buildReviewHandoff(baseInput({
+    findings: [{ severity: "blocker", category: "bug", file: "app.py", line: 9, message: CARRIED.message }],
+    carriedPriorFindings: [CARRIED],
+  }))) as Record<string, unknown>;
+  assert.ok(parseReviewHandoff(JSON.stringify(doc)) !== null);
+  const item = (doc.items as Record<string, unknown>[])[0]!;
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, evidence: 7 }] })), null, "non-string evidence");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: "PRRT" }] })), null, "non-array carried_from");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: 1 }] }] })), null, "non-string carried id");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: 5, prior_line: null }] }] })), null, "non-string prior_path");
+  assert.equal(parseReviewHandoff(JSON.stringify({ ...doc, items: [{ ...item, carried_from: [{ id: "x", prior_path: null, prior_line: "5" }] }] })), null, "non-integer prior_line");
+});
+
 test("#1518: a suggestion rides the handoff only when THIS run published that replacement", () => {
   const finding = {
     severity: "major", category: "bug", file: "src/a.ts", line: 2,
