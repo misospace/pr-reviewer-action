@@ -18,7 +18,7 @@ import { isIncompleteReason } from "../publish/outputs.js";
 import { isNativeVerdictMode } from "../publish/publish.js";
 import { createHash } from "node:crypto";
 import { discoverRepositorySkills } from "../context/repository-skills.js";
-import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
+import { readStandardsFileAtRef, type StandardsRefResolution } from "../context/standards-file-ref.js";
 import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import {
   MAX_REPOSITORY_CONFIG_STRING_LENGTH,
@@ -211,6 +211,14 @@ export interface PrecheckOutput {
    * diff-unchanged skip never carries it (its `head_sha` is the #975
    * carried-pointer semantics, a different field). */
   prior_head_sha?: string;
+  /** #2051: the standards-file resolution the precheck fingerprinted, carried
+   * to the review engine so both consume the SAME content. The review engine
+   * uses this instead of re-reading the standards file independently, which
+   * could fail after the precheck succeeded and leave the review without
+   * standards while the published fingerprint still matches on a later run.
+   * Undefined when the precheck did not resolve standards (no workspace, no
+   * base ref, or a read failure that already forced a fresh review). */
+  standardsResolution?: StandardsRefResolution | undefined;
 }
 
 /** Extract the broad fingerprint from the last published comment body —
@@ -660,6 +668,11 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // fingerprint omits — so a missing base SHA forces a fresh review
   // instead of letting a fingerprint without a standards line match a
   // stored marker and skip.
+  // #2051: the standards-file resolution the precheck fingerprinted, carried
+  // to the review engine so both consume the SAME content. Undefined when the
+  // precheck did not resolve standards (no workspace, no base ref, or a read
+  // failure that already forced a fresh review).
+  let standardsResolution: StandardsRefResolution | undefined;
   if (workspace !== "" && baseRef !== "") {
     let effectiveStandardsFile = env.STANDARDS_FILE ?? "";
     if (effectiveStandardsFile === "") {
@@ -694,6 +707,11 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
           .update(standards.content)
           .digest("hex");
         configEnv.STANDARDS_FINGERPRINT = digest;
+        // #2051: carry the resolution to the review engine so both consume
+        // the SAME content the fingerprint covers — the engine must not
+        // re-read independently and risk failing after this fingerprint was
+        // published.
+        standardsResolution = standards;
       } else if (standards.resolved !== null) {
         // A path resolved at the base ref but its content could not be
         // read — the review cannot establish what standards it saw, so
@@ -753,7 +771,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
         diagnostics(
           "[precheck] diff content empty/unavailable and the PR does not report zero changed files; diff-unchanged skip not trusted — forcing a fresh review (fail closed)\n",
         );
-        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha);
+        return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "diff-content-unavailable", undefined, false, priorHeadSha, standardsResolution);
       }
     }
     if (skipReason === "diff-unchanged") {
@@ -787,7 +805,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes marker lacks " + (headSha === "" ? "head_sha" : "ci_state") + "; forcing a fresh review (fail closed)\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution);
           }
           const checks = await readAdapter.externalChecks(headSha).catch(() => null);
           const live = checks === null ? null : externalChecksConclusion(checks);
@@ -798,7 +816,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
             diagnostics(
               "warning: carried request_changes is CI-stale (stored: " + storedCiState + ", live: " + (live ?? "unknown") + "); forcing a fresh review\n",
             );
-            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha);
+            return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "ci-stale-carried-verdict", undefined, false, priorHeadSha, standardsResolution);
           }
         }
       }
@@ -838,7 +856,7 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
   // where it documents WHY the skip was refused (still should_review=true).
   // The authorized comment branch already fetched the PR for its fork gate;
   // reuse it rather than re-fetching (the PR object is identical by then).
-  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha);
+  return await reviewPathOutputs(spec, env, resolvedPlatform, effectiveForgejoApiUrl, broadFingerprint, "", precheckPr, commentCommandPath, priorHeadSha, standardsResolution);
 }
 
 async function reviewPathOutputs(
@@ -851,6 +869,7 @@ async function reviewPathOutputs(
   preFetchedPr?: unknown,
   commentCommandPath = false,
   priorHeadSha = "",
+  standardsResolution?: StandardsRefResolution | undefined,
 ): Promise<PrecheckOutput> {
   const repo = env.REPO ?? "";
   const prObject = preFetchedPr ?? await spec.adapter.getPr();
@@ -992,6 +1011,9 @@ async function reviewPathOutputs(
       // #1426: the previous reviewed head, for the review context's explicit
       // full-PR vs delta scope split. Only the review path carries it.
       prior_head_sha: priorHeadSha,
+      // #2051: carry the fingerprinted standards resolution so the review
+      // engine consumes the SAME content instead of re-reading independently.
+      standardsResolution,
     },
     resolvedPlatform,
     effectiveForgejoApiUrl,

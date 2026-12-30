@@ -1318,12 +1318,22 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   let standardsSection = "";
   if (baseRef !== "") {
     try {
-      const standards = readStandardsFileAtRef({
-        standardsFile: env.STANDARDS_FILE ?? "",
-        candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
-        ref: baseRef,
-        workspace,
-      });
+      // #2051: prefer the standards resolution the precheck fingerprinted,
+      // carried on the admission output, so the review consumes the SAME
+      // content the published fingerprint covers. Re-reading independently
+      // could fail after the precheck succeeded and leave the review without
+      // standards while the fingerprint still matches on a later run.
+      // Falls back to an independent read only when the precheck did not
+      // resolve standards (no workspace, no base ref, or a forced fresh
+      // review on read failure).
+      const standards = pre.standardsResolution !== undefined && pre.base_sha === baseRef
+        ? pre.standardsResolution
+        : readStandardsFileAtRef({
+          standardsFile: env.STANDARDS_FILE ?? "",
+          candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+          ref: baseRef,
+          workspace,
+        });
       if (standards.resolved !== null && standards.content !== null && standards.content.length > 0 && standardsContentCap > 0) {
         const capped = truncateClean(
           Buffer.from(redactText(Buffer.from(standards.content).toString("utf8")), "utf8"),
