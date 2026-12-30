@@ -4342,7 +4342,7 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     // field is a dependency.
     const isImageKey = /^\s*image\s*:/i.test(content) || /^\s*FROM\b/i.test(content);
     const hasDedentAnchor = indent === 0 || state.sawTopLevelKey;
-    const attributed = (isImageKey && hasDedentAnchor) || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key));
+    const attributed = hasDedentAnchor && (isImageKey || state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key)));
     if (!attributed) return false;
   }
   return true;
@@ -4413,7 +4413,12 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
     if (changedLineInBlockScalar(state, content)) return null;
     popYamlAncestors(state, content);
     if (/^\s*tag\s*:/i.test(content)) {
-      if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key))) return null;
+      // Parent alone is not enough: a hunk starting inside a block
+      // scalar can show an indented `image:` followed by a `tag:`
+      // change. Require the same column-zero dedent anchor as
+      // `image:` lines, plus an image-related parent.
+      const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
+      if (!state.pathStack.some((entry) => DIGEST_TAG_PARENT_KEYS.has(entry.key)) || (indent !== 0 && !state.sawTopLevelKey)) return null;
     } else {
       // `image:`/FROM lines self-attribute by key, but an indented one
       // needs a column-zero key in the hunk: without a dedent to top
@@ -4624,12 +4629,13 @@ function collectChartVersionTransitions(fullDiffText: string): Array<[string, st
         // The outermost `spec` must sit at column zero: a hunk starting
         // at a nested `spec:` shares the ancestor names but is not a
         // top-level document field. The segment must also show
-        // HelmRelease document evidence. A hunk starting at a `chart:`
-        // key itself (the standard three-context-line shape) needs
+        // HelmRelease document evidence. A hunk starting at a nested
+        // `chart:` key (the standard three-context-line shape) needs
         // neither: the file-level HelmRelease gate already ran before
-        // this walk, and a bare `chart` tail is the dependency's own
-        // subtree.
-        const chartTail = ancestors.length === 1 && ancestors[0] === "chart";
+        // this walk, and a nested `chart` tail is the dependency's own
+        // subtree. A column-zero `chart:` in a second document is not
+        // nested under `spec:` and does not qualify.
+        const chartTail = ancestors.length === 1 && ancestors[0] === "chart" && pathStack[0]!.indent > 0;
         if (!chartTail && (!attributed || pathStack[0]!.indent !== 0 || documentKindEvidence !== "helmrelease")) return null;
       }
     } else if (!isContext) {

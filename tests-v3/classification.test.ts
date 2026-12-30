@@ -6282,6 +6282,17 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(scalarKeyAnchor.prKind, "image_update");
   assert.equal(scalarKeyAnchor.lowerCostReviewerEligible, false);
+  // A `tag:` under an indented `image:` with no column-zero key in the
+  // hunk may be scalar text: the parent alone does not anchor it.
+  const tagUnderIndentedImage = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "  image:\n" +
+      "-   tag: ghcr.io/o/app:1.2.3\n+   tag: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(tagUnderIndentedImage.prKind, "image_update");
+  assert.equal(tagUnderIndentedImage.lowerCostReviewerEligible, false);
   // Ancestor attribution does not carry across hunk boundaries: an
   // `image:` parent shown in an earlier hunk does not bless a `tag:`
   // in a later, noncontiguous hunk under an unrelated parent.
@@ -6722,6 +6733,19 @@ test("#2036: a version transition not attributable to the chart dependency fails
   });
   assert.equal(v2MidHunk.prKind, "chart_update");
   assert.equal(v2MidHunk.lowerCostReviewerEligible, true);
+  // A column-zero `chart:` in a second document is not nested under
+  // `spec:` and does not qualify on the file-level gate alone.
+  const topLevelChart = classifyPr({
+    prFiles: [digestFile("apps/app/helmrelease.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " ---\n" +
+      " chart:\n" +
+      "- version: 1.2.3\n" +
+      "+ version: 1.2.4\n",
+  });
+  assert.equal(topLevelChart.prKind, "chart_update");
+  assert.equal(topLevelChart.lowerCostReviewerEligible, false);
 });
 
 test("#2036: the chart's own manifest version is its own release metadata, never an external dependency", () => {
