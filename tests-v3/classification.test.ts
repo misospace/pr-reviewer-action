@@ -6247,6 +6247,25 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(blockScalarAcrossHunks.prKind, "image_update");
   assert.equal(blockScalarAcrossHunks.lowerCostReviewerEligible, false);
+  // Ancestor attribution does not carry across hunk boundaries: an
+  // `image:` parent shown in an earlier hunk does not bless a `tag:`
+  // in a later, noncontiguous hunk under an unrelated parent.
+  const staleParentAcrossHunks = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      "diff --git a/deploy/app.yaml b/deploy/app.yaml\n" +
+      "--- a/deploy/app.yaml\n" +
+      "+++ b/deploy/app.yaml\n" +
+      "@@ -1,2 +1,2 @@\n" +
+      " image:\n" +
+      "   repository: ghcr.io/o/app\n" +
+      "@@ -10,2 +10,2 @@\n" +
+      " security:\n" +
+      "-  tag: ghcr.io/o/policy:1.2.3\n+  tag: ghcr.io/o/policy:1.3.0\n",
+  });
+  assert.equal(staleParentAcrossHunks.prKind, "image_update");
+  assert.equal(staleParentAcrossHunks.lowerCostReviewerEligible, false);
 });
 
 test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {

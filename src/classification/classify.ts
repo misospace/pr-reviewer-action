@@ -4306,7 +4306,13 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
       state.pathStack.length = 0;
       continue;
     }
-    if (line.startsWith("@@")) continue;
+    if (line.startsWith("@@")) {
+      // A hunk boundary invalidates ancestor attribution (the next
+      // hunk's context may sit under a different parent), but block
+      // scalar containment is sticky: the scalar may span hunks.
+      state.pathStack.length = 0;
+      continue;
+    }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
@@ -4372,7 +4378,13 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
       state.pathStack.length = 0;
       continue;
     }
-    if (line.startsWith("@@")) continue;
+    if (line.startsWith("@@")) {
+      // A hunk boundary invalidates ancestor attribution (the next
+      // hunk's context may sit under a different parent), but block
+      // scalar containment is sticky: the scalar may span hunks.
+      state.pathStack.length = 0;
+      continue;
+    }
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
