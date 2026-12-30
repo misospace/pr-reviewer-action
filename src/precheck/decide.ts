@@ -769,7 +769,16 @@ export async function runPrecheck(spec: PrecheckSpec): Promise<PrecheckOutput> {
     skipIfDiffUnchanged,
   });
   const { shouldReview, skipReason } = decisionToOutputs(result.decision);
-  const broadFingerprint = result.broad_fingerprint;
+  // #2071: an unknown initial selection already forces a fresh review, but
+  // the engine may still read standards independently and consume them. A
+  // fingerprint without a standards line could then match a later run that
+  // genuinely resolves no standards file and skip a verdict made under
+  // different rules. Publish no reusable fingerprint, exactly like the
+  // rebind failure path in reviewPathOutputs. The missing-base branch needs
+  // no blanking: a shared PR object leaves the engine at an empty base ref
+  // with no standards read, and a null PR object is re-fetched and rebound
+  // in reviewPathOutputs.
+  const broadFingerprint = baseFingerprint.selectionUnknown ? "" : result.broad_fingerprint;
   // #2071: a re-entry re-fetch may report a different base than the one
   // fingerprinted above; recompute the base-derived fingerprint there so
   // the published marker covers the base the review actually runs at.

@@ -610,16 +610,20 @@ test("#2071 finding 2: a base-ref read failure forces a fresh review instead of 
     });
     assert.equal(output1.should_review, "true");
 
-    // Store the marker from the first run. Its diff_fingerprint is the
-    // broad fingerprint (diffFp|cfg:configHash) computed WITHOUT any
-    // standards fingerprint (the read failed).
-    const storedMarker = output1.diff_fingerprint;
-    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+    // An unknown selection publishes no reusable fingerprint. The engine
+    // may still read standards independently and consume them, so a
+    // fingerprint without a standards line could match a later run that
+    // genuinely resolves no standards file and skip a verdict made under
+    // different rules (#2071 review).
+    assert.equal(output1.diff_fingerprint, "");
 
-    // Second run: same invalid base ref, same diff, marker present.
-    // The broad fingerprint matches the stored marker exactly. Without
-    // forceReview, this would skip. With the fix, forceReview=true on the
-    // read failure forces a fresh review.
+    // Store the managed body from the first run WITHOUT a fingerprint
+    // line, exactly what a suppressed publication emits.
+    const commentBody = `<!-- ai-pr-reviewer -->\n`;
+
+    // Second run: same invalid base ref, same diff, managed body present
+    // with no fingerprint line. There is no matchable fingerprint, and
+    // forceReview=true on the read failure also forces a fresh review.
     const fx2: PrecheckFixture = {
       ...fx,
       platform: {
@@ -838,13 +842,13 @@ test("#2071 finding: a repository-config read failure forces a fresh review with
       "the standards read must be skipped once the config read failed",
     );
     assert.equal(output1.standardsResolution, undefined, "no resolution may be carried when the selection is unknown");
+    assert.equal(output1.diff_fingerprint, "", "an unknown selection publishes no reusable fingerprint");
 
-    // A second run with the SAME unresolvable ref and a stored marker that
-    // matches the first run's fingerprint exactly: only forceReview can
-    // prevent the skip, even though both runs compute the same config hash
-    // (neither emits a standards line).
-    const storedMarker = output1.diff_fingerprint;
-    const commentBody = `<!-- ai-pr-reviewer -->\n<!-- ai-pr-review-fingerprint:${storedMarker} -->\n`;
+    // A second run with the SAME unresolvable ref and a managed body
+    // WITHOUT a fingerprint line, exactly what a suppressed publication
+    // emits: no fingerprint matches, and forceReview also forces a fresh
+    // review.
+    const commentBody = `<!-- ai-pr-reviewer -->\n`;
     const fx2: PrecheckFixture = {
       ...fx,
       platform: {
@@ -863,6 +867,46 @@ test("#2071 finding: a repository-config read failure forces a fresh review with
       adapter: new FixtureAdapter("github", fx2.platform),
     });
     assert.equal(output2.should_review, "true", "a repository-config read failure must force a fresh review, never skip");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#2071: an unreadable operator-owned standards file publishes no reusable fingerprint", async () => {
+  const root = standardsTestRepo();
+  try {
+    // No candidate standards file exists at the base, so the configured
+    // absolute path falls through to the direct disk read. The file does
+    // not exist: the path resolves but the content cannot be read, which
+    // makes the selection unknown.
+    standardsTestWrite(root, "app.py", "x = 1\n");
+    const baseSha = standardsTestCommit(root, "base without standards");
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+        STANDARDS_FILE: join(root, "missing-standards.md"),
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({ env: fx.env, adapter: new FixtureAdapter("github", fx.platform) });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.standardsResolution, undefined, "no resolution may be carried when the content is unreadable");
+    assert.equal(output.diff_fingerprint, "", "an unreadable standards file publishes no reusable fingerprint");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
