@@ -4295,6 +4295,9 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
         const before = removed[index]!;
         const after = added[index]!;
         if (before.normalized !== after.normalized) return null;
+        // A bare `tag:` value names no repository, so it cannot prove the
+        // field is an image reference rather than unrelated configuration.
+        if (before.repo === "" || after.repo === "") return null;
         if (before.tag !== after.tag) transitions.push([before.tag, after.tag]);
         if (before.repo !== after.repo || before.tag !== after.tag || before.digest !== after.digest) {
           refChanged = true;

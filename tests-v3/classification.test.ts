@@ -6110,6 +6110,32 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(tagged.prKind, "renovate_image_update");
   assert.equal(tagged.lowerCostReviewerEligible, true);
+  // A bare `tag:` value names no repository, so it cannot prove the
+  // field is an image reference — a non-dependency configuration
+  // change keeps the ordinary primary.
+  const bareTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- tag: 1.2.3\n+ tag: 1.3.0\n",
+  });
+  assert.equal(bareTag.prKind, "image_update");
+  assert.equal(bareTag.lowerCostReviewerEligible, false);
+  const bareTagDigest = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: `- tag: 1.2.3@sha256:${DIGEST_A}\n+ tag: 1.3.0@sha256:${DIGEST_B}\n`,
+  });
+  assert.equal(bareTagDigest.prKind, "image_update");
+  assert.equal(bareTagDigest.lowerCostReviewerEligible, false);
+  // A full reference behind a `tag:` key names its repository and
+  // qualifies on the same terms as an `image:` reference.
+  const fullRefTag = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText: "- tag: ghcr.io/o/app:1.2.3\n+ tag: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(fullRefTag.prKind, "image_update");
+  assert.equal(fullRefTag.lowerCostReviewerEligible, true);
 });
 
 test("#2036: major, prerelease, unstable, backward, and ambiguous version bumps keep the ordinary primary", () => {
