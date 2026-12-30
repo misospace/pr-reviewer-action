@@ -59,7 +59,11 @@
         },
         "confidence": "high",
         "evidence": "Verified via `gh pr diff 16` in the pr-reviewer-action clone: PR #16 introduces `.tool_results[]?.result.status == \"ok\"` in both the TOOL_FAILURE_REASON and SUCCESSFUL_TOOL_REQUESTS jq expressions. F's body: \"run_tool_harness.py writes each tool result status at `.tool_results[].status`, but run_review.sh counted success from `.tool_results[].result.status`. This made successful tool calls look like failures under fail-closed settings, forcing request_changes.\"",
-        "source_file_lines": "scripts/run_review.sh, jq pipelines building TOOL_FAILURE_REASON and SUCCESSFUL_TOOL_REQUESTS (confirmed via `gh pr diff 16`, lines matching `.result.status == \"ok\"`)"
+        "source_file_lines": "scripts/run_review.sh, jq pipelines building TOOL_FAILURE_REASON and SUCCESSFUL_TOOL_REQUESTS (confirmed via `gh pr diff 16`, lines matching `.result.status == \"ok\"`)",
+        "fixture": {
+          "path": "real-pr-fixtures/pr-16-82c4ebe8.json",
+          "sha256": "511c305672af9b8501dca64fcc8cbdabb196ac551573da384e5c09ef20843a2e"
+        }
       },
       {
         "id": "pr-reviewer-action-144-153",
@@ -243,7 +247,11 @@
         },
         "confidence": "high",
         "evidence": "`git log -S'resolve_review_scope'` traces the function's introduction to commit f256846, resolved to PR #131 via commits/pulls API. F's body: \"A PR can get permanently wedged in 'Request changes' ... nothing re-triggers [a full review] on demand ... force_review only bypasses the diff-unchanged guard — scope still resolves to incremental when a prior managed review exists ... That's exactly what happened on #272.\"",
-        "source_file_lines": "scripts/check_review_needed.sh, resolve_review_scope() function added by #131 (scope resolution branch that always falls back to incremental scope when a prior managed review exists, regardless of force_review)"
+        "source_file_lines": "scripts/check_review_needed.sh, resolve_review_scope() function added by #131 (scope resolution branch that always falls back to incremental scope when a prior managed review exists, regardless of force_review)",
+        "fixture": {
+          "path": "real-pr-fixtures/pr-131-374d8a48.json",
+          "sha256": "0a4f77c9e02f459c2126245d0eb2cfa0754ce6b15421d533f745c450db04ba32"
+        }
       },
       {
         "id": "pr-reviewer-action-45-109",
@@ -303,7 +311,11 @@
         },
         "confidence": "high",
         "evidence": "`gh pr diff 45` shows literal `timeout=25`, `timeout=15`, `timeout=25`, `timeout=25`, `timeout=30` added across the five helper functions. F's body: \"the tool harness helpers use hardcoded timeouts internally ... TOOL_REQUEST_TIMEOUT_SEC is read in run_review.sh/run_tool_harness.py, but it is not consistently passed into the helper functions ... workflow tuning does not work.\"",
-        "source_file_lines": "scripts/run_tool_harness.py, git_grep/gh_api/web_fetch/fetch_url/run_command definitions added by #45 with literal `timeout=15`/`timeout=25`/`timeout=30`"
+        "source_file_lines": "scripts/run_tool_harness.py, git_grep/gh_api/web_fetch/fetch_url/run_command definitions added by #45 with literal `timeout=15`/`timeout=25`/`timeout=30`",
+        "fixture": {
+          "path": "real-pr-fixtures/pr-45-601b9dd2.json",
+          "sha256": "066c6a11e9b1b0a3375cc393e294571c408910216a448429ff5700bf7a7a0cb3"
+        }
       },
       {
         "id": "pr-reviewer-action-262-527",
