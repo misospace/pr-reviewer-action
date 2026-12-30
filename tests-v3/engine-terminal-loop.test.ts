@@ -379,6 +379,20 @@ test("the initial user message carries the base-ref standards file, not the head
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("publishEnvFromReview publishes the review's diffFingerprint, not admission's, when the review blanked it", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture({ "AGENTS.md": "BASE-STANDARDS-SENTINEL: never use eval()\n" });
+  try {
+    const result = await runEngine(f, server.url, {
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.ok(result.admission.diff_fingerprint.length > 0, "admission fingerprinted the base standards");
+    const env = publishEnvFromReview({}, { ...result, diffFingerprint: "" }, f.headSha);
+    assert.equal(env.BROAD_FINGERPRINT, "", "a blanked review fingerprint must publish no reusable fingerprint");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2071 finding 3: the standards section is bounded by the corpus budget, preserving evidence room", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   // A standards file larger than the small corpus budget we will set.

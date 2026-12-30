@@ -92,13 +92,14 @@ function runGit(args: string[], workspace: string, timeoutSec: number): Buffer |
       windowsHide: true,
     });
   } catch (error) {
-    const err = error as NodeJS.ErrnoException & { code?: string | number | null; killed?: boolean; signal?: string | null };
+    const err = error as NodeJS.ErrnoException & { code?: string | number | null; status?: number | null; killed?: boolean; signal?: string | null };
     if (typeof err.code === "string" && err.code === "ENOENT") throw new StandardsFileRefError("git executable not found");
-    if (err.killed || err.signal) throw new StandardsFileRefError(`git ${args[0]} timed out after ${timeoutSec}s`);
-    // Any other non-zero exit (ref unknown, not a git repository, path
-    // absent) means "not found here" — the same permissive treatment
-    // `readRepositoryConfigFromRef` gives a missing candidate.
-    return null;
+    // A numeric status means git ran and exited non-zero (path absent, bad ref); string codes are infrastructure failures.
+    if (typeof err.status === "number" && err.status !== 0) return null;
+    // Node sets `signal` on ENOBUFS kills too, so string codes precede the signal check; ETIMEDOUT stays a timeout.
+    if (typeof err.code === "string" && err.code !== "ETIMEDOUT") throw new StandardsFileRefError(`git ${args[0] ?? ""} failed with code ${err.code}`);
+    if (err.killed || err.signal || err.code === "ETIMEDOUT") throw new StandardsFileRefError(`git ${args[0]} timed out after ${timeoutSec}s`);
+    throw new StandardsFileRefError(`git ${args[0] ?? ""} failed with unknown error code`);
   }
 }
 

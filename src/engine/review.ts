@@ -1316,6 +1316,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     Math.max(0, standardsSectionBound - bytes(standardsLabel) - 2 * MAX_FENCE_BYTES - 3),
   );
   let standardsSection = "";
+  let standardsLookupFailed = false;
   if (baseRef !== "") {
     try {
       // #2051: prefer the standards resolution the precheck fingerprinted,
@@ -1339,6 +1340,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
           ref: baseRef,
           workspace,
         });
+      if (standards.resolved !== null && standards.content === null) standardsLookupFailed = true;
       if (standards.resolved !== null && standards.content !== null && standards.content.length > 0 && standardsContentCap > 0) {
         const capped = truncateClean(
           Buffer.from(redactText(Buffer.from(standards.content).toString("utf8")), "utf8"),
@@ -1348,6 +1350,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         standardsSection = fenced(standardsLabel, Buffer.from(capped).toString("utf8"));
       }
     } catch (cause) {
+      standardsLookupFailed = true;
       errorLog(`WARNING: standards file unavailable at trusted base ref (${cause instanceof Error ? cause.message : String(cause)}); continuing without standards`);
     }
   }
@@ -2233,7 +2236,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: finalDisposition.kind === "unavailable" ? "" : pre.diff_fingerprint,
+    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,

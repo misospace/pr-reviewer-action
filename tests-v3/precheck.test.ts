@@ -912,6 +912,48 @@ test("#2071: an unreadable operator-owned standards file publishes no reusable f
   }
 });
 
+test("#2051: an oversized standards file forces a fresh review with no reusable fingerprint", async () => {
+  const root = standardsTestRepo();
+  try {
+    // One byte over MAX_STANDARDS_FILE_BYTES * 4 (32 MiB): `git show`
+    // overflows maxBuffer with ENOBUFS, which must surface as a thrown
+    // standards error, never as a stable "absent" fingerprint.
+    writeFileSync(join(root, "AGENTS.md"), Buffer.alloc(8 * 1024 * 1024 * 4 + 1, 120));
+    const baseSha = standardsTestCommit(root, "oversized standards");
+
+    const fx: PrecheckFixture = {
+      env: {
+        REPO: "misospace/demo",
+        PR_NUMBER: "42",
+        PUBLISH_MODE: "comment",
+        AI_MODEL: "test-model",
+        GITHUB_WORKSPACE: root,
+      },
+      platform: {
+        diff: DIFF,
+        comments: [],
+        reviews: [],
+        pr: {
+          draft: false,
+          head: { sha: "head-abc", repo: { full_name: "misospace/demo" } },
+          base: { sha: baseSha, repo: { full_name: "misospace/demo" } },
+          state: "open",
+        },
+        identity: "pr-reviewer[bot]",
+      },
+    };
+    const output = await runPrecheck({
+      env: fx.env,
+      adapter: new FixtureAdapter("github", fx.platform),
+    });
+    assert.equal(output.should_review, "true");
+    assert.equal(output.standardsResolution, undefined, "no resolution may be carried when the standards read failed");
+    assert.equal(output.diff_fingerprint, "", "a standards lookup failure publishes no reusable fingerprint");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("#2071 finding: an explicit base-ref pin shifts the standards fingerprint to the pinned ref", async () => {
   const root = standardsTestRepo();
   try {

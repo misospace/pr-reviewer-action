@@ -195,3 +195,21 @@ test("an operator-owned absolute standards-file outside the repository is read d
   assert.equal(result.resolved, join(outside, "OPERATOR-STANDARDS.md"));
   assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "operator rules\n");
 });
+
+test("a standards file larger than the git maxBuffer throws instead of reading as absent", () => {
+  const root = initRepo();
+  // One byte over MAX_STANDARDS_FILE_BYTES * 4 (8 MiB * 4 = 32 MiB), so
+  // `git show` overflows maxBuffer with ENOBUFS — an infrastructure failure,
+  // never a {resolved: null, content: null} absence.
+  writeFileSync(join(root, "AGENTS.md"), Buffer.alloc(8 * 1024 * 1024 * 4 + 1, 120));
+  const baseSha = commit(root, "oversized standards");
+  assert.throws(
+    () => readStandardsFileAtRef({
+      standardsFile: "",
+      candidates: DEFAULT_STANDARDS_FILE_CANDIDATES,
+      ref: baseSha,
+      workspace: root,
+    }),
+    (error: unknown) => error instanceof StandardsFileRefError && /git show/.test(error.message) && /ENOBUFS/.test(error.message),
+  );
+});

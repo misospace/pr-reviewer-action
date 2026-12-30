@@ -304,6 +304,18 @@ test("readRepositoryConfigFromRef returns undefined when no candidate exists at 
   assert.equal(readRepositoryConfigFromRef(sha, root), undefined);
 });
 
+test("readRepositoryConfigFromRef throws on a candidate larger than the git maxBuffer instead of returning undefined", () => {
+  const root = initRepo();
+  // One byte over MAX_REPOSITORY_CONFIG_BYTES * 4, so `git show` overflows
+  // maxBuffer with ENOBUFS — an infrastructure failure, never absence.
+  writeConfigFile(root, REPOSITORY_CONFIG_CANDIDATE_PATHS[0], "x".repeat(MAX_REPOSITORY_CONFIG_BYTES * 4 + 1));
+  const sha = commit(root, "oversized repository config");
+  assert.throws(
+    () => readRepositoryConfigFromRef(sha, root),
+    (error: unknown) => error instanceof RepositoryConfigError && /git show/.test(error.message) && /ENOBUFS/.test(error.message),
+  );
+});
+
 test("readRepositoryConfigFromRef requires a non-empty ref and rejects a workspace with no git repository", () => {
   assert.throws(() => readRepositoryConfigFromRef("", "/tmp"), RepositoryConfigError);
   const root = mkdtempSync(join(tmpdir(), "repo-config-nogit-"));
