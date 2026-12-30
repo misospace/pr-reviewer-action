@@ -636,6 +636,25 @@ test("#2068: the evidence-unavailable flag is disclosed, and omitted input is un
   assert.equal(omitted.carried_prior_evidence_unavailable, null);
 });
 
+test("#2068: an empty carried set beside the unavailable flag reads as a reviewer gap, not as clean", () => {
+  // An unsubstantiated recheck leaves no carried record; the flag alone keeps
+  // a consumer from reading the empty set as "no earlier blocker persists".
+  const gap = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [], carriedPriorEvidenceUnavailable: true,
+  })))!;
+  assert.deepEqual(gap.items, []);
+  assert.deepEqual(gap.carried_items, []);
+  assert.equal(gap.carried_items_total, 0);
+  assert.equal(gap.carried_items_truncated, false);
+  assert.equal(gap.carried_prior_evidence_unavailable, true);
+  // The same empty set with the flag low is a settled, clean result.
+  const settled = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [], carriedPriorFindings: [], carriedPriorEvidenceUnavailable: false,
+  })))!;
+  assert.deepEqual(settled.carried_items, []);
+  assert.equal(settled.carried_prior_evidence_unavailable, false);
+});
+
 test("#2068: the evidence-truncated flag is disclosed, unknown when omitted, and proven by oversized evidence", () => {
   assert.equal(parseReviewHandoff(buildReviewHandoff(baseInput({
     carriedPriorFindings: [CARRIED], carriedPriorEvidenceTruncated: true,

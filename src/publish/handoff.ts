@@ -229,9 +229,12 @@ export interface ReviewHandoff {
   carried_items: CarriedHandoffItem[];
   carried_items_total: number | null;
   carried_items_truncated: boolean | null;
-  /** #2068: whether prior evidence was unavailable for the carried set;
-   * `null` when the document discloses nothing (pre-#2068, or no carried
-   * input was supplied). */
+  /** #2068: whether prior evidence was unavailable for the carried set, so
+   * it cannot be read as a complete settlement of prior blockers. True when
+   * the prior threads could not be listed in full, or when the reviewer's
+   * recheck left a prior finding unresolved (a reviewer evidence gap, never
+   * implementation work). `null` when the document discloses nothing
+   * (pre-#2068, or no carried input was supplied). */
   carried_prior_evidence_unavailable: boolean | null;
   /** #2068: whether carried evidence was shortened (producer cap or shrink,
    * or a candidate over the evidence bound); `null` when unknown, never
@@ -315,8 +318,10 @@ export interface ReviewHandoffInput {
    * 64 KiB bound dropped any; absent means unknown. Only read when
    * `carriedPriorFindings` is provided. */
   carriedPriorFindingsSourceTotal?: number | undefined;
-  /** #2068: whether prior-thread evidence was unavailable for the carried
-   * set. Only read when `carriedPriorFindings` is provided. */
+  /** #2068: whether prior evidence was unavailable for the carried set:
+   * the prior threads could not be listed in full, or a recheck left a
+   * prior finding unresolved. Only read when `carriedPriorFindings` is
+   * provided. */
   carriedPriorEvidenceUnavailable?: boolean | undefined;
   /** #2068: whether the producer shortened carried evidence. Only read
    * when `carriedPriorFindings` is provided; absent/non-boolean is unknown. */

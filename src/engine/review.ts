@@ -507,6 +507,8 @@ export function renderSnapshotManifest(
  * shrink — until it fits. `truncated` discloses any shrink or drop;
  * `evidence_truncated` discloses evidence shortening alone. `carried_total`
  * is the pre-drop source count (evidence shrinking does not change it).
+ * `prior_evidence_unavailable` marks any prior-evidence gap: an unreadable
+ * or incomplete thread listing, or an unresolved recheck.
  * Every pass strictly shrinks a codepoint count or pops a record, so the
  * loop always ends. */
 export function boundCarriedPriorFindingsArtifact(input: {
@@ -2151,12 +2153,16 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
         evidence: maskKnownSecrets(check.explanation ?? "", acceptedLaneSecrets),
       });
     }
+    // An unresolved prior finding (recheck grounded neither persists nor
+    // resolved) is a reviewer evidence gap like an unreadable thread list:
+    // it yields no record, so the flag is the only place the gap is disclosed.
+    const priorEvidenceUnavailable = reviewEvidenceGaps.some(
+      (gap) => gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
+    ) || accepted.unresolvedPriorFindingIds.length > 0;
     const { serialized } = boundCarriedPriorFindingsArtifact({
       headSha,
       carried,
-      priorEvidenceUnavailable: reviewEvidenceGaps.some(
-        (gap) => gap.code === "prior_threads_unavailable" || gap.code === "prior_thread_listing_incomplete",
-      ),
+      priorEvidenceUnavailable,
     });
     ws.write("carried-prior-findings.json", Buffer.from(serialized, "utf8"));
   }

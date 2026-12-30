@@ -1525,6 +1525,72 @@ test("#2068: a carried blocker writes carried-prior-findings.json with current-h
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2068: an unsubstantiated recheck writes no carried record and discloses the evidence gap", async () => {
+  // The thread is available, but the recheck grounds neither `persists` nor
+  // `resolved`: the boundary leaves the finding unresolved, so no record is
+  // invented. The flag is then the only disclosure; without it a consumer
+  // reads the empty carried set as "no earlier blocker persists". (A
+  // whitespace-only explanation is refused earlier as a malformed verdict.)
+  const cases: Array<{ name: string; checks: Record<string, unknown>[] }> = [
+    { name: "no recheck row", checks: [] },
+    { name: "persists without evidence", checks: [{ id: "PRRT_blocker_1", state: "persists" }] },
+    {
+      name: "persists citing a line the snapshot cannot vouch for",
+      checks: [{ id: "PRRT_blocker_1", state: "persists", citation: "app.py:9999", explanation: "Still evaluates request input." }],
+    },
+    {
+      name: "resolved without a citation",
+      checks: [{ id: "PRRT_blocker_1", state: "resolved", explanation: "The handler is gone." }],
+    },
+  ];
+  for (const { name, checks } of cases) {
+    const server = await responderServer(() => ({ body: terminalVerdictBody({
+      decision: "approve",
+      summary: "No new defect in this change.",
+      findings: [],
+      unknowns: [],
+      priorFindingChecks: checks,
+    }) }));
+    const f = gitFixture();
+    try {
+      const result = await runEngine(f, server.url, {
+        adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+        snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+      });
+      if ("thrown" in result) assert.fail(`${name}: ${result.thrown.message}`);
+      assert.equal(result.outputs.verdict, "incomplete", `${name}: an unresolved prior finding withholds approval`);
+      const artifact = readRunJson(f, "carried-prior-findings.json");
+      assert.deepEqual(artifact.carried, [], `${name}: no record is invented for an unproven recheck`);
+      assert.equal(artifact.carried_total, 0, name);
+      assert.equal(artifact.truncated, false, name);
+      assert.equal(artifact.prior_evidence_unavailable, true, `${name}: the reviewer evidence gap is disclosed`);
+    } finally { await server.close(); f.cleanup(); }
+  }
+});
+
+test("#2068: a grounded resolution leaves no carried record and no evidence gap", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody({
+    decision: "approve",
+    summary: "The earlier blocker is fixed.",
+    findings: [],
+    unknowns: [],
+    priorFindingChecks: [{ id: "PRRT_blocker_1", state: "resolved", citation: "app.py:4-5", explanation: "The handler no longer evaluates request input." }],
+  }) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: priorThreadsAdapter(f, [priorThreadRecord("PRRT_blocker_1")]),
+      snapshotIdentity: { baseSha: f.baseSha, headSha: f.headSha, mergeBaseSha: f.baseSha },
+    });
+    if ("thrown" in result) assert.fail(result.thrown.message);
+    assert.equal(result.outputs.verdict, "approve");
+    const artifact = readRunJson(f, "carried-prior-findings.json");
+    assert.deepEqual(artifact.carried, [], "a resolved blocker is no remaining work");
+    assert.equal(artifact.carried_total, 0);
+    assert.equal(artifact.prior_evidence_unavailable, false, "a settled recheck is not an evidence gap");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2068: a carried recheck with an oversized explanation writes a bounded artifact disclosing truncation", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody({
     decision: "request_changes",
