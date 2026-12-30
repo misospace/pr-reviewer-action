@@ -6247,6 +6247,18 @@ test("#2036: a verified same-major image patch or minor tag bump is eligible, wh
   });
   assert.equal(blockScalarAcrossHunks.prKind, "image_update");
   assert.equal(blockScalarAcrossHunks.lowerCostReviewerEligible, false);
+  // A blank line inside a block scalar is scalar content: it neither
+  // ends the scalar nor serves as a dedent anchor.
+  const blockScalarBlank = classifyPr({
+    prFiles: [digestFile("deploy/app.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " data: |\n" +
+      " \n" +
+      "-   image: ghcr.io/o/app:1.2.3\n+   image: ghcr.io/o/app:1.3.0\n",
+  });
+  assert.equal(blockScalarBlank.prKind, "image_update");
+  assert.equal(blockScalarBlank.lowerCostReviewerEligible, false);
   // Ancestor attribution does not carry across hunk boundaries: an
   // `image:` parent shown in an earlier hunk does not bless a `tag:`
   // in a later, noncontiguous hunk under an unrelated parent.

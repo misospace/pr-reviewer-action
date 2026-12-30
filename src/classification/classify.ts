@@ -4319,9 +4319,13 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
-      state.hunkMinContextIndent =
-        state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+      // Blank lines are not dedent anchors: inside a block scalar they
+      // are scalar content, and elsewhere they carry no structure.
+      if (line.slice(1).trim() !== "") {
+        const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+        state.hunkMinContextIndent =
+          state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+      }
       updateYamlContext(state, line.slice(1));
       continue;
     }
@@ -4402,9 +4406,13 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
     const isRemoved = line.startsWith("-") && !line.startsWith("---");
     const isAdded = line.startsWith("+") && !line.startsWith("+++");
     if (!isRemoved && !isAdded) {
-      const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
-      state.hunkMinContextIndent =
-        state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+      // Blank lines are not dedent anchors: inside a block scalar they
+      // are scalar content, and elsewhere they carry no structure.
+      if (line.slice(1).trim() !== "") {
+        const contentIndent = /^(\s*)/.exec(line.slice(1))?.[1]?.length ?? 0;
+        state.hunkMinContextIndent =
+          state.hunkMinContextIndent === null ? contentIndent : Math.min(state.hunkMinContextIndent, contentIndent);
+      }
       updateYamlContext(state, line.slice(1));
       continue;
     }
@@ -4446,6 +4454,9 @@ interface YamlContextState {
 }
 
 function updateYamlContext(state: YamlContextState, content: string): boolean {
+  // A blank line inside a block scalar is scalar content, not a dedent:
+  // the scalar continues across it.
+  if (state.blockScalarIndent !== null && /^\s*$/.test(content)) return true;
   const indent = /^(\s*)/.exec(content)?.[1]?.length ?? 0;
   if (state.blockScalarIndent !== null) {
     if (indent > state.blockScalarIndent) return true;
