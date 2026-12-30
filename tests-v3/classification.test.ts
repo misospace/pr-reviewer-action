@@ -6130,6 +6130,29 @@ test("#2036: platform/runtime upgrades and action ref bumps keep the ordinary pr
   });
   assert.equal(action.prKind, "action_update");
   assert.equal(action.lowerCostReviewerEligible, false);
+  // A control-plane image tag bump takes the image-update kind (the
+  // platform rule reads `version:` keys, not image tags), so the
+  // eligibility decision itself must veto platform/runtime images.
+  const controlPlane = classifyPr({
+    prFiles: [digestFile("kubernetes/menus/sushi.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " containers:\n" +
+      "- image: registry.k8s.io/kube-apiserver:1.29.1\n" +
+      "+ image: registry.k8s.io/kube-apiserver:1.30.0\n",
+  });
+  assert.equal(controlPlane.prKind, "image_update");
+  assert.equal(controlPlane.lowerCostReviewerEligible, false);
+  const kubelet = classifyPr({
+    prFiles: [digestFile("kubernetes/menus/sushi.yaml", 1, 1)],
+    authoritativeChangedFiles: 1,
+    diffText:
+      " containers:\n" +
+      "- image: registry.k8s.io/kubelet:1.29.1\n" +
+      "+ image: registry.k8s.io/kubelet:1.29.2\n",
+  });
+  assert.equal(kubelet.prKind, "image_update");
+  assert.equal(kubelet.lowerCostReviewerEligible, false);
 });
 
 test("#2036: a verified same-major image patch or minor tag bump is eligible, whoever authors it", () => {

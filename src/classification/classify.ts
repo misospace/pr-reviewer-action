@@ -4348,8 +4348,26 @@ function digestOnlyRepositoryEvidence(fullDiffText: string): boolean {
   return true;
 }
 
-function collectImageTagTransitions(fullDiffText: string): Array<[string | null, string | null]> | null {
-  const transitions: Array<[string | null, string | null]> = [];
+/** #2036: whether an image repository names a platform/runtime component
+ * (control plane or node runtime) rather than an ordinary app image.
+ * Token match against the closed platform vocabulary, plus exact
+ * control-plane image names on the final path segment — a registry
+ * host such as `registry.k8s.io` alone proves nothing, but a
+ * `kube-apiserver` image is a runtime upgrade however routine its
+ * tag bump looks. */
+const PLATFORM_RUNTIME_IMAGE_NAMES: ReadonlySet<string> = new Set([
+  "kube-apiserver", "kube-controller-manager", "kube-scheduler",
+  "kube-proxy", "kubelet", "pause", "coredns",
+]);
+
+function mentionsPlatformRuntimeImage(repo: string): boolean {
+  if (platformContextTokens(repo).some((token) => PLATFORM_CONTEXT_TOKENS.includes(token))) return true;
+  const lastSegment = repo.split("/").pop()?.toLowerCase() ?? "";
+  return PLATFORM_RUNTIME_IMAGE_NAMES.has(lastSegment);
+}
+
+function collectImageTagTransitions(fullDiffText: string): Array<[string, string | null, string | null]> | null {
+  const transitions: Array<[string, string | null, string | null]> = [];
   const walk = walkImageRefBlocks(
     fullDiffText,
     parseImageRefLine,
@@ -4363,7 +4381,7 @@ function collectImageTagTransitions(fullDiffText: string): Array<[string | null,
         // A bare `tag:` value names no repository, so it cannot prove the
         // field is an image reference rather than unrelated configuration.
         if (before.repo === "" || after.repo === "") return null;
-        if (before.tag !== after.tag) transitions.push([before.tag, after.tag]);
+        if (before.tag !== after.tag) transitions.push([before.repo, before.tag, after.tag]);
         if (before.repo !== after.repo || before.tag !== after.tag || before.digest !== after.digest) {
           refChanged = true;
         }
@@ -4713,7 +4731,9 @@ function deriveLowerCostReviewerEligibility(
     const transitions = collectImageTagTransitions(fullDiffText);
     if (transitions === null) return false;
     return transitions.every(
-      ([oldTag, newTag]) => oldTag !== null && newTag !== null && isForwardStablePatchOrMinor(oldTag, newTag),
+      ([repo, oldTag, newTag]) =>
+        !mentionsPlatformRuntimeImage(repo) &&
+        oldTag !== null && newTag !== null && isForwardStablePatchOrMinor(oldTag, newTag),
     );
   }
   // Chart kinds: the version must belong to an EXTERNAL chart dependency —
