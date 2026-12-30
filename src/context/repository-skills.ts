@@ -193,15 +193,25 @@ export function discoverRepositorySkills(ref: string, workspace: string): SkillC
   return { skills, warnings, contentFingerprint: hashMaterial(contents.join("\0")) };
 }
 
-/** Return full trusted-base body only for a discovered exact path. */
+/** Return full trusted-base body only for a discovered exact path.
+ * #2072: strict variant — infrastructure git failures propagate as
+ * RepositorySkillsError instead of degrading to null, so callers that must
+ * tell "infrastructure failure" from "deterministic absence" (the read_skill
+ * executor, which blanks the published fingerprint on a failed catalogued
+ * read) can distinguish them. */
+export function readRepositorySkillStrict(ref: string, workspace: string, path: string): string | null {
+  if (!regularBlobAtRef(ref, path, workspace)) return null;
+  const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true);
+  return bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill ? null : bytes.toString("utf8");
+}
+
+/** Return full trusted-base body only for a discovered exact path.
+ * #2072: a single-body read degrades infrastructure failure to "unavailable"
+ * (its callers already handle null); only catalog discovery throws. */
 export function readRepositorySkill(ref: string, workspace: string, path: string): string | null {
   try {
-    if (!regularBlobAtRef(ref, path, workspace)) return null;
-    const bytes = runGit(["show", `${ref}:${path}`], workspace, SKILL_LIMITS.bytesPerSkill + 1, true);
-    return bytes === null || bytes.length > SKILL_LIMITS.bytesPerSkill ? null : bytes.toString("utf8");
+    return readRepositorySkillStrict(ref, workspace, path);
   } catch (error) {
-    // #2072: a single-body read degrades to "unavailable" (its callers
-    // already handle null); only catalog discovery throws.
     if (error instanceof RepositorySkillsError) return null;
     throw error;
   }

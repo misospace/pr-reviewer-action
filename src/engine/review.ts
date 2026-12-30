@@ -1616,6 +1616,14 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       ...(env.REPOSITORY_SKILLS_REF ? { skillRef: env.REPOSITORY_SKILLS_REF } : {}),
       allowedSkills,
       skillsRead: new Set<string>(),
+      // #2072: a read_skill body read that fails for a catalogued skill means
+      // the verdict was reached without content the published fingerprint
+      // covers — blank it so a later unchanged-diff run cannot skip.
+      onSkillReadFailure: () => {
+        if (skillsLookupFailed) return;
+        skillsLookupFailed = true;
+        log("WARNING: a catalogued repository skill body could not be read during the review; the diff fingerprint is withheld");
+      },
       trackedIndex,
       allowedGhRepos: allowedGhRepos !== null ? [...allowedGhRepos] : [],
       currentRepo: repo,
@@ -2205,7 +2213,12 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // fields above remain authoritative on the review path.
     shouldReview: true,
     skipReason: pre.skip_reason,
-    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed ? "" : pre.diff_fingerprint,
+    // #2072: the fingerprint is published only when it covers THIS review —
+    // pre.diff_fingerprint was computed by precheck at pre.base_sha, so an
+    // explicit request baseRef that diverges from it (the engine re-discovered
+    // skills at the request base) makes the marker non-reusable; a skills
+    // lookup/read failure blanks it the same way.
+    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,

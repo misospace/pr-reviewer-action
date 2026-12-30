@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { discoverRepositorySkills, readRepositorySkill, renderExplicitSkill, renderSkillCatalog, RepositorySkillsError, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
+import { discoverRepositorySkills, readRepositorySkill, readRepositorySkillStrict, renderExplicitSkill, renderSkillCatalog, RepositorySkillsError, repositorySkillsAllowed, SKILL_LIMITS } from "../src/context/repository-skills.js";
 import { runPrecheck } from "../src/precheck/decide.js";
 import { FixtureAdapter } from "../src/precheck/fixture.js";
 import { executeToolRequest, type ToolContext } from "../src/tools/executors.js";
@@ -319,6 +319,35 @@ test("#2072: readRepositorySkill degrades infrastructure failure to null instead
   // degrades to null (its callers handle null) rather than throwing.
   const result = readRepositorySkill("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`), ".agents/skills/normal/SKILL.md");
   assert.equal(result, null);
+  // The strict variant propagates the same failure so callers that must tell
+  // infrastructure failure from deterministic absence can distinguish them.
+  assert.throws(
+    () => readRepositorySkillStrict("a".repeat(40), join(tmpdir(), `repository-skills-absent-${process.pid}`), ".agents/skills/normal/SKILL.md"),
+    RepositorySkillsError,
+  );
+});
+
+test("#2072: a failed read_skill of a catalogued path fires onSkillReadFailure; a successful read does not", async () => {
+  const root = fixture();
+  try {
+    const path = addSkill(root, "normal", metadata("Normal") + "Advice\n");
+    const ref = commit(root);
+    let failures = 0;
+    const toolContext = { ...context(root, ref, [path]), onSkillReadFailure: () => { failures += 1; } };
+    // Infrastructure failure: a nonexistent workspace makes every git call fail.
+    const infra = await executeToolRequest("read_skill", { path }, { ...toolContext, workspaceRoot: join(tmpdir(), `repository-skills-absent-${process.pid}`) });
+    assert.equal(infra.status, "error");
+    assert.equal(failures, 1, "the infrastructure failure was reported to the engine");
+    // Unexpected absence: the path is allowlisted but is not a blob at the ref.
+    const missing = ".agents/skills/missing/SKILL.md";
+    const absent = await executeToolRequest("read_skill", { path: missing }, { ...toolContext, allowedSkills: [path, missing] });
+    assert.equal(absent.status, "error");
+    assert.match(String((absent.result as Record<string, unknown>).error), /could not be read/);
+    assert.equal(failures, 2, "the unexpected absence was reported to the engine too");
+    // A successful read never fires the callback.
+    assert.equal((await executeToolRequest("read_skill", { path }, toolContext)).status, "ok");
+    assert.equal(failures, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("#2072: precheck carries the fingerprinted skills catalog for the engine", async () => {
