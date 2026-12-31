@@ -48,6 +48,7 @@ import type { FollowUpForgeAdapter } from "../src/ingress/followup-host.js";
 import { reconcileRepositories, type ReconcileReport } from "../src/ingress/reconcile.js";
 import type { ReadResult } from "../src/ingress/api-client.js";
 import {
+  ControlPlaneGenerationLedger,
   executionRunId,
   executorProfileSchedulerScope,
   startControllerDaemon,
@@ -1469,6 +1470,30 @@ test("a refused handoff RELEASES the durable reservation (#1443)", async (t) => 
     0,
     "no generation claim survives a refused handoff",
   );
+});
+
+test("#2028: a lapsed leased request claim is re-takeable by the same ledger in-process", async () => {
+  // The production lease recovery must work while the controller is
+  // STILL RUNNING: an in-process owned claim whose lease lapsed falls
+  // through to the store, which overwrites expired keys — not a
+  // short-circuit `false` until restart.
+  let clock = 1_000;
+  const ledger = new ControlPlaneGenerationLedger(
+    new InMemoryControlPlaneStore(),
+    () => clock,
+    7 * 24 * 60 * 60 * 1_000, // generation horizon (default)
+  );
+  const requestClaim = "request-claim:comment-555";
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), true);
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), false, "live lease serializes");
+  assert.equal(await ledger.has(requestClaim), true);
+  clock += 5 * 60 * 1_000 + 1; // lease lapses; owner never fulfilled
+  assert.equal(await ledger.has(requestClaim), false, "lapsed lease owns nothing");
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), true, "redelivery re-takes the lapsed claim");
+  // The re-taken claim is again live, and releasable by its new owner.
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), false);
+  await ledger.remove(requestClaim);
+  assert.equal(await ledger.has(requestClaim), false);
 });
 
 test("the daemon's bound identity WINS over an operator-supplied one (#1443)", async (t) => {

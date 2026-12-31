@@ -589,12 +589,15 @@ const FIRST_ADOPTION_EPOCH = "1";
  * The in-process fast path (`memory`) answers a hot redelivery without a
  * database round-trip; it is a cache of the durable truth, never the
  * truth itself. */
-class ControlPlaneGenerationLedger implements GenerationLedger {
+export class ControlPlaneGenerationLedger implements GenerationLedger {
   private readonly store: ControlPlaneStore;
   private readonly now: () => number;
   private readonly ttlMs: number;
-  /** This process's OWN reservations: jobId → owner token. */
-  private readonly claims = new Map<string, string>();
+  /** This process's OWN reservations: jobId → owner token + lease expiry.
+   * The expiry is tracked so a lapsed per-claim lease (the rereview
+   * request claim) is re-takeable in-process instead of short-circuiting
+   * `false` until the process restarts. */
+  private readonly claims = new Map<string, { token: string; expiresAtMs: number }>();
 
   constructor(store: ControlPlaneStore, now: () => number, ttlMs: number) {
     this.store = store;
@@ -610,19 +613,32 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
     return `${GENERATION_CLAIM_BINDING}#${token}`;
   }
 
-  private claimMutation(jobId: string, token: string, ttlMs: number = this.ttlMs): StateMutation {
+  private claimMutation(
+    jobId: string,
+    token: string,
+    ttlMs: number = this.ttlMs,
+  ): { mutation: StateMutation; expiresAtMs: number } {
     const nowMs = this.now();
+    const expiresAtMs = nowMs + ttlMs;
     return {
-      kind: "claim-idempotency",
-      key: this.claimKey(jobId),
-      binding: this.bindingOf(token),
-      nowMs,
-      expiresAtMs: nowMs + ttlMs,
+      mutation: {
+        kind: "claim-idempotency",
+        key: this.claimKey(jobId),
+        binding: this.bindingOf(token),
+        nowMs,
+        expiresAtMs,
+      },
+      expiresAtMs,
     };
   }
 
+  private isLive(entry: { expiresAtMs: number }): boolean {
+    return entry.expiresAtMs === 0 || entry.expiresAtMs > this.now();
+  }
+
   async has(jobId: string): Promise<boolean> {
-    if (this.claims.has(jobId)) return true;
+    const owned = this.claims.get(jobId);
+    if (owned !== undefined && this.isLive(owned)) return true;
     const key = await this.store.getIdempotencyKey(this.claimKey(jobId));
     if (key === null) return false;
     // An EXPIRED claim owns nothing: the key is free to be re-claimed.
@@ -630,9 +646,10 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
   }
 
   async add(jobId: string): Promise<void> {
-    const token = this.claims.get(jobId) ?? randomUUID();
+    const token = this.claims.get(jobId)?.token ?? randomUUID();
+    const { mutation, expiresAtMs } = this.claimMutation(jobId, token);
     try {
-      await this.store.apply([this.claimMutation(jobId, token)]);
+      await this.store.apply([mutation]);
     } catch (err) {
       // Already bound (by another owner): the id IS recorded, which is
       // all `add` promises. A transport failure is not swallowed — the
@@ -640,14 +657,19 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
       if (err instanceof StateConflictError) return;
       throw err;
     }
-    this.claims.set(jobId, token);
+    this.claims.set(jobId, { token, expiresAtMs });
   }
 
   async addIfAbsent(jobId: string, ttlMs?: number): Promise<boolean> {
-    if (this.claims.has(jobId)) return false;
+    const owned = this.claims.get(jobId);
+    // A LIVE owned claim serializes duplicates; a LAPSED one must not —
+    // fall through so the store re-takes it (it overwrites expired keys
+    // regardless of binding), recovering an interrupted owner in-process.
+    if (owned !== undefined && this.isLive(owned)) return false;
     const token = randomUUID();
+    const { mutation, expiresAtMs } = this.claimMutation(jobId, token, ttlMs);
     try {
-      await this.store.apply([this.claimMutation(jobId, token, ttlMs)]);
+      await this.store.apply([mutation]);
     } catch (err) {
       if (err instanceof StateConflictError) {
         // Somebody else owns the generation: a duplicate delivery, never
@@ -662,15 +684,15 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
         .catch(() => null);
       if (stored === null) throw err;
       if (stored.binding !== this.bindingOf(token)) return false;
-      this.claims.set(jobId, token);
+      this.claims.set(jobId, { token, expiresAtMs });
       return true;
     }
-    this.claims.set(jobId, token);
+    this.claims.set(jobId, { token, expiresAtMs });
     return true;
   }
 
   async remove(jobId: string): Promise<void> {
-    const token = this.claims.get(jobId);
+    const token = this.claims.get(jobId)?.token;
     // A reservation this process does not own is never released: it may
     // belong to another controller instance.
     if (token === undefined) return;

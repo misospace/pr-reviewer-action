@@ -32,6 +32,7 @@ export {
   type RunAttemptIdentity,
 } from "./run-lifecycle.js";
 export {
+  ControlPlaneGenerationLedger,
   createAdoptionIdentityResolver,
   executorProfileSchedulerScope,
   startControllerDaemon,
