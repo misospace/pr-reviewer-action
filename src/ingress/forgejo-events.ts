@@ -169,8 +169,12 @@ function projectLabelEvent(
   }
   // Synthesize ONLY the trusted constant. The match above is byte-exact, so a
   // copy of the payload would be identical in value — but the fence is to keep
-  // a synthesized field from ever being derived from untrusted input.
+  // a synthesized field from ever being derived from untrusted input. The
+  // flag marks the delivery as "label present", not "label added": the
+  // daemon fails closed on it (see the ingest gate), because a timeline
+  // read cannot reliably correlate it with a specific addition.
   projected.label = matched ? { name: rereview } : "";
+  if (matched) projected.labelSynthesized = true;
   return projected;
 }
 

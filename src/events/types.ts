@@ -70,6 +70,13 @@ export interface CanonicalForgeEvent {
    * SECRET-mode token compare) does not cover the headers, so a header can
    * be re-keyed by a replay and must never drive generation identity. */
   readonly deliveryDigest: string;
+  /** True only when an ingress projection synthesized the trigger label
+   * from the PR's label list (no top-level changed label in the payload).
+   * Such a delivery proves the label is present, not that it was added,
+   * so it cannot be correlated with a specific addition: the daemon
+   * fails closed on it instead of minting a generation (#2028). Absent
+   * or false for every other event. */
+  readonly labelSynthesized?: boolean;
 }
 
 /** Options for the event normalizers. */

@@ -4498,6 +4498,32 @@ test("#2028: two distinct label deliveries of the same unchanged head mint two f
   assert.equal(new Set(jobIds).size, 2, "two distinct generations ran");
 });
 
+test("#2028: a synthesized label trigger fails closed in ingest (no generation minted)", async (t) => {
+  // A Forgejo/Gitea label_updated without a top-level changed label
+  // proves the trigger label is present, not that it was added, and a
+  // timeline read cannot reliably correlate it with a specific
+  // addition — so the daemon ignores it. Explicit paths remain:
+  // `/ai-review` comment and the admin rereview endpoint.
+  const h = await start();
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  const synthesized = event({
+    kind: "rereview_label",
+    labelName: "ai-review",
+    labelSynthesized: true,
+    deliveryDigest: "a".repeat(64),
+  });
+  assert.equal(await h.daemon.ingest(synthesized), "ignored");
+  assert.equal(h.fake.started.length, 0, "no worker ran for an ambiguous label delivery");
+  // The same event with a provable (top-level) label addition still mints.
+  assert.equal(
+    await h.daemon.ingest({ ...synthesized, labelSynthesized: false }),
+    "scheduled",
+  );
+});
+
 test("cancelRun: an unknown run id is refused (#1772)", async (t) => {
   const h = await start();
   t.after(() => {

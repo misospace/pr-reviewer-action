@@ -74,6 +74,34 @@ test("label: grouped pull_request + type pull_request_label + action label_updat
   assert.equal(out.name, "pull_request");
   assert.equal(out.action, "labeled");
   assert.deepEqual(out.label, { name: "ai-review" });
+  assert.equal(out.labelSynthesized, true, "synthesized from the label list, not a proven addition");
+});
+
+test("label: the synthesized flag survives normalization into the canonical event", () => {
+  const out = project("pull_request", "pull_request_label", {
+    action: "label_updated",
+    repository: { full_name: "o/r" },
+    pull_request: {
+      number: 7,
+      head: { sha: "a".repeat(40), repo: { full_name: "o/r" } },
+      base: { sha: "b".repeat(40), repo: { full_name: "o/r" } },
+      labels: [{ name: "ai-review" }],
+    },
+  });
+  const event = normalizeForgejoEvent(out);
+  assert.notEqual(event, null);
+  assert.equal(event!.kind, "rereview_label");
+  assert.equal(event!.labelSynthesized, true);
+});
+
+test("label: a usable top-level label carries no synthesized flag", () => {
+  const out = project("pull_request", "", {
+    action: "label_updated",
+    label: { name: "ai-review" },
+    pull_request: { labels: [{ name: "ai-review" }] },
+  });
+  assert.deepEqual(out.label, { name: "ai-review" });
+  assert.equal("labelSynthesized" in out, false);
 });
 
 test("label: ungrouped/older pull_request_label header + a label_updated action projects to labeled", () => {

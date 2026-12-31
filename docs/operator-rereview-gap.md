@@ -132,3 +132,28 @@ carries the re-review intent to the engine:
   the request's re-review intent onto `FORCE_REVIEW`, which sits
   outside the fingerprint config sweep); the fix does not widen it into
   a bypass of the other admission guards.
+
+## Known limitation: ambiguous label deliveries fail closed
+
+Forgejo and Gitea `label_updated` deliveries carry no top-level changed
+label (Gitea bodies never do), so the ingress projection synthesizes the
+trigger label from the PR's label list. A synthesized delivery proves
+the label is **present**, not that it was **added**. Correlating it
+with a specific addition through the forge timeline API was investigated
+and rejected: the webhook carries no timeline event ID, the timeline
+read is not guaranteed to be visible at delivery time, and pagination
+bounds would miss older additions — a correlation that picks the wrong
+event either over-triggers on incidental label changes or suppresses an
+authorized re-add. So the daemon **fails closed** on synthesized label
+deliveries (`labelSynthesized` in the canonical event): no generation
+is minted. Label deliveries with a top-level changed label are
+provable additions and keep the per-delivery digest identity.
+
+Use the explicit paths instead for a fresh review on an unchanged head:
+
+- the `/ai-review` comment command (triage-or-higher), or
+- the admin `POST /admin/rereview` endpoint (bearer auth + adoption
+  gate).
+
+No new persistent state is kept for this: the synthesized flag rides
+the one delivery's canonical event, and the decision is made at ingest.

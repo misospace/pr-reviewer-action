@@ -2501,6 +2501,16 @@ export async function startControllerDaemon(
     },
     async ingest(event) {
       if (stopped) throw new Error("intake closed");
+      // A SYNTHESIZED label trigger (#2028) proves the trigger label is
+      // present, not that it was added: the payload carries no changed
+      // label, and a timeline read cannot reliably correlate it with a
+      // specific addition (no event ID in the webhook, eventual
+      // consistency, pagination). Fail closed: no generation is minted
+      // for an ambiguous label delivery. The explicit paths remain:
+      // `/ai-review` comment and the admin rereview endpoint.
+      if (event.kind === "rereview_label" && event.labelSynthesized === true) {
+        return "ignored";
+      }
       // Adoption/effective-config resolution is a GATE, not decoration: a
       // repository the policy did not grant never schedules (fail closed).
       // The SAME resolution the poll uses (`resolveIntakeBuildOptions`),

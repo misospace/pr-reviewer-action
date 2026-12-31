@@ -138,7 +138,11 @@ export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
     // scope — platform, installation/profile, repository, PR — plus the
     // comment ID. Two instances delivering different comments with the
     // same ID then mint distinct requests instead of colliding on one
-    // claim / queue nonce.
+    // claim / queue nonce. A shared-ledger collision across instances is
+    // not reachable as composed: `composeForgeCapability` binds ONE
+    // platform and ONE endpoint per daemon process, so a ledger and
+    // queue are per-instance by construction, and the digest below
+    // differs in practice (bodies embed instance URLs).
     const material = [
       event.platform,
       event.installationId,
