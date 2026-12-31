@@ -504,7 +504,7 @@ test("#2028: a duplicate dispatch recovers the handoff the queue never received"
     },
   });
   const outcome1 = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
-  assert.deepEqual(outcome1, { status: "rereview", disposition: "refused" });
+  assert.deepEqual(outcome1, { status: "rereview", disposition: "unfulfilled" });
   assert.equal(captured.length, 1);
   ledger.add(captured[0]!.jobId);
 
@@ -617,7 +617,7 @@ test("#2028: a duplicate dispatch whose recovery handoff fails releases the requ
     },
   });
   const outcome1 = await first.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
-  assert.deepEqual(outcome1, { status: "rereview", disposition: "refused" });
+  assert.deepEqual(outcome1, { status: "rereview", disposition: "unfulfilled" });
   // Model the claim-horizon-expired state: the generation reservation
   // stands, the request claim is absent, the queue never knew the job.
   ledger.add(captured[0]!.jobId);
@@ -630,7 +630,7 @@ test("#2028: a duplicate dispatch whose recovery handoff fails releases the requ
     hasQueuedRereviewJob: async () => false,
   });
   const outcome2 = await second.handleEvent(commentEvent("/ai-review", "alice", 555), "/ai-review");
-  assert.deepEqual(outcome2, { status: "rereview", disposition: "refused" });
+  assert.deepEqual(outcome2, { status: "rereview", disposition: "unfulfilled" });
 
   // A third delivery recovers the request: the reservation is free and the
   // working handoff enqueues the same generation.
@@ -1057,7 +1057,7 @@ test("a failed enqueue handoff releases the minted reservation", async () => {
     enqueueRereviewJob: async () => false,
   });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
-  assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
   assert.equal(ledger.addIfAbsentCalls.length, 2, "the request reservation AND the generation reservation");
   assert.deepEqual(
     [...ledger.removed].sort(),
@@ -1092,7 +1092,7 @@ test("a throwing enqueue handoff releases the minted reservation too", async () 
     },
   });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
-  assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
   assert.equal(ledger.addIfAbsentCalls.length, 2);
   assert.deepEqual([...ledger.removed].sort(), [...ledger.addIfAbsentCalls].sort());
   assert.equal(await ledger.has(ledger.addIfAbsentCalls[0]!), false);

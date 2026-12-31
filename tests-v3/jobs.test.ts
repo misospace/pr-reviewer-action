@@ -292,6 +292,15 @@ test("the authorized re-review nonce is stable, bounded, and separates the reque
     authorizedRereviewRequestClaim(comment),
     "the request claim is scoped the same way",
   );
+  // The authenticated delivery digest distinguishes two instances with
+  // no installation identity (e.g. two Forgejo instances) delivering
+  // different bodies for the same comment ID; a redelivery repeats the
+  // digest and dedupes.
+  const signed = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "a".repeat(64) });
+  const signedRedelivery = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "a".repeat(64) });
+  const otherDelivery = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "b".repeat(64) });
+  assert.equal(authorizedRereviewNonce(signedRedelivery), authorizedRereviewNonce(signed));
+  assert.notEqual(authorizedRereviewNonce(otherDelivery), authorizedRereviewNonce(signed));
   assert.equal(authorizedRereviewNonce(sameLabel), labelNonce, "the same label delivery is stable");
   assert.notEqual(authorizedRereviewNonce(otherActor), labelNonce, "a distinct request is a distinct generation");
   // The nonce is a VALID nonce (the builder's grammar) and it separates the

@@ -145,6 +145,13 @@ export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
       event.repoFullName,
       String(event.prNumber),
       event.eventReference,
+      // The authenticated delivery digest, when the ingress signed the
+      // body: two instances delivering different comments (including
+      // Forgejo instances, which carry no installation identity) carry
+      // different bodies and hence different digests, while a redelivery
+      // of the same delivery repeats the identical body. Digest-less
+      // events (polls, fixtures) fall back to the scope above.
+      event.deliveryDigest,
     ].join("\n");
     return `rereview-comment-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
   }

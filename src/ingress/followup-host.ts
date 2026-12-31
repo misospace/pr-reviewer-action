@@ -486,7 +486,11 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
                   enqueued = false;
                 }
                 if (!enqueued) await options.ledger.remove(requestClaim);
-                return enqueued ? "enqueued" : "refused";
+                // A failed recovery handoff is transient: report
+                // `unfulfilled` (not a terminal refusal) so the router
+                // fails the delivery and the forge redelivers, rather
+                // than ACKing a request that never reached the queue.
+                return enqueued ? "enqueued" : "unfulfilled";
               }
             }
             return "duplicate";
@@ -506,7 +510,11 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             if (!enqueued) {
               await options.ledger.remove(outcome.job.jobId);
               await options.ledger.remove(requestClaim);
-              return "refused";
+              // Transient handoff failure: `unfulfilled`, not a terminal
+              // refusal — the reservations are released, and the router
+              // failing the delivery makes the forge redeliver so the
+              // request is retried instead of silently lost.
+              return "unfulfilled";
             }
           }
           // The request is fulfilled and the REQUEST claim (reserved at the
