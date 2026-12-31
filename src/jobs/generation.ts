@@ -133,7 +133,20 @@ export function deriveGenerationId(identity: GenerationIdentity): string {
  * is stable for an identical delivery, and never carries a newline. */
 export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
   if (COMMENT_ID_PATTERN.test(event.eventReference)) {
-    return `rereview-comment-${event.eventReference}`;
+    // Comment IDs are only unique within one forge instance (Forgejo
+    // sequences them per instance), so the nonce keys on the instance
+    // scope — platform, installation/profile, repository, PR — plus the
+    // comment ID. Two instances delivering different comments with the
+    // same ID then mint distinct requests instead of colliding on one
+    // claim / queue nonce.
+    const material = [
+      event.platform,
+      event.installationId,
+      event.repoFullName,
+      String(event.prNumber),
+      event.eventReference,
+    ].join("\n");
+    return `rereview-comment-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
   }
   const material = [
     event.platform,

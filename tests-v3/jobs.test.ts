@@ -283,6 +283,15 @@ test("the authorized re-review nonce is stable, bounded, and separates the reque
   const labelNonce = authorizedRereviewNonce(label);
   assert.equal(authorizedRereviewNonce(sameComment), commentNonce, "the same request is stable");
   assert.notEqual(authorizedRereviewNonce(otherComment), commentNonce, "a distinct comment is a distinct request");
+  // Comment IDs are per-instance: the same ID on a different repository
+  // (or installation) is a different request, never a claim collision.
+  const otherRepo = makeEvent({ kind: "follow_up", eventReference: "555", repoFullName: "other/repo" });
+  assert.notEqual(authorizedRereviewNonce(otherRepo), commentNonce, "the same comment ID on another repo is a distinct request");
+  assert.notEqual(
+    authorizedRereviewRequestClaim(otherRepo),
+    authorizedRereviewRequestClaim(comment),
+    "the request claim is scoped the same way",
+  );
   assert.equal(authorizedRereviewNonce(sameLabel), labelNonce, "the same label delivery is stable");
   assert.notEqual(authorizedRereviewNonce(otherActor), labelNonce, "a distinct request is a distinct generation");
   // The nonce is a VALID nonce (the builder's grammar) and it separates the
