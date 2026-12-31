@@ -781,6 +781,74 @@ test("#2028: a redelivery under a still-live claim lease dedupes (no premature r
   assert.equal(enqueued.length, 0, "the redelivery under a live claim never enqueues");
 });
 
+test("#2028: a claim-missed redelivery whose queue probe proves no handoff is unfulfilled, not acked duplicate", async () => {
+  // The owner reserved the request claim and died before the handoff.
+  // A redelivery during the lease must NOT be ACKed as a plain duplicate:
+  // the forge would never redeliver, and the request would be lost. The
+  // queue probe proving nothing was queued surfaces `unfulfilled`, so
+  // the router fails the delivery and the forge redelivers after the
+  // lease lapses (the interrupted-owner recovery test below).
+  let clock = 0;
+  const { adapter, calls } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger(() => clock);
+  const event = commentEvent("/ai-review", "alice", 555);
+  assert.equal(
+    ledger.addIfAbsent(authorizedRereviewRequestClaim(event), REQUEST_CLAIM_LEASE_MS),
+    true,
+  );
+  const enqueued: ReviewJob[] = [];
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async (job) => {
+      enqueued.push(job);
+      return true;
+    },
+    hasQueuedRereviewRequest: async () => false,
+  });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+  assert.equal(calls.resolveHeadSha, 0, "the claim-missed delivery never resolves the head");
+  assert.equal(enqueued.length, 0);
+});
+
+test("#2028: a claim-missed redelivery dedupes when the queue probe proves the handoff landed", async () => {
+  const { adapter, calls } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const event = commentEvent("/ai-review", "alice", 555);
+  assert.equal(
+    ledger.addIfAbsent(authorizedRereviewRequestClaim(event), REQUEST_CLAIM_LEASE_MS),
+    true,
+  );
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async () => true,
+    hasQueuedRereviewRequest: async () => true,
+  });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "duplicate" });
+  assert.equal(calls.resolveHeadSha, 0);
+});
+
+test("#2028: a claim-missed redelivery dedupes when the queue probe throws (fulfillment unknown)", async () => {
+  const { adapter, calls } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new MemoryGenerationLedger();
+  const event = commentEvent("/ai-review", "alice", 555);
+  assert.equal(
+    ledger.addIfAbsent(authorizedRereviewRequestClaim(event), REQUEST_CLAIM_LEASE_MS),
+    true,
+  );
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    enqueueRereviewJob: async () => true,
+    hasQueuedRereviewRequest: async () => {
+      throw new Error("probe down");
+    },
+  });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "duplicate" });
+  assert.equal(calls.resolveHeadSha, 0);
+});
+
 test("#2028: an interrupted owner's lapsed request claim is recoverable on redelivery", async () => {
   // The daemon died AFTER reserving the request claim but BEFORE the job
   // reached the queue. The durable claim stands; once its LEASE lapses a

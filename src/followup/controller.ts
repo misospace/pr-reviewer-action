@@ -45,8 +45,16 @@ export const FOLLOWUP_ANSWER_MAX_BYTES = 32_000;
 /** The host's verdict on ONE rereview request: the generation was enqueued
  * (or otherwise handed to the normal pipeline), it deduped against an
  * existing generation, or it was refused (no provable exact head, or the
- * pipeline refused admission). */
-export type FollowUpRereviewDisposition = "enqueued" | "duplicate" | "refused";
+ * pipeline refused admission). `unfulfilled` is reserved for a delivery
+ * that lost the request-claim race while the queue probe proves nothing
+ * was queued: the request is neither fulfilled nor refused, and the
+ * caller must surface a failure so the forge redelivers (after the
+ * owner's lease lapses, the redelivery recovers the handoff). */
+export type FollowUpRereviewDisposition =
+  | "enqueued"
+  | "duplicate"
+  | "refused"
+  | "unfulfilled";
 
 /** Host-bound side effects, one per plan action. Each is capability-shaped:
  * the Action host binds them to the Action's platform/publish adapters and

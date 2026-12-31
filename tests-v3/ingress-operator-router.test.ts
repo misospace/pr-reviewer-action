@@ -15,6 +15,8 @@ import type {
   FollowUpForgeAdapter,
 } from "../src/ingress/followup-host.js";
 import { normalizeForgejoEvent, type CanonicalForgeEvent } from "../src/events/index.js";
+import { authorizedRereviewRequestClaim } from "../src/jobs/generation.js";
+import { REQUEST_CLAIM_LEASE_MS } from "../src/ingress/followup-host.js";
 import { FOLLOWUP_REPLY_MARKER } from "../src/followup/classify.js";
 import { InMemoryRateLimitStore } from "../src/followup/rate-limit.js";
 import type { AuthorityReading } from "../src/precheck/comment-authority.js";
@@ -418,4 +420,25 @@ test("a throwing dispatch propagates to the caller: the router rejects and the h
   assert.deepEqual(JSON.parse(res.text), { status: "internal error" });
   assert.ok(!res.text.includes("scheduler down"), "error text must not be echoed");
   assert.ok(!res.text.includes(SECRET), "the secret must not be echoed");
+});
+
+// ── 4. unfulfilled rereview fails the delivery ──────────────────────────────
+
+test("#2028: a claim-missed rereview with no queued handoff rejects, so the handler answers 500 and the forge redelivers", async () => {
+  const { adapter } = makeAdapter("/ai-review");
+  const ledger = new MemoryGenerationLedger();
+  const event = followUpEvent("/ai-review");
+  // The owner reserved the request claim and died before the handoff.
+  assert.equal(
+    ledger.addIfAbsent(authorizedRereviewRequestClaim(event), REQUEST_CLAIM_LEASE_MS),
+    true,
+  );
+  const router = createOperatorEventRouter({
+    followUp: makeFollowUpOptions(adapter, {
+      ledger,
+      enqueueRereviewJob: async () => true,
+      hasQueuedRereviewRequest: async () => false,
+    }),
+  });
+  await assert.rejects(() => router.handleEvent(event), /unfulfilled/);
 });

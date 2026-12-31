@@ -45,9 +45,13 @@
  *   redelivery can retry; the LEASE makes an INTERRUPTED owner's claim
  *   re-takeable once it lapses, so the next redelivery recovers the handoff
  *   instead of losing the request until the ledger's multi-day default
- *   horizon. A request-keyed queue probe (`hasQueuedRereviewRequest`, keyed
- *   on the stable per-request nonce) still dedupes a fulfilled request whose
- *   claim has lapsed while the queue holds the generation;
+ *   horizon. A delivery that loses the claim while the queue probe proves
+ *   the request was NOT queued reports `unfulfilled`, so the router fails
+ *   the delivery and the forge redelivers (after the lease lapses) instead
+ *   of ACKing a request that was never handed off. A request-keyed queue
+ *   probe (`hasQueuedRereviewRequest`, keyed on the stable per-request
+ *   nonce) still dedupes a fulfilled request whose claim has lapsed while
+ *   the queue holds the generation;
  * - a `duplicate` dispatch outcome recovers the missing handoff when the
  *   caller supplies the queue probe: the reservation was taken but the job
  *   never reached the queue, and the re-enqueue is idempotent;
@@ -316,8 +320,28 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
           if (
             !(await options.ledger.addIfAbsent(requestClaim, REQUEST_CLAIM_LEASE_MS))
-          )
+          ) {
+            // Another delivery holds the request claim. A `duplicate` here
+            // would be ACKED by the webhook handler and the forge would
+            // never redeliver — so when the queue probe proves the request
+            // was NOT fulfilled, report `unfulfilled` and let the router
+            // surface a 500: the forge redelivers, and after the owner's
+            // lease lapses the redelivery re-takes the claim and recovers
+            // the handoff. A live owner that has already queued is still a
+            // plain duplicate; an unavailable probe keeps the old ack.
+            if (options.hasQueuedRereviewRequest !== undefined) {
+              let queuedRequest: boolean;
+              try {
+                queuedRequest = await options.hasQueuedRereviewRequest(
+                  authorizedRereviewNonce(rereviewEvent),
+                );
+              } catch {
+                return "duplicate";
+              }
+              if (!queuedRequest) return "unfulfilled";
+            }
             return "duplicate";
+          }
 
           // The request-keyed dedupe (#2028): once the REQUEST claim's LEASE
           // lapses (an interrupted owner, or a fulfilled request whose claim
