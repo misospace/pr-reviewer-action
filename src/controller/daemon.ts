@@ -104,7 +104,11 @@ import {
 import type { JobRecord } from "../queue/types.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
 import { FORGE_INTEGRATION_PATTERN, authorizedRereviewNonce } from "../jobs/generation.js";
-import { dispatchCanonicalEvent, type GenerationLedger } from "../ingress/dispatch.js";
+import {
+  dispatchCanonicalEvent,
+  type GenerationClaim,
+  type GenerationLedger,
+} from "../ingress/dispatch.js";
 import { reconcileRepositories, type ReconcileReport } from "../ingress/reconcile.js";
 import type { ReadResult } from "../ingress/api-client.js";
 import type { MirrorCache } from "../acquisition/index.js";
@@ -661,12 +665,17 @@ export class ControlPlaneGenerationLedger implements GenerationLedger {
   }
 
   async addIfAbsent(jobId: string, ttlMs?: number): Promise<boolean> {
+    return (await this.addIfAbsentWithClaim(jobId, ttlMs)) !== null;
+  }
+
+  async addIfAbsentWithClaim(jobId: string, ttlMs?: number): Promise<GenerationClaim | null> {
     const owned = this.claims.get(jobId);
     // A LIVE owned claim serializes duplicates; a LAPSED one must not —
     // fall through so the store re-takes it (it overwrites expired keys
     // regardless of binding), recovering an interrupted owner in-process.
-    if (owned !== undefined && this.isLive(owned)) return false;
+    if (owned !== undefined && this.isLive(owned)) return null;
     const token = randomUUID();
+    const claim = { jobId, token };
     const { mutation, expiresAtMs } = this.claimMutation(jobId, token, ttlMs);
     try {
       await this.store.apply([mutation]);
@@ -674,7 +683,8 @@ export class ControlPlaneGenerationLedger implements GenerationLedger {
       if (err instanceof StateConflictError) {
         // Somebody else owns the generation: a duplicate delivery, never
         // a second mint.
-        return false;
+        if (this.claims.get(jobId) === owned) this.claims.delete(jobId);
+        return null;
       }
       // The write may have landed even though the answer was lost. Prove
       // it before deciding: the reservation is OURS only when the stored
@@ -683,24 +693,30 @@ export class ControlPlaneGenerationLedger implements GenerationLedger {
         .getIdempotencyKey(this.claimKey(jobId))
         .catch(() => null);
       if (stored === null) throw err;
-      if (stored.binding !== this.bindingOf(token)) return false;
-      this.claims.set(jobId, { token, expiresAtMs });
-      return true;
+      if (stored.binding !== this.bindingOf(token)) {
+        if (this.claims.get(jobId) === owned) this.claims.delete(jobId);
+        return null;
+      }
+      this.claims.set(jobId, { token, expiresAtMs: stored.expiresAtMs });
+      return claim;
     }
     this.claims.set(jobId, { token, expiresAtMs });
-    return true;
+    return claim;
   }
 
   async remove(jobId: string): Promise<void> {
-    const token = this.claims.get(jobId)?.token;
-    // A reservation this process does not own is never released: it may
-    // belong to another controller instance.
-    if (token === undefined) return;
+    const owned = this.claims.get(jobId);
+    if (owned === undefined) return;
+    await this.removeClaim({ jobId, token: owned.token });
+  }
+
+  async removeClaim(claim: GenerationClaim): Promise<void> {
+    const token = claim.token;
     try {
       await this.store.apply([
         {
           kind: "release-idempotency",
-          key: this.claimKey(jobId),
+          key: this.claimKey(claim.jobId),
           binding: this.bindingOf(token),
           nowMs: this.now(),
         },
@@ -708,7 +724,7 @@ export class ControlPlaneGenerationLedger implements GenerationLedger {
     } catch (err) {
       // Somebody else owns the claim now: releasing it is not ours to do.
       if (err instanceof StateConflictError) {
-        this.claims.delete(jobId);
+        if (this.claims.get(claim.jobId)?.token === token) this.claims.delete(claim.jobId);
         return;
       }
       // A transport failure keeps the OWNERSHIP TOKEN: the reservation is
@@ -718,7 +734,7 @@ export class ControlPlaneGenerationLedger implements GenerationLedger {
       throw err;
     }
     // The durable claim is gone: the token is spent.
-    this.claims.delete(jobId);
+    if (this.claims.get(claim.jobId)?.token === token) this.claims.delete(claim.jobId);
   }
 }
 

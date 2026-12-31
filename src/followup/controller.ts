@@ -45,11 +45,10 @@ export const FOLLOWUP_ANSWER_MAX_BYTES = 32_000;
 /** The host's verdict on ONE rereview request: the generation was enqueued
  * (or otherwise handed to the normal pipeline), it deduped against an
  * existing generation, or it was refused (no provable exact head, or the
- * pipeline refused admission). `unfulfilled` is reserved for a delivery
- * that lost the request-claim race while the queue probe proves nothing
- * was queued: the request is neither fulfilled nor refused, and the
- * caller must surface a failure so the forge redelivers (after the
- * owner's lease lapses, the redelivery recovers the handoff). */
+ * pipeline refused admission). `unfulfilled` means fulfillment could not
+ * be proven — for example, a claim race with no queued handoff, or a
+ * transient ledger/handoff failure: the caller must surface a failure so
+ * the forge redelivers instead of silently losing the request. */
 export type FollowUpRereviewDisposition =
   | "enqueued"
   | "duplicate"

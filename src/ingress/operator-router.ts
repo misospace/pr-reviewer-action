@@ -29,9 +29,8 @@
  * (`./dispatch.js`) uses for a `publish()` rejection. Swallowing it here would
  * hide a partially-scheduled generation behind a status value and lose the
  * delivery. The follow-up branch surfaces one deliberate failure: an
- * `unfulfilled` rereview (claim lost, queue probe proves no handoff) throws
- * so the delivery is not ACKed and the forge redelivers after the owner's
- * lease lapses.
+ * `unfulfilled` rereview (fulfillment could not be proven) throws so the
+ * delivery is not ACKed and the forge redelivers for recovery.
  *
  * Trust boundary: the router sees only CANONICAL events — it never parses a
  * forge payload shape, never shells out to a forge CLI, and never reads
@@ -101,13 +100,10 @@ export function createOperatorEventRouter(options: OperatorEventRouterOptions): 
         // fixed 500) — a follow-up delivery never falls through to the
         // review scheduler.
         const outcome = await consumer.handleEvent(event);
-        // `unfulfilled`: the request-claim race was lost and the queue
-        // probe proved nothing was queued. ACKing here would lose the
-        // request (the forge never redelivers an accepted delivery), so
-        // fail the delivery and let the forge redeliver — after the
-        // owner's lease lapses, the redelivery recovers the handoff.
+        // ACKing an unproven handoff would lose the request, so fail the
+        // delivery and let the forge redeliver for recovery.
         if (outcome.status === "rereview" && outcome.disposition === "unfulfilled") {
-          throw new Error("rereview unfulfilled: request claim held, queue probe proves no handoff");
+          throw new Error("rereview unfulfilled: fulfillment could not be proven");
         }
         return { kind: "follow-up", outcome };
       }

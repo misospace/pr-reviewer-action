@@ -1496,6 +1496,23 @@ test("#2028: a lapsed leased request claim is re-takeable by the same ledger in-
   assert.equal(await ledger.has(requestClaim), false);
 });
 
+test("#2028: a stale owner cannot release a re-taken request claim", async () => {
+  let clock = 1_000;
+  const store = new InMemoryControlPlaneStore();
+  const ledger = new ControlPlaneGenerationLedger(store, () => clock, 1_000);
+  const jobId = "request-claim:stale-owner";
+  const first = await ledger.addIfAbsentWithClaim(jobId, 1_000);
+  assert.notEqual(first, null);
+  clock += 1_001;
+  const second = await ledger.addIfAbsentWithClaim(jobId, 1_000);
+  assert.notEqual(second, null);
+  await ledger.removeClaim(first!);
+  assert.equal(await ledger.has(jobId), true);
+  assert.notEqual(await store.getIdempotencyKey(`generation:${jobId}`), null);
+  await ledger.removeClaim(second!);
+  assert.equal(await ledger.has(jobId), false);
+});
+
 test("the daemon's bound identity WINS over an operator-supplied one (#1443)", async (t) => {
   // The bound forge integration is INFRASTRUCTURE the daemon owns: it
   // overrides whatever the operator's own resolver supplied. The identity

@@ -222,6 +222,34 @@ class RecordingLedger implements GenerationLedger {
   }
 }
 
+class ThrowingReleaseLedger implements GenerationLedger {
+  private readonly inner = new MemoryGenerationLedger();
+
+  has(jobId: string): boolean {
+    return this.inner.has(jobId);
+  }
+
+  add(jobId: string): void {
+    this.inner.add(jobId);
+  }
+
+  addIfAbsent(jobId: string, ttlMs?: number): boolean {
+    return this.inner.addIfAbsent(jobId, ttlMs);
+  }
+
+  addIfAbsentWithClaim(jobId: string, ttlMs?: number) {
+    return this.inner.addIfAbsentWithClaim(jobId, ttlMs);
+  }
+
+  remove(): void {
+    throw new Error("release unavailable");
+  }
+
+  removeClaim(): void {
+    throw new Error("release unavailable");
+  }
+}
+
 test("an authorized question with the body passed is answered and posted exactly once", async () => {
   const { adapter, calls } = makeAdapter();
   const prompts: string[] = [];
@@ -1047,6 +1075,61 @@ test("a rereview command on a closed or draft PR is still handed back; the PR-st
     assert.equal(calls.postComment.length, 0);
     assert.equal(enqueued.length, 1);
   }
+});
+
+test("release failures keep a failed enqueue handoff unfulfilled", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const consumer = makeConsumer(adapter, {
+    ledger: new ThrowingReleaseLedger(),
+    enqueueRereviewJob: async () => false,
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+});
+
+test("a refused rereview with an uncertain release is unfulfilled", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: null });
+  const consumer = makeConsumer(adapter, { ledger: new ThrowingReleaseLedger() });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+});
+
+test("an uncertain request claim acquisition is unfulfilled", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const inner = new MemoryGenerationLedger();
+  const ledger: GenerationLedger = {
+    has: (jobId) => inner.has(jobId),
+    add: (jobId) => inner.add(jobId),
+    addIfAbsent: () => {
+      throw new Error("claim unavailable");
+    },
+    remove: (jobId) => inner.remove(jobId),
+  };
+  const consumer = makeConsumer(adapter, { ledger });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+});
+
+test("a generation claim failure is unfulfilled and releases the request claim", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const event = commentEvent("/ai-review", "alice", 555);
+  const inner = new MemoryGenerationLedger();
+  let calls = 0;
+  const ledger: GenerationLedger = {
+    has: (jobId) => inner.has(jobId),
+    add: (jobId) => inner.add(jobId),
+    addIfAbsent: (jobId, ttlMs) => {
+      calls += 1;
+      if (calls === 2) throw new Error("generation claim unavailable");
+      return inner.addIfAbsent(jobId, ttlMs);
+    },
+    remove: (jobId) => inner.remove(jobId),
+  };
+  const consumer = makeConsumer(adapter, { ledger });
+  const outcome = await consumer.handleEvent(event, "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+  assert.equal(calls, 2);
+  assert.equal(await inner.has(authorizedRereviewRequestClaim(event)), false);
 });
 
 test("a failed enqueue handoff releases the minted reservation", async () => {

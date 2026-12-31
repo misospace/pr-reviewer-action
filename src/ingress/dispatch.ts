@@ -42,6 +42,11 @@ import type { CanonicalForgeEvent } from "../events/types.js";
  * work keeps concurrent deliveries serialized (the claim is still held),
  * while a dead owner's claim lapses and the next redelivery re-takes it.
  * Omitting `ttlMs` keeps the implementation's default horizon. */
+export interface GenerationClaim {
+  readonly jobId: string;
+  readonly token: string;
+}
+
 export interface GenerationLedger {
   has(jobId: string): boolean | Promise<boolean>;
   add(jobId: string): void | Promise<void>;
@@ -52,6 +57,11 @@ export interface GenerationLedger {
   addIfAbsent(jobId: string, ttlMs?: number): boolean | Promise<boolean>;
   /** Release a reservation so a later delivery can re-mint the job. */
   remove(jobId: string): void | Promise<void>;
+  addIfAbsentWithClaim?(
+    jobId: string,
+    ttlMs?: number,
+  ): GenerationClaim | null | Promise<GenerationClaim | null>;
+  removeClaim?(claim: GenerationClaim): void | Promise<void>;
 }
 
 /** Process-memory ledger. In-memory stand-in until durable state (#736);
@@ -62,10 +72,17 @@ export interface GenerationLedger {
 export class MemoryGenerationLedger implements GenerationLedger {
   /** id → expiry epoch-ms (0 = never expires). */
   private readonly seen = new Map<string, number>();
+  private readonly owners = new Map<string, string>();
   private readonly now: () => number;
+  private nextOwner = 0;
 
   constructor(now?: () => number) {
     this.now = now ?? (() => 0);
+  }
+
+  private ownerToken(): string {
+    this.nextOwner += 1;
+    return `memory-${this.nextOwner}`;
   }
 
   private isLive(jobId: string): boolean {
@@ -80,18 +97,32 @@ export class MemoryGenerationLedger implements GenerationLedger {
 
   add(jobId: string): void {
     this.seen.set(jobId, 0);
+    this.owners.set(jobId, this.ownerToken());
   }
 
   /** Single-threaded Map semantics make check-and-set atomic in-process;
    * durable atomicity arrives with #736. */
   addIfAbsent(jobId: string, ttlMs?: number): boolean {
-    if (this.isLive(jobId)) return false;
+    return this.addIfAbsentWithClaim(jobId, ttlMs) !== null;
+  }
+
+  addIfAbsentWithClaim(jobId: string, ttlMs?: number): GenerationClaim | null {
+    if (this.isLive(jobId)) return null;
+    const token = this.ownerToken();
     this.seen.set(jobId, ttlMs === undefined ? 0 : this.now() + ttlMs);
-    return true;
+    this.owners.set(jobId, token);
+    return { jobId, token };
   }
 
   remove(jobId: string): void {
     this.seen.delete(jobId);
+    this.owners.delete(jobId);
+  }
+
+  removeClaim(claim: GenerationClaim): void {
+    if (this.owners.get(claim.jobId) !== claim.token) return;
+    this.seen.delete(claim.jobId);
+    this.owners.delete(claim.jobId);
   }
 }
 

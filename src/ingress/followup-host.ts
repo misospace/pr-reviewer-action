@@ -41,8 +41,8 @@
  *   concurrent deliveries of one comment serialize — the delivery that does
  *   not take the claim never resolves the head or enqueues, and a redelivery
  *   short-circuits even when the head moved or a previously failed identity
- *   read now succeeds. Every unfulfilled path releases the claim so a
- *   redelivery can retry; the LEASE makes an INTERRUPTED owner's claim
+ *   read now succeeds. Release is best-effort; an uncertain release remains
+ *   `unfulfilled` so a redelivery can retry. The LEASE makes an INTERRUPTED owner's claim
  *   re-takeable once it lapses, so the next redelivery recovers the handoff
  *   instead of losing the request until the ledger's multi-day default
  *   horizon. A delivery that loses the claim while the queue probe proves
@@ -55,9 +55,9 @@
  * - a `duplicate` dispatch outcome recovers the missing handoff when the
  *   caller supplies the queue probe: the reservation was taken but the job
  *   never reached the queue, and the re-enqueue is idempotent;
- * - a failed enqueue handoff releases the ledger reservation (the
- *   reservation contract in `./dispatch.js`) so a redelivery can re-mint the
- *   review instead of losing it until restart.
+ * - a failed enqueue handoff releases ledger reservations best-effort (the
+ *   reservation contract in `./dispatch.js`) and returns `unfulfilled` so a
+ *   redelivery can re-mint the review instead of losing it until restart.
  *
  * The rereview path reuses the shipped dispatch path —
  * `dispatchCanonicalEvent` — to mint the exact-head NORMAL review generation
@@ -84,7 +84,11 @@ import type { AuthorityReading } from "../precheck/comment-authority.js";
 import type { PrStateReading } from "../platform/pr.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
 import { authorizedRereviewNonce, authorizedRereviewRequestClaim } from "../jobs/generation.js";
-import { dispatchCanonicalEvent, type GenerationLedger } from "./dispatch.js";
+import {
+  dispatchCanonicalEvent,
+  type GenerationClaim,
+  type GenerationLedger,
+} from "./dispatch.js";
 
 /** The REQUEST claim's lease horizon (#2028).
  *
@@ -202,9 +206,9 @@ export interface FollowUpConsumerOptions {
    * closed). */
   resolveBuildOptions?(event: CanonicalForgeEvent): Promise<BuildJobOptions | null>;
   /** Hand the minted review generation to the queue. `false` (or a throw)
-   * means the enqueue failed: the reservation is released and the outcome is
-   * `refused`. Absent means the ledger reservation is the handoff the
-   * daemon drains. */
+   * means the enqueue failed: reservations are released best-effort and the
+   * outcome is `unfulfilled` so the delivery can be retried. Absent means the
+   * ledger reservation is the handoff the daemon drains. */
   enqueueRereviewJob?(job: ReviewJob): Promise<boolean>;
   /** Queue probe for the duplicate-branch recovery (#2028): true when the
    * queue still knows the generation. On a `duplicate` dispatch outcome the
@@ -318,9 +322,28 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // redelivery — while staying longer than the worst-case handoff, so a
           // live owner always fulfils before its claim can lapse.
           const requestClaim = authorizedRereviewRequestClaim(rereviewEvent);
-          if (
-            !(await options.ledger.addIfAbsent(requestClaim, REQUEST_CLAIM_LEASE_MS))
-          ) {
+          let requestOwner: GenerationClaim | null = null;
+          let requestClaimAcquired = false;
+          try {
+            if (
+              options.ledger.addIfAbsentWithClaim !== undefined &&
+              options.ledger.removeClaim !== undefined
+            ) {
+              requestOwner = await options.ledger.addIfAbsentWithClaim(
+                requestClaim,
+                REQUEST_CLAIM_LEASE_MS,
+              );
+              requestClaimAcquired = requestOwner !== null;
+            } else {
+              requestClaimAcquired = await options.ledger.addIfAbsent(
+                requestClaim,
+                REQUEST_CLAIM_LEASE_MS,
+              );
+            }
+          } catch {
+            return "unfulfilled";
+          }
+          if (!requestClaimAcquired) {
             // Another delivery holds the request claim. A `duplicate` here
             // would be ACKED by the webhook handler and the forge would
             // never redeliver — so when the queue probe proves the request
@@ -342,6 +365,20 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             }
             return "duplicate";
           }
+          const releaseRequestClaim = async (): Promise<boolean> => {
+            try {
+              if (requestOwner !== null && options.ledger.removeClaim !== undefined) {
+                await options.ledger.removeClaim(requestOwner);
+              } else {
+                await options.ledger.remove(requestClaim);
+              }
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          const refuseRequest = async (): Promise<"refused" | "unfulfilled"> =>
+            (await releaseRequestClaim()) ? "refused" : "unfulfilled";
 
           // The request-keyed dedupe (#2028): once the REQUEST claim's LEASE
           // lapses (an interrupted owner, or a fulfilled request whose claim
@@ -382,8 +419,7 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
           // request reservation, so no partial generation and a redelivery
           // can retry.
           if (headSha === null || headSha === "") {
-            await options.ledger.remove(requestClaim);
-            return "refused";
+            return refuseRequest();
           }
           // Hydrate the identity fields a comment payload cannot carry
           // (`prId: 0`/`baseSha: ""` — the url-only `issue.pull_request`
@@ -444,21 +480,25 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               resolved = null;
             }
             if (resolved === null) {
-              await options.ledger.remove(requestClaim);
-              return "refused";
+              return refuseRequest();
             }
             buildOptions = resolved;
           }
-          const outcome = await dispatchCanonicalEvent(projected, {
-            ledger: options.ledger,
-            buildOptions: {
-              ...buildOptions,
-              nonce: authorizedRereviewNonce(projected),
-            },
-          });
+          let outcome: Awaited<ReturnType<typeof dispatchCanonicalEvent>>;
+          try {
+            outcome = await dispatchCanonicalEvent(projected, {
+              ledger: options.ledger,
+              buildOptions: {
+                ...buildOptions,
+                nonce: authorizedRereviewNonce(projected),
+              },
+            });
+          } catch {
+            await releaseRequestClaim();
+            return "unfulfilled";
+          }
           if (outcome.status === "ignored") {
-            await options.ledger.remove(requestClaim);
-            return "refused";
+            return refuseRequest();
           }
           if (outcome.status === "duplicate") {
             // The generation is held by an earlier delivery that may have
@@ -485,7 +525,7 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
                 } catch {
                   enqueued = false;
                 }
-                if (!enqueued) await options.ledger.remove(requestClaim);
+                if (!enqueued) await releaseRequestClaim();
                 // A failed recovery handoff is transient: report
                 // `unfulfilled` (not a terminal refusal) so the router
                 // fails the delivery and the forge redelivers, rather
@@ -508,8 +548,10 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               enqueued = false;
             }
             if (!enqueued) {
-              await options.ledger.remove(outcome.job.jobId);
-              await options.ledger.remove(requestClaim);
+              try {
+                await options.ledger.remove(outcome.job.jobId);
+              } catch {}
+              await releaseRequestClaim();
               // Transient handoff failure: `unfulfilled`, not a terminal
               // refusal — the reservations are released, and the router
               // failing the delivery makes the forge redeliver so the
