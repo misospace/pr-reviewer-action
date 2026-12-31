@@ -47,6 +47,7 @@ import { normalizeGitHubEvent, normalizeInstallationId } from "../events/normali
 import type { CanonicalForgeEvent, ForgeEventKind } from "../events/types.js";
 import { shouldSchedule } from "../jobs/schedule.js";
 import { verifyGitHubWebhookSignature } from "./github-app-signature.js";
+import { webhookBodyDigest } from "./signature.js";
 import type { OperatorEventRouter } from "./operator-router.js";
 import { DEFAULT_MAX_WEBHOOK_BODY_BYTES } from "./webhook-handler.js";
 import { isPlainObject } from "../platform/object.js";
@@ -318,6 +319,12 @@ export function createGitHubWebhookHandler(
         settle(200, '{"status":"ignored"}');
         return;
       }
+      // #2028: the authenticated per-delivery identity — the digest of the
+      // RAW body the HMAC was verified over. A redelivery of this delivery
+      // carries the identical body and dedupes on it; a distinct action (the
+      // same label removed and re-added) carries a different body and mints
+      // its own generation. The unsigned delivery headers are never used.
+      event = Object.freeze({ ...event, deliveryDigest: webhookBodyDigest(bodyBuffer) });
       // #1723: installation identity. A REAL GitHub App delivery carries
       // top-level `installation.id`; one that does not (a repository
       // webhook, or a proxy that stripped the field) would mint a job with

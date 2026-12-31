@@ -48,6 +48,7 @@ import type { FollowUpForgeAdapter } from "../src/ingress/followup-host.js";
 import { reconcileRepositories, type ReconcileReport } from "../src/ingress/reconcile.js";
 import type { ReadResult } from "../src/ingress/api-client.js";
 import {
+  ControlPlaneGenerationLedger,
   executionRunId,
   executorProfileSchedulerScope,
   startControllerDaemon,
@@ -136,6 +137,7 @@ function event(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForgeEven
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   };
 }
@@ -1468,6 +1470,47 @@ test("a refused handoff RELEASES the durable reservation (#1443)", async (t) => 
     0,
     "no generation claim survives a refused handoff",
   );
+});
+
+test("#2028: a lapsed leased request claim is re-takeable by the same ledger in-process", async () => {
+  // The production lease recovery must work while the controller is
+  // STILL RUNNING: an in-process owned claim whose lease lapsed falls
+  // through to the store, which overwrites expired keys — not a
+  // short-circuit `false` until restart.
+  let clock = 1_000;
+  const ledger = new ControlPlaneGenerationLedger(
+    new InMemoryControlPlaneStore(),
+    () => clock,
+    7 * 24 * 60 * 60 * 1_000, // generation horizon (default)
+  );
+  const requestClaim = "request-claim:comment-555";
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), true);
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), false, "live lease serializes");
+  assert.equal(await ledger.has(requestClaim), true);
+  clock += 5 * 60 * 1_000 + 1; // lease lapses; owner never fulfilled
+  assert.equal(await ledger.has(requestClaim), false, "lapsed lease owns nothing");
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), true, "redelivery re-takes the lapsed claim");
+  // The re-taken claim is again live, and releasable by its new owner.
+  assert.equal(await ledger.addIfAbsent(requestClaim, 5 * 60 * 1_000), false);
+  await ledger.remove(requestClaim);
+  assert.equal(await ledger.has(requestClaim), false);
+});
+
+test("#2028: a stale owner cannot release a re-taken request claim", async () => {
+  let clock = 1_000;
+  const store = new InMemoryControlPlaneStore();
+  const ledger = new ControlPlaneGenerationLedger(store, () => clock, 1_000);
+  const jobId = "request-claim:stale-owner";
+  const first = await ledger.addIfAbsentWithClaim(jobId, 1_000);
+  assert.notEqual(first, null);
+  clock += 1_001;
+  const second = await ledger.addIfAbsentWithClaim(jobId, 1_000);
+  assert.notEqual(second, null);
+  await ledger.removeClaim(first!);
+  assert.equal(await ledger.has(jobId), true);
+  assert.notEqual(await store.getIdempotencyKey(`generation:${jobId}`), null);
+  await ledger.removeClaim(second!);
+  assert.equal(await ledger.has(jobId), false);
 });
 
 test("the daemon's bound identity WINS over an operator-supplied one (#1443)", async (t) => {
@@ -3395,6 +3438,181 @@ test("a signed Gitea IssueCommentPayload (no top-level number) drives a follow_u
   assert.equal(minted[0]!.forgeIntegration, "git-primary");
 });
 
+test("#2028: the operator's comment-command re-review reaches the daemon's own queue", async (t) => {
+  // The PRODUCTION wiring: the daemon supplies the follow-up consumer's
+  // queue handoff, so an authorized `/ai-review` command on an unchanged
+  // head mints a fresh generation AND queues it.
+  const port = await freePort();
+  const store = new InMemoryQueueStore();
+  const h = await start({
+    options: {
+      queueStore: store,
+      instance: {
+        ...instanceConfig(),
+        forges: giteaForges(),
+      } as InstanceConfig,
+      webhook: {
+        platform: "gitea",
+        port,
+        secret: GITEA_WEBHOOK_SECRET,
+        followUp: {
+          adapter: {
+            ...followUpAdapter(),
+            // The comment author is a collaborator: the planner's
+            // authority gate must pass before a rereview is planned.
+            async readPermission() {
+              return { permission: "admin", roleName: "", subject: "absent" };
+            },
+            async readComment() {
+              return "/ai-review";
+            },
+          },
+          botLogin: async () => "reviewer-bot",
+          clock: () => 1_000_000,
+          rereviewCommand: "/ai-review",
+          mentionHandles: ["reviewer-bot"],
+          answer: async () => "an answer",
+        },
+      },
+      forgeIntegration: "git-primary",
+    },
+  });
+  t.after(async () => {
+    await h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+
+  const body = JSON.stringify({
+    action: "created",
+    pull_request: {
+      id: 70,
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      merged: false,
+      head: { ref: "feature", sha: "a".repeat(40) },
+      base: { ref: "main", sha: "b".repeat(40) },
+    },
+    issue: {
+      id: 12,
+      url: "https://gitea.example/owner/repo/issues/7",
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      pull_request: { url: "https://gitea.example/owner/repo/pulls/7", merged: false },
+    },
+    comment: { id: 555, user: { login: "alice" }, body: "/ai-review" },
+    repository: { full_name: "owner/repo" },
+    sender: { login: "alice" },
+  });
+  const res = await fetch(`http://127.0.0.1:${port}/webhooks/gitea`, {
+    method: "POST",
+    headers: {
+      "x-gitea-event": "issue_comment",
+      "x-gitea-signature": computeForgejoWebhookSignature(GITEA_WEBHOOK_SECRET, body),
+    },
+    body,
+  });
+  assert.equal(res.status, 202);
+  // The minted generation reaches the daemon's OWN queue — the default
+  // handoff the daemon supplies for the operator's comment command.
+  await waitFor(() => store.load().records.length === 1);
+  const job = store.load().records[0]!.job;
+  assert.equal(job.kind, "review");
+  assert.notEqual(job.nonce, "", "the comment command mints a fresh generation");
+  // The queued generation's envelope carries the force intent.
+  await waitFor(() => h.fake.started.length === 1);
+  assert.equal(h.fake.started[0]!.forceRereview, true);
+});
+
+test("#2028: a comment command on a repository the adoption policy refuses never schedules", async (t) => {
+  // The PRODUCTION wiring again, but the adoption policy refuses owner/repo:
+  // the comment-command rereview must pass through the SAME gate the intake
+  // applies (the daemon's per-event build-options resolver) and be refused
+  // with the request reservation released — never enqueued through the
+  // default handoff, which only checks the forge identity.
+  const port = await freePort();
+  const store = new InMemoryQueueStore();
+  const h = await start({
+    options: {
+      queueStore: store,
+      instance: {
+        ...instanceConfig(),
+        forges: giteaForges(),
+        adoption: {
+          mode: "allowlist",
+          allowlist: ["other/repo"],
+          denylist: [],
+          discoveredDefault: "adopt",
+        },
+      } as InstanceConfig,
+      webhook: {
+        platform: "gitea",
+        port,
+        secret: GITEA_WEBHOOK_SECRET,
+        followUp: {
+          adapter: {
+            ...followUpAdapter(),
+            async readPermission() {
+              return { permission: "admin", roleName: "", subject: "absent" };
+            },
+            async readComment() {
+              return "/ai-review";
+            },
+          },
+          botLogin: async () => "reviewer-bot",
+          clock: () => 1_000_000,
+          rereviewCommand: "/ai-review",
+          mentionHandles: ["reviewer-bot"],
+          answer: async () => "an answer",
+        },
+      },
+      forgeIntegration: "git-primary",
+    },
+  });
+  t.after(async () => {
+    await h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+
+  const body = JSON.stringify({
+    action: "created",
+    pull_request: {
+      id: 70,
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      merged: false,
+      head: { ref: "feature", sha: "a".repeat(40) },
+      base: { ref: "main", sha: "b".repeat(40) },
+    },
+    issue: {
+      id: 12,
+      url: "https://gitea.example/owner/repo/issues/7",
+      number: 7,
+      title: "Add the thing",
+      state: "open",
+      pull_request: { url: "https://gitea.example/owner/repo/pulls/7", merged: false },
+    },
+    comment: { id: 555, user: { login: "alice" }, body: "/ai-review" },
+    repository: { full_name: "owner/repo" },
+    sender: { login: "alice" },
+  });
+  const res = await fetch(`http://127.0.0.1:${port}/webhooks/gitea`, {
+    method: "POST",
+    headers: {
+      "x-gitea-event": "issue_comment",
+      "x-gitea-signature": computeForgejoWebhookSignature(GITEA_WEBHOOK_SECRET, body),
+    },
+    body,
+  });
+  assert.equal(res.status, 202);
+  // The refused rereview mints nothing: no queue record, no execution.
+  await settleFor(200);
+  assert.equal(store.load().records.length, 0, "the adoption gate refused the comment-command rereview");
+  assert.equal(h.fake.started.length, 0, "no execution was started");
+});
+
 test("the daemon serves the Gitea intake on the canonical Gitea route (#1682)", async (t) => {
   // The route is NAMED by the ingress seam (`selectIngressEndpoints`), so the
   // operator's webhook URL and the daemon's own surface cannot disagree: a
@@ -3587,6 +3805,7 @@ test("the daemon serves the GitLab intake on the canonical GitLab route (#1677)"
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
   };
   const expected = buildReviewJob(gitlabEvent, { adoptionEpoch: "1" });
   assert.notEqual(expected, null, "the gitlab event mints a job");
@@ -4208,6 +4427,11 @@ test("forceRereview: an adopted repository schedules a fresh generation with the
     [{ repoFullName: "owner/repo", prNumber: 7, installationId: "12345" }],
     "the forge capability read the pull request AS the daemon's installation",
   );
+  // The forced generation's envelope carries the force intent, so the
+  // worker's admission applies precheck's FORCE_REVIEW gate.
+  await waitFor(() => h.fake.started.some((request) => request.jobId === forcedJobId));
+  const forcedRequest = h.fake.started.find((request) => request.jobId === forcedJobId);
+  assert.equal(forcedRequest?.forceRereview, true);
 });
 
 test("forceRereview: a GitHub daemon with no configured installation refuses before it reads (#1772)", async (t) => {
@@ -4232,6 +4456,89 @@ test("forceRereview: a GitHub daemon with no configured installation refuses bef
   );
   assert.equal(h.prReads.length, 0, "no unauthenticated read happened");
   assert.equal(store.load().records.length, 0, "no generation was queued");
+});
+
+test("#2028: an authorized same-head re-review mints a fresh generation whose envelope carries the force intent", async (t) => {
+  const store = new InMemoryQueueStore();
+  const h = await start({ options: { queueStore: store } });
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  // The ordinary push of this head: one generation, no force intent.
+  assert.equal(await h.daemon.ingest(event()), "scheduled");
+  await waitFor(() => h.fake.started.length === 1);
+  const ordinary = h.fake.started[0]!;
+  assert.equal(
+    ordinary.forceRereview,
+    undefined,
+    "an ordinary generation carries no force intent",
+  );
+  // The authorized re-review of the SAME unchanged head.
+  const label = event({ kind: "rereview_label", labelName: "ai-review" });
+  assert.equal(await h.daemon.ingest(label), "scheduled");
+  await waitFor(() => h.fake.started.length === 2);
+  const forced = h.fake.started[1]!;
+  assert.equal(forced.forceRereview, true, "the re-review envelope carries the force intent");
+  assert.notEqual(forced.jobId, ordinary.jobId, "the re-review is a FRESH generation");
+  assert.equal(forced.headSha, ordinary.headSha, "of the very same head");
+  // The same delivery redelivered dedupes.
+  assert.equal(await h.daemon.ingest(label), "duplicate");
+});
+
+test("#2028: two distinct label deliveries of the same unchanged head mint two fresh generations", async (t) => {
+  const store = new InMemoryQueueStore();
+  const h = await start({ options: { queueStore: store } });
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  // The same actor removing and re-adding `ai-review` on the same unchanged
+  // PR produces two deliveries with IDENTICAL event material; only the
+  // authenticated delivery digest (the raw signed body) differs.
+  const label = (digest: string) =>
+    event({ kind: "rereview_label", labelName: "ai-review", deliveryDigest: digest });
+  assert.equal(await h.daemon.ingest(label("a".repeat(64))), "scheduled");
+  await waitFor(() => h.fake.started.length === 1);
+  assert.equal(
+    await h.daemon.ingest(label("b".repeat(64))),
+    "scheduled",
+    "the re-added label is a distinct authorized request, not a suppressed duplicate",
+  );
+  assert.equal(
+    await h.daemon.ingest(label("a".repeat(64))),
+    "duplicate",
+    "a redelivery of the same delivery still dedupes",
+  );
+  await waitFor(() => h.fake.started.length === 2);
+  const jobIds = h.fake.started.map((request) => request.jobId);
+  assert.equal(new Set(jobIds).size, 2, "two distinct generations ran");
+});
+
+test("#2028: a synthesized label trigger fails closed in ingest (no generation minted)", async (t) => {
+  // A Forgejo/Gitea label_updated without a top-level changed label
+  // proves the trigger label is present, not that it was added, and a
+  // timeline read cannot reliably correlate it with a specific
+  // addition — so the daemon ignores it. Explicit paths remain:
+  // `/ai-review` comment and the admin rereview endpoint.
+  const h = await start();
+  t.after(() => {
+    void h.daemon.stop().catch(() => undefined);
+    cleanup(h);
+  });
+  const synthesized = event({
+    kind: "rereview_label",
+    labelName: "ai-review",
+    labelSynthesized: true,
+    deliveryDigest: "a".repeat(64),
+  });
+  assert.equal(await h.daemon.ingest(synthesized), "ignored");
+  assert.equal(h.fake.started.length, 0, "no worker ran for an ambiguous label delivery");
+  // The same event with a provable (top-level) label addition still mints.
+  assert.equal(
+    await h.daemon.ingest({ ...synthesized, labelSynthesized: false }),
+    "scheduled",
+  );
 });
 
 test("cancelRun: an unknown run id is refused (#1772)", async (t) => {

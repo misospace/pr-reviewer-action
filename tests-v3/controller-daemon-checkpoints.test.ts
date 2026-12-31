@@ -107,6 +107,7 @@ function event(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForgeEven
     labelName: "",
     actor: "contributor",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   };
 }

@@ -16,6 +16,7 @@ import {
   type GitLabWebhookDelivery,
 } from "../src/ingress/gitlab-events.js";
 import { normalizeGitHubEvent, normalizeGitLabEvent } from "../src/events/normalize.js";
+import { webhookBodyDigest } from "../src/ingress/signature.js";
 import type { CanonicalForgeEvent } from "../src/events/types.js";
 
 // Legacy SECRET mode: the configured secret is sent verbatim in X-Gitlab-Token.
@@ -630,6 +631,30 @@ test("dispatch: accepted with the canonical kind over the token, and over the si
   assert.deepEqual(sigOutcome, { status: "accepted", kind: "pr_opened" });
 });
 
+test("#2028: a verified delivery carries the authenticated raw-body digest on the canonical event", async () => {
+  const seen: CanonicalForgeEvent[] = [];
+  const outcome = await dispatchGitLabWebhookEvent(delivery(MR_OPEN), {
+    secret: TOKEN,
+    onEvent: (event) => { seen.push(event); },
+  });
+  assert.deepEqual(outcome, { status: "accepted", kind: "pr_opened" });
+  assert.equal(seen.length, 1);
+  assert.equal(
+    seen[0]!.deliveryDigest,
+    webhookBodyDigest(MR_OPEN),
+    "the digest is over the RAW body the signature verified",
+  );
+  // A redelivery of the same body carries the same digest; a distinct body
+  // (the same label removed and re-added) carries a different one.
+  const distinct = JSON.stringify({ ...mrPayload(), padding: "x" });
+  const second = await dispatchGitLabWebhookEvent(delivery(distinct), {
+    secret: TOKEN,
+    onEvent: (event) => { seen.push(event); },
+  });
+  assert.deepEqual(second, { status: "accepted", kind: "pr_opened" });
+  assert.equal(seen.length, 2);
+  assert.notEqual(seen[1]!.deliveryDigest, seen[0]!.deliveryDigest);
+});
 test("dispatch: auth is verified before parse — malformed JSON sorts by auth state", async () => {
   const broken = '{"object_kind":"merge_request",';
   const withGoodSig = await dispatchGitLabWebhookEvent(signedDelivery(broken), {

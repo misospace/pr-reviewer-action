@@ -432,6 +432,8 @@ interface EventFields {
   labelName: string;
   actor: string;
   eventReference: string;
+  deliveryDigest: string;
+  labelSynthesized?: boolean;
 }
 
 /** The canonical platform vocabulary — the ONE spelling shared by the event
@@ -516,6 +518,14 @@ function normalizeEvent(
       // during the priority-order resolution above.
       actor,
       eventReference,
+      // The normalizer sees only the (possibly projected) payload; the raw
+      // body digest is attached by the ingress handler that verified the
+      // signature, never invented here.
+      deliveryDigest: "",
+      // Only a projection sets this, and only when it synthesized the
+      // trigger label from the PR's label list; untrusted payload text
+      // can never set it through any other path.
+      labelSynthesized: raw.labelSynthesized === true,
     });
   } catch {
     return null;
@@ -614,6 +624,8 @@ export function reconciliationPollEvent(
       labelName: "",
       actor,
       eventReference: "",
+      // A poll observation has no signed webhook body behind it.
+      deliveryDigest: "",
     });
   } catch {
     return null;

@@ -9,6 +9,7 @@ import {
   type GitHubWebhookHandlerOptions,
 } from "../src/ingress/github-webhook-handler.js";
 import { computeGitHubWebhookSignature } from "../src/ingress/github-app-signature.js";
+import { webhookBodyDigest } from "../src/ingress/signature.js";
 import type { OperatorEventRouter } from "../src/ingress/operator-router.js";
 import type { CanonicalForgeEvent } from "../src/events/types.js";
 
@@ -182,6 +183,29 @@ test("a valid signed pull_request/synchronize delivery → 202 with the canonica
   assert.equal(ev.baseSha, BASE_SHA);
   assert.equal(ev.fork, false);
   assert.equal(ev.actor, "octo");
+});
+
+test("#2028: a verified delivery carries the authenticated raw-body digest on the canonical event", async (t) => {
+  const h = await startTestHandler();
+  t.after(() => h.close());
+  const body = JSON.stringify(makePrPayload("synchronize"));
+  const res = await post(h.url, { event: "pull_request", body, signature: sign(body) });
+  assert.equal(res.status, 202);
+  assert.equal(h.events.length, 1);
+  assert.equal(
+    h.events[0]!.deliveryDigest,
+    webhookBodyDigest(body),
+    "the digest is over the RAW body the HMAC verified",
+  );
+  // A redelivery of the same body carries the same digest; a distinct body
+  // (the same label removed and re-added) carries a different one.
+  const redelivery = JSON.stringify(makePrPayload("synchronize"));
+  await post(h.url, { event: "pull_request", body: redelivery, signature: sign(redelivery) });
+  assert.equal(h.events[1]!.deliveryDigest, h.events[0]!.deliveryDigest);
+  const distinct = JSON.stringify({ ...makePrPayload("synchronize"), padding: "x" });
+  await post(h.url, { event: "pull_request", body: distinct, signature: sign(distinct) });
+  assert.equal(h.events.length, 3);
+  assert.notEqual(h.events[2]!.deliveryDigest, h.events[0]!.deliveryDigest);
 });
 
 // ── 1b. installation identity (#1723) ─────────────────────────────────────

@@ -31,6 +31,7 @@ function makeEvent(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForge
     labelName: "",
     actor: "",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   });
 }
@@ -262,6 +263,27 @@ test("MemoryGenerationLedger.addIfAbsent reserves once, remove releases", async 
   ledger.remove("job-1");
   assert.equal(await ledger.has("job-1"), false);
   assert.equal(await ledger.addIfAbsent("job-1"), true);
+});
+
+test("MemoryGenerationLedger lease: a claim without ttl lives forever, a leased claim lapses and is re-takeable", async () => {
+  let clock = 0;
+  const ledger = new MemoryGenerationLedger(() => clock);
+  // No ttl → the historic never-expires behavior.
+  assert.equal(await ledger.addIfAbsent("job-forever"), true);
+  clock += 1_000_000_000;
+  assert.equal(await ledger.has("job-forever"), true, "an unleased claim never lapses");
+  assert.equal(await ledger.addIfAbsent("job-forever"), false);
+  // A lease bounds the claim: it suppresses while live, lapses after, and is
+  // re-takeable once it has (the interrupted-owner recovery, #2028).
+  assert.equal(await ledger.addIfAbsent("job-leased", 1_000), true);
+  clock += 999;
+  assert.equal(await ledger.has("job-leased"), true, "the lease still suppresses while live");
+  assert.equal(await ledger.addIfAbsent("job-leased", 1_000), false);
+  clock += 2; // past the 1_000ms lease
+  assert.equal(await ledger.has("job-leased"), false, "the lapsed lease owns nothing");
+  assert.equal(await ledger.addIfAbsent("job-leased", 1_000), true, "a lapsed claim is re-takeable");
+  ledger.remove("job-leased");
+  assert.equal(await ledger.has("job-leased"), false);
 });
 
 test("concurrent dispatches of the same event: one scheduled, rest duplicate", async () => {

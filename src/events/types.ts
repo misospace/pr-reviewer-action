@@ -59,6 +59,24 @@ export interface CanonicalForgeEvent {
    * (GitHub `issue_comment` and Forgejo `comment` webhook envelopes both
    * carry `comment.id`); "" when absent or not canonical. */
   readonly eventReference: string;
+  /** Digest of the RAW webhook body (sha256 hex) for deliveries the ingress
+   * authenticated; "" for events with no signed body behind them (polls,
+   * manual projections, hand-built fixtures). Request identity: a redelivery
+   * of the same delivery carries the identical body and the same digest,
+   * while a distinct action (the same label removed and re-added) carries a
+   * different body and a different digest. Delivery-HEADER identities
+   * (GitHub's `X-GitHub-Delivery`, Forgejo's delivery headers) are
+   * deliberately NOT used: the body authentication (the HMAC, or GitLab's
+   * SECRET-mode token compare) does not cover the headers, so a header can
+   * be re-keyed by a replay and must never drive generation identity. */
+  readonly deliveryDigest: string;
+  /** True only when an ingress projection synthesized the trigger label
+   * from the PR's label list (no top-level changed label in the payload).
+   * Such a delivery proves the label is present, not that it was added,
+   * so it cannot be correlated with a specific addition: the daemon
+   * fails closed on it instead of minting a generation (#2028). Absent
+   * or false for every other event. */
+  readonly labelSynthesized?: boolean;
 }
 
 /** Options for the event normalizers. */

@@ -792,6 +792,24 @@ test("engine admission: an explicit head pin that no longer matches skips supers
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("engine admission: the force gate does NOT bypass the superseded-head guard", async () => {
+  // #2028: the re-review intent overrides ONLY the diff-unchanged skip —
+  // a forced review of a head the build did not check out still skips
+  // fail closed, with no model call.
+  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
+  const f = fixture();
+  try {
+    const result = await runReviewEngine(
+      admissionRequest(server.url, f.runDir, { headSha: "c".repeat(40), forceRereview: true }),
+      { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter() },
+    );
+    assert.equal(result.shouldReview, false);
+    assert.equal(result.skipReason, "superseded-head");
+    assert.equal(result.reviewedHeadSha, "a".repeat(40), "the skip carries admission's resolved head");
+    assert.equal(server.requests.length, 0, "the forced superseded skip made no model call");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("engine admission: a matching head pin is the verified reviewed head on the result", async () => {
   const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
   const f = fixture();

@@ -98,6 +98,7 @@ import { normalizeGitLabEvent } from "../events/normalize.js";
 import type { CanonicalForgeEvent, ForgeEventKind } from "../events/types.js";
 import { isPlainObject } from "../platform/jq.js";
 import { DEFAULT_MAX_WEBHOOK_BODY_BYTES } from "./webhook-handler.js";
+import { webhookBodyDigest } from "./signature.js";
 import type { OperatorEventRouter } from "./operator-router.js";
 
 const SIGNING_TOKEN_PREFIX = "whsec_";
@@ -734,18 +735,28 @@ export async function dispatchGitLabWebhookEvent(
         ...(options.rereviewLabel === undefined ? {} : { rereviewLabel: options.rereviewLabel }),
       });
       if (event === null) return { status: "ignored" };
+      // #2028: the authenticated per-delivery identity — the digest of the
+      // RAW body the signature was verified over. A redelivery of this
+      // delivery carries the identical body and dedupes on it; a distinct
+      // action (the same label removed and re-added) carries a different
+      // body and mints its own generation. The unsigned delivery headers are
+      // never used.
+      const identified: CanonicalForgeEvent = Object.freeze({
+        ...event,
+        deliveryDigest: webhookBodyDigest(delivery.rawBody),
+      });
 
       try {
-        if (event.kind === "follow_up" && options.router !== undefined) {
-          await options.router.handleEvent(event);
+        if (identified.kind === "follow_up" && options.router !== undefined) {
+          await options.router.handleEvent(identified);
         } else {
-          await options.onEvent(event);
+          await options.onEvent(identified);
         }
       } catch {
         return { status: "error" };
       }
       dispatched = true;
-      return { status: "accepted", kind: event.kind };
+      return { status: "accepted", kind: identified.kind };
     } finally {
       // A delivery that did not COMPLETE dispatch gives its claim back, so the
       // forge's retry of the failed delivery is processed; an ignored delivery

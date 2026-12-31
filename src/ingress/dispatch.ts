@@ -32,41 +32,97 @@ import type { CanonicalForgeEvent } from "../events/types.js";
  *   second mint;
  * - `remove` releases the DURABLE reservation, not just the caller's
  *   in-process memory: a claim left behind suppresses the redelivery
- *   until its horizon expires, which loses the review. */
+ *   until its horizon expires, which loses the review.
+ *
+ * An `addIfAbsent` call MAY carry a per-claim lease (`ttlMs`). The lease
+ * bounds how long an UNFULFILLED claim suppresses a redelivery: an owner
+ * that dies before fulfilling the request leaves the claim standing, and
+ * without a lease the redelivery is deduped until the implementation's
+ * default horizon (days) elapses (#2028). A lease longer than the owner's
+ * work keeps concurrent deliveries serialized (the claim is still held),
+ * while a dead owner's claim lapses and the next redelivery re-takes it.
+ * Omitting `ttlMs` keeps the implementation's default horizon. */
+export interface GenerationClaim {
+  readonly jobId: string;
+  readonly token: string;
+}
+
 export interface GenerationLedger {
   has(jobId: string): boolean | Promise<boolean>;
   add(jobId: string): void | Promise<void>;
   /** Atomically record the id; true when NEWLY recorded (caller owns the
-   * job), false when already present. */
-  addIfAbsent(jobId: string): boolean | Promise<boolean>;
+   * job), false when already present. `ttlMs` (when supplied) bounds the
+   * claim's lease; an EXPIRED claim is re-takeable exactly like an absent
+   * one. */
+  addIfAbsent(jobId: string, ttlMs?: number): boolean | Promise<boolean>;
   /** Release a reservation so a later delivery can re-mint the job. */
   remove(jobId: string): void | Promise<void>;
+  addIfAbsentWithClaim?(
+    jobId: string,
+    ttlMs?: number,
+  ): GenerationClaim | null | Promise<GenerationClaim | null>;
+  removeClaim?(claim: GenerationClaim): void | Promise<void>;
 }
 
 /** Process-memory ledger. In-memory stand-in until durable state (#736);
  * unbounded — the operator's lifetime bound is the restart, not a leak
- * policy. */
+ * policy. An optional clock lets a claim's lease lapse so a test (or a
+ * long-running process) can observe the expired-claim re-take; without a
+ * clock every claim lives forever (the historic behavior). */
 export class MemoryGenerationLedger implements GenerationLedger {
-  private readonly seen = new Set<string>();
+  /** id → expiry epoch-ms (0 = never expires). */
+  private readonly seen = new Map<string, number>();
+  private readonly owners = new Map<string, string>();
+  private readonly now: () => number;
+  private nextOwner = 0;
+
+  constructor(now?: () => number) {
+    this.now = now ?? (() => 0);
+  }
+
+  private ownerToken(): string {
+    this.nextOwner += 1;
+    return `memory-${this.nextOwner}`;
+  }
+
+  private isLive(jobId: string): boolean {
+    const expiresAtMs = this.seen.get(jobId);
+    if (expiresAtMs === undefined) return false;
+    return expiresAtMs === 0 || expiresAtMs > this.now();
+  }
 
   has(jobId: string): boolean {
-    return this.seen.has(jobId);
+    return this.isLive(jobId);
   }
 
   add(jobId: string): void {
-    this.seen.add(jobId);
+    this.seen.set(jobId, 0);
+    this.owners.set(jobId, this.ownerToken());
   }
 
-  /** Single-threaded Set semantics make check-and-set atomic in-process;
+  /** Single-threaded Map semantics make check-and-set atomic in-process;
    * durable atomicity arrives with #736. */
-  addIfAbsent(jobId: string): boolean {
-    if (this.seen.has(jobId)) return false;
-    this.seen.add(jobId);
-    return true;
+  addIfAbsent(jobId: string, ttlMs?: number): boolean {
+    return this.addIfAbsentWithClaim(jobId, ttlMs) !== null;
+  }
+
+  addIfAbsentWithClaim(jobId: string, ttlMs?: number): GenerationClaim | null {
+    if (this.isLive(jobId)) return null;
+    const token = this.ownerToken();
+    this.seen.set(jobId, ttlMs === undefined ? 0 : this.now() + ttlMs);
+    this.owners.set(jobId, token);
+    return { jobId, token };
   }
 
   remove(jobId: string): void {
     this.seen.delete(jobId);
+    this.owners.delete(jobId);
+  }
+
+  removeClaim(claim: GenerationClaim): void {
+    if (this.owners.get(claim.jobId) !== claim.token) return;
+    this.seen.delete(claim.jobId);
+    this.owners.delete(claim.jobId);
   }
 }
 

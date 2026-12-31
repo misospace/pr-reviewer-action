@@ -7,7 +7,7 @@ import {
   createForgejoWebhookHandler,
   type ForgejoWebhookHandlerOptions,
 } from "../src/ingress/webhook-handler.js";
-import { computeForgejoWebhookSignature } from "../src/ingress/signature.js";
+import { computeForgejoWebhookSignature, webhookBodyDigest } from "../src/ingress/signature.js";
 import type { CanonicalForgeEvent } from "../src/events/types.js";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -123,6 +123,29 @@ test("valid signature + pull_request/synchronize → 202 with the canonical even
   assert.equal(ev.prId, 700);
   assert.equal(ev.headSha, HEAD_SHA);
   assert.equal(ev.fork, false);
+});
+
+test("#2028: a verified delivery carries the authenticated raw-body digest on the canonical event", async (t) => {
+  const h = await startTestHandler();
+  t.after(() => h.close());
+  const body = JSON.stringify(makePrPayload("synchronize"));
+  const res = await post(h.url, { event: "pull_request", body, signature: sign(body) });
+  assert.equal(res.status, 202);
+  assert.equal(h.events.length, 1);
+  assert.equal(
+    h.events[0]!.deliveryDigest,
+    webhookBodyDigest(body),
+    "the digest is over the RAW body the HMAC verified, attached after the projection",
+  );
+  // A redelivery of the same body carries the same digest; a distinct body
+  // (the same label removed and re-added) carries a different one.
+  const redelivery = JSON.stringify(makePrPayload("synchronize"));
+  await post(h.url, { event: "pull_request", body: redelivery, signature: sign(redelivery) });
+  assert.equal(h.events[1]!.deliveryDigest, h.events[0]!.deliveryDigest);
+  const distinct = JSON.stringify({ ...makePrPayload("synchronize"), padding: "x" });
+  await post(h.url, { event: "pull_request", body: distinct, signature: sign(distinct) });
+  assert.equal(h.events.length, 3);
+  assert.notEqual(h.events[2]!.deliveryDigest, h.events[0]!.deliveryDigest);
 });
 
 // ── 2. lifecycle actions through the handler ────────────────────────────────
