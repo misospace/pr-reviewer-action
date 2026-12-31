@@ -12,7 +12,9 @@ head has not changed since the last review. Every trigger path is
 authorized and reaches the controller:
 
 - the `ai-review` label on the pull request, which normalizes to the
-  `rereview_label` event kind (`src/events/normalize.ts`),
+  `rereview_label` event kind (`src/events/normalize.ts`) — only for
+  provable additions (a top-level changed label); synthesized
+  deliveries fail closed, see "Known limitation" below,
 - the `/ai-review` comment command through the follow-up lane, which
   the follow-up host projects onto the same `rereview_label` event
   kind (`src/ingress/followup-host.ts`),
