@@ -52,6 +52,7 @@ test("readStandardsFileAtRef reads AGENTS.md content at the base ref, ignoring t
     ref: baseSha,
     workspace: root,
   });
+  assert.equal(result.ref, baseSha, "the resolution records the ref it was read at (#2071: the engine reuses a carried resolution only when the refs match)");
   assert.equal(result.resolved, "AGENTS.md");
   assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "# Rules\n- no eval()\n");
 });
@@ -193,4 +194,75 @@ test("an operator-owned absolute standards-file outside the repository is read d
   });
   assert.equal(result.resolved, join(outside, "OPERATOR-STANDARDS.md"));
   assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "operator rules\n");
+});
+
+test("an absolute standards-file inside the workspace resolves at the base ref, not the checkout", () => {
+  const root = initRepo();
+  write(root, "AGENTS.md", "BASE-RULES\n");
+  const baseSha = commit(root, "base standards");
+  write(root, "AGENTS.md", "HEAD-RULES\n");
+  commit(root, "head rewrites rules");
+
+  const result = readStandardsFileAtRef({
+    standardsFile: join(root, "AGENTS.md"),
+    candidates: DEFAULT_STANDARDS_FILE_CANDIDATES,
+    ref: baseSha,
+    workspace: root,
+  });
+  assert.equal(result.resolved, "AGENTS.md");
+  assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "BASE-RULES\n");
+});
+
+test("an absolute candidate inside the workspace resolves at the base ref, not the checkout", () => {
+  const root = initRepo();
+  write(root, "RULES.md", "BASE-RULES\n");
+  const baseSha = commit(root, "base standards");
+  write(root, "RULES.md", "HEAD-RULES\n");
+  commit(root, "head rewrites rules");
+
+  const result = readStandardsFileAtRef({
+    standardsFile: "",
+    candidates: join(root, "RULES.md"),
+    ref: baseSha,
+    workspace: root,
+  });
+  assert.equal(result.resolved, "RULES.md");
+  assert.equal(Buffer.from(result.content ?? new Uint8Array(0)).toString("utf8"), "BASE-RULES\n");
+});
+
+test("an absolute path inside the workspace that exists only at the head resolves as absent, not from disk", () => {
+  const root = initRepo();
+  write(root, "README.md", "seed\n");
+  const baseSha = commit(root, "base");
+  write(root, "HEAD-ONLY.md", "head-only rules\n");
+  commit(root, "head adds a rules file");
+
+  const result = readStandardsFileAtRef({
+    standardsFile: join(root, "HEAD-ONLY.md"),
+    candidates: DEFAULT_STANDARDS_FILE_CANDIDATES,
+    ref: baseSha,
+    workspace: root,
+  });
+  // Resolved as a base-ref path (not a disk read): `git show` at the base
+  // ref has no such blob, so content is null — never the head checkout text.
+  assert.equal(result.resolved, "HEAD-ONLY.md");
+  assert.equal(result.content, null);
+});
+
+test("a standards file larger than the git maxBuffer throws instead of reading as absent", () => {
+  const root = initRepo();
+  // One byte over MAX_STANDARDS_FILE_BYTES * 4 (8 MiB * 4 = 32 MiB), so
+  // `git show` overflows maxBuffer with ENOBUFS — an infrastructure failure,
+  // never a {resolved: null, content: null} absence.
+  writeFileSync(join(root, "AGENTS.md"), Buffer.alloc(8 * 1024 * 1024 * 4 + 1, 120));
+  const baseSha = commit(root, "oversized standards");
+  assert.throws(
+    () => readStandardsFileAtRef({
+      standardsFile: "",
+      candidates: DEFAULT_STANDARDS_FILE_CANDIDATES,
+      ref: baseSha,
+      workspace: root,
+    }),
+    (error: unknown) => error instanceof StandardsFileRefError && /git show/.test(error.message) && /ENOBUFS/.test(error.message),
+  );
 });

@@ -70,6 +70,16 @@ export function admissionStageEnv(
   env.ACTION_REF = ambient.GITHUB_ACTION_REF ?? "";
   env.LINEAR_API_KEY_CONFIGURED = env.LINEAR_API_KEY ? "true" : "false";
   env.EVENT_HEAD_SHA = request.eventHeadSha ?? "";
+  // #2071: the request's explicit base ref pin is projected so the precheck
+  // fingerprints base-ref-derived content (repository skills, the standards
+  // file) at the SAME ref the engine folds over the admission base
+  // (src/engine/review.ts) — otherwise a verdict made under one ref's rules
+  // could be skipped against the other ref's fingerprint. Projected
+  // unconditionally so a contradictory ambient value cannot desync the two
+  // sides. The key is not a fingerprint input (`collectConfigLines` ignores
+  // it), and the Action path already carries it through the ambient with the
+  // same value, so the projection changes nothing there.
+  env.PR_REVIEWER_BASE_REF = request.baseRef;
   // #726 review: the request's explicit re-review intent projects to precheck's
   // FORCE_REVIEW gate. FORCE_REVIEW is outside the fingerprint config sweep
   // (`collectConfigLines` reads only `AI_*` and the exact config keys), so this
