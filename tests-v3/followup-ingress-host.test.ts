@@ -17,6 +17,7 @@ import {
   type FollowUpPlanDeps,
 } from "../src/followup/plan.js";
 import { FOLLOWUP_REPLY_MARKER } from "../src/followup/classify.js";
+import { runFollowUpEvent, type FollowUpEffects } from "../src/followup/controller.js";
 import { InMemoryRateLimitStore } from "../src/followup/rate-limit.js";
 import { MemoryGenerationLedger, dispatchCanonicalEvent, type GenerationLedger } from "../src/ingress/dispatch.js";
 import { authorizedRereviewRequestClaim } from "../src/jobs/generation.js";
@@ -1027,7 +1028,7 @@ test("#2028: an unschedulable projection refuses the rereview and releases the r
   assert.equal(await ledger.has(ledger.addIfAbsentCalls[0]!), false, "released, so a redelivery can retry");
 });
 
-test("a rereview with an unresolvable head is refused and releases the request reservation", async () => {
+test("a rereview with an unresolvable head is unfulfilled, not acked, and a redelivery recovers it", async () => {
   for (const options of [{ resolveHeadSha: null }, { resolveHeadShaThrows: true }] as const) {
     const { adapter } = makeAdapter(options);
     const ledger = new RecordingLedger();
@@ -1036,11 +1037,11 @@ test("a rereview with an unresolvable head is refused and releases the request r
       ledger,
       enqueueRereviewJob: async () => {
         enqueueCalls += 1;
-        throw new Error("must not enqueue an unresolvable head");
+        return true;
       },
     });
     const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
-    assert.deepEqual(outcome, { status: "rereview", disposition: "refused" });
+    assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
     assert.equal(
       ledger.addIfAbsentCalls.length,
       1,
@@ -1053,7 +1054,72 @@ test("a rereview with an unresolvable head is refused and releases the request r
       "released, so a redelivery can retry the request",
     );
     assert.equal(enqueueCalls, 0);
+
+    // The unfulfilled outcome is recoverable: a terminal `refused` would be
+    // ACKed by the router and silently lose the authorized request, so the
+    // redelivery must still be able to mint and enqueue once the head
+    // resolves.
+    adapter.resolveHeadSha = async () => RESOLVED_HEAD;
+    const retry = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+    assert.deepEqual(retry, { status: "rereview", disposition: "enqueued" });
+    assert.equal(enqueueCalls, 1);
   }
+});
+
+test("a throwing rereview effect settles as unfulfilled, never a terminal refusal (the consumer is total)", async () => {
+  const { adapter } = makeAdapter();
+  const event = commentEvent("/ai-review");
+  const deps: FollowUpPlanDeps = {
+    clock: () => 1_000_000,
+    botLogin: BOT,
+    readPermission: (login) => adapter.readPermission(event.repoFullName, login),
+    rateLimitStore: new InMemoryRateLimitStore(),
+    fetchThreadComments: () => adapter.fetchThreadComments(event.repoFullName, event.prNumber),
+    readPrState: () => adapter.readPrState(event.repoFullName, event.prNumber),
+    latestManagedReview: () => adapter.latestManagedReview!(event.repoFullName, event.prNumber),
+    prLastEditedAt: () => adapter.prLastEditedAt!(event.repoFullName, event.prNumber),
+  };
+  const config: FollowUpPlanConfig = {
+    rereviewCommand: REREVIEW_COMMAND,
+    mentionHandles: MENTION_HANDLES,
+    rateLimit: DEFAULT_FOLLOW_UP_RATE_LIMITS,
+  };
+  const effects: FollowUpEffects = {
+    answer: async () => "unused",
+    postComment: async () => true,
+    rereview: async () => {
+      throw new Error("ledger down");
+    },
+  };
+  // An escaping host failure means fulfillment could not be proven: the
+  // outcome must be `unfulfilled` so the host boundary surfaces a failure
+  // and the forge redelivers — a terminal `refused` would ACK and silently
+  // lose the authorized request.
+  const outcome = await runFollowUpEvent({ event, body: "/ai-review" }, deps, config, effects);
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+});
+
+test("#2028: head and resolver failures stay unfulfilled when the claim release also fails", async () => {
+  // A failed release leaves the claim standing until REQUEST_CLAIM_LEASE_MS
+  // lapses; the outcome must still be `unfulfilled` so the router fails the
+  // delivery and the redelivery re-takes the claim after the lease.
+  const headless = makeConsumer(makeAdapter({ resolveHeadSha: null }).adapter, {
+    ledger: new ThrowingReleaseLedger(),
+  });
+  assert.deepEqual(
+    await headless.handleEvent(commentEvent("/ai-review"), "/ai-review"),
+    { status: "rereview", disposition: "unfulfilled" },
+  );
+  const resolverDown = makeConsumer(makeAdapter({ resolveHeadSha: RESOLVED_HEAD }).adapter, {
+    ledger: new ThrowingReleaseLedger(),
+    resolveBuildOptions: async () => {
+      throw new Error("identity store down");
+    },
+  });
+  assert.deepEqual(
+    await resolverDown.handleEvent(commentEvent("/ai-review"), "/ai-review"),
+    { status: "rereview", disposition: "unfulfilled" },
+  );
 });
 
 test("a rereview command on a closed or draft PR is still handed back; the PR-state seam is never read", async () => {
@@ -1087,11 +1153,45 @@ test("release failures keep a failed enqueue handoff unfulfilled", async () => {
   assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
 });
 
-test("a refused rereview with an uncertain release is unfulfilled", async () => {
-  const { adapter } = makeAdapter({ resolveHeadSha: null });
-  const consumer = makeConsumer(adapter, { ledger: new ThrowingReleaseLedger() });
+test("a policy-refused rereview with an uncertain release is unfulfilled", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const consumer = makeConsumer(adapter, {
+    ledger: new ThrowingReleaseLedger(),
+    resolveBuildOptions: async () => null,
+  });
   const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
   assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+});
+
+test("#2028: a throwing build-options resolver is unfulfilled (transient), not a refusal, and a redelivery recovers", async () => {
+  const { adapter } = makeAdapter({ resolveHeadSha: RESOLVED_HEAD });
+  const ledger = new RecordingLedger();
+  let resolverThrows = true;
+  let enqueueCalls = 0;
+  const consumer = makeConsumer(adapter, {
+    ledger,
+    resolveBuildOptions: async () => {
+      if (resolverThrows) throw new Error("identity store down");
+      return { configFingerprint: "abcd1234" };
+    },
+    enqueueRereviewJob: async () => {
+      enqueueCalls += 1;
+      return true;
+    },
+  });
+  const outcome = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(outcome, { status: "rereview", disposition: "unfulfilled" });
+  assert.equal(ledger.addIfAbsentCalls.length, 1, "only the request reservation is taken");
+  assert.deepEqual(ledger.removed, ledger.addIfAbsentCalls, "the request reservation is released");
+  assert.equal(enqueueCalls, 0);
+
+  // The daemon intake lets the same resolver throw fail the delivery; the
+  // comment path must converge: an unfulfilled outcome the redelivery can
+  // recover once the resolver works again.
+  resolverThrows = false;
+  const retry = await consumer.handleEvent(commentEvent("/ai-review"), "/ai-review");
+  assert.deepEqual(retry, { status: "rereview", disposition: "enqueued" });
+  assert.equal(enqueueCalls, 1);
 });
 
 test("an uncertain request claim acquisition is unfulfilled", async () => {

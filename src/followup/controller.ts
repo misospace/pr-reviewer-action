@@ -44,11 +44,12 @@ export const FOLLOWUP_ANSWER_MAX_BYTES = 32_000;
 
 /** The host's verdict on ONE rereview request: the generation was enqueued
  * (or otherwise handed to the normal pipeline), it deduped against an
- * existing generation, or it was refused (no provable exact head, or the
- * pipeline refused admission). `unfulfilled` means fulfillment could not
- * be proven — for example, a claim race with no queued handoff, or a
- * transient ledger/handoff failure: the caller must surface a failure so
- * the forge redelivers instead of silently losing the request. */
+ * existing generation, or it was refused (a terminal policy refusal, such
+ * as the adoption gate or a dispatch-level ignore). `unfulfilled` means
+ * fulfillment could not be proven — for example, a claim race with no
+ * queued handoff, an unresolvable exact head, or a transient ledger or
+ * handoff failure: the caller must surface a failure so the forge
+ * redelivers instead of silently losing the request. */
 export type FollowUpRereviewDisposition =
   | "enqueued"
   | "duplicate"
@@ -128,13 +129,16 @@ export async function runFollowUpEvent(
 
   if (plan.action === "rereview") {
     // No model work on this path; the normal pipeline owns admission and
-    // dedup. A throwing host (unresolvable head bookkeeping, ledger down)
-    // reads as a refusal, never a partial generation.
+    // dedup. A throwing host (ledger down, an uncaught handoff failure)
+    // means fulfillment could not be proven: `unfulfilled`, so the host
+    // boundary surfaces a failure and the forge redelivers — a terminal
+    // refusal would ACK and silently lose the authorized request. No
+    // partial generation is surfaced either way.
     try {
       const disposition = await effects.rereview(request.event);
       return { status: "rereview", disposition };
     } catch {
-      return { status: "rereview", disposition: "refused" };
+      return { status: "rereview", disposition: "unfulfilled" };
     }
   }
 

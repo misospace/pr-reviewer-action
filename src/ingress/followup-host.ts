@@ -28,13 +28,17 @@
  *   read mirroring the shipped `comment-pr-closed` / `comment-pr-draft`
  *   comment-command gates — never a payload sniff; an unproven state fails
  *   closed with no model work and no reply;
- * - a rereview request whose exact head cannot be resolved is refused and
- *   releases its request reservation (no partial generation, no leaked
- *   reservation);
+ * - a rereview request whose exact head cannot be resolved releases its
+ *   request reservation best-effort and reports `unfulfilled` (no partial
+ *   generation, no leaked reservation): the cause may be a transient forge
+ *   read, so the router fails the delivery and the forge redelivers instead
+ *   of ACKing a lost request;
  * - the rereview's build options come from the caller's per-event resolver
  *   when one is supplied (the daemon supplies the intake's adoption-gated
- *   resolution): a refusal there refuses the rereview and releases the
- *   request reservation, exactly like the intake's gate;
+ *   resolution): a clean `null` there is the adoption gate — a terminal
+ *   refusal like the intake's `ignored` — while a throw is a transient
+ *   resolution failure reported `unfulfilled`, matching the intake, which
+ *   lets the same throw fail the delivery;
  * - the authorized request dedupes on the REQUEST, not the generation: a
  *   request claim keyed on the comment is atomically RESERVED before any
  *   forge read, under a bounded LEASE (see REQUEST_CLAIM_LEASE_MS), so
@@ -202,8 +206,10 @@ export interface FollowUpConsumerOptions {
    * reconciliation poll share (`resolveIntakeBuildOptions`). When present
    * it is AUTHORITATIVE: `null` means the policy refused the repository
    * and the rereview is refused with the request reservation released,
-   * exactly like the intake's gate. A throw is treated as a refusal (fail
-   * closed). */
+   * exactly like the intake's gate. A throw is a transient resolution
+   * failure: the reservation is released best-effort and the outcome is
+   * `unfulfilled`, matching the intake, which lets the throw fail the
+   * delivery. */
   resolveBuildOptions?(event: CanonicalForgeEvent): Promise<BuildJobOptions | null>;
   /** Hand the minted review generation to the queue. `false` (or a throw)
    * means the enqueue failed: reservations are released best-effort and the
@@ -415,11 +421,14 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
               headSha = null;
             }
           }
-          // Unprovable exact head → fail closed: refuse and release the
-          // request reservation, so no partial generation and a redelivery
-          // can retry.
+          // Unprovable exact head: no generation can be minted, but the
+          // cause may be transient (a failed or lagging forge read) — so
+          // release the request reservation best-effort and report
+          // `unfulfilled`: the router fails the delivery and the forge
+          // redelivers instead of ACKing a request that was never queued.
           if (headSha === null || headSha === "") {
-            return refuseRequest();
+            await releaseRequestClaim();
+            return "unfulfilled";
           }
           // Hydrate the identity fields a comment payload cannot carry
           // (`prId: 0`/`baseSha: ""` — the url-only `issue.pull_request`
@@ -467,17 +476,20 @@ export function createFollowUpConsumer(options: FollowUpConsumerOptions): Follow
             baseSha,
           };
           // The adoption-gated build options (#2028): the resolver is
-          // authoritative — `null` (or a throw) refuses the rereview and
-          // releases the request reservation, exactly like the daemon
-          // intake's gate. Without a resolver the static build options apply
-          // as before.
+          // authoritative. A clean `null` is the adoption gate — a terminal
+          // policy refusal, exactly like the daemon intake's `ignored`.
+          // A THROW is a transient resolution failure (the intake lets the
+          // same throw fail the delivery): release the request reservation
+          // best-effort and report `unfulfilled` so the forge redelivers.
+          // Without a resolver the static build options apply as before.
           let buildOptions = options.buildOptions;
           if (options.resolveBuildOptions !== undefined) {
             let resolved: BuildJobOptions | null;
             try {
               resolved = await options.resolveBuildOptions(projected);
             } catch {
-              resolved = null;
+              await releaseRequestClaim();
+              return "unfulfilled";
             }
             if (resolved === null) {
               return refuseRequest();

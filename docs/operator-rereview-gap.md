@@ -63,9 +63,10 @@ carries the re-review intent to the engine:
   serialization is what the generation ledger alone cannot give this path: a
   comment rereview's identity depends on out-of-band resolved state (head, PR
   identity), so two concurrent deliveries can compute different generation
-  ids. Every unfulfilled path (unresolvable head, adoption refusal, ignored
-  dispatch, failed handoff or recovery re-enqueue) RELEASES the claim, so a
-  redelivery can retry the request; the queue probe + idempotent re-enqueue
+   ids. Every claim-releasing path (unresolvable head, adoption refusal,
+   ignored dispatch, failed handoff or recovery re-enqueue) RELEASES the
+   claim, so a redelivery can retry the request; the queue probe +
+   idempotent re-enqueue
   keep recovering generations the queue never received. Because the claim's
   horizon can expire while the queue still holds the generation, a REQUEST-
   keyed queue probe (`hasQueuedRereviewRequest`, supplied by the daemon as a
@@ -74,10 +75,19 @@ carries the re-review intent to the engine:
   comment id, never the head), so the probe dedupes on the REQUEST even when
   the resolved head or hydrated identity changed, instead of re-minting a
   second generation. A `duplicate` dispatch outcome recovers the missing
-  handoff when the caller supplies the queue probe: the reservation was taken
-  but the job never reached the queue (the daemon died between the claim and
-  the handoff), and the re-enqueue is idempotent — the same recovery the
-  daemon intake's own duplicate branch performs.
+   handoff when the caller supplies the queue probe: the reservation was taken
+   but the job never reached the queue (the daemon died between the claim and
+   the handoff), and the re-enqueue is idempotent — the same recovery the
+   daemon intake's own duplicate branch performs.
+- **A terminal refusal is only for policy refusals.** A clean `null` from the
+  adoption-gated resolver and a dispatch-level ignore refuse the request and
+  release the claim, exactly like the intake's `ignored`. Any outcome where
+  fulfillment could not be proven reports `unfulfilled` instead: an
+  unresolvable exact head (a failed or lagging forge read), a throwing
+  build-options resolver, a claim acquisition failure, or a failed handoff.
+  The router then fails the delivery and the forge redelivers, so a transient
+  forge or ledger failure never ACKs away an authorized request. A permanently
+  unresolvable head simply exhausts the forge's redelivery attempts.
 - **The intent rides the envelope.** The execution request carries an
   optional `forceRereview` flag (`src/executor/types.ts`), the controller
   stamps it onto a re-review generation (`src/controller/execution.ts`),
