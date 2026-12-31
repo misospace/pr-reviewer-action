@@ -22,6 +22,7 @@ import {
   type FragmentDials,
 } from "../src/prompt/index.js";
 import { seedPromptWorkspace } from "../src/prompt/fixture.js";
+import { REVIEW_HANDOFF_MAX_EVIDENCE_CHARS, REVIEW_HANDOFF_MAX_MESSAGE_CHARS } from "../src/publish/handoff.js";
 
 const FRAGMENT_DIR = "scripts/prompt_fragments";
 const PLACEHOLDERS = [
@@ -100,6 +101,23 @@ test("the assembled default prompt keeps actionable leads in scope after a block
     assert.match(systemPrompt, /If `request_changes` is justified, pursue promising leads .*even when the verdict will not change/);
     assert.doesNotMatch(systemPrompt, /whose answer could not change the verdict|without further investigation that cannot change it/);
   });
+});
+
+test("the default prompt asks for actionable fixes within both handoff limits", () => {
+  const limit = Math.min(REVIEW_HANDOFF_MAX_MESSAGE_CHARS, REVIEW_HANDOFF_MAX_EVIDENCE_CHARS);
+  for (const recheck of [false, true]) {
+    withWorkspace(recheck ? { "review-threads-present.txt": "1" } : {}, (dir) => {
+      const ws = workspaceAt(dir);
+      const dials = { reviewVerbosity: recheck ? "concise" : "normal" };
+      const { systemPrompt } = applySystemPromptFragments(resolveSystemPrompt({}, ws), dials, ws);
+      assert.match(systemPrompt, /new and persisting `major` or `blocker` findings.*smallest safe fix within the existing budget/);
+      assert.match(systemPrompt, /existing code and available upstream sources/);
+      assert.match(systemPrompt, /finding or recheck `explanation`.*regression case.*expected result/);
+      assert.ok(systemPrompt.includes(`first ${limit} characters`));
+      assert.match(systemPrompt, /cannot verify a fix.*investigation lead/);
+      assert.match(systemPrompt, /fix alone must never change severity or verdict/);
+    });
+  }
 });
 
 test("replace mode keeps the operator prompt verbatim; append mode composes it after assembly", () => {
