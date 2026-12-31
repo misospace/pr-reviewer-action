@@ -684,6 +684,9 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   // both lists together.
   const carriedIncluded: CarriedHandoffItem[] = [];
   const included: ReviewHandoffItem[] = [];
+  // Per admitted item, the carried records it superseded — so a final-shrink
+  // pop can restore their count in `carriedTotal` instead of hiding them.
+  const includedSuperseded: CarriedHandoffItem[][] = [];
   // Records actually removed from the published carried set — the ONLY
   // candidates the final total may subtract.
   const supersededRecords = new Set<CarriedHandoffItem>();
@@ -711,6 +714,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
       const next = serialize([...included, decorated.item], baseRequirementIds, baseCheckIds, carriedIncluded);
       if (Buffer.byteLength(next, "utf8") > REVIEW_HANDOFF_MAX_BYTES) break;
       included.push(decorated.item);
+      includedSuperseded.push(superseded);
       // Only an admitted item superseding an ADMITTED carried record drops
       // it: its evidence and prior identity ride the item. A record the
       // budget never admitted cannot be superseded — it stays counted, and
@@ -734,10 +738,30 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   }
   let final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
   // Admission measured the provisional total; the settled total can only
-  // shrink, but `truncated` can flip to `false` (one byte longer). Pop
-  // trailing carried items until the settled document fits the cap.
-  while (Buffer.byteLength(final, "utf8") > REVIEW_HANDOFF_MAX_BYTES && carriedIncluded.length > 0) {
-    carriedIncluded.pop();
+  // shrink, but `truncated` can flip to `false` (one byte longer), so the
+  // settled document can exceed the cap even when every admission fit.
+  // Shrink until it fits, carried items first, then the id lists, then new
+  // items. Every pop is disclosed by its own counter: a popped carried or
+  // id entry leaves its total untouched, and popping a superseding item
+  // restores its records to the carried total.
+  while (Buffer.byteLength(final, "utf8") > REVIEW_HANDOFF_MAX_BYTES) {
+    if (carriedIncluded.length > 0) {
+      carriedIncluded.pop();
+    } else if (baseRequirementIds.length > 0 || baseCheckIds.length > 0) {
+      if (baseRequirementIds.length >= baseCheckIds.length && baseRequirementIds.length > 0) {
+        baseRequirementIds = baseRequirementIds.slice(0, -1);
+      } else {
+        baseCheckIds = baseCheckIds.slice(0, -1);
+      }
+    } else if (included.length > 0) {
+      for (const record of includedSuperseded.pop() ?? []) supersededRecords.delete(record);
+      included.pop();
+      if (carriedProvided) {
+        carriedTotal = carriedCandidates.filter((item) => !supersededRecords.has(item)).length + producerDropped;
+      }
+    } else {
+      break;
+    }
     final = serialize(included, baseRequirementIds, baseCheckIds, carriedIncluded);
   }
   return final;

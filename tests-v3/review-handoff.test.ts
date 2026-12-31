@@ -937,6 +937,96 @@ test("#2069: a budget-refused carried record is counted and disclosed, never sil
   assert.equal(doc!.items[0]!.carried_from, undefined, "an unadmitted record cannot be superseded");
 });
 
+// ── #2070: the settled carried total can push the document one byte over ──
+
+const carried2070 = (index: number) => ({
+  id: `PRRT_${index}`, severity: "blocker" as const, category: "bug",
+  message: `carried ${index} ${"c".repeat(20)}`, priorPath: "old.py", priorLine: index + 1,
+  path: `carried-${index}.py`, line: index + 1, evidence: "still applies",
+});
+const twin2070 = (index: number) => ({
+  severity: "blocker" as const, category: "bug", file: `carried-${index}.py`, line: index + 1,
+  message: `carried ${index} ${"c".repeat(20)}`,
+});
+const filler2070 = (index: number, pad: number) => ({
+  severity: "major" as const, category: "bug", file: `filler-${index}.py`, line: index + 1,
+  message: `filler ${index} ${"n".repeat(pad)}`,
+});
+
+test("#2070: supersession leaving no carried item to pop keeps the document within the byte cap", () => {
+  // Every carried record is superseded before the fillers are admitted, so
+  // the last admission is measured with `carried_items_truncated: true`
+  // against the provisional total of 3. Settling drops the total to 0 and
+  // flips the flag to `false` (one byte longer), with no carried item left
+  // for the final pop loop. The cap must still hold, disclosed by the
+  // popped filler instead of a hidden drop.
+  const json = buildReviewHandoff(baseInput({
+    findings: [
+      ...Array.from({ length: 3 }, (_, index) => twin2070(index)),
+      ...Array.from({ length: 12 }, (_, index) => filler2070(index, 386)),
+    ],
+    carriedPriorFindings: Array.from({ length: 3 }, (_, index) => carried2070(index)),
+  }));
+  assert.ok(Buffer.byteLength(json, "utf8") <= REVIEW_HANDOFF_MAX_BYTES,
+    `settled document is ${Buffer.byteLength(json, "utf8")} bytes, over the cap`);
+  const doc = parseReviewHandoff(json);
+  assert.ok(doc !== null, "the shrunk document still parses");
+  assert.deepEqual(doc!.carried_items, []);
+  assert.equal(doc!.carried_items_total, 0);
+  assert.equal(doc!.carried_items_truncated, false);
+  assert.equal(doc!.items_total, 15);
+  assert.equal(doc!.items.length, 14, "one filler is popped, not silently dropped");
+  assert.equal(doc!.items_truncated, true, "the popped filler is disclosed");
+});
+
+test("#2070: digit-length carried-total transitions stay within the cap and honest", () => {
+  // 10 -> 9: one supersession, the rest admitted and listed whole.
+  const nine = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [twin2070(0)],
+    carriedPriorFindings: Array.from({ length: 10 }, (_, index) => carried2070(index)),
+  })))!;
+  assert.equal(nine.carried_items.length, 9);
+  assert.equal(nine.carried_items_total, 9);
+  assert.equal(nine.carried_items_truncated, false);
+  // 100 -> 99: a producer-dropped count stays in the total after supersession.
+  const dropped = parseReviewHandoff(buildReviewHandoff(baseInput({
+    findings: [twin2070(0)],
+    carriedPriorFindings: [carried2070(0)], carriedPriorFindingsSourceTotal: 100,
+  })))!;
+  assert.deepEqual(dropped.carried_items, []);
+  assert.equal(dropped.carried_items_total, 99);
+  assert.equal(dropped.carried_items_truncated, true);
+});
+
+test("#2070: every supersession sweep stays within the cap and parses", () => {
+  for (const count of [1, 2, 3, 9, 10, 11, 25]) {
+    for (const pad of [0, 200, 386, 400]) {
+      for (const fillerCount of [3, 12]) {
+        const json = buildReviewHandoff(baseInput({
+          findings: [
+            ...Array.from({ length: count }, (_, index) => twin2070(index)),
+            ...Array.from({ length: fillerCount }, (_, index) => filler2070(index, pad)),
+          ],
+          carriedPriorFindings: Array.from({ length: count }, (_, index) => carried2070(index)),
+        }));
+        assert.ok(Buffer.byteLength(json, "utf8") <= REVIEW_HANDOFF_MAX_BYTES,
+          `carried=${count} pad=${pad} fillers=${fillerCount} is over the cap`);
+        assert.ok(parseReviewHandoff(json) !== null, "counters agree with the lists");
+      }
+    }
+  }
+  // An evidence-cut join (two 240-codepoint evidences) over the same boundary.
+  const cut = buildReviewHandoff(baseInput({
+    findings: [twin2070(0), twin2070(1), ...Array.from({ length: 12 }, (_, index) => filler2070(index, 386))],
+    carriedPriorFindings: [
+      { ...carried2070(0), evidence: "e".repeat(240) },
+      { ...carried2070(1), evidence: "e".repeat(240) },
+    ],
+  }));
+  assert.ok(Buffer.byteLength(cut, "utf8") <= REVIEW_HANDOFF_MAX_BYTES);
+  assert.ok(parseReviewHandoff(cut) !== null);
+});
+
 test("#1518: a suggestion rides the handoff only when THIS run published that replacement", () => {
   const finding = {
     severity: "major", category: "bug", file: "src/a.ts", line: 2,
