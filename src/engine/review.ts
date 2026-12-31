@@ -774,13 +774,16 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const missing = validateStageEnv(env);
   if (missing !== null) throw new RunReviewError(missing);
 
-  // #2037: the dependency primary's window is applied only after the
-  // effective-lane selection below. Pre-selection, the lane is unknown, so
-  // an inactive (disabled or ineligible) lane must not abort or shrink
-  // the ordinary primary's evidence.
-  const resolveBudgets = (includeDependencyPrimary: boolean) => resolveTierBudgets({
+  // #2037: effective-lane budgets and loop limits are resolved only after
+  // the selection below. Pre-selection the lane is unknown, so neither an
+  // inactive dependency lane nor an ordinary primary displaced by a usable
+  // dependency window may abort or shrink the review. The provisional
+  // budgets only size the pre-selection placeholder artifacts; if the
+  // ordinary window alone makes them unresolvable, retry without it — a
+  // fallback/global error still throws on the retry and propagates.
+  const resolveBudgets = (includeDependencyPrimary: boolean, includePrimary = true) => resolveTierBudgets({
     modelContextTokens: env.MODEL_CONTEXT_TOKENS,
-    primaryModelContextTokens: env.PRIMARY_MODEL_CONTEXT_TOKENS,
+    primaryModelContextTokens: includePrimary ? env.PRIMARY_MODEL_CONTEXT_TOKENS : undefined,
     // #922: only a configured fallback model can receive the shared corpus.
     fallbackModelContextTokens: (env.AI_FALLBACK_MODEL ?? "") !== "" ? env.FALLBACK_MODEL_CONTEXT_TOKENS : undefined,
     dependencyPrimaryModelContextTokens: includeDependencyPrimary && (env.AI_DEPENDENCY_PRIMARY_MODEL ?? "") !== ""
@@ -788,10 +791,12 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     aiMaxTokens: env.AI_MAX_TOKENS,
     contextLimitMode: env.CONTEXT_LIMIT_MODE,
   });
-  let budgets = resolveBudgets(false);
-  // #922: a declared window too small for the native loop fails up front,
-  // like a too-small corpus window, rather than overflowing every turn.
-  const contextLimits = loopContextLimits(env, "primary");
+  let budgets: ReturnType<typeof resolveTierBudgets>;
+  try {
+    budgets = resolveBudgets(false);
+  } catch {
+    budgets = resolveBudgets(false, false);
+  }
   let primaryWindow = declaredWindowTokens(env, "primary");
   // #1598 (review): the fallback tier's native loop enforces the fallback
   // lane's own window, so a fallback window too small for the loop fails
@@ -1310,21 +1315,20 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   if (effectivePrimary.lane === "dependency-primary") {
     log(`dependency primary selected: ${effectivePrimary.profile.model} (routine dependency update, #2037)`);
     primaryWindow = declaredWindowTokens(env, "dependency-primary") ?? primaryWindow;
-    // Only the effective lane's window caps the shared corpus: recompute
-    // and re-truncate the pre-selection artifacts when the cap binds.
-    const effectiveBudgets = resolveBudgets(true);
-    if (effectiveBudgets.primary.maxCorpus !== budgets.primary.maxCorpus
-      || effectiveBudgets.primary.maxDiff !== budgets.primary.maxDiff
-      || effectiveBudgets.primary.maxFiles !== budgets.primary.maxFiles) {
-      budgets = effectiveBudgets;
-      const generatedPaths = await generatedAttributePaths(workspace, diffText, budgets.primary.maxDiff);
-      ws.write("pr.diff.truncated", prioritizeDiff(Buffer.from(diffText, "utf8"), budgets.primary.maxDiff, { generated: generatedPaths }));
-      ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
-    }
   }
-  const effectiveContextLimits = effectivePrimary.lane === "dependency-primary"
-    ? loopContextLimits(env, "dependency-primary")
-    : contextLimits;
+  // Only the effective lane's window caps the shared corpus and the loop:
+  // re-resolve now (an ordinary primary still fails up front when its own
+  // window is too small) and re-truncate when the cap binds.
+  const effectiveBudgets = resolveBudgets(effectivePrimary.lane === "dependency-primary", effectivePrimary.lane !== "dependency-primary");
+  if (effectiveBudgets.primary.maxCorpus !== budgets.primary.maxCorpus
+    || effectiveBudgets.primary.maxDiff !== budgets.primary.maxDiff
+    || effectiveBudgets.primary.maxFiles !== budgets.primary.maxFiles) {
+    budgets = effectiveBudgets;
+    const generatedPaths = await generatedAttributePaths(workspace, diffText, budgets.primary.maxDiff);
+    ws.write("pr.diff.truncated", prioritizeDiff(Buffer.from(diffText, "utf8"), budgets.primary.maxDiff, { generated: generatedPaths }));
+    ws.write("pr-files.truncated.json", truncateClean(Buffer.from(filesProjection(rawFilesList, totalChangedFiles)), budgets.primary.maxFiles, "…[file list truncated]"));
+  }
+  const effectiveContextLimits = loopContextLimits(env, effectivePrimary.lane === "dependency-primary" ? "dependency-primary" : "primary");
   // Committed files only, bound to the reviewed head pin: the snapshot
   // authority gate proved headSha exists in this object database, so the
   // file listing and the tools' revision binding read the PINNED tree —

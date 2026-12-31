@@ -715,6 +715,66 @@ test("#2037: an eligible dependency update still uses the dependency primary wit
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("#2037: a too-small ordinary window does not abort an eligible review on a usable dependency window", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        // Too small for both resolveTierBudgets and loopContextLimits.
+        "primary-model-context-tokens": "10000",
+        "ai-dependency-primary-model-context-tokens": "50000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a too-small ordinary window still fails when the dependency lane is not selected", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    await assert.rejects(
+      () => runEngine(f, server.url, {
+        extraInputs: {
+          "ai-dependency-primary-enabled": "true",
+          "ai-dependency-primary-model": "dep",
+          "primary-model-context-tokens": "10000",
+          "ai-dependency-primary-model-context-tokens": "50000",
+        },
+      }),
+      /Model context 10000 cannot fit/,
+    );
+    assert.equal(server.requests.length, 0);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an ordinary window usable for budgets but too small for the loop still fails when the dependency lane is not selected", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    await assert.rejects(
+      () => runEngine(f, server.url, {
+        extraInputs: {
+          "ai-dependency-primary-enabled": "true",
+          "ai-dependency-primary-model": "dep",
+          // Passes resolveTierBudgets (usable >= 2000) but fails loopContextLimits.
+          "primary-model-context-tokens": "22000",
+          "ai-dependency-primary-model-context-tokens": "50000",
+        },
+      }),
+      /Model context 22000 cannot fit TOOL_MAX_TOKENS_PER_TURN/,
+    );
+    assert.equal(server.requests.length, 0);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2037: a live diff claiming a digest update does not select the dependency primary when the snapshot is ineligible", async () => {
   const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
   const f = gitFixture();
