@@ -433,7 +433,6 @@ interface EventFields {
   actor: string;
   eventReference: string;
   deliveryDigest: string;
-  labelSynthesized?: boolean;
 }
 
 /** The canonical platform vocabulary — the ONE spelling shared by the event
@@ -522,10 +521,6 @@ function normalizeEvent(
       // body digest is attached by the ingress handler that verified the
       // signature, never invented here.
       deliveryDigest: "",
-      // Only a projection sets this, and only when it synthesized the
-      // trigger label from the PR's label list; untrusted payload text
-      // can never set it through any other path.
-      labelSynthesized: raw.labelSynthesized === true,
     });
   } catch {
     return null;

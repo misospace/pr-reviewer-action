@@ -165,12 +165,7 @@ export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
     event.baseSha,
     event.labelName,
     event.actor,
-    // A synthesized label proves presence, not addition: exclude the
-    // per-delivery digest so incidental label changes while the trigger
-    // label is present converge on ONE generation instead of minting a
-    // fresh forced review per delivery (#2028). A real (top-level) label
-    // addition keeps the digest, so remove + re-add mints a fresh one.
-    event.labelSynthesized === true ? "" : event.deliveryDigest,
+    event.deliveryDigest,
   ].join("\n");
   return `rereview-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
 }

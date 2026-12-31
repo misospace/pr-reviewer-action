@@ -315,44 +315,6 @@ test("the authorized re-review nonce is stable, bounded, and separates the reque
   }
 });
 
-test("#2028: a synthesized label trigger converges on one nonce despite distinct delivery digests", () => {
-  // A Forgejo label_updated without a top-level changed label is projected
-  // with a synthesized trigger label: it proves the label is present, not
-  // that it was added. Incidental label changes must not mint a fresh
-  // forced review per delivery, while a real (top-level) addition keeps
-  // its per-delivery digest identity.
-  const material = {
-    kind: "rereview_label",
-    labelName: "ai-review",
-    actor: "maintainer",
-    labelSynthesized: true,
-  } as const;
-  const first = makeEvent({ ...material, deliveryDigest: "a".repeat(64) });
-  const incidental = makeEvent({ ...material, deliveryDigest: "b".repeat(64) });
-  assert.equal(
-    authorizedRereviewNonce(incidental),
-    authorizedRereviewNonce(first),
-    "synthesized triggers converge on one nonce",
-  );
-  const realFirst = makeEvent({
-    kind: "rereview_label",
-    labelName: "ai-review",
-    actor: "maintainer",
-    deliveryDigest: "a".repeat(64),
-  });
-  const realReadd = makeEvent({
-    kind: "rereview_label",
-    labelName: "ai-review",
-    actor: "maintainer",
-    deliveryDigest: "b".repeat(64),
-  });
-  assert.notEqual(
-    authorizedRereviewNonce(realReadd),
-    authorizedRereviewNonce(realFirst),
-    "a real label addition still keys on the delivery",
-  );
-});
-
 test("#2028: the label nonce keys on the authenticated delivery digest, not the event material", () => {
   // Two label deliveries with IDENTICAL event material (the same actor
   // removing and re-adding `ai-review` on the same unchanged PR) differ
