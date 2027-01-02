@@ -370,7 +370,7 @@ test("toolCollect counts every delivered response, not the deduplicated relevanc
 
 const snapshotContext = (dir: string, head: string): ToolContext => ({ workspaceRoot: dir, sourceRevision: head, trackedIndex: buildTrackedIndex(git(dir, ["ls-files", "-z"])), deps: { env: { PATH: process.env.PATH } } });
 
-test("bounded comparison on committed reviewed snapshots and controls", async (t) => {
+test("bounded comparison on committed reviewed snapshots and controls", { timeout: 120_000 }, async (t) => {
   // Of the six context-related misses, one is scored below against a
   // committed exact-head fixture (the CI checkout is shallow, so replay
   // material is committed rather than read from git history). The other
