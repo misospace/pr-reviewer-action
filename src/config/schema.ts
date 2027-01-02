@@ -24,6 +24,9 @@ export const BOOLEAN_INPUTS = new Set([
   // parameter. Per-lane like the effort opt-in.
   "ai-anthropic-structured-output-support",
   "ai-fallback-anthropic-structured-output-support",
+  "ai-dependency-primary-enabled",
+  "ai-dependency-primary-anthropic-effort-support",
+  "ai-dependency-primary-anthropic-structured-output-support",
 ]);
 
 export const INTEGER_INPUTS = new Set([
@@ -31,7 +34,7 @@ export const INTEGER_INPUTS = new Set([
   "related-code-max-bytes", "equivalent-paths-max-bytes", "linear-issue-timeout-sec", "model-context-tokens", "primary-model-context-tokens",
   // #764: the syntax-aware context section's corpus byte budget.
   "syntax-context-max-bytes",
-  "fallback-model-context-tokens", "repo-map-max-bytes", "pr-thread-max-bytes", "review-threads-max-bytes",
+  "fallback-model-context-tokens", "ai-dependency-primary-model-context-tokens", "repo-map-max-bytes", "pr-thread-max-bytes", "review-threads-max-bytes",
   "enrichment-budget-sec",
   "tool-loop-wall-clock-sec", "tool-max-requests",
   "primary-tool-max-requests",
@@ -59,9 +62,11 @@ export const ENUM_INPUTS: Readonly<Record<string, readonly string[]>> = Object.f
   "ai-api-format": API_FORMAT_VALUES,
   "ai-fallback-api-format": API_FORMAT_VALUES,
   "ai-primary-api-format": API_FORMAT_VALUES,
+  "ai-dependency-primary-api-format": API_FORMAT_VALUES,
   "ai-response-format": ["off", "json_object", "json_schema"],
   "ai-primary-response-format": ["off", "json_object", "json_schema"],
   "ai-fallback-response-format": ["off", "json_object", "json_schema"],
+  "ai-dependency-primary-response-format": ["off", "json_object", "json_schema"],
   "ai-tokens-param": ["max_tokens", "max_completion_tokens"],
   "on-model-failure": ["fail", "notice"],
   "verdict-policy": ["model", "findings_severity_gated", "strict"],
@@ -95,7 +100,7 @@ export const ENUM_INPUTS: Readonly<Record<string, readonly string[]>> = Object.f
 export const FLOAT_INPUTS = new Set(["ai-temperature"]);
 
 export const SECRET_INPUTS = new Set([
-  "github-token", "ai-api-key", "ai-fallback-api-key", "ai-primary-api-key",
+  "github-token", "ai-api-key", "ai-fallback-api-key", "ai-primary-api-key", "ai-dependency-primary-api-key",
   "linear-api-key", "forgejo-token",
   // #1037: header VALUES routinely carry proxy/gateway tokens, so the whole
   // input is secret at the typed config boundary. The runtime stage env
@@ -108,7 +113,7 @@ export const POSITIVE_INTEGER_INPUTS = new Set([
   "ai-max-tokens", "inline-findings-max", "related-code-max-bytes", "equivalent-paths-max-bytes", "linear-issue-timeout-sec",
   // #764: the syntax-aware context section's corpus byte budget.
   "syntax-context-max-bytes",
-  "model-context-tokens", "primary-model-context-tokens", "fallback-model-context-tokens",
+  "model-context-tokens", "primary-model-context-tokens", "fallback-model-context-tokens", "ai-dependency-primary-model-context-tokens",
   "tool-loop-wall-clock-sec", "tool-max-requests",
   "primary-tool-max-requests",
   "tool-max-rounds", "tool-turn-timeout-sec", "tool-corpus-max-bytes", "tool-max-tokens-per-turn",

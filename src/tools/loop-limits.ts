@@ -41,8 +41,15 @@ export function declaredWindowTokens(env: EnvLike, tier: string): number | null 
     ? "SMART_MODEL_CONTEXT_TOKENS"
     : tier === "fallback"
       ? "FALLBACK_MODEL_CONTEXT_TOKENS"
-      : "PRIMARY_MODEL_CONTEXT_TOKENS";
-  const raw = ((env[tierKey]) || env.MODEL_CONTEXT_TOKENS || "").trim();
+      : tier === "dependency-primary"
+        ? "AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS"
+        : "PRIMARY_MODEL_CONTEXT_TOKENS";
+  // The dependency primary inherits the primary window when its own is unset
+  // (loadConfig already folds that through the config path; the chain here
+  // covers raw-environment callers).
+  const raw = ((env[tierKey])
+    || (tier === "dependency-primary" ? env.PRIMARY_MODEL_CONTEXT_TOKENS : undefined)
+    || env.MODEL_CONTEXT_TOKENS || "").trim();
   return /^[0-9]+$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
 }
 

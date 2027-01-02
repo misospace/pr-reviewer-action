@@ -13,7 +13,7 @@ import { buildPlatformReadAdapter } from "../src/run/platform.js";
 import { resolveLoopLimits } from "../src/tools/loop-limits.js";
 import { stageEnvFromConfig, buildStageEnv, validateStageEnv, type RunContext } from "../src/run/env.js";
 import { buildHumanReviewsSection } from "../src/run/stages.js";
-import { resolveTierProfiles } from "../src/routing/tiers.js";
+import { resolveTierProfiles, selectEffectivePrimary } from "../src/routing/tiers.js";
 import { RunWorkspace } from "../src/run/workspace.js";
 import { rawInputsFromEnv } from "../src/run/review.js";
 import { collectConfigLines, computeConfigHash } from "../src/precheck/fingerprint.js";
@@ -360,4 +360,87 @@ test("#914: the pr-gate's pinned head sha is projected from the ambient env into
   assert.equal(pinned.PR_REVIEWER_GATE_HEAD_SHA, "a".repeat(40));
   const unpinned = buildStageEnv(config, base, {});
   assert.equal(unpinned.PR_REVIEWER_GATE_HEAD_SHA, undefined);
+});
+
+test("#2037: dependency primary resolves a complete profile through the primary chain", () => {
+  const env = stageEnvFromConfig(loadConfig(contract, {
+    "repo": "o/r", "pr-number": "7", "ai-base-url": "http://base/v1", "ai-model": "main", "ai-api-key": "base-key",
+    "ai-primary-base-url": "http://primary/v1", "ai-primary-api-format": "anthropic", "ai-primary-api-key": "primary-key",
+    "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep-model",
+  }));
+  const profiles = resolveTierProfiles(env);
+  assert.equal(profiles.dependencyPrimary.resolved, true);
+  assert.equal(profiles.dependencyPrimary.model, "dep-model");
+  assert.equal(profiles.dependencyPrimary.baseUrl, "http://primary/v1");
+  assert.equal(profiles.dependencyPrimary.apiFormat, "anthropic");
+  assert.equal(profiles.dependencyPrimary.apiKey, "primary-key");
+  // Primary-lane transport policy is shared, not reconfigured.
+  assert.equal(profiles.dependencyPrimary.retries, profiles.primary.retries);
+  assert.equal(profiles.dependencyPrimary.stream, profiles.primary.stream);
+  assert.equal(profiles.dependencyPrimary.requestTimeoutSec, profiles.primary.requestTimeoutSec);
+  // The window inherits the primary window through config.
+  assert.equal(env.AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS, env.PRIMARY_MODEL_CONTEXT_TOKENS);
+});
+
+test("#2037: dependency primary lane overrides do not leak across lanes", () => {
+  const profiles = resolveTierProfiles({
+    AI_BASE_URL: "http://m/v1", AI_MODEL: "m", AI_API_FORMAT: "openai",
+    AI_DEPENDENCY_PRIMARY_MODEL: "dep", AI_DEPENDENCY_PRIMARY_API_FORMAT: "anthropic",
+    AI_DEPENDENCY_PRIMARY_RESPONSE_FORMAT: "json_schema", AI_DEPENDENCY_PRIMARY_REASONING_EFFORT: "high",
+    AI_DEPENDENCY_PRIMARY_ANTHROPIC_EFFORT_SUPPORT: "true",
+    AI_ANTHROPIC_EFFORT_SUPPORT: "false", AI_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT: "true",
+  });
+  assert.equal(profiles.dependencyPrimary.apiFormat, "anthropic");
+  assert.equal(profiles.dependencyPrimary.responseFormat, "json_schema");
+  assert.equal(profiles.dependencyPrimary.reasoningEffort, "high");
+  assert.equal(profiles.dependencyPrimary.anthropicEffortSupported, true);
+  assert.equal(profiles.dependencyPrimary.anthropicStructuredOutputSupported, false);
+  assert.equal(profiles.primary.anthropicEffortSupported, false);
+  assert.equal(profiles.primary.anthropicStructuredOutputSupported, true);
+  // Whitespace-only model stays unresolved.
+  assert.equal(resolveTierProfiles({ AI_BASE_URL: "http://m/v1", AI_DEPENDENCY_PRIMARY_MODEL: "  " }).dependencyPrimary.resolved, false);
+});
+
+test("#2037: dependency credential conflict is refused only when the lane is selected", () => {
+  const conflicting = {
+    AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_DEPENDENCY_PRIMARY_ENABLED: "true",
+    AI_DEPENDENCY_PRIMARY_MODEL: "d", AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+    AI_DEPENDENCY_PRIMARY_API_KEY: "k",
+  };
+  // Resolution alone never refuses an inactive lane: disabled or ineligible
+  // keeps the ordinary primary, so the conflict cannot block the review.
+  const profiles = resolveTierProfiles(conflicting);
+  assert.equal(profiles.dependencyPrimary.resolved, true);
+  assert.equal(selectEffectivePrimary(profiles, { ...conflicting, AI_DEPENDENCY_PRIMARY_ENABLED: "false" }, true).lane, "primary");
+  assert.equal(selectEffectivePrimary(profiles, conflicting, false).lane, "primary");
+  // Selecting the lane refuses the conflict, naming the offending keys.
+  assert.throws(
+    () => selectEffectivePrimary(profiles, conflicting, true),
+    /AI_DEPENDENCY_PRIMARY_BASE_URL carries a credential in its userinfo and AI_DEPENDENCY_PRIMARY_API_KEY carries a separate model credential/,
+  );
+  // An inherited key conflicts with a dependency-only credentialed URL too.
+  const inheritedKey = resolveTierProfiles({
+    AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_API_KEY: "base-key",
+    AI_DEPENDENCY_PRIMARY_ENABLED: "true", AI_DEPENDENCY_PRIMARY_MODEL: "d",
+    AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+  });
+  assert.throws(
+    () => selectEffectivePrimary(inheritedKey, {
+      AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_API_KEY: "base-key",
+      AI_DEPENDENCY_PRIMARY_ENABLED: "true", AI_DEPENDENCY_PRIMARY_MODEL: "d",
+      AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+    }, true),
+    /AI_DEPENDENCY_PRIMARY_BASE_URL carries a credential in its userinfo and AI_API_KEY carries a separate model credential/,
+  );
+});
+
+test("#2037: selection requires opt-in, eligibility, and a resolved lane", () => {
+  const base = { AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_DEPENDENCY_PRIMARY_ENABLED: "true", AI_DEPENDENCY_PRIMARY_MODEL: "dep" };
+  const profiles = resolveTierProfiles(base);
+  assert.equal(selectEffectivePrimary(profiles, base, true).lane, "dependency-primary");
+  assert.equal(selectEffectivePrimary(profiles, base, true).profile.model, "dep");
+  assert.equal(selectEffectivePrimary(profiles, base, false).lane, "primary");
+  assert.equal(selectEffectivePrimary(profiles, { ...base, AI_DEPENDENCY_PRIMARY_ENABLED: "false" }, true).lane, "primary");
+  const unconfigured = resolveTierProfiles({ AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_DEPENDENCY_PRIMARY_ENABLED: "true" });
+  assert.equal(selectEffectivePrimary(unconfigured, { AI_DEPENDENCY_PRIMARY_ENABLED: "true" }, true).lane, "primary");
 });

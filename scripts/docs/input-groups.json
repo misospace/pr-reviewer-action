@@ -72,6 +72,22 @@
     ]
   },
   {
+    "title": "Dependency primary",
+    "summary": "opt-in alternate primary for routine dependency updates (#2037)",
+    "inputs": [
+      "ai-dependency-primary-enabled",
+      "ai-dependency-primary-model",
+      "ai-dependency-primary-base-url",
+      "ai-dependency-primary-api-format",
+      "ai-dependency-primary-api-key",
+      "ai-dependency-primary-response-format",
+      "ai-dependency-primary-reasoning-effort",
+      "ai-dependency-primary-anthropic-effort-support",
+      "ai-dependency-primary-anthropic-structured-output-support",
+      "ai-dependency-primary-model-context-tokens"
+    ]
+  },
+  {
     "title": "Publishing",
     "summary": "comment vs. native review, approval guardrails, cleanup",
     "inputs": [

@@ -38,6 +38,11 @@ export interface BudgetInputs {
   /** FALLBACK_MODEL_CONTEXT_TOKENS (#922): the fallback reuses the primary
    * corpus, so a declared fallback window caps the primary budgets. */
   fallbackModelContextTokens?: string | undefined;
+  /** #2037: AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS — passed only once
+   * the dependency primary is the effective lane; an eligible review reuses
+   * the primary corpus on it, so its declared window caps the primary
+   * budgets the same way. */
+  dependencyPrimaryModelContextTokens?: string | undefined;
   /** AI_MAX_TOKENS (contract default: 16384 — #1251 keeps the raw-env
    * fallback tied to the contract default, not a second literal). */
   aiMaxTokens?: string | undefined;
@@ -132,6 +137,9 @@ export function resolveTierBudgets(inputs: BudgetInputs): {
    * window is declared. #922 caps the primary tier with these budgets; the
    * recovery request reads its bound from here. */
   fallback: TierBudgets | null;
+  /** #2037: the dependency primary's own derivation, or null when no
+   * dependency window is declared. Caps the primary tier like fallback. */
+  dependencyPrimary: TierBudgets | null;
 } {
   const aiMaxTokens = inputs.aiMaxTokens !== undefined && inputs.aiMaxTokens !== ""
     ? Number(inputs.aiMaxTokens)
@@ -139,8 +147,10 @@ export function resolveTierBudgets(inputs: BudgetInputs): {
   const contextLimitMode = inputs.contextLimitMode ?? "normal";
 
   // v2 validates the tier variables up front with per-variable messages.
-  for (const tier of ["PRIMARY", "FALLBACK"] as const) {
-    const raw = tier === "PRIMARY" ? inputs.primaryModelContextTokens : inputs.fallbackModelContextTokens;
+  for (const tier of ["PRIMARY", "FALLBACK", "DEPENDENCY_PRIMARY"] as const) {
+    const raw = tier === "PRIMARY" ? inputs.primaryModelContextTokens
+      : tier === "FALLBACK" ? inputs.fallbackModelContextTokens
+      : inputs.dependencyPrimaryModelContextTokens;
     const checked = positiveIntOrEmpty(raw);
     if (checked === null) {
       throw new BudgetError(`Invalid ${tier}_MODEL_CONTEXT_TOKENS: expected a positive integer`);
@@ -164,9 +174,10 @@ function resolveFrom(
   inputs: BudgetInputs,
   aiMaxTokens: number,
   contextLimitMode: string,
-): { primary: TierBudgets; fallback: TierBudgets | null } {
+): { primary: TierBudgets; fallback: TierBudgets | null; dependencyPrimary: TierBudgets | null } {
   let primary = base;
   let fallback: TierBudgets | null = null;
+  let dependencyPrimary: TierBudgets | null = null;
   if (inputs.primaryModelContextTokens !== undefined && inputs.primaryModelContextTokens !== "") {
     primary = applyContextLimits(inputs.primaryModelContextTokens, "tier", aiMaxTokens, contextLimitMode);
   }
@@ -178,5 +189,13 @@ function resolveFrom(
       maxFiles: Math.min(primary.maxFiles, fallback.maxFiles),
     };
   }
-  return { primary, fallback };
+  if (inputs.dependencyPrimaryModelContextTokens !== undefined && inputs.dependencyPrimaryModelContextTokens !== "") {
+    dependencyPrimary = applyContextLimits(inputs.dependencyPrimaryModelContextTokens, "tier", aiMaxTokens, contextLimitMode);
+    primary = {
+      maxCorpus: Math.min(primary.maxCorpus, dependencyPrimary.maxCorpus),
+      maxDiff: Math.min(primary.maxDiff, dependencyPrimary.maxDiff),
+      maxFiles: Math.min(primary.maxFiles, dependencyPrimary.maxFiles),
+    };
+  }
+  return { primary, fallback, dependencyPrimary };
 }

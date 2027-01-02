@@ -41,6 +41,7 @@ export const EXACT_CONFIG_KEYS: readonly string[] = [
   "MODEL_CONTEXT_TOKENS",
   "PRIMARY_MODEL_CONTEXT_TOKENS",
   "FALLBACK_MODEL_CONTEXT_TOKENS",
+  "AI_DEPENDENCY_PRIMARY_MODEL_CONTEXT_TOKENS",
   "PRIMARY_REQUEST_SHAPE",
   // #1009: per-lane `response_format` selects which `response_format` body
   // shape the OpenAI-compatible lane emits. The `AI_*` prefix is swept
@@ -158,6 +159,14 @@ const CONDITIONAL_AI_KEYS: ReadonlySet<string> = new Set([
   // (only a `true` changes request bytes and thus the fingerprint).
   "AI_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
   "AI_FALLBACK_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
+  // #2037: dependency-primary lane overrides stay conditional for the same
+  // reason as the other lanes: only a configured value changes request bytes,
+  // so an unset lane adds no fingerprint line.
+  "AI_DEPENDENCY_PRIMARY_ENABLED",
+  "AI_DEPENDENCY_PRIMARY_RESPONSE_FORMAT",
+  "AI_DEPENDENCY_PRIMARY_REASONING_EFFORT",
+  "AI_DEPENDENCY_PRIMARY_ANTHROPIC_EFFORT_SUPPORT",
+  "AI_DEPENDENCY_PRIMARY_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
   // #1037: excluded from the unconditional sweep and re-emitted through the
   // canonical extra-header fingerprint below (see CANONICALIZED_AI_KEYS).
   "AI_EXTRA_HEADERS",
@@ -195,6 +204,8 @@ const ANTHROPIC_EFFORT_SUPPORT_KEYS: ReadonlySet<string> = new Set([
   // #1047: same boolean treatment for the structured-output opt-ins.
   "AI_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
   "AI_FALLBACK_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
+  "AI_DEPENDENCY_PRIMARY_ANTHROPIC_EFFORT_SUPPORT",
+  "AI_DEPENDENCY_PRIMARY_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT",
 ]);
 
 /**
@@ -245,6 +256,7 @@ export const CREDENTIAL_AI_KEYS: ReadonlySet<string> = new Set([
   "AI_API_KEY",
   "AI_PRIMARY_API_KEY",
   "AI_FALLBACK_API_KEY",
+  "AI_DEPENDENCY_PRIMARY_API_KEY",
 ]);
 
 /** One-way, domain-separated credential digest — the same shape
@@ -356,7 +368,7 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
       }
       continue;
     }
-    if (ANTHROPIC_EFFORT_SUPPORT_KEYS.has(key)) {
+    if (ANTHROPIC_EFFORT_SUPPORT_KEYS.has(key) || key === "AI_DEPENDENCY_PRIMARY_ENABLED") {
       if ((env[key] ?? "").trim().toLowerCase() === "true") lines.push(`${key}=true`);
       continue;
     }

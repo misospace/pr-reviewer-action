@@ -46,9 +46,12 @@ export interface ResolvedTier extends TierSettings {
    * opt-in. */
   anthropicStructuredOutputSupported: boolean;
 }
+export type TierLane = "primary" | "fallback" | "dependency-primary";
 export interface TierProfiles {
   primary: ResolvedTier;
   fallback: ResolvedTier;
+  /** #2037: the opt-in primary variant for routine dependency updates. */
+  dependencyPrimary: ResolvedTier;
   /** #1465: operator-facing notices from the tier resolution — for example a
    * configured model value that holds nothing but whitespace, which the lane
    * treats as unset. Never fatal, and never a secret. */
@@ -57,8 +60,10 @@ export interface TierProfiles {
 
 function value(env: EnvLike, key: string, fallback = ""): string { return env[key] || fallback; }
 /**
- * #1428: one request carries one credential, refused at profile resolution —
- * before ANY request the run could make, not per wire attempt. An endpoint
+ * #1428: one request carries one credential, refused before ANY request the
+ * run could make, not per wire attempt — at profile resolution for the
+ * always-available lanes, and at selection for the dependency primary (#2037).
+ * An endpoint
  * URL that carries a credential in its userinfo and a separately configured
  * API key are two channels for one request; honoring both would drop one
  * silently. The refusal names the environment variables involved and never
@@ -86,9 +91,11 @@ function trueValue(raw: string | undefined): boolean { return (raw ?? "").trim()
  * inherit `ai-response-format` (the contract base), so existing single-value
  * workflows stay request-byte compatible. Only OpenAI-compatible lanes use
  * the value; the Anthropic transport ignores it (see request.ts). */
-export function tierResponseFormat(tier: "primary" | "fallback", env: EnvLike): "off" | "json_object" | "json_schema" {
+export function tierResponseFormat(tier: TierLane, env: EnvLike): "off" | "json_object" | "json_schema" {
   const base = (env.AI_RESPONSE_FORMAT ?? "off").trim().toLowerCase();
-  const key = tier === "fallback" ? "AI_FALLBACK_RESPONSE_FORMAT" : "AI_PRIMARY_RESPONSE_FORMAT";
+  const key = tier === "fallback" ? "AI_FALLBACK_RESPONSE_FORMAT"
+    : tier === "dependency-primary" ? "AI_DEPENDENCY_PRIMARY_RESPONSE_FORMAT"
+    : "AI_PRIMARY_RESPONSE_FORMAT";
   const laneValue = (env[key] ?? "").trim().toLowerCase();
   const resolved = laneValue === "" ? base : laneValue;
   if (resolved === "json_object" || resolved === "json_schema" || resolved === "off") return resolved;
@@ -126,8 +133,9 @@ export function reasoningEffortWarning(key: string): string {
  * recovery still wants a per-lane effort so an operator can tune the
  * fallback lane separately, and the empty-or-rejected value then falls
  * back to the base `AI_REASONING_EFFORT`. */
-function tierReasoningEffortKey(tier: "primary" | "fallback"): string {
+function tierReasoningEffortKey(tier: TierLane): string {
   if (tier === "fallback") return "AI_FALLBACK_REASONING_EFFORT";
+  if (tier === "dependency-primary") return "AI_DEPENDENCY_PRIMARY_REASONING_EFFORT";
   return "AI_PRIMARY_REASONING_EFFORT";
 }
 
@@ -159,7 +167,7 @@ function effortFrom(env: EnvLike, key: string): EffortResolution {
  * overrides or eval-harness rigs, which never pass through the loader.
  */
 export function tierReasoningEffort(
-  tier: "primary" | "fallback",
+  tier: TierLane,
   env: EnvLike,
   onWarning?: (warning: string) => void,
 ): string {
@@ -195,10 +203,12 @@ export function anthropicEffortSupported(env: EnvLike): boolean {
  * `AI_FALLBACK_BASE_URL`) asserts its own endpoint too, even though it
  * inherits the base effort. */
 export function laneAnthropicEffortSupported(
-  tier: "primary" | "fallback",
+  tier: TierLane,
   env: EnvLike,
 ): boolean {
-  const key = tier === "fallback" ? "AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT" : "";
+  const key = tier === "fallback" ? "AI_FALLBACK_ANTHROPIC_EFFORT_SUPPORT"
+    : tier === "dependency-primary" ? "AI_DEPENDENCY_PRIMARY_ANTHROPIC_EFFORT_SUPPORT"
+    : "";
   // The base/primary lane delegates to the shared coercion, so every lane
   // agrees on what an asserted endpoint means.
   return key === "" ? anthropicEffortSupported(env) : (env[key] ?? "").trim().toLowerCase() === "true";
@@ -218,10 +228,12 @@ export function laneAnthropicEffortSupported(
  * so an Anthropic request never carries `output_config.format` by accident.
  * Like the effort opt-in, no lane inherits another. */
 export function laneAnthropicStructuredOutputSupported(
-  tier: "primary" | "fallback",
+  tier: TierLane,
   env: EnvLike,
 ): boolean {
-  const key = tier === "fallback" ? "AI_FALLBACK_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT" : "";
+  const key = tier === "fallback" ? "AI_FALLBACK_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT"
+    : tier === "dependency-primary" ? "AI_DEPENDENCY_PRIMARY_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT"
+    : "";
   return key === ""
     ? (env.AI_ANTHROPIC_STRUCTURED_OUTPUT_SUPPORT ?? "").trim().toLowerCase() === "true"
     : (env[key] ?? "").trim().toLowerCase() === "true";
@@ -291,17 +303,19 @@ export function resolveTierProfiles(env: EnvLike): TierProfiles {
     ["AI_MODEL", "ai-model holds only whitespace, so it is treated as unset and the review lanes have no model to call"],
     ["AI_PRIMARY_MODEL", "ai-primary-model holds only whitespace, so it is treated as unset and the primary lane falls back to ai-model"],
     ["AI_FALLBACK_MODEL", "ai-fallback-model holds only whitespace, so it is treated as unset and the fallback lane stays off"],
+    ["AI_DEPENDENCY_PRIMARY_MODEL", "ai-dependency-primary-model holds only whitespace, so it is treated as unset and the dependency primary stays off"],
   ];
   for (const [key, notice] of blankModelNotices) {
     if (isBlankModelValue(env[key])) warnings.push(notice);
   }
+  const primaryFormat = laneApiFormat(env, "AI_PRIMARY_API_FORMAT", baseFormat);
   const primary = {
     baseUrl: value(env, "AI_PRIMARY_BASE_URL", value(env, "AI_BASE_URL")),
     // #1465: every lane's model is an opaque provider token, resolved
     // through the one shared place (`opaqueModelId`) — trimmed, never
     // case-folded. An empty lane override still inherits the base model.
     model: opaqueModelId(env.AI_PRIMARY_MODEL) || opaqueModelId(env.AI_MODEL),
-    apiFormat: laneApiFormat(env, "AI_PRIMARY_API_FORMAT", baseFormat),
+    apiFormat: primaryFormat,
     apiKey: value(env, "AI_PRIMARY_API_KEY", value(env, "AI_API_KEY")),
   };
   refuseConflictingCredentialChannels(
@@ -336,6 +350,17 @@ export function resolveTierProfiles(env: EnvLike): TierProfiles {
   const baseStreamRaw = env.AI_STREAM === undefined ? "true" : env.AI_STREAM;
   const fallbackStreamRaw = env.AI_FALLBACK_STREAM ?? "";
   const fallbackStream = trueValue(fallbackStreamRaw === "" ? baseStreamRaw : fallbackStreamRaw);
+  // #2037: a primary variant for routine dependency updates. Its model never
+  // inherits (like the fallback model); endpoint, format, and key inherit
+  // through the primary lane to the base. Retries, streaming, and timeouts
+  // are the primary lane's, so a dependency-primary review reuses the
+  // primary allowance rather than a second transport policy.
+  const dependencyPrimary = {
+    baseUrl: value(env, "AI_DEPENDENCY_PRIMARY_BASE_URL", value(env, "AI_PRIMARY_BASE_URL", value(env, "AI_BASE_URL"))),
+    model: opaqueModelId(env.AI_DEPENDENCY_PRIMARY_MODEL),
+    apiFormat: laneApiFormat(env, "AI_DEPENDENCY_PRIMARY_API_FORMAT", primaryFormat),
+    apiKey: value(env, "AI_DEPENDENCY_PRIMARY_API_KEY", value(env, "AI_PRIMARY_API_KEY", value(env, "AI_API_KEY"))),
+  };
   return {
     primary: {
       ...primary, resolved: Boolean(primary.model), retries: primaryRetries, retryDelaySec: delay, stream,
@@ -365,8 +390,58 @@ export function resolveTierProfiles(env: EnvLike): TierProfiles {
       // own ai-fallback-base-url, which may be a different backend).
       anthropicStructuredOutputSupported: laneAnthropicStructuredOutputSupported("fallback", env),
     },
+    dependencyPrimary: {
+      ...dependencyPrimary,
+      resolved: Boolean(dependencyPrimary.baseUrl && dependencyPrimary.model),
+      retries: primaryRetries, retryDelaySec: delay, stream,
+      requestTimeoutSec: timeout, connectTimeoutSec: connectTimeout,
+      responseFormat: tierResponseFormat("dependency-primary", env),
+      reasoningEffort: tierReasoningEffort("dependency-primary", env),
+      anthropicEffortSupported: laneAnthropicEffortSupported("dependency-primary", env),
+      anthropicStructuredOutputSupported: laneAnthropicStructuredOutputSupported("dependency-primary", env),
+    },
     warnings,
   };
+}
+
+/** #2037: the one primary selection. The dependency primary reviews only
+ * when the operator opted in, the exact-head eligibility proof holds, and
+ * the lane resolved; every other state keeps the ordinary primary. The
+ * fallback lane is untouched: it remains availability recovery only. */
+/** The env keys the dependency primary's credential channels actually came
+ * from, following the same inheritance as `resolveTierProfiles`. */
+function dependencyCredentialKeys(env: EnvLike): { baseUrlKey: string; apiKeyKey: string } {
+  return {
+    baseUrlKey: (env.AI_DEPENDENCY_PRIMARY_BASE_URL ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_BASE_URL"
+      : (env.AI_PRIMARY_BASE_URL ?? "") !== "" ? "AI_PRIMARY_BASE_URL" : "AI_BASE_URL",
+    apiKeyKey: (env.AI_DEPENDENCY_PRIMARY_API_KEY ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_API_KEY"
+      : (env.AI_PRIMARY_API_KEY ?? "") !== "" ? "AI_PRIMARY_API_KEY" : "AI_API_KEY",
+  };
+}
+
+export function selectEffectivePrimary(
+  profiles: TierProfiles,
+  env: EnvLike,
+  lowerCostReviewerEligible: boolean,
+): { lane: "primary" | "dependency-primary"; profile: ResolvedTier } {
+  if (
+    lowerCostReviewerEligible
+    && trueValue(env.AI_DEPENDENCY_PRIMARY_ENABLED)
+    && profiles.dependencyPrimary.resolved
+  ) {
+    // #2037: only a selected lane can make a request, so its credential
+    // channels are refused only here — a disabled or ineligible lane with a
+    // conflicting configuration must not abort the ordinary primary.
+    const { baseUrlKey, apiKeyKey } = dependencyCredentialKeys(env);
+    refuseConflictingCredentialChannels(
+      baseUrlKey,
+      apiKeyKey,
+      profiles.dependencyPrimary.baseUrl,
+      profiles.dependencyPrimary.apiKey,
+    );
+    return { lane: "dependency-primary", profile: profiles.dependencyPrimary };
+  }
+  return { lane: "primary", profile: profiles.primary };
 }
 
 export function tierRequestShape(profile: "primary" | "fallback", env: EnvLike): "default" | "trailing_task" {

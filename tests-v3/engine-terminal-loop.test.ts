@@ -809,6 +809,250 @@ function chartUpdateAdapter(headSha: string, baseSha: string): PlatformReadAdapt
   } as unknown as PlatformReadAdapter;
 }
 
+const DEPENDENCY_DIGEST_A = "a".repeat(64);
+const DEPENDENCY_DIGEST_B = "b".repeat(64);
+const DEPENDENCY_MANIFEST_PATH = "k8s/lemonade.yaml";
+const DEPENDENCY_MANIFEST = (digest: string): string =>
+  `image:\n  repository: ghcr.io/o/lemonade\n  tag: latest@sha256:${digest}\n`;
+const DEPENDENCY_DIFF =
+  `diff --git a/${DEPENDENCY_MANIFEST_PATH} b/${DEPENDENCY_MANIFEST_PATH}\n` +
+  `--- a/${DEPENDENCY_MANIFEST_PATH}\n+++ b/${DEPENDENCY_MANIFEST_PATH}\n` +
+  "@@ -1,3 +1,3 @@\n image:\n   repository: ghcr.io/o/lemonade\n" +
+  `-   tag: latest@sha256:${DEPENDENCY_DIGEST_A}\n+   tag: latest@sha256:${DEPENDENCY_DIGEST_B}\n`;
+
+function dependencyDigestAdapter(headSha: string, baseSha: string): PlatformReadAdapter {
+  return {
+    platform: "github",
+    getPr: async () => ({
+      number: 7, title: "Update lemonade image digest", body: "Routine digest refresh.", state: "open", draft: false,
+      head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: baseSha, ref: "main", repo: { full_name: "o/r" } },
+      user: { login: "someone" }, changed_files: 1, additions: 1, deletions: 1,
+      html_url: "https://github.com/o/r/pull/7",
+    }),
+    getPrDiff: async () => DEPENDENCY_DIFF,
+    listPrFiles: async () => ({ ok: true, data: [{ filename: DEPENDENCY_MANIFEST_PATH, status: "modified", additions: 1, deletions: 1, changes: 2 }] }),
+    getIssue: async () => ({ ok: false, error: "not served" }),
+    listPrConversationComments: async () => ({ ok: true, data: [] }),
+    listReviewThreads: async () => ({ ok: true, data: [] }),
+    listPrReviewsPaginated: async () => ({ ok: true, data: [] }),
+    listIssueComments: async () => [],
+    listPrReviews: async () => [],
+    repoPermission: async () => null,
+    authenticatedIdentity: async () => null,
+    ghApi: async () => ({ error: "not served" }),
+    externalChecks: async () => [{ name: "ci", state: "success" }],
+  } as unknown as PlatformReadAdapter;
+}
+
+function dependencyDigestFixture(): GitFixture {
+  return gitFixture(
+    { [DEPENDENCY_MANIFEST_PATH]: DEPENDENCY_MANIFEST(DEPENDENCY_DIGEST_A) },
+    (root) => {
+      writeFileSync(join(root, "app.py"), "import os\n\n\ndef handler(req):\n    return req\n");
+      writeFileSync(join(root, DEPENDENCY_MANIFEST_PATH), DEPENDENCY_MANIFEST(DEPENDENCY_DIGEST_B));
+    },
+  );
+}
+
+test("#2037: an eligible dependency update reviews on the dependency primary when opted in", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+    assert.ok(result.analysisEngine.startsWith("dep@"), result.analysisEngine);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an ineligible change keeps the ordinary primary even when opted in", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a disabled dependency lane with a too-small window does not abort the ordinary primary", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: {
+        "ai-dependency-primary-enabled": "false",
+        "ai-dependency-primary-model": "dep",
+        // Too small for both resolveTierBudgets and loopContextLimits.
+        "ai-dependency-primary-model-context-tokens": "10000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an enabled but ineligible change with a too-small dependency window keeps the ordinary primary", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        "ai-dependency-primary-model-context-tokens": "10000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an eligible dependency update still uses the dependency primary with a usable smaller window", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        "ai-dependency-primary-model-context-tokens": "50000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a too-small ordinary window does not abort an eligible review on a usable dependency window", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: {
+        "ai-dependency-primary-enabled": "true",
+        "ai-dependency-primary-model": "dep",
+        // Too small for both resolveTierBudgets and loopContextLimits.
+        "primary-model-context-tokens": "10000",
+        "ai-dependency-primary-model-context-tokens": "50000",
+      },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a too-small ordinary window still fails when the dependency lane is not selected", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    await assert.rejects(
+      () => runEngine(f, server.url, {
+        extraInputs: {
+          "ai-dependency-primary-enabled": "true",
+          "ai-dependency-primary-model": "dep",
+          "primary-model-context-tokens": "10000",
+          "ai-dependency-primary-model-context-tokens": "50000",
+        },
+      }),
+      /Model context 10000 cannot fit/,
+    );
+    assert.equal(server.requests.length, 0);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: an ordinary window usable for budgets but too small for the loop still fails when the dependency lane is not selected", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    await assert.rejects(
+      () => runEngine(f, server.url, {
+        extraInputs: {
+          "ai-dependency-primary-enabled": "true",
+          "ai-dependency-primary-model": "dep",
+          // Passes resolveTierBudgets (usable >= 2000) but fails loopContextLimits.
+          "primary-model-context-tokens": "22000",
+          "ai-dependency-primary-model-context-tokens": "50000",
+        },
+      }),
+      /Model context 22000 cannot fit TOOL_MAX_TOKENS_PER_TURN/,
+    );
+    assert.equal(server.requests.length, 0);
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a live diff claiming a digest update does not select the dependency primary when the snapshot is ineligible", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = gitFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "m");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a live diff claiming a handler change does not miss the dependency primary when the snapshot is eligible", async () => {
+  const server = await responderServer(() => ({ body: terminalVerdictBody(CLEAN_APPROVE) }));
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: forgeAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 1);
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+  } finally { await server.close(); f.cleanup(); }
+});
+
+test("#2037: a dependency-primary failure falls back through the existing fallback lane only", async () => {
+  const server = await responderServer((model) => {
+    if (model === "dep") {
+      return { status: 400, body: JSON.stringify({ error: { code: "model_retired", message: "The requested model has been retired" } }) };
+    }
+    return { body: terminalVerdictBody(CLEAN_APPROVE) };
+  });
+  const f = dependencyDigestFixture();
+  try {
+    const result = await runEngine(f, server.url, {
+      adapter: dependencyDigestAdapter(f.headSha, f.baseSha),
+      extraInputs: { "ai-dependency-primary-enabled": "true", "ai-dependency-primary-model": "dep", "ai-fallback-model": "fb" },
+    });
+    if ("thrown" in result) assert.fail(`run threw: ${result.thrown.message}`);
+    assert.equal(result.outputs.verdict, "approve");
+    assert.equal(server.requests.length, 2, "dependency primary, then one fallback relaunch");
+    assert.equal(JSON.parse(server.requests[0]!.body).model, "dep");
+    assert.equal(JSON.parse(server.requests[1]!.body).model, "fb");
+    assert.match(result.analysisEngine, /^fb@.* \(openai\) — fallback \(primary failed\)$/);
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("#2049 fixture: an opted-in chart upgrade with a verified opportunity publishes an approval whose summary carries optional improvements and an empty remediation handoff", async () => {
   const wirePrompts: string[] = [];
   const server = await responderServer((_model, callIndex, body) => {

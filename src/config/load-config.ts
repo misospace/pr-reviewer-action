@@ -48,7 +48,7 @@ export const EMPTY_DISABLING_INPUTS: ReadonlySet<string> = new Set([
 // lane override must be registered here or its value would skip the boundary
 // check; the drift guard in tests-v3/config.test.ts catches that omission.
 export const REASONING_EFFORT_INPUTS: ReadonlySet<string> = new Set([
-  "ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-fallback-reasoning-effort",
+  "ai-reasoning-effort", "ai-primary-reasoning-effort", "ai-fallback-reasoning-effort", "ai-dependency-primary-reasoning-effort",
 ]);
 
 /** #998: the bounded, free-form shape every reasoning-effort value must have
@@ -221,6 +221,11 @@ function resolveInherited(config: MutableConfig): void {
   inheritSecret(config, "aiPrimaryApiKey", "aiApiKey");
   inherit(config, "primaryModelContextTokens", "modelContextTokens");
   inherit(config, "fallbackModelContextTokens", "modelContextTokens");
+  // The dependency primary is a primary variant: its window inherits the
+  // primary window (already folded from model-context-tokens above). Its
+  // endpoint/key/format stay lane-local and resolve in routing/tiers.ts, so
+  // an unset lane never projects a copied value into the fingerprint.
+  inherit(config, "aiDependencyPrimaryModelContextTokens", "primaryModelContextTokens");
 }
 
 function inherit(config: MutableConfig, target: string, fallback: string): void {

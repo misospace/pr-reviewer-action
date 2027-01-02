@@ -285,7 +285,7 @@ test("#1094: configuredKnownSecrets merges API keys + every configured header VA
   // change did not add. Primary path masked API keys only before; both sites
   // now go through this one helper.
   const env = { AI_API_KEY: "sk-not-a-real-key-0000", AI_EXTRA_HEADERS: `X-Gateway-Credential: ${CANARY}\nX-Team-Id: platform` };
-  const knownSecrets = configuredKnownSecrets(env as never, { primary: {}, smart: {}, fallback: {} } as never);
+  const knownSecrets = configuredKnownSecrets(env as never, { primary: {}, smart: {}, fallback: {}, dependencyPrimary: {} } as never);
   assert.ok(knownSecrets.includes(CANARY), "the reuse parse must mask configured header values");
   assert.ok(knownSecrets.includes("platform"), "every configured header value is a known secret");
   assert.ok(knownSecrets.includes("sk-not-a-real-key-0000"), "the route-bound key is still masked");
@@ -313,8 +313,10 @@ test("#1428: configuredKnownSecrets includes the credential an endpoint URL carr
     primary: { apiKey: "", baseUrl: "https://primary-user:primary-pass@llm.example/v1" },
     smart: { apiKey: "", baseUrl: "https://llm.example/v1" },
     fallback: { apiKey: "", baseUrl: "https://llm.example/pa@ss/v1" },
+    dependencyPrimary: { apiKey: "dep-key", baseUrl: "https://llm.example/v1" },
   } as never;
   const knownSecrets = configuredKnownSecrets(env as never, profiles);
+  assert.ok(knownSecrets.includes("dep-key"), "the dependency primary key must be a known secret");
   assert.ok(knownSecrets.includes("primary-user:primary-pass"), "the URL credential must be a known secret");
   assert.ok(!knownSecrets.some((s) => s.includes("@")), "no URL ever enters the mask set, only its credential value");
   assert.ok(knownSecrets.includes("sk-route-key"), "the route-bound key is still masked");
