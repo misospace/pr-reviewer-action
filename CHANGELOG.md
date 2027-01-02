@@ -1,5 +1,53 @@
 # Changelog
 
+## [4.1.0](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.1...source-v4.1.0) (2027-01-02)
+
+
+### Features
+
+* **classification:** derive lower-cost reviewer eligibility ([#2036](https://github.com/misospace/pr-reviewer-action/issues/2036)) ([#2053](https://github.com/misospace/pr-reviewer-action/issues/2053)) ([c90b8c7](https://github.com/misospace/pr-reviewer-action/commit/c90b8c7470ba7210f5ff3361e35b87539913102a))
+* **dashboard:** adopt shared Misospace UI styling ([#1977](https://github.com/misospace/pr-reviewer-action/issues/1977)) ([#2052](https://github.com/misospace/pr-reviewer-action/issues/2052)) ([57d22f4](https://github.com/misospace/pr-reviewer-action/commit/57d22f447d50a71748c4485854e4d19ba3ea0ca3))
+* **helm:** update chart common (5.4.0 → 5.5.1) ([#2062](https://github.com/misospace/pr-reviewer-action/issues/2062)) ([0981ce1](https://github.com/misospace/pr-reviewer-action/commit/0981ce196c1c186d6f0e8e57bac2f997a3a16e69))
+* opt-in dependency primary model for routine dependency updates ([#2037](https://github.com/misospace/pr-reviewer-action/issues/2037)) ([#2074](https://github.com/misospace/pr-reviewer-action/issues/2074)) ([ac73a72](https://github.com/misospace/pr-reviewer-action/commit/ac73a7204348d50148aa86ddb28042fd147aa230))
+* **prompt:** add opt-in upgrade suggestions for dependency-update reviews ([#2055](https://github.com/misospace/pr-reviewer-action/issues/2055)) ([1705826](https://github.com/misospace/pr-reviewer-action/commit/1705826a0b4bcefdabe0802d986a6783e46886cd))
+
+
+### Bug Fixes
+
+* **controller:** make authorized same-head re-reviews run fresh reviews ([#2054](https://github.com/misospace/pr-reviewer-action/issues/2054)) ([a683504](https://github.com/misospace/pr-reviewer-action/commit/a6835040756ade32cd3744fd6dd88980673f08cc))
+* **deps:** remove advisory-affected domutils chain from the docs site ([#2059](https://github.com/misospace/pr-reviewer-action/issues/2059)) ([5d8c7a5](https://github.com/misospace/pr-reviewer-action/commit/5d8c7a5dd3e13d289a3ad9629413b2c4619f7a5c)), refs [#2058](https://github.com/misospace/pr-reviewer-action/issues/2058)
+* **deps:** update dependency astro (7.5.3 → 7.5.4) ([#2066](https://github.com/misospace/pr-reviewer-action/issues/2066)) ([0b1fae8](https://github.com/misospace/pr-reviewer-action/commit/0b1fae8e9ebadd96956cc9838c56cdc9daa089d8))
+* **deps:** update dependency astro (7.5.4 → 7.5.5) ([#2067](https://github.com/misospace/pr-reviewer-action/issues/2067)) ([10b5fb9](https://github.com/misospace/pr-reviewer-action/commit/10b5fb9fa179087459377161bc29b01a5bb2a5a6))
+* **deps:** update dependency astro (7.5.5 → 7.5.7) ([#2077](https://github.com/misospace/pr-reviewer-action/issues/2077)) ([6f97961](https://github.com/misospace/pr-reviewer-action/commit/6f97961cef635759962060a199fc470205cf7e67))
+* **deps:** update dependency astro (7.5.7 → 7.5.8) ([#2078](https://github.com/misospace/pr-reviewer-action/issues/2078)) ([902b99b](https://github.com/misospace/pr-reviewer-action/commit/902b99bc000521f6715fcf8add6baf2e2cad87bb))
+* **evals:** repoint dead PR 8004 provenance reference to live issue [#627](https://github.com/misospace/pr-reviewer-action/issues/627) ([#2061](https://github.com/misospace/pr-reviewer-action/issues/2061)) ([a790cb6](https://github.com/misospace/pr-reviewer-action/commit/a790cb6aabe1bda1c1069aadbb9a74fd2840cea7))
+* **helm:** update chart common (5.5.1 → 5.5.2) ([#2064](https://github.com/misospace/pr-reviewer-action/issues/2064)) ([79bc890](https://github.com/misospace/pr-reviewer-action/commit/79bc8908886e2712e232821754dd51486be0c656))
+* **prompt:** give actionable guidance for new and recurring blockers ([#2075](https://github.com/misospace/pr-reviewer-action/issues/2075)) ([91cf5b9](https://github.com/misospace/pr-reviewer-action/commit/91cf5b92223fc7ff87571caec7f59edf38be0722))
+* **publish:** keep settled handoff within byte cap after supersession ([#2070](https://github.com/misospace/pr-reviewer-action/issues/2070)) ([#2076](https://github.com/misospace/pr-reviewer-action/issues/2076)) ([f17d299](https://github.com/misospace/pr-reviewer-action/commit/f17d299b4773c01888c2e10e8910a5e491f27231))
+* **publish:** preserve carried prior blockers in review-handoff ([#2068](https://github.com/misospace/pr-reviewer-action/issues/2068)) ([#2069](https://github.com/misospace/pr-reviewer-action/issues/2069)) ([ee37c3a](https://github.com/misospace/pr-reviewer-action/commit/ee37c3a66cc5242f1feeb5325c83a4a04fcb4863))
+* **review:** distinguish skills discovery infrastructure failure from deterministic skips ([#2072](https://github.com/misospace/pr-reviewer-action/issues/2072)) ([#2073](https://github.com/misospace/pr-reviewer-action/issues/2073)) ([81583c7](https://github.com/misospace/pr-reviewer-action/commit/81583c73109c43fa72647c458125334b92c0ad1b))
+* **review:** restore standards file to the initial prompt ([#2051](https://github.com/misospace/pr-reviewer-action/issues/2051)) ([#2071](https://github.com/misospace/pr-reviewer-action/issues/2071)) ([7c569e5](https://github.com/misospace/pr-reviewer-action/commit/7c569e5ed3d7bec1cd95f9f6cbd6d7ca45bae251))
+
+
+### Chores
+
+* **container:** update image node (d1bc497 → a74d637) ([#2044](https://github.com/misospace/pr-reviewer-action/issues/2044)) ([578e91b](https://github.com/misospace/pr-reviewer-action/commit/578e91b4d565175ae594cd13e9e07722d2ceec21))
+* **deps:** lock file maintenance ([#2063](https://github.com/misospace/pr-reviewer-action/issues/2063)) ([979aeb4](https://github.com/misospace/pr-reviewer-action/commit/979aeb4548634af03f9c2b5ec85ee42a223a5782))
+
+
+### Documentation
+
+* **ci-performance:** describe the current five-leaf CI shape ([#2047](https://github.com/misospace/pr-reviewer-action/issues/2047)) ([#2057](https://github.com/misospace/pr-reviewer-action/issues/2057)) ([597f0ed](https://github.com/misospace/pr-reviewer-action/commit/597f0ed056948d89e8c291b8c5df78d53944bdf5))
+* **code-map:** drop deleted Python tooling from the code map ([#2046](https://github.com/misospace/pr-reviewer-action/issues/2046)) ([#2056](https://github.com/misospace/pr-reviewer-action/issues/2056)) ([c673097](https://github.com/misospace/pr-reviewer-action/commit/c673097d8dca511382ec575bb68dcd7c9f64ac1c))
+* **evals:** validate repository retrieval before persistent indexing ([#741](https://github.com/misospace/pr-reviewer-action/issues/741)) ([#2050](https://github.com/misospace/pr-reviewer-action/issues/2050)) ([3da398c](https://github.com/misospace/pr-reviewer-action/commit/3da398c3117b0fd8e9e66b558c67fa87bffb0ad0))
+
+
+### Refactors
+
+* **outcomes:** share the event chronology ordering rule ([#2065](https://github.com/misospace/pr-reviewer-action/issues/2065)) ([a3b01c9](https://github.com/misospace/pr-reviewer-action/commit/a3b01c99f09abe925cd08fb47ac20c766ef59597))
+* **platform:** share the tangled record-value guards (asRecord/str) ([#2048](https://github.com/misospace/pr-reviewer-action/issues/2048)) ([3e36ba1](https://github.com/misospace/pr-reviewer-action/commit/3e36ba11a504c5114b89841ac844f89cb5641310))
+* **publish:** share handoff parsing and coercion helpers ([#2079](https://github.com/misospace/pr-reviewer-action/issues/2079)) ([f1a5c29](https://github.com/misospace/pr-reviewer-action/commit/f1a5c29ddf6af59cdcddf038cd3dfcc2ddb066ff))
+
 ## [4.0.1](https://github.com/misospace/pr-reviewer-action/compare/source-v4.0.0...source-v4.0.1) (2026-12-21)
 
 
