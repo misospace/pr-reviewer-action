@@ -127,6 +127,68 @@ function codepointLength(text: string): number {
   return Array.from(text).length;
 }
 
+/** The closed severity vocabulary, defaulting anything else (including
+ * non-strings) to `info`. Shared by the new-item and carried-item
+ * projections, which must normalize severity identically. */
+function normalizeSeverity(value: unknown): string {
+  return typeof value === "string" && (HANDOFF_SEVERITIES as readonly string[]).includes(value)
+    ? value
+    : "info";
+}
+
+/** A finite number truncated toward zero, or null for anything else.
+ * Shared by every line-anchor coercion in the item projections. */
+function finiteTrunc(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+/** Drop one entry from the longer of the two id lists (requirements first
+ * on a tie). Both byte-budget shrink loops use this exact rule. */
+function dropOneFromLongerList(
+  requirementIds: string[],
+  checkIds: string[],
+): [string[], string[]] {
+  if (requirementIds.length >= checkIds.length && requirementIds.length > 0) {
+    return [requirementIds.slice(0, -1), checkIds];
+  }
+  return [requirementIds, checkIds.slice(0, -1)];
+}
+
+/** Validate an optional non-negative-integer disclosure counter: absent
+ * (`undefined`) and explicit `null` both mean unknown (`null`); any other
+ * non-integer or negative value is invalid, reported as `undefined`. */
+function optionalNonNegativeInt(
+  value: unknown,
+): number | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  return undefined;
+}
+
+/** Validate an optional boolean disclosure counter: absent (`undefined`)
+ * and explicit `null` both mean unknown (`null`); any other non-boolean
+ * value is invalid, reported as `undefined`. */
+function optionalBoolean(value: unknown): boolean | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "boolean") return value;
+  return undefined;
+}
+
+/** Validate an optional derived-obligation state: absent (`undefined`) and
+ * explicit `null` both mean unknown (`null`); a string outside the closed
+ * vocabulary is invalid, reported as `undefined`. */
+function optionalDerivedState(
+  value: unknown,
+): PublishedDerivedObligationState | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" && (DERIVED_OBLIGATION_STATES as readonly string[]).includes(value)) {
+    return value as PublishedDerivedObligationState;
+  }
+  return undefined;
+}
+
 export interface ReviewHandoffItem {
   /** Stable cross-run identity (the #1027 finding identity digest) when the
    * record can prove one; null when it cannot. Never a positional index —
@@ -371,8 +433,7 @@ function handoffItem(
   record: Record<string, unknown>,
   published: ReadonlyMap<string, string> | undefined,
 ): ReviewHandoffItem {
-  const rawSeverity = typeof record.severity === "string" ? record.severity : "info";
-  const severity = (HANDOFF_SEVERITIES as readonly string[]).includes(rawSeverity) ? rawSeverity : "info";
+  const severity = normalizeSeverity(record.severity);
   // #1518: the path rides a PUBLIC document, so it must pass the same
   // `safePath` bar every other untrusted-path surface applies (#1163): an
   // absolute, traversing, or NUL-bearing path proves no anchor and is
@@ -380,10 +441,8 @@ function handoffItem(
   const path = safePath(record.file)
     ? boundedPublishedText(record.file, REVIEW_HANDOFF_MAX_PATH_CHARS)
     : null;
-  const line = typeof record.line === "number" && Number.isFinite(record.line) ? Math.trunc(record.line) : null;
-  const endLine = typeof record.end_line === "number" && Number.isFinite(record.end_line)
-    ? Math.trunc(record.end_line)
-    : null;
+  const line = finiteTrunc(record.line);
+  const endLine = finiteTrunc(record.end_line);
   const id = findingIdentityFromRecord(record);
   const suggestion = publishedSuggestion(id, published);
   const agentPrompt = typeof record.agent_prompt === "string" && record.agent_prompt !== ""
@@ -406,17 +465,16 @@ function handoffItem(
  * current-head citation; `prior_path`/`prior_line` keep the original anchor,
  * failing closed to null when either proves no anchor. */
 function carriedHandoffItem(input: CarriedPriorFindingInput): CarriedHandoffItem {
-  const rawSeverity = typeof input.severity === "string" ? input.severity : "info";
-  const severity = (HANDOFF_SEVERITIES as readonly string[]).includes(rawSeverity) ? rawSeverity : "info";
+  const severity = normalizeSeverity(input.severity);
   const path = safePath(input.path)
     ? boundedPublishedText(input.path, REVIEW_HANDOFF_MAX_PATH_CHARS)
     : null;
-  const line = typeof input.line === "number" && Number.isFinite(input.line) ? Math.trunc(input.line) : null;
-  const endLine = typeof input.endLine === "number" && Number.isFinite(input.endLine) ? Math.trunc(input.endLine) : null;
+  const line = finiteTrunc(input.line);
+  const endLine = finiteTrunc(input.endLine);
   const priorPath = typeof input.priorPath === "string" && safePath(input.priorPath)
     ? boundedPublishedText(input.priorPath, REVIEW_HANDOFF_MAX_PATH_CHARS)
     : null;
-  const priorLine = typeof input.priorLine === "number" && Number.isFinite(input.priorLine) ? Math.trunc(input.priorLine) : null;
+  const priorLine = finiteTrunc(input.priorLine);
   return {
     id: boundedPublishedText(input.id, REVIEW_HANDOFF_MAX_TOKEN_CHARS),
     severity,
@@ -673,11 +731,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
   let baseCheckIds = checkIds;
   while (Buffer.byteLength(serialize([], baseRequirementIds, baseCheckIds, []), "utf8") > REVIEW_HANDOFF_MAX_BYTES
     && (baseRequirementIds.length > 0 || baseCheckIds.length > 0)) {
-    if (baseRequirementIds.length >= baseCheckIds.length && baseRequirementIds.length > 0) {
-      baseRequirementIds = baseRequirementIds.slice(0, -1);
-    } else if (baseCheckIds.length > 0) {
-      baseCheckIds = baseCheckIds.slice(0, -1);
-    }
+    [baseRequirementIds, baseCheckIds] = dropOneFromLongerList(baseRequirementIds, baseCheckIds);
   }
 
   // #2069: carried items are admitted first; the shared item cap bounds
@@ -748,11 +802,7 @@ export function buildReviewHandoff(input: ReviewHandoffInput): string {
     if (carriedIncluded.length > 0) {
       carriedIncluded.pop();
     } else if (baseRequirementIds.length > 0 || baseCheckIds.length > 0) {
-      if (baseRequirementIds.length >= baseCheckIds.length && baseRequirementIds.length > 0) {
-        baseRequirementIds = baseRequirementIds.slice(0, -1);
-      } else {
-        baseCheckIds = baseCheckIds.slice(0, -1);
-      }
+      [baseRequirementIds, baseCheckIds] = dropOneFromLongerList(baseRequirementIds, baseCheckIds);
     } else if (included.length > 0) {
       for (const record of includedSuperseded.pop() ?? []) supersededRecords.delete(record);
       included.pop();
@@ -913,47 +963,26 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
   if (!isStringArray(record.unresolved_required_checks)) return null;
   // #1538: the id-list disclosure counters — absent means unknown, never
   // "not truncated".
-  const requirementTotal = record.unresolved_requirement_ids_total === undefined
-    ? null
-    : record.unresolved_requirement_ids_total;
-  if (!(requirementTotal === null
-    || (typeof requirementTotal === "number" && Number.isInteger(requirementTotal) && requirementTotal >= 0))) return null;
-  const requirementTruncated = record.unresolved_requirement_ids_truncated === undefined
-    ? null
-    : record.unresolved_requirement_ids_truncated;
-  if (!(requirementTruncated === null || typeof requirementTruncated === "boolean")) return null;
-  const checkTotal = record.unresolved_required_checks_total === undefined
-    ? null
-    : record.unresolved_required_checks_total;
-  if (!(checkTotal === null
-    || (typeof checkTotal === "number" && Number.isInteger(checkTotal) && checkTotal >= 0))) return null;
-  const checkTruncated = record.unresolved_required_checks_truncated === undefined
-    ? null
-    : record.unresolved_required_checks_truncated;
-  if (!(checkTruncated === null || typeof checkTruncated === "boolean")) return null;
+  const requirementTotal = optionalNonNegativeInt(record.unresolved_requirement_ids_total);
+  if (requirementTotal === undefined) return null;
+  const requirementTruncated = optionalBoolean(record.unresolved_requirement_ids_truncated);
+  if (requirementTruncated === undefined) return null;
+  const checkTotal = optionalNonNegativeInt(record.unresolved_required_checks_total);
+  if (checkTotal === undefined) return null;
+  const checkTruncated = optionalBoolean(record.unresolved_required_checks_truncated);
+  if (checkTruncated === undefined) return null;
   // #1521: the derived-obligation state is OPTIONAL on parse — a handoff
   // published before #1521 carries none, and it must stay parseable. An
   // absent state parses as null (unknown).
-  const derivedState = record.derived_obligation_state === undefined
-    ? null
-    : record.derived_obligation_state;
-  if (!(derivedState === null
-    || (typeof derivedState === "string" && (DERIVED_OBLIGATION_STATES as readonly string[]).includes(derivedState)))) {
-    return null;
-  }
+  const derivedState = optionalDerivedState(record.derived_obligation_state);
+  if (derivedState === undefined) return null;
   const items: ReviewHandoffItem[] = [];
   // #1541: the shared-bound disclosure counters — absent means unknown,
   // never "the list is the whole set".
-  const requirementSourceTotal = record.unresolved_requirement_ids_source_total === undefined
-    ? null
-    : record.unresolved_requirement_ids_source_total;
-  if (!(requirementSourceTotal === null
-    || (typeof requirementSourceTotal === "number" && Number.isInteger(requirementSourceTotal) && requirementSourceTotal >= 0))) return null;
-  const checkSourceTotal = record.unresolved_required_checks_source_total === undefined
-    ? null
-    : record.unresolved_required_checks_source_total;
-  if (!(checkSourceTotal === null
-    || (typeof checkSourceTotal === "number" && Number.isInteger(checkSourceTotal) && checkSourceTotal >= 0))) return null;
+  const requirementSourceTotal = optionalNonNegativeInt(record.unresolved_requirement_ids_source_total);
+  if (requirementSourceTotal === undefined) return null;
+  const checkSourceTotal = optionalNonNegativeInt(record.unresolved_required_checks_source_total);
+  if (checkSourceTotal === undefined) return null;
   for (const raw of record.items) {
     const item = parseHandoffItem(raw);
     if (item === null) return null;
@@ -970,19 +999,14 @@ export function parseReviewHandoff(text: string): ReviewHandoff | null {
       carriedItems.push(item);
     }
   }
-  const carriedTotal = record.carried_items_total === undefined ? null : record.carried_items_total;
-  if (!(carriedTotal === null
-    || (typeof carriedTotal === "number" && Number.isInteger(carriedTotal) && carriedTotal >= 0))) return null;
-  const carriedTruncated = record.carried_items_truncated === undefined ? null : record.carried_items_truncated;
-  if (!(carriedTruncated === null || typeof carriedTruncated === "boolean")) return null;
-  const carriedUnavailable = record.carried_prior_evidence_unavailable === undefined
-    ? null
-    : record.carried_prior_evidence_unavailable;
-  if (!(carriedUnavailable === null || typeof carriedUnavailable === "boolean")) return null;
-  const carriedEvidenceTruncated = record.carried_prior_evidence_truncated === undefined
-    ? null
-    : record.carried_prior_evidence_truncated;
-  if (!(carriedEvidenceTruncated === null || typeof carriedEvidenceTruncated === "boolean")) return null;
+  const carriedTotal = optionalNonNegativeInt(record.carried_items_total);
+  if (carriedTotal === undefined) return null;
+  const carriedTruncated = optionalBoolean(record.carried_items_truncated);
+  if (carriedTruncated === undefined) return null;
+  const carriedUnavailable = optionalBoolean(record.carried_prior_evidence_unavailable);
+  if (carriedUnavailable === undefined) return null;
+  const carriedEvidenceTruncated = optionalBoolean(record.carried_prior_evidence_truncated);
+  if (carriedEvidenceTruncated === undefined) return null;
   // The counters must agree with the list. A document that lists more items
   // than it counts, or that claims no truncation while its total disagrees
   // with the list, contradicts itself — and so does one that claims a
