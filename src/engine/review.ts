@@ -10,7 +10,7 @@ import { FALLBACK_CORPUS_RETRUNCATION_MAX_BYTES, resolveTierBudgets } from "../c
 import { prioritizeDiff } from "../corpus/diff-priority.js";
 import { truncateClean } from "../corpus/truncate.js";
 import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { canonicalChangedFile, normalizeLinkedIssues } from "../context/types.js";
 import { npmReviewInventory } from "../context/npm-review-inventory.js";
 import { fenced, MAX_FENCE_BYTES } from "../context/fence.js";
@@ -48,6 +48,7 @@ import {
 } from "../run/env.js";
 import { RunWorkspace } from "../run/workspace.js";
 import { readStandardsFileAtRef } from "../context/standards-file-ref.js";
+import { DEFAULT_STANDARDS_FILE_CANDIDATES } from "../context/standards-file.js";
 import {
   buildLinkedIssueContext,
   parseAllowedHosts,
@@ -1455,7 +1456,63 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
   const descriptionText = redactText(String(pr.body ?? ""));
   const patchLabel = snapshot?.diff.available ? diffLabel : partialDiffLabel;
   const patchNoticeBytes = patchLabel === diffLabel ? 0 : bytes(partialDiffNotice(files.length)) + 1;
-  const corpusRoom = effectiveContextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes;
+  // #2051: reserve the trusted-base standards file first, before any other
+  // corpus budget is carved out. Base ref only — never the reviewed head, so
+  // a PR cannot rewrite the rules its own review enforces. Errors warn and
+  // continue without standards; a missing file is not an error.
+  //
+  // The content cap is bounded by the corpus budget: the standards section
+  // may consume at most half of `corpusMaxBytes` (label + fence overhead
+  // included), so a small explicit `tool-corpus-max-bytes` can never let the
+  // standards section alone exceed the budget and starve the manifest and
+  // diff of their evidence room.
+  const STANDARDS_CAP_BYTES = 16_000;
+  const standardsLabel = "Repository standards (trusted base):";
+  const standardsSectionBound = Math.max(0, Math.floor(effectiveContextLimits.corpusMaxBytes * 0.5));
+  const standardsContentCap = Math.min(
+    STANDARDS_CAP_BYTES,
+    Math.max(0, standardsSectionBound - bytes(standardsLabel) - 2 * MAX_FENCE_BYTES - 3),
+  );
+  let standardsSection = "";
+  let standardsLookupFailed = false;
+  if (baseRef !== "") {
+    try {
+      // #2051: prefer the standards resolution the precheck fingerprinted,
+      // carried on the admission output, so the review consumes the SAME
+      // content the published fingerprint covers. Re-reading independently
+      // could fail after the precheck succeeded and leave the review without
+      // standards while the fingerprint still matches on a later run.
+      // Falls back to an independent read only when the precheck did not
+      // resolve standards (no workspace, no base ref, or a forced fresh
+      // review on read failure) or when the resolution was fingerprinted at
+      // a DIFFERENT ref than this review runs at — the engine folds an
+      // explicit request base ref over the admission base (#2071), and the
+      // precheck fingerprints at that same effective ref, so a ref mismatch
+      // means the carried content is not what this review's fingerprint
+      // would cover.
+      const standards = pre.standardsResolution !== undefined && pre.standardsResolution.ref === baseRef
+        ? pre.standardsResolution
+        : readStandardsFileAtRef({
+          standardsFile: env.STANDARDS_FILE ?? "",
+          candidates: env.STANDARDS_FILE_CANDIDATES ?? DEFAULT_STANDARDS_FILE_CANDIDATES,
+          ref: baseRef,
+          workspace,
+        });
+      if (standards.resolved !== null && standards.content === null) standardsLookupFailed = true;
+      if (standards.resolved !== null && standards.content !== null && standards.content.length > 0 && standardsContentCap > 0) {
+        const capped = truncateClean(
+          Buffer.from(redactText(Buffer.from(standards.content).toString("utf8")), "utf8"),
+          standardsContentCap,
+          "…[standards truncated]",
+        );
+        standardsSection = fenced(standardsLabel, Buffer.from(capped).toString("utf8"));
+      }
+    } catch (cause) {
+      standardsLookupFailed = true;
+      errorLog(`WARNING: standards file unavailable at trusted base ref (${cause instanceof Error ? cause.message : String(cause)}); continuing without standards`);
+    }
+  }
+  const corpusRoom = effectiveContextLimits.corpusMaxBytes - bytes(priorFindingsSection) - patchNoticeBytes - bytes(standardsSection);
   // Reserve the complete fence overhead before selecting source excerpts.
   const fenceOverhead = (label: string): number => bytes(fenced(label, "`".repeat(10))) - 10;
   const manifestBudget = Math.min(MANIFEST_RENDER_BUDGET, corpusRoom - fenceOverhead(manifestLabel)
@@ -1691,10 +1748,11 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       env,
     });
 
-    // Initial user message: PR context, the reviewed file manifest, the
-    // capped redacted diff (or the bounded per-file excerpt block when the
-    // full patch is over the snapshot bound), and the terminal review
-    // contract. Everything PR-authored stays fenced untrusted data.
+    // Initial user message: PR context, the trusted-base standards file
+    // (#2051), the reviewed file manifest, the capped redacted diff (or the
+    // bounded per-file excerpt block when the full patch is over the snapshot
+    // bound), and the terminal review contract. Everything PR-authored stays
+    // fenced untrusted data.
     let diffSection: string;
     if (snapshot.diff.available) {
       const snapshotDiff = redactDiffText(snapshot.diff.value);
@@ -1719,7 +1777,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // Only use spare space after the snapshot and required rechecks have been rendered.
     const issueLabel = "Linked issues (untrusted, advisory):";
     const issueRoom = Math.min(4500, effectiveContextLimits.corpusMaxBytes - bytes(priorFindingsSection)
-      - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
+      - bytes(standardsSection) - bytes(metadataSection) - bytes(manifestSection) - bytes(diffSection) - fenceOverhead(issueLabel) - 8);
     const issueSection = !noToolSurface && linked.closingIssueText.length && issueRoom >= 256
       ? fenced(issueLabel, Buffer.from(truncateClean(Buffer.from(linked.closingIssueText.join("\n\n")), issueRoom,
         "[linked issues truncated]")).toString("utf8")) : "";
@@ -1729,7 +1787,7 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
       `Trusted base: ${pre.base_sha}`,
       `Merge base: ${snapshot.mergeBaseSha}`,
       "",
-      [metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
+      [standardsSection, metadataSection, issueSection, manifestSection, diffSection, priorFindingsSection].filter(Boolean).join("\n\n"),
       "",
       `Ground every finding citation in the reviewed snapshot at head ${headSha}.`,
       noToolSurface ? "Use the evidence above to finish the review." : "Use the available tools when more evidence would help. When ready, finish with the review format below.",
@@ -2409,7 +2467,8 @@ async function runReviewStages(request: ReviewRequest, dependencies: ReviewDepen
     // skills at the request base) makes the marker non-reusable; a skills
     // lookup/read failure or a carried catalog fingerprinted at another ref
     // blanks it the same way.
-    diffFingerprint: finalDisposition.kind === "unavailable" || skillsLookupFailed || skillsCatalogRefMismatch || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
+    // #2051: a standards lookup failure blanks it the same way.
+    diffFingerprint: finalDisposition.kind === "unavailable" || standardsLookupFailed || skillsLookupFailed || skillsCatalogRefMismatch || pre.base_sha !== baseRef ? "" : pre.diff_fingerprint,
     admissionBaseSha: pre.base_sha,
     reviewedHeadSha: headSha,
     isForkPr: context.isForkPr,
@@ -2501,11 +2560,18 @@ function cachedProjectNumber(bytes: Uint8Array): number | null {
 
 /** #904: `SYSTEM_PROMPT_FILE` is a repository path, read from the trusted base
  * ref like the standards file (#885) so a PR can't rewrite the prompt that
- * reviews it. An absolute operator path is read from disk; with no base ref
- * the checkout is used. Never the run's artifact directory. */
+ * reviews it. An absolute path inside the workspace goes through the same
+ * base-ref read (never the checkout); only an absolute path outside the
+ * workspace is operator-owned and read from disk. With no base ref the
+ * checkout is used. Never the run's artifact directory. */
 function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspace {
   const checkout = workspaceAt(workspace);
   if (baseRef === "") return checkout;
+  const isInsideWorkspace = (path: string): boolean => {
+    if (!isAbsolute(path)) return false;
+    const rel = relative(resolve(workspace), resolve(path));
+    return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+  };
   const cache = new Map<string, Buffer | null>();
   const read = (path: string): Buffer | null => {
     if (!cache.has(path)) {
@@ -2520,10 +2586,11 @@ function promptFileWorkspace(workspace: string, baseRef: string): PromptWorkspac
     }
     return cache.get(path) ?? null;
   };
+  const fromDisk = (path: string): boolean => isAbsolute(path) && !isInsideWorkspace(path);
   return {
-    isFile: (path) => (isAbsolute(path) ? checkout.isFile(path) : read(path) !== null),
-    isNonEmpty: (path) => (isAbsolute(path) ? checkout.isNonEmpty(path) : (read(path)?.length ?? 0) > 0),
-    readBytes: (path) => (isAbsolute(path) ? checkout.readBytes(path) : read(path)),
+    isFile: (path) => (fromDisk(path) ? checkout.isFile(path) : read(path) !== null),
+    isNonEmpty: (path) => (fromDisk(path) ? checkout.isNonEmpty(path) : (read(path)?.length ?? 0) > 0),
+    readBytes: (path) => (fromDisk(path) ? checkout.readBytes(path) : read(path)),
   };
 }
 

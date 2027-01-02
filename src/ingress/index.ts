@@ -136,7 +136,7 @@ export {
   requireCapability,
 } from "./capabilities.js";
 
-export type { GenerationLedger, DispatchOutcome, PublishGate } from "./dispatch.js";
+export type { GenerationClaim, GenerationLedger, DispatchOutcome, PublishGate } from "./dispatch.js";
 export { MemoryGenerationLedger, dispatchCanonicalEvent, gateJobPublication } from "./dispatch.js";
 
 export type {

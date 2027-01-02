@@ -23,14 +23,19 @@
  * on disk, because its blob content is a link-target string, not the text a
  * standards file should be.
  *
- * An absolute `standards_file`/candidate is operator-owned (not PR content)
- * and, exactly like the workspace-fs path, is read directly from disk when
- * it names a regular file outside the workspace — it is never part of the
- * reviewed repository's git history.
+ * An absolute path inside the workspace is a repository path: it is
+ * translated to its repo-relative form and resolved at `ref` via git, never
+ * read from the checkout (which may hold the PR head). Only an absolute
+ * path outside the workspace is operator-owned (not PR content) and, exactly
+ * like the workspace-fs path, is read directly from disk — it is never part
+ * of the reviewed repository's git history. Repo-configured values are
+ * additionally restricted to relative paths by their callers, so a
+ * repository cannot name an absolute outside path at all.
  */
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import { compareCodePoints } from "../platform/jq.js";
 import { componentRegex, isGlobPattern, xargsEcho } from "./standards-file.js";
 
@@ -58,6 +63,10 @@ export interface StandardsRefInput {
 }
 
 export interface StandardsRefResolution {
+  /** The trusted base ref the resolution was read at. Carried so a consumer
+   * can tell whether a resolution fingerprinted at one ref may be reused for
+   * a review running at another (#2071). */
+  ref: string;
   /** The resolved path (relative to the ref root, or an operator-owned
    * absolute path), or `null` when nothing matched. */
   resolved: string | null;
@@ -88,13 +97,14 @@ function runGit(args: string[], workspace: string, timeoutSec: number): Buffer |
       windowsHide: true,
     });
   } catch (error) {
-    const err = error as NodeJS.ErrnoException & { code?: string | number | null; killed?: boolean; signal?: string | null };
+    const err = error as NodeJS.ErrnoException & { code?: string | number | null; status?: number | null; killed?: boolean; signal?: string | null };
     if (typeof err.code === "string" && err.code === "ENOENT") throw new StandardsFileRefError("git executable not found");
-    if (err.killed || err.signal) throw new StandardsFileRefError(`git ${args[0]} timed out after ${timeoutSec}s`);
-    // Any other non-zero exit (ref unknown, not a git repository, path
-    // absent) means "not found here" — the same permissive treatment
-    // `readRepositoryConfigFromRef` gives a missing candidate.
-    return null;
+    // A numeric status means git ran and exited non-zero (path absent, bad ref); string codes are infrastructure failures.
+    if (typeof err.status === "number" && err.status !== 0) return null;
+    // Node sets `signal` on ENOBUFS kills too, so string codes precede the signal check; ETIMEDOUT stays a timeout.
+    if (typeof err.code === "string" && err.code !== "ETIMEDOUT") throw new StandardsFileRefError(`git ${args[0] ?? ""} failed with code ${err.code}`);
+    if (err.killed || err.signal || err.code === "ETIMEDOUT") throw new StandardsFileRefError(`git ${args[0]} timed out after ${timeoutSec}s`);
+    throw new StandardsFileRefError(`git ${args[0] ?? ""} failed with unknown error code`);
   }
 }
 
@@ -211,14 +221,28 @@ function expandGlobAtRef(word: string, ref: string, workspace: string, timeoutSe
   return paths.sort(compareCodePoints);
 }
 
+/** Repo-relative form of `path` when it names a location inside
+ * `workspace` (relative paths as-is, absolute paths translated); `null`
+ * for an absolute path outside the workspace. */
+function workspaceRelativePath(path: string, workspace: string): string | null {
+  if (!isAbsolute(path)) return path;
+  if (workspace === "") return null;
+  const rel = relative(resolve(workspace), resolve(path));
+  if (rel === "" || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) return null;
+  return rel.split("\\").join("/");
+}
+
 /** True when `path` (relative to the ref root) names a regular blob at
- * `ref` — no `..` traversal, no symlink mode. An absolute path is
- * operator-owned: accepted only when it is a regular file on disk, exactly
- * like `resolveStandardsFile`'s `allowExternal` case. */
+ * `ref` — no `..` traversal, no symlink mode. An absolute path inside the
+ * workspace is checked at `ref` via its relative form; only an absolute
+ * path outside the workspace is operator-owned, accepted when it is a
+ * regular file on disk, exactly like `resolveStandardsFile`'s
+ * `allowExternal` case. */
 function safeAtRef(path: string, ref: string, workspace: string, timeoutSec: number): boolean {
-  if (path.startsWith("/")) return isRegularFileOnDisk(path);
-  if (path.split("/").includes("..")) return false;
-  const entry = lsTreeSelf(ref, path, workspace, timeoutSec);
+  const relPath = workspaceRelativePath(path, workspace);
+  if (relPath === null) return isRegularFileOnDisk(path);
+  if (relPath.split("/").includes("..")) return false;
+  const entry = lsTreeSelf(ref, relPath, workspace, timeoutSec);
   return entry !== null && entry.type === "blob" && entry.mode !== "120000";
 }
 
@@ -233,7 +257,12 @@ export function resolveStandardsFileAtRef(input: StandardsRefInput): string {
     throw new StandardsFileRefError(`base ref '${input.ref}' could not be resolved to a commit in ${input.workspace}`);
   }
   const safe = (path: string): boolean => safeAtRef(path, input.ref, input.workspace, timeoutSec);
-  if (input.standardsFile !== "" && safe(input.standardsFile)) return input.standardsFile;
+  // An absolute configured path inside the workspace is canonicalized to
+  // its repo-relative form, so the returned resolution is always read at
+  // `ref` via git; only an absolute path outside the workspace stays
+  // absolute (operator-owned disk read in `readStandardsFileAtRef`).
+  const configured = workspaceRelativePath(input.standardsFile, input.workspace) ?? input.standardsFile;
+  if (configured !== "" && safe(configured)) return configured;
   const firstLine = input.candidates.split("\n")[0] ?? "";
   const fields = firstLine.split(",");
   if (fields.length > 0 && fields[fields.length - 1] === "") fields.pop();
@@ -242,35 +271,35 @@ export function resolveStandardsFileAtRef(input: StandardsRefInput): string {
     if (candidate === "") continue;
     for (const word of candidate.split(/[ \t\n]+/).filter((part) => part !== "")) {
       for (const match of expandGlobAtRef(word, input.ref, input.workspace, timeoutSec)) {
-        if (safe(match)) return match;
+        if (safe(match)) return workspaceRelativePath(match, input.workspace) ?? match;
       }
     }
   }
-  if (input.standardsFile !== "" && !input.standardsFile.startsWith("/")) {
-    const entry = !input.standardsFile.split("/").includes("..")
-      ? lsTreeSelf(input.ref, input.standardsFile, input.workspace, timeoutSec)
+  if (configured !== "" && !configured.startsWith("/")) {
+    const entry = !configured.split("/").includes("..")
+      ? lsTreeSelf(input.ref, configured, input.workspace, timeoutSec)
       : null;
     if (entry !== null && entry.type === "blob") return "";
   }
-  return input.standardsFile;
+  return configured;
 }
 
 /** End-to-end: resolve, then read the content from the same ref (or disk,
- * for an operator-owned absolute path). Never throws for "not found" —
+ * for an operator-owned absolute path outside the workspace). Never throws for "not found" —
  * only `StandardsFileRefError` for infrastructure failures (git missing,
  * timeout), which the caller degrades on exactly like repository config:
  * warn, no standards, never fall back to the PR head. */
 export function readStandardsFileAtRef(input: StandardsRefInput): StandardsRefResolution {
   const timeoutSec = input.gitTimeoutSec ?? DEFAULT_GIT_TIMEOUT_SEC;
   const resolved = resolveStandardsFileAtRef(input);
-  if (resolved === "") return { resolved: null, content: null };
+  if (resolved === "") return { ref: input.ref, resolved: null, content: null };
   if (resolved.startsWith("/")) {
     try {
-      return { resolved, content: readFileSync(resolved) };
+      return { ref: input.ref, resolved, content: readFileSync(resolved) };
     } catch {
-      return { resolved, content: null };
+      return { ref: input.ref, resolved, content: null };
     }
   }
   const stdout = runGit(["show", `${input.ref}:${resolved}`], input.workspace, timeoutSec);
-  return { resolved, content: stdout };
+  return { ref: input.ref, resolved, content: stdout };
 }

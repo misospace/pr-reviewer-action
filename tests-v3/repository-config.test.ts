@@ -181,6 +181,13 @@ test("free-form string input (standards-file) follows the operator-explicit rule
   const rejected = applyRepositoryConfig(contract, operatorRaw, fileOf(`standards-file: "${tooLong}"\n`));
   assert.equal(rejected.appliedKeys.length, 0);
   assert.match(rejected.warnings[0]!, /must be at most/);
+
+  // An absolute standards-file would be read from the runner's disk, not
+  // the trusted base tree: repo config may only name a relative path.
+  const absolute = applyRepositoryConfig(contract, operatorRaw, fileOf('standards-file: "/etc/passwd"\n'));
+  assert.deepEqual(absolute.appliedKeys, []);
+  assert.equal(absolute.raw["standards-file"], baseOperatorRaw()["standards-file"]);
+  assert.match(absolute.warnings[0]!, /absolute path/);
 });
 
 test("malformed YAML is ignored in its entirety with a warning, not a crash", () => {
@@ -302,6 +309,18 @@ test("readRepositoryConfigFromRef returns undefined when no candidate exists at 
   writeFileSync(join(root, "README.md"), "no config here\n");
   const sha = commit(root, "no repository config");
   assert.equal(readRepositoryConfigFromRef(sha, root), undefined);
+});
+
+test("readRepositoryConfigFromRef throws on a candidate larger than the git maxBuffer instead of returning undefined", () => {
+  const root = initRepo();
+  // One byte over MAX_REPOSITORY_CONFIG_BYTES * 4, so `git show` overflows
+  // maxBuffer with ENOBUFS — an infrastructure failure, never absence.
+  writeConfigFile(root, REPOSITORY_CONFIG_CANDIDATE_PATHS[0], "x".repeat(MAX_REPOSITORY_CONFIG_BYTES * 4 + 1));
+  const sha = commit(root, "oversized repository config");
+  assert.throws(
+    () => readRepositoryConfigFromRef(sha, root),
+    (error: unknown) => error instanceof RepositoryConfigError && /git show/.test(error.message) && /ENOBUFS/.test(error.message),
+  );
 });
 
 test("readRepositoryConfigFromRef requires a non-empty ref and rejects a workspace with no git repository", () => {

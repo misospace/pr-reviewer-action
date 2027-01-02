@@ -578,7 +578,11 @@ export async function workerMain(
     // from exactly this ambient object (nothing else leaks in).
     ambient,
     triggerReason: request.kind,
-    forceRereview: false,
+    // The envelope's re-review intent (#2028): an authorized same-head
+    // re-review generation carries it, and the engine's admission projects
+    // it to precheck's FORCE_REVIEW gate (the force overrides ONLY the
+    // diff-unchanged skip). Absent means no intent.
+    forceRereview: request.forceRereview === true,
   };
   const engineDependencies: ReviewDependencies = {
     workspace: request.workspace.rootPath,

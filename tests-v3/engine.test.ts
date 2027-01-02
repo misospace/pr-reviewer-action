@@ -792,6 +792,24 @@ test("engine admission: an explicit head pin that no longer matches skips supers
   } finally { await server.close(); f.cleanup(); }
 });
 
+test("engine admission: the force gate does NOT bypass the superseded-head guard", async () => {
+  // #2028: the re-review intent overrides ONLY the diff-unchanged skip —
+  // a forced review of a head the build did not check out still skips
+  // fail closed, with no model call.
+  const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
+  const f = fixture();
+  try {
+    const result = await runReviewEngine(
+      admissionRequest(server.url, f.runDir, { headSha: "c".repeat(40), forceRereview: true }),
+      { ...engineDeps(f.root, f.runDir), adapter: admissionAdapter() },
+    );
+    assert.equal(result.shouldReview, false);
+    assert.equal(result.skipReason, "superseded-head");
+    assert.equal(result.reviewedHeadSha, "a".repeat(40), "the skip carries admission's resolved head");
+    assert.equal(server.requests.length, 0, "the forced superseded skip made no model call");
+  } finally { await server.close(); f.cleanup(); }
+});
+
 test("engine admission: a matching head pin is the verified reviewed head on the result", async () => {
   const server = await startMockServer((_req, _body, res) => { res.setHeader("Content-Type", "application/json"); res.end(verdictBody()); });
   const f = fixture();
@@ -1038,6 +1056,46 @@ test("admission stage env honors the GITEA_TOKEN alias like the action stage env
   ) as Record<string, string>;
   assert.equal(integrationAdmission.FORGEJO_TOKEN, "");
   assert.equal(actionStageEnv(integrationEnv).FORGEJO_TOKEN, "");
+});
+
+test("#2071: the admission stage env projects the request's base ref pin over any ambient value", () => {
+  const contract = validateContract(V3_CONTRACT);
+  const workspace = "/checkouts/pr";
+  const env: NodeJS.ProcessEnv = {
+    "INPUT_GITHUB-TOKEN": "tok",
+    "INPUT_REPO": "o/r",
+    "INPUT_PR-NUMBER": "7",
+    "INPUT_AI-BASE-URL": "https://model.invalid",
+    "INPUT_AI-MODEL": "m",
+    PR_REVIEWER_BASE_REF: "ambient-pin",
+  };
+  const request: ReviewRequest = {
+    repository: "o/r",
+    prNumber: "7",
+    headSha: "",
+    baseRef: "request-pin",
+    isForkPr: "",
+    platform: "github",
+    forgejoApiUrl: "",
+    ciChecksFile: "",
+    inputs: rawInputsFromEnv(contract, env),
+    ambient: env,
+    triggerReason: "push",
+    forceRereview: false,
+  };
+  const admission = admissionStageEnv(contract, request, workspace) as Record<string, string>;
+  assert.equal(admission.PR_REVIEWER_BASE_REF, "request-pin",
+    "the request's explicit pin wins over a contradictory ambient value, so the precheck fingerprints at the ref the engine folds");
+  const noPin = admissionStageEnv(contract, { ...request, baseRef: "" }, workspace) as Record<string, string>;
+  assert.equal(noPin.PR_REVIEWER_BASE_REF, "",
+    "with no request pin the projection clears the ambient value, so precheck and engine both fall back to the PR base");
+  // The projected key is not a fingerprint input: the config hash lines are
+  // identical with or without it.
+  assert.deepEqual(
+    collectConfigLines(admission),
+    collectConfigLines(noPin),
+    "PR_REVIEWER_BASE_REF must never shift the fingerprint config hash",
+  );
 });
 
 // #1683 review: the family chain has ONE definition (the seam's

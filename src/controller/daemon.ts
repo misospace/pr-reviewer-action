@@ -103,8 +103,12 @@ import {
 } from "../queue/index.js";
 import type { JobRecord } from "../queue/types.js";
 import type { BuildJobOptions, ReviewJob } from "../jobs/types.js";
-import { FORGE_INTEGRATION_PATTERN } from "../jobs/generation.js";
-import { dispatchCanonicalEvent, type GenerationLedger } from "../ingress/dispatch.js";
+import { FORGE_INTEGRATION_PATTERN, authorizedRereviewNonce } from "../jobs/generation.js";
+import {
+  dispatchCanonicalEvent,
+  type GenerationClaim,
+  type GenerationLedger,
+} from "../ingress/dispatch.js";
 import { reconcileRepositories, type ReconcileReport } from "../ingress/reconcile.js";
 import type { ReadResult } from "../ingress/api-client.js";
 import type { MirrorCache } from "../acquisition/index.js";
@@ -574,7 +578,12 @@ const FIRST_ADOPTION_EPOCH = "1";
  *   controller) is a DUPLICATE, never a second mint. A lost
  *   acknowledgement (the write landed, the answer did not) is resolved by
  *   reading the key back: the reservation is ours only when the stored
- *   binding IS our token.
+ *   binding IS our token. An optional per-claim `ttlMs` overrides the
+ *   ledger's default horizon for THAT claim only (the follow-up host's
+ *   request-claim lease, #2028); an EXPIRED claim is re-takeable by anyone,
+ *   so a bounded lease lets an interrupted owner's claim lapse and be
+ *   recovered instead of suppressing redeliveries for the full default
+ *   horizon. The generation reservation itself keeps the default horizon.
  * - `remove` RELEASES the durable claim (the dispatch contract for a
  *   failed enqueue) instead of only forgetting it in process memory, so a
  *   redelivery re-mints the generation immediately instead of being
@@ -584,12 +593,15 @@ const FIRST_ADOPTION_EPOCH = "1";
  * The in-process fast path (`memory`) answers a hot redelivery without a
  * database round-trip; it is a cache of the durable truth, never the
  * truth itself. */
-class ControlPlaneGenerationLedger implements GenerationLedger {
+export class ControlPlaneGenerationLedger implements GenerationLedger {
   private readonly store: ControlPlaneStore;
   private readonly now: () => number;
   private readonly ttlMs: number;
-  /** This process's OWN reservations: jobId → owner token. */
-  private readonly claims = new Map<string, string>();
+  /** This process's OWN reservations: jobId → owner token + lease expiry.
+   * The expiry is tracked so a lapsed per-claim lease (the rereview
+   * request claim) is re-takeable in-process instead of short-circuiting
+   * `false` until the process restarts. */
+  private readonly claims = new Map<string, { token: string; expiresAtMs: number }>();
 
   constructor(store: ControlPlaneStore, now: () => number, ttlMs: number) {
     this.store = store;
@@ -605,19 +617,32 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
     return `${GENERATION_CLAIM_BINDING}#${token}`;
   }
 
-  private claimMutation(jobId: string, token: string): StateMutation {
+  private claimMutation(
+    jobId: string,
+    token: string,
+    ttlMs: number = this.ttlMs,
+  ): { mutation: StateMutation; expiresAtMs: number } {
     const nowMs = this.now();
+    const expiresAtMs = nowMs + ttlMs;
     return {
-      kind: "claim-idempotency",
-      key: this.claimKey(jobId),
-      binding: this.bindingOf(token),
-      nowMs,
-      expiresAtMs: nowMs + this.ttlMs,
+      mutation: {
+        kind: "claim-idempotency",
+        key: this.claimKey(jobId),
+        binding: this.bindingOf(token),
+        nowMs,
+        expiresAtMs,
+      },
+      expiresAtMs,
     };
   }
 
+  private isLive(entry: { expiresAtMs: number }): boolean {
+    return entry.expiresAtMs === 0 || entry.expiresAtMs > this.now();
+  }
+
   async has(jobId: string): Promise<boolean> {
-    if (this.claims.has(jobId)) return true;
+    const owned = this.claims.get(jobId);
+    if (owned !== undefined && this.isLive(owned)) return true;
     const key = await this.store.getIdempotencyKey(this.claimKey(jobId));
     if (key === null) return false;
     // An EXPIRED claim owns nothing: the key is free to be re-claimed.
@@ -625,9 +650,10 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
   }
 
   async add(jobId: string): Promise<void> {
-    const token = this.claims.get(jobId) ?? randomUUID();
+    const token = this.claims.get(jobId)?.token ?? randomUUID();
+    const { mutation, expiresAtMs } = this.claimMutation(jobId, token);
     try {
-      await this.store.apply([this.claimMutation(jobId, token)]);
+      await this.store.apply([mutation]);
     } catch (err) {
       // Already bound (by another owner): the id IS recorded, which is
       // all `add` promises. A transport failure is not swallowed — the
@@ -635,19 +661,30 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
       if (err instanceof StateConflictError) return;
       throw err;
     }
-    this.claims.set(jobId, token);
+    this.claims.set(jobId, { token, expiresAtMs });
   }
 
-  async addIfAbsent(jobId: string): Promise<boolean> {
-    if (this.claims.has(jobId)) return false;
+  async addIfAbsent(jobId: string, ttlMs?: number): Promise<boolean> {
+    return (await this.addIfAbsentWithClaim(jobId, ttlMs)) !== null;
+  }
+
+  async addIfAbsentWithClaim(jobId: string, ttlMs?: number): Promise<GenerationClaim | null> {
+    const owned = this.claims.get(jobId);
+    // A LIVE owned claim serializes duplicates; a LAPSED one must not —
+    // fall through so the store re-takes it (it overwrites expired keys
+    // regardless of binding), recovering an interrupted owner in-process.
+    if (owned !== undefined && this.isLive(owned)) return null;
     const token = randomUUID();
+    const claim = { jobId, token };
+    const { mutation, expiresAtMs } = this.claimMutation(jobId, token, ttlMs);
     try {
-      await this.store.apply([this.claimMutation(jobId, token)]);
+      await this.store.apply([mutation]);
     } catch (err) {
       if (err instanceof StateConflictError) {
         // Somebody else owns the generation: a duplicate delivery, never
         // a second mint.
-        return false;
+        if (this.claims.get(jobId) === owned) this.claims.delete(jobId);
+        return null;
       }
       // The write may have landed even though the answer was lost. Prove
       // it before deciding: the reservation is OURS only when the stored
@@ -656,24 +693,30 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
         .getIdempotencyKey(this.claimKey(jobId))
         .catch(() => null);
       if (stored === null) throw err;
-      if (stored.binding !== this.bindingOf(token)) return false;
-      this.claims.set(jobId, token);
-      return true;
+      if (stored.binding !== this.bindingOf(token)) {
+        if (this.claims.get(jobId) === owned) this.claims.delete(jobId);
+        return null;
+      }
+      this.claims.set(jobId, { token, expiresAtMs: stored.expiresAtMs });
+      return claim;
     }
-    this.claims.set(jobId, token);
-    return true;
+    this.claims.set(jobId, { token, expiresAtMs });
+    return claim;
   }
 
   async remove(jobId: string): Promise<void> {
-    const token = this.claims.get(jobId);
-    // A reservation this process does not own is never released: it may
-    // belong to another controller instance.
-    if (token === undefined) return;
+    const owned = this.claims.get(jobId);
+    if (owned === undefined) return;
+    await this.removeClaim({ jobId, token: owned.token });
+  }
+
+  async removeClaim(claim: GenerationClaim): Promise<void> {
+    const token = claim.token;
     try {
       await this.store.apply([
         {
           kind: "release-idempotency",
-          key: this.claimKey(jobId),
+          key: this.claimKey(claim.jobId),
           binding: this.bindingOf(token),
           nowMs: this.now(),
         },
@@ -681,7 +724,7 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
     } catch (err) {
       // Somebody else owns the claim now: releasing it is not ours to do.
       if (err instanceof StateConflictError) {
-        this.claims.delete(jobId);
+        if (this.claims.get(claim.jobId)?.token === token) this.claims.delete(claim.jobId);
         return;
       }
       // A transport failure keeps the OWNERSHIP TOKEN: the reservation is
@@ -691,7 +734,7 @@ class ControlPlaneGenerationLedger implements GenerationLedger {
       throw err;
     }
     // The durable claim is gone: the token is spent.
-    this.claims.delete(jobId);
+    if (this.claims.get(claim.jobId)?.token === token) this.claims.delete(claim.jobId);
   }
 }
 
@@ -2395,26 +2438,60 @@ export async function startControllerDaemon(
       followUp: {
         ...options.webhook.followUp,
         ledger,
-        // The bound integration identity is stamped on EVERY job this
-        // daemon's intake mints — the follow-up consumer included: a
-        // rereview command on a bound daemon must reach the same
-        // installation the daemon serves, exactly like a webhook
-        // delivery. Both paths stamp the SAME identity, so they never
-        // disagree about WHICH installation a job belongs to. The
-        // remaining identity fields still come from each path's own
-        // source (the intake resolver's, resp. the operator's follow-up
-        // build options), so an operator that wants a command and a
-        // delivery on one head to collapse into ONE generation wires the
-        // same fields into both. An unbound daemon stamps nothing: the
-        // operator's own build options decide.
-        ...(options.forgeIntegration !== undefined
+        // The production handoff of a minted re-review generation (#2028):
+        // the daemon's OWN queue. Without it the follow-up host's ledger
+        // reservation is the only handoff and the generation never runs.
+        // An operator-supplied handoff wins.
+        ...(options.webhook.followUp.enqueueRereviewJob === undefined
           ? {
-              buildOptions: {
-                ...options.webhook.followUp?.buildOptions,
-                forgeIntegration: options.forgeIntegration,
+              enqueueRereviewJob: async (job: ReviewJob): Promise<boolean> => {
+                const bound = daemonRef;
+                if (bound === null) return false;
+                try {
+                  await bound.enqueue(job);
+                  return true;
+                } catch {
+                  return false;
+                }
               },
             }
           : {}),
+        // The adoption-gated build options of the comment-command rereview
+        // (#2028): the SAME per-event resolution the intake and the
+        // reconciliation poll mint with (`resolveIntakeBuildOptions`), so a
+        // comment command can never schedule a review for a repository the
+        // adoption policy would refuse through normal intake — the resolver
+        // returns null and the host refuses with the request reservation
+        // released.
+        // It also carries the bound forge-integration identity
+        // (`resolveIntakeBuildOptions` overrides it), so the static
+        // build-options stamping below is no longer needed: on this
+        // daemon-wired consumer the resolver is authoritative and any static
+        // `buildOptions` the operator spread in are ignored.
+        resolveBuildOptions: (event: CanonicalForgeEvent) => resolveIntakeBuildOptions(event),
+        // The queue probe the follow-up host's duplicate-branch recovery
+        // needs (#2028): when the durable reservation was taken but the job
+        // never reached the queue (the daemon died between the claim and
+        // the handoff), the host re-enqueues through the handoff above —
+        // the same recovery the daemon intake's own duplicate branch
+        // performs. The queue's jobId dedupe makes the re-enqueue
+        // idempotent.
+        hasQueuedRereviewJob: (jobId: string) =>
+          Promise.resolve(controller.recordFor(jobId) !== null),
+        // The request-keyed probe the follow-up host's claim-horizon window
+        // needs (#2028): the REQUEST claim is reserved atomically up front,
+        // but its horizon can expire while the queue still holds the
+        // generation; a redelivery landing in that window would otherwise
+        // re-mint a second generation when the resolved identity changed.
+        // The probe keys on the stable per-request nonce (the comment id,
+        // never the head), so the window dedupes on the REQUEST. The queue
+        // snapshot is the durable record of what the queue holds; a
+        // generation carrying the nonce — active or settled — means the
+        // request was fulfilled.
+        hasQueuedRereviewRequest: (nonce: string) =>
+          Promise.resolve(
+            controller.snapshot().records.some((record) => record.job.nonce === nonce),
+          ),
       },
       dispatch: (event) => {
         const bound = daemonRef;
@@ -2440,15 +2517,34 @@ export async function startControllerDaemon(
     },
     async ingest(event) {
       if (stopped) throw new Error("intake closed");
+      // A SYNTHESIZED label trigger (#2028) proves the trigger label is
+      // present, not that it was added: the payload carries no changed
+      // label, and a timeline read cannot reliably correlate it with a
+      // specific addition (no event ID in the webhook, eventual
+      // consistency, pagination). Fail closed: no generation is minted
+      // for an ambiguous label delivery. The explicit paths remain:
+      // `/ai-review` comment and the admin rereview endpoint.
+      if (event.kind === "rereview_label" && event.labelSynthesized === true) {
+        return "ignored";
+      }
       // Adoption/effective-config resolution is a GATE, not decoration: a
       // repository the policy did not grant never schedules (fail closed).
       // The SAME resolution the poll uses (`resolveIntakeBuildOptions`),
       // so the two converge on every identity field.
       const buildOptions = await resolveIntakeBuildOptions(event);
       if (buildOptions === null) return "ignored";
+      // An authorized same-head re-review (#2028) mints a FRESH generation:
+      // the re-review request keys the generation by the request itself, so
+      // the head's previous generation never suppresses it. Every other
+      // delivery keeps its no-nonce identity — the poll converges with the
+      // intake on it, and a duplicate delivery still dedupes.
+      const dispatchOptions = event.kind === "rereview_label"
+        && (buildOptions.nonce === undefined || buildOptions.nonce === "")
+        ? { ...buildOptions, nonce: authorizedRereviewNonce(event) }
+        : buildOptions;
       const dispatched = await dispatchCanonicalEvent(event, {
         ledger,
-        buildOptions,
+        buildOptions: dispatchOptions,
       });
       if (dispatched.status === "ignored") return "ignored";
       if (dispatched.status === "duplicate") {
@@ -2541,6 +2637,7 @@ export async function startControllerDaemon(
         labelName: "",
         actor: "",
         eventReference: "",
+        deliveryDigest: "",
       };
       // The SAME adoption gate the intake applies: a repository the
       // policy did not grant never schedules — not for an operator's

@@ -28,8 +28,9 @@
  * owns retry/redelivery — the same convention `gateJobPublication`
  * (`./dispatch.js`) uses for a `publish()` rejection. Swallowing it here would
  * hide a partially-scheduled generation behind a status value and lose the
- * delivery. Only the follow-up branch is exception-free, and that is a property
- * of the consumer it calls, not of this router.
+ * delivery. The follow-up branch surfaces one deliberate failure: an
+ * `unfulfilled` rereview (fulfillment could not be proven) throws so the
+ * delivery is not ACKed and the forge redelivers for recovery.
  *
  * Trust boundary: the router sees only CANONICAL events — it never parses a
  * forge payload shape, never shells out to a forge CLI, and never reads
@@ -99,6 +100,11 @@ export function createOperatorEventRouter(options: OperatorEventRouterOptions): 
         // fixed 500) — a follow-up delivery never falls through to the
         // review scheduler.
         const outcome = await consumer.handleEvent(event);
+        // ACKing an unproven handoff would lose the request, so fail the
+        // delivery and let the forge redeliver for recovery.
+        if (outcome.status === "rereview" && outcome.disposition === "unfulfilled") {
+          throw new Error("rereview unfulfilled: fulfillment could not be proven");
+        }
         return { kind: "follow-up", outcome };
       }
       const dispatch = options.dispatch;

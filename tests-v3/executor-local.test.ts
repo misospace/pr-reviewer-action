@@ -1466,6 +1466,20 @@ test("#1926: validateExecutionRequest carries an optional boolean forkPr", () =>
   }
 });
 
+test("#2028: validateExecutionRequest carries an optional boolean forceRereview", () => {
+  const { request } = makeRequest();
+  const valid = JSON.parse(JSON.stringify(request));
+  assert.equal("forceRereview" in validateExecutionRequest(valid), false);
+  assert.equal(validateExecutionRequest({ ...valid, forceRereview: true }).forceRereview, true);
+  assert.equal(validateExecutionRequest({ ...valid, forceRereview: false }).forceRereview, false);
+  for (const bad of ["true", "false", 1, 0, null]) {
+    assert.throws(
+      () => validateExecutionRequest({ ...valid, forceRereview: bad }),
+      /forceRereview/,
+    );
+  }
+});
+
 test("#1926: validateExecutionRequest carries an optional reviewDeliveryMode", () => {
   const { request } = makeRequest();
   const valid = JSON.parse(JSON.stringify(request));

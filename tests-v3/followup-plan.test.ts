@@ -46,6 +46,7 @@ function canonicalFollowUp(overrides: Partial<CanonicalForgeEvent> = {}): Canoni
     labelName: "",
     actor: "alice",
     eventReference: "101",
+    deliveryDigest: "",
     ...overrides,
   };
 }

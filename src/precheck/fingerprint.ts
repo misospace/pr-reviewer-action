@@ -291,6 +291,12 @@ export function collectConfigLines(env: Record<string, string>, actionVersion: s
 
   // Repository skill opt-in and trusted-base content affect review context.
   // Disabled/default state emits no lines, preserving baseline fingerprints.
+  // #2051: base-ref standards content fingerprint, computed by decide.ts
+  // only when a workspace and trusted base ref are available. Absent means
+  // "not computed", which emits nothing and keeps the baseline stable.
+  const standardsFingerprint = (env.STANDARDS_FINGERPRINT ?? "").trim();
+  if (standardsFingerprint !== "") lines.push(`STANDARDS_FINGERPRINT=${standardsFingerprint}`);
+
   const skillsEnabled = (env.REPOSITORY_SKILLS ?? "").trim().toLowerCase() === "true";
   if (skillsEnabled) lines.push("REPOSITORY_SKILLS=true");
   const explicitSkillPath = (env.REPOSITORY_SKILL_PATH ?? "").trim();

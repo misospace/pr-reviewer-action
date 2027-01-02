@@ -117,13 +117,14 @@ export function readRepositoryConfigFromRef(
         windowsHide: true,
       });
     } catch (error) {
-      const err = error as NodeJS.ErrnoException & { code?: string | number | null; killed?: boolean; signal?: string | null };
+      const err = error as NodeJS.ErrnoException & { code?: string | number | null; status?: number | null; killed?: boolean; signal?: string | null };
       if (typeof err.code === "string" && err.code === "ENOENT") throw new RepositoryConfigError("git executable not found");
-      if (err.killed || err.signal) throw new RepositoryConfigError(`git show timed out after ${timeoutSec}s reading ${path} at ${ref}`);
-      // Any other non-zero exit (path missing at ref, ref unknown, not a git
-      // repository) means "not found here" for our purposes — try the next
-      // candidate and, if none match, report no repository config at all.
-      continue;
+      // Only a numeric git exit status is candidate absence; other codes are infrastructure failures.
+      if (typeof err.status === "number" && err.status !== 0) continue;
+      // Node sets `signal` on ENOBUFS kills too, so string codes precede the signal check; ETIMEDOUT stays a timeout.
+      if (typeof err.code === "string" && err.code !== "ETIMEDOUT") throw new RepositoryConfigError(`git show failed with code ${err.code} reading ${path} at ${ref}`);
+      if (err.killed || err.signal || err.code === "ETIMEDOUT") throw new RepositoryConfigError(`git show timed out after ${timeoutSec}s reading ${path} at ${ref}`);
+      throw new RepositoryConfigError(`git show failed with unknown error code reading ${path} at ${ref}`);
     }
     return { path, text: stdout.toString("utf8") };
   }
@@ -335,6 +336,13 @@ export function applyRepositoryConfigValues(
     const candidate = normalizeCandidate(input, value);
     if (!candidate.ok) {
       warnings.push(`${sourceLabel} '${sourcePath}' sets '${key}' to an invalid value (${candidate.reason}); ignoring it.`);
+      continue;
+    }
+    // A repo-configured standards-file must name a trusted-base path:
+    // an absolute value would be read from the runner's disk (or, inside
+    // the checkout, from the PR head), never from the base ref.
+    if (key === "standards-file" && candidate.text.startsWith("/")) {
+      warnings.push(`${sourceLabel} '${sourcePath}' sets 'standards-file' to an absolute path; ignoring it (only trusted-base relative paths are allowed).`);
       continue;
     }
     raw[key] = candidate.text;

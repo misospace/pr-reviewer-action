@@ -109,6 +109,85 @@ export function deriveGenerationId(identity: GenerationIdentity): string {
   return createHash("sha256").update(canonicalIdentity(identity), "utf8").digest("hex");
 }
 
+/** The nonce an authorized re-review generation carries (#2028).
+ *
+ * A re-review of an UNCHANGED head must mint a FRESH generation, so the
+ * re-review paths key the generation by the REQUEST that asked for it:
+ *
+ * - a comment-command re-review keys on the canonical comment id (the
+ *   comment IS the request): the same comment redelivered dedupes, a
+ *   different comment mints a fresh generation;
+ * - a label re-review keys on the labeled delivery itself: the digest of
+ *   the RAW signed body the ingress verified (`deliveryDigest`) is
+ *   authenticated request identity — a redelivery of the same delivery
+ *   carries the identical body and the same digest, while a distinct
+ *   action (the same label removed and re-added by the same actor on the
+ *   same unchanged PR) carries a different body and a different digest,
+ *   and so mints its own generation. The unsigned delivery headers are
+ *   never used: the HMAC covers the body only, so a header can be re-keyed
+ *   by a replay and must never drive generation identity. Events with no
+ *   signed body behind them (polls, manual projections, hand-built
+ *   fixtures) fall back to the event material.
+ *
+ * The result always matches the nonce grammar (`[A-Za-z0-9._-]{1,64}`),
+ * is stable for an identical delivery, and never carries a newline. */
+export function authorizedRereviewNonce(event: CanonicalForgeEvent): string {
+  if (COMMENT_ID_PATTERN.test(event.eventReference)) {
+    // Comment IDs are only unique within one forge instance (Forgejo
+    // sequences them per instance), so the nonce keys on the instance
+    // scope — platform, installation/profile, repository, PR — plus the
+    // comment ID. Two instances delivering different comments with the
+    // same ID then mint distinct requests instead of colliding on one
+    // claim / queue nonce. A shared-ledger collision across instances is
+    // not reachable as composed: `composeForgeCapability` binds ONE
+    // platform and ONE endpoint per daemon process, so a ledger and
+    // queue are per-instance by construction, and the digest below
+    // differs in practice (bodies embed instance URLs).
+    const material = [
+      event.platform,
+      event.installationId,
+      event.repoFullName,
+      String(event.prNumber),
+      event.eventReference,
+      // The authenticated delivery digest, when the ingress signed the
+      // body: two instances delivering different comments (including
+      // Forgejo instances, which carry no installation identity) carry
+      // different bodies and hence different digests, while a redelivery
+      // of the same delivery repeats the identical body. Digest-less
+      // events (polls, fixtures) fall back to the scope above.
+      event.deliveryDigest,
+    ].join("\n");
+    return `rereview-comment-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
+  }
+  const material = [
+    event.platform,
+    event.source,
+    event.repoFullName,
+    String(event.prNumber),
+    String(event.prId),
+    event.headSha,
+    event.baseSha,
+    event.labelName,
+    event.actor,
+    event.deliveryDigest,
+  ].join("\n");
+  return `rereview-${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 40)}`;
+}
+
+/** The ledger claim id an authorized comment re-review REQUEST carries
+ * (#2028): stable per comment, independent of the generation the request
+ * eventually mints. The follow-up host takes it BEFORE minting so a
+ * redelivery of the same comment dedupes on the REQUEST even when the head
+ * moved or a previously failed identity read now succeeds (the generation
+ * identity would otherwise re-key and schedule a second forced review).
+ * The id is namespaced (`rereview-request-`) so it can never collide with
+ * a 64-hex generation id; the ledger's own claim-key prefix applies on
+ * top. */
+export function authorizedRereviewRequestClaim(event: CanonicalForgeEvent): string {
+  const nonce = authorizedRereviewNonce(event);
+  return `rereview-request-${createHash("sha256").update(nonce, "utf8").digest("hex").slice(0, 40)}`;
+}
+
 /** Kinds that never produce a job. Scheduling policy lives in
  * `schedule.ts`; this refusal is defense in depth — a job for a terminal
  * or unreviewable kind would be unreviewable by construction, so
@@ -294,8 +373,6 @@ export function buildReviewJob(
   const nonce = kind === "review" ? optionalIdentityMember(options.nonce, NONCE_PATTERN) : "";
   if (nonce === null) return null;
 
-  // Unlike the nonce (ignored for follow_up), the adoption epoch is an
-  // identity field of every job kind.
   // Unlike the nonce (ignored for follow_up), the adoption epoch is an
   // identity field of every job kind.
   const adoptionEpoch = optionalIdentityMember(options.adoptionEpoch, ADOPTION_EPOCH_PATTERN);

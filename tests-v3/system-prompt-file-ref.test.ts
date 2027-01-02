@@ -168,6 +168,31 @@ test("#904: a relative system-prompt-file is read from the base ref, not the run
   }
 });
 
+test("#904: an absolute prompt path inside the workspace is read from the base ref, not the checkout", async () => {
+  const fixture = promptFixture({
+    baseFiles: {
+      "app.py": "def handler(req):\n    return req\n",
+      ".agents/review.md": "BASE PROMPT RULE\n",
+    },
+    headPatch: (root) => {
+      writeFileSync(join(root, "app.py"), "def handler(req):\n    return eval(req)\n");
+      writeFileSync(join(root, ".agents/review.md"), "HEAD PROMPT RULE\n");
+    },
+  });
+  try {
+    const bodies = await reviewWithPrompt(
+      fixture,
+      { PR_REVIEWER_BASE_REF: fixture.baseSha },
+      join(fixture.workspace, ".agents/review.md"),
+    );
+    const systems = systemContents(bodies);
+    assert.ok(systems.some((system) => system.includes("BASE PROMPT RULE")), "the base ref's prompt must reach the system slot");
+    assert.ok(!systems.some((system) => system.includes("HEAD PROMPT RULE")), "the PR head's rewrite must not reach the system slot");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("#904: with no base ref the prompt file is read from the checkout", async () => {
   const fixture = promptFixture({
     baseFiles: {

@@ -1237,7 +1237,7 @@ function parseJsonish(raw: string): unknown {
  * identical `RunReviewResult` — the two hosts can never drift on what reaches
  * the publish boundary. The values are the folded engine outputs (the reviewed
  * head is the explicit `reviewedHeadSha` pin, else the event head or
- * admission's resolved head; BASE_SHA/BROAD_FINGERPRINT are admission's;
+ * admission's resolved head; BASE_SHA is admission's, BROAD_FINGERPRINT is the review's own diffFingerprint;
  * IS_FORK_PR is the final fork flag the review stages ran with, on which
  * publish's approval guardrail fails closed). This is a pure function of its
  * arguments; it mutates nothing and reads no ambient state.
@@ -1253,7 +1253,7 @@ export function publishEnvFromReview(
     HEAD_SHA: review.reviewedHeadSha || eventHeadSha || pre.head_sha,
     BASE_SHA: pre.base_sha,
     IS_FORK_PR: review.isForkPr,
-    BROAD_FINGERPRINT: pre.diff_fingerprint,
+    BROAD_FINGERPRINT: review.diffFingerprint,
     VERDICT: review.outputs.verdict,
     REQUIRED_CHECKS: review.outputs.requiredChecks,
     REVIEW_ROUTE: review.outputs.reviewRoute,

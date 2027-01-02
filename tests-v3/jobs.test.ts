@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  authorizedRereviewNonce,
+  authorizedRereviewRequestClaim,
   buildReviewJob,
   deriveGenerationId,
   isExpired,
@@ -31,6 +33,7 @@ function makeEvent(overrides: Partial<CanonicalForgeEvent> = {}): CanonicalForge
     labelName: "",
     actor: "opener",
     eventReference: "",
+    deliveryDigest: "",
     ...overrides,
   });
 }
@@ -265,6 +268,105 @@ test("a manual forced rereview with a nonce differs from the webhook job for ide
   assert.notEqual(webhook, null);
   assert.notEqual(manual, null);
   assert.notEqual(manual!.jobId, webhook!.jobId);
+});
+
+test("the authorized re-review nonce is stable, bounded, and separates the requests", () => {
+  const comment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const sameComment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const otherComment = makeEvent({ kind: "follow_up", eventReference: "556" });
+  const label = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "maintainer" });
+  const sameLabel = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "maintainer" });
+  const otherActor = makeEvent({ kind: "rereview_label", labelName: "ai-review", actor: "someone-else" });
+  const push = makeEvent({ kind: "synchronize" });
+
+  const commentNonce = authorizedRereviewNonce(comment);
+  const labelNonce = authorizedRereviewNonce(label);
+  assert.equal(authorizedRereviewNonce(sameComment), commentNonce, "the same request is stable");
+  assert.notEqual(authorizedRereviewNonce(otherComment), commentNonce, "a distinct comment is a distinct request");
+  // Comment IDs are per-instance: the same ID on a different repository
+  // (or installation) is a different request, never a claim collision.
+  const otherRepo = makeEvent({ kind: "follow_up", eventReference: "555", repoFullName: "other/repo" });
+  assert.notEqual(authorizedRereviewNonce(otherRepo), commentNonce, "the same comment ID on another repo is a distinct request");
+  assert.notEqual(
+    authorizedRereviewRequestClaim(otherRepo),
+    authorizedRereviewRequestClaim(comment),
+    "the request claim is scoped the same way",
+  );
+  // The authenticated delivery digest distinguishes two instances with
+  // no installation identity (e.g. two Forgejo instances) delivering
+  // different bodies for the same comment ID; a redelivery repeats the
+  // digest and dedupes.
+  const signed = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "a".repeat(64) });
+  const signedRedelivery = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "a".repeat(64) });
+  const otherDelivery = makeEvent({ kind: "follow_up", eventReference: "555", deliveryDigest: "b".repeat(64) });
+  assert.equal(authorizedRereviewNonce(signedRedelivery), authorizedRereviewNonce(signed));
+  assert.notEqual(authorizedRereviewNonce(otherDelivery), authorizedRereviewNonce(signed));
+  assert.equal(authorizedRereviewNonce(sameLabel), labelNonce, "the same label delivery is stable");
+  assert.notEqual(authorizedRereviewNonce(otherActor), labelNonce, "a distinct request is a distinct generation");
+  // The nonce is a VALID nonce (the builder's grammar) and it separates the
+  // re-review generation from the plain one of the same head.
+  const plain = buildReviewJob(push);
+  const forced = buildReviewJob(push, { nonce: labelNonce });
+  assert.notEqual(plain, null);
+  assert.notEqual(forced, null);
+  assert.notEqual(forced!.jobId, plain!.jobId);
+  for (const nonce of [commentNonce, labelNonce]) {
+    assert.match(nonce, /^[A-Za-z0-9._-]{1,64}$/);
+  }
+});
+
+test("#2028: the label nonce keys on the authenticated delivery digest, not the event material", () => {
+  // Two label deliveries with IDENTICAL event material (the same actor
+  // removing and re-adding `ai-review` on the same unchanged PR) differ
+  // only in the raw body they carried: the authenticated delivery digest.
+  const material = { kind: "rereview_label", labelName: "ai-review", actor: "maintainer" } as const;
+  const first = makeEvent({ ...material, deliveryDigest: "a".repeat(64) });
+  const redelivery = makeEvent({ ...material, deliveryDigest: "a".repeat(64) });
+  const readd = makeEvent({ ...material, deliveryDigest: "b".repeat(64) });
+
+  assert.equal(
+    authorizedRereviewNonce(redelivery),
+    authorizedRereviewNonce(first),
+    "a redelivery of the same body dedupes on the same nonce",
+  );
+  assert.notEqual(
+    authorizedRereviewNonce(readd),
+    authorizedRereviewNonce(first),
+    "a distinct action (remove + re-add) mints a distinct nonce",
+  );
+  const firstJob = buildReviewJob(first, { nonce: authorizedRereviewNonce(first) });
+  const readdJob = buildReviewJob(readd, { nonce: authorizedRereviewNonce(readd) });
+  assert.notEqual(firstJob, null);
+  assert.notEqual(readdJob, null);
+  assert.notEqual(
+    firstJob!.jobId,
+    readdJob!.jobId,
+    "the two authorized requests are two distinct generations of the same head",
+  );
+  // Without a signed body behind the event (polls, manual projections) the
+  // material fallback applies.
+  const noBody = makeEvent(material);
+  assert.equal(noBody.deliveryDigest, "");
+  assert.equal(
+    authorizedRereviewNonce(noBody),
+    authorizedRereviewNonce(makeEvent(material)),
+    "the digest-less fallback is stable",
+  );
+});
+
+test("#2028: the re-review request claim is stable per comment and namespaced", () => {
+  const comment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const sameComment = makeEvent({ kind: "follow_up", eventReference: "555" });
+  const otherComment = makeEvent({ kind: "follow_up", eventReference: "556" });
+  const claim = authorizedRereviewRequestClaim(comment);
+  assert.equal(authorizedRereviewRequestClaim(sameComment), claim, "the same comment is the same request");
+  assert.notEqual(authorizedRereviewRequestClaim(otherComment), claim, "a distinct comment is a distinct request");
+  assert.match(claim, /^rereview-request-[0-9a-f]{40}$/);
+  assert.notEqual(
+    claim,
+    buildReviewJob(comment, { nonce: authorizedRereviewNonce(comment) })!.jobId,
+    "the request claim can never collide with a generation id",
+  );
 });
 
 test("an empty nonce is ABSENT: it builds the plain job; non-empty nonces are validated", () => {

@@ -165,8 +165,12 @@ higher-priority candidate, to loosen or remove the rules its own review
 enforces. Resolution reads the trusted ref via bounded `git ls-tree`/`git
 show` calls — nothing here touches the working tree. A `..` path segment is
 refused, and only regular-blob entries are accepted (a tracked symlink is
-skipped). An absolute path is treated as operator-owned and read directly
-from disk, since it's never part of the reviewed repository's git history.
+skipped). An absolute path inside the checkout is translated to a
+repo-relative path and read at the base ref, never from the working tree;
+only an absolute path outside the checkout is operator-owned and read
+directly from disk, since it's never part of the reviewed repository's git
+history. A repository-configured `standards-file` must be a relative
+trusted-base path — absolute repo-config values are ignored.
 
 ## Repository skills
 
