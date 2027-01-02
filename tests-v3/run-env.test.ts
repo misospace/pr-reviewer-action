@@ -399,9 +399,38 @@ test("#2037: dependency primary lane overrides do not leak across lanes", () => 
   assert.equal(profiles.primary.anthropicStructuredOutputSupported, true);
   // Whitespace-only model stays unresolved.
   assert.equal(resolveTierProfiles({ AI_BASE_URL: "http://m/v1", AI_DEPENDENCY_PRIMARY_MODEL: "  " }).dependencyPrimary.resolved, false);
+});
+
+test("#2037: dependency credential conflict is refused only when the lane is selected", () => {
+  const conflicting = {
+    AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_DEPENDENCY_PRIMARY_ENABLED: "true",
+    AI_DEPENDENCY_PRIMARY_MODEL: "d", AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+    AI_DEPENDENCY_PRIMARY_API_KEY: "k",
+  };
+  // Resolution alone never refuses an inactive lane: disabled or ineligible
+  // keeps the ordinary primary, so the conflict cannot block the review.
+  const profiles = resolveTierProfiles(conflicting);
+  assert.equal(profiles.dependencyPrimary.resolved, true);
+  assert.equal(selectEffectivePrimary(profiles, { ...conflicting, AI_DEPENDENCY_PRIMARY_ENABLED: "false" }, true).lane, "primary");
+  assert.equal(selectEffectivePrimary(profiles, conflicting, false).lane, "primary");
+  // Selecting the lane refuses the conflict, naming the offending keys.
   assert.throws(
-    () => resolveTierProfiles({ AI_BASE_URL: "http://m/v1", AI_DEPENDENCY_PRIMARY_MODEL: "d", AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1", AI_DEPENDENCY_PRIMARY_API_KEY: "k" }),
-    /AI_DEPENDENCY_PRIMARY_BASE_URL carries a credential/,
+    () => selectEffectivePrimary(profiles, conflicting, true),
+    /AI_DEPENDENCY_PRIMARY_BASE_URL carries a credential in its userinfo and AI_DEPENDENCY_PRIMARY_API_KEY carries a separate model credential/,
+  );
+  // An inherited key conflicts with a dependency-only credentialed URL too.
+  const inheritedKey = resolveTierProfiles({
+    AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_API_KEY: "base-key",
+    AI_DEPENDENCY_PRIMARY_ENABLED: "true", AI_DEPENDENCY_PRIMARY_MODEL: "d",
+    AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+  });
+  assert.throws(
+    () => selectEffectivePrimary(inheritedKey, {
+      AI_BASE_URL: "http://m/v1", AI_MODEL: "main", AI_API_KEY: "base-key",
+      AI_DEPENDENCY_PRIMARY_ENABLED: "true", AI_DEPENDENCY_PRIMARY_MODEL: "d",
+      AI_DEPENDENCY_PRIMARY_BASE_URL: "https://u:p@h/v1",
+    }, true),
+    /AI_DEPENDENCY_PRIMARY_BASE_URL carries a credential in its userinfo and AI_API_KEY carries a separate model credential/,
   );
 });
 

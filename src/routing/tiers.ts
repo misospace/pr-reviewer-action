@@ -60,8 +60,10 @@ export interface TierProfiles {
 
 function value(env: EnvLike, key: string, fallback = ""): string { return env[key] || fallback; }
 /**
- * #1428: one request carries one credential, refused at profile resolution —
- * before ANY request the run could make, not per wire attempt. An endpoint
+ * #1428: one request carries one credential, refused before ANY request the
+ * run could make, not per wire attempt — at profile resolution for the
+ * always-available lanes, and at selection for the dependency primary (#2037).
+ * An endpoint
  * URL that carries a credential in its userinfo and a separately configured
  * API key are two channels for one request; honoring both would drop one
  * silently. The refusal names the environment variables involved and never
@@ -359,14 +361,6 @@ export function resolveTierProfiles(env: EnvLike): TierProfiles {
     apiFormat: laneApiFormat(env, "AI_DEPENDENCY_PRIMARY_API_FORMAT", primaryFormat),
     apiKey: value(env, "AI_DEPENDENCY_PRIMARY_API_KEY", value(env, "AI_PRIMARY_API_KEY", value(env, "AI_API_KEY"))),
   };
-  refuseConflictingCredentialChannels(
-    (env.AI_DEPENDENCY_PRIMARY_BASE_URL ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_BASE_URL"
-      : (env.AI_PRIMARY_BASE_URL ?? "") !== "" ? "AI_PRIMARY_BASE_URL" : "AI_BASE_URL",
-    (env.AI_DEPENDENCY_PRIMARY_API_KEY ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_API_KEY"
-      : (env.AI_PRIMARY_API_KEY ?? "") !== "" ? "AI_PRIMARY_API_KEY" : "AI_API_KEY",
-    dependencyPrimary.baseUrl,
-    dependencyPrimary.apiKey,
-  );
   return {
     primary: {
       ...primary, resolved: Boolean(primary.model), retries: primaryRetries, retryDelaySec: delay, stream,
@@ -414,6 +408,17 @@ export function resolveTierProfiles(env: EnvLike): TierProfiles {
  * when the operator opted in, the exact-head eligibility proof holds, and
  * the lane resolved; every other state keeps the ordinary primary. The
  * fallback lane is untouched: it remains availability recovery only. */
+/** The env keys the dependency primary's credential channels actually came
+ * from, following the same inheritance as `resolveTierProfiles`. */
+function dependencyCredentialKeys(env: EnvLike): { baseUrlKey: string; apiKeyKey: string } {
+  return {
+    baseUrlKey: (env.AI_DEPENDENCY_PRIMARY_BASE_URL ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_BASE_URL"
+      : (env.AI_PRIMARY_BASE_URL ?? "") !== "" ? "AI_PRIMARY_BASE_URL" : "AI_BASE_URL",
+    apiKeyKey: (env.AI_DEPENDENCY_PRIMARY_API_KEY ?? "") !== "" ? "AI_DEPENDENCY_PRIMARY_API_KEY"
+      : (env.AI_PRIMARY_API_KEY ?? "") !== "" ? "AI_PRIMARY_API_KEY" : "AI_API_KEY",
+  };
+}
+
 export function selectEffectivePrimary(
   profiles: TierProfiles,
   env: EnvLike,
@@ -424,6 +429,16 @@ export function selectEffectivePrimary(
     && trueValue(env.AI_DEPENDENCY_PRIMARY_ENABLED)
     && profiles.dependencyPrimary.resolved
   ) {
+    // #2037: only a selected lane can make a request, so its credential
+    // channels are refused only here — a disabled or ineligible lane with a
+    // conflicting configuration must not abort the ordinary primary.
+    const { baseUrlKey, apiKeyKey } = dependencyCredentialKeys(env);
+    refuseConflictingCredentialChannels(
+      baseUrlKey,
+      apiKeyKey,
+      profiles.dependencyPrimary.baseUrl,
+      profiles.dependencyPrimary.apiKey,
+    );
     return { lane: "dependency-primary", profile: profiles.dependencyPrimary };
   }
   return { lane: "primary", profile: profiles.primary };
